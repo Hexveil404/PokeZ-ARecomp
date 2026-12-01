@@ -3129,19 +3129,19 @@ static void stop_game_file_helpers(void) {
 // stays fast after every release. A cancel: on Windows zaprompts ends with the step (its job); on Linux the launcher
 // ends the step's process group, which plat_spawn's helpers aren't in, so it finishes or fails by itself (its file is
 // written whole, os.replace). The next run asks again (3 tries). Not the team icons: only the start screen shows them.
+// Waited for 10 min at most (prepare_wait_helper): a zaprompts that hangs is ended there, and the step carries on as on
+// a failure (done and marked ready without it; the next run tries again).
 static void prepare_shader_code(void) {
     shader_code_kick();
     if (!g_shader_code_proc) return;
-    int r;
-    for (unsigned n = 0; (r = plat_proc_wait(g_shader_code_proc, false)) < 0; n++) {
-        if (n % 50 == 0) {  // (every 5 s: the launcher takes a step that prints nothing for an hour as stuck)
-            fprintf(stdout, "progress 0.96 Preparing shaders from your game files\n");
-            fflush(stdout);
-        }
-        SDL_Delay(100);
-    }
+    bool late;
+    int r = prepare_wait_helper(g_shader_code_proc, "Preparing shaders from your game files", &late);
     g_shader_code_proc = 0;
-    rt_launcher_log("[launcher] shader code: %s (zaprompts exit %d; " SHADER_GAME_CODE ".log)\n", r == 0 ? "taken" : "not taken", r);
+    if (late)
+        rt_launcher_log("[launcher] shader code: timed out after %d min, zaprompts ended (" SHADER_GAME_CODE ".log)\n",
+                        PREPARE_HELPER_LIMIT_MS / 60000);
+    else
+        rt_launcher_log("[launcher] shader code: %s (zaprompts exit %d; " SHADER_GAME_CODE ".log)\n", r == 0 ? "taken" : "not taken", r);
 }
 
 #ifdef __APPLE__

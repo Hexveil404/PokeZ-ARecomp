@@ -6,12 +6,26 @@ No Nintendo data, GUI, network calls or installed game folders are used.
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = r'''
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+static int setenv(const char *name, const char *value, int) { return _putenv_s(name, value); }  // (runtime/platform.h's)
+#else
+#include <signal.h>
+#include <spawn.h>
+#include <sys/wait.h>
+extern char **environ;
+#endif
 #include <algorithm>
+#include <chrono>
+#include <thread>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -56,12 +70,49 @@ static bool build_game_code() {
 static std::string check_game_files(const std::string &path) { return check_copied_files(path); }
 static bool prompts_wanted() { return false; }
 static bool make_prompts(bool) { return true; }
+#define PREPARE_HELPER_LIMIT_MS 1500  // (10 min for players)
+typedef intptr_t PlatProc;
+static void SDL_Delay(unsigned ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+static PlatProc standin_spawn(const char *seconds) {  // (a zaprompts that sleeps, then exits 0)
+    std::string code = std::string("import time; time.sleep(") + seconds + ")";
+#ifdef _WIN32
+    std::string cmd = std::string("\"") + std::getenv("PYTHON") + "\" -c \"" + code + "\"";
+    STARTUPINFOA si = {}; PROCESS_INFORMATION pi;
+    si.cb = sizeof si;
+    if (!CreateProcessA(NULL, cmd.data(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) return 0;
+    CloseHandle(pi.hThread); return (PlatProc)pi.hProcess;
+#else
+    const char *argv[] = {std::getenv("PYTHON"), "-c", code.c_str(), NULL};
+    pid_t pid; return posix_spawn(&pid, argv[0], NULL, NULL, (char **)argv, environ) ? 0 : pid;
+#endif
+}
+static int plat_proc_wait(PlatProc p, bool) {
+#ifdef _WIN32
+    if (WaitForSingleObject((HANDLE)p, 0) == WAIT_TIMEOUT) return -1;
+    DWORD code = 255; GetExitCodeProcess((HANDLE)p, &code); CloseHandle((HANDLE)p); return (int)code;
+#else
+    int st = 0; return waitpid(p, &st, WNOHANG) == 0 ? -1 : WIFEXITED(st) ? WEXITSTATUS(st) : 255;
+#endif
+}
+static void plat_proc_kill(PlatProc p) {  // (and waited for, as the real one)
+#ifdef _WIN32
+    TerminateProcess((HANDLE)p, 255); WaitForSingleObject((HANDLE)p, INFINITE); CloseHandle((HANDLE)p);
+#else
+    kill(p, SIGKILL); waitpid(p, NULL, 0);
+#endif
+}
+static void prepare_shader_code();
+#include "runtime/ui/launcher_prepare.h"
 static void prepare_shader_code() {  // (records where it ran, and whether the setup was already marked done)
     fs::create_directory("cache");
     std::ofstream("cache/shader_code_game.bin.made")
         << g_root << '\n' << fs::exists(fs::path(g_root) / ".recomplauncher-ready") << '\n';
+    if (const char *seconds = std::getenv("STANDIN_SLEEP")) {  // (launcher.mm's wait, on a stand-in zaprompts)
+        bool late;
+        int r = prepare_wait_helper(standin_spawn(seconds), "Preparing shaders", &late);
+        std::ofstream("cache/standin") << r << ' ' << late << '\n';
+    }
 }
-#include "runtime/ui/launcher_prepare.h"
 int main(int argc, char **argv) { return launcher_prepare(argc, argv); }
 '''
 
@@ -118,6 +169,22 @@ class SetupTests(unittest.TestCase):
         made.unlink()
         self.assertEqual(self.run_setup().returncode, 0)  # (a rebuild without the copy: in the game folder)
         self.assertEqual(made.read_text().split(), ["extracted", "0"])
+
+    def test_hung_shader_helper_is_ended(self):  # (the harness's limit: 1.5 s)
+        start = time.monotonic()
+        result = self.run_setup(f"--game={self.game}", STANDIN_SLEEP="60", PYTHON=sys.executable)
+        self.assertLess(time.monotonic() - start, 30)  # (ended, not waited for)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ready())
+        self.assertEqual((self.data / "cache/standin").read_text().split(), ["-1", "1"])
+        self.assertIn("progress 0.96 Preparing shaders", result.stdout)
+        self.assertIn("progress 1 Game ready", result.stdout)
+
+    def test_shader_helper_within_limit(self):
+        result = self.run_setup(f"--game={self.game}", STANDIN_SLEEP="0.2", PYTHON=sys.executable)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(self.ready())
+        self.assertEqual((self.data / "cache/standin").read_text().split(), ["0", "0"])
 
     def test_failure_keeps_previous_game_and_saves(self):
         self.assertEqual(self.run_setup(f"--game={self.game}").returncode, 0)

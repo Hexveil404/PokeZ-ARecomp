@@ -203,8 +203,16 @@ int plat_thread_realtime_check(uint64_t period_ns) { (void)period_ns; return -1;
 // (runtime/paths.h; rt_paths_init runs later, so the same rule is applied here), with five backups (posix_log.h).
 static char g_log_path[1024];
 
+static char **self_argv(void);
 static void log_to_file_without_terminal(void) {
     if (isatty(STDERR_FILENO)) return;
+    // Not RecompLauncher's setup step (--prepare, runtime/ui/launcher_prepare.h): its output is how it talks to the
+    // launcher - "progress <0-1> <text>" lines, and the reason last when it fails - and the launcher reads it from a
+    // pipe. Into lasrecomp.log, none of it reached the launcher, which takes a step that prints nothing for an hour
+    // as stuck (a full build on a Steam Deck can take longer). The step keeps its own logs/launcher.log.
+    char **av = self_argv();
+    for (int i = 1; av && av[i]; i++)
+        if (!strcmp(av[i], "--prepare")) return;
     char dir[900];
     if (!rt_data_root_early(dir, sizeof dir)) return;  // dev mode: wherever stderr goes already
     for (char *c = dir + 1; *c; c++)

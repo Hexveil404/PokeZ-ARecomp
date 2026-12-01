@@ -688,6 +688,7 @@ static bool g_import_mode;                               // Z-A packages: the ba
 
 // zaimport (tools/zaimport, shipped as zaimport/zaimport.exe) writes <root>/exefs and romfs.bin or romfs/, plus
 // aoc/; its progress lines ("progress <done> <total>") go to the bar, its last line is the reason when it fails
+static void stop_game_file_helpers(void);  // (below)
 static bool import_packages(const std::vector<std::string> &pkgs, const std::string &keys, const std::string &title_keys,
                             std::string &err) {
     char tool[1100];
@@ -1394,6 +1395,7 @@ static void *extract_thread(void *) {
         }
         rt_launcher_log("[launcher] %zu package(s), keys %s, title keys %s\n", pkgs.size(), keys.c_str(),
                 title_keys.empty() ? "-" : title_keys.c_str());
+        stop_game_file_helpers();
         rt_remove_game_files(g_root.c_str());
         mkdir(g_root.c_str(), 0755);
         g_import_mode = true;
@@ -1418,6 +1420,7 @@ static void *extract_thread(void *) {
             set_failure(FAIL_NOT_FOUND);
             goto done;
         }
+        stop_game_file_helpers();
         rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
         mkdir(g_root.c_str(), 0755);
         unsigned long long rbytes = romfs_dir_bytes(romfs.c_str());
@@ -2545,6 +2548,7 @@ static void prelaunch_tab(float sc) {
         }
         ImGui::Spacing();
         if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * sc, 0))) {
+            stop_game_file_helpers();
             bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
             set_job(ok ? "Game files deleted." : "Could not delete the game files (not in ZA Recomp's data folder?).", !ok);
             g_files_deleted = true, gb = -1;
@@ -2815,6 +2819,7 @@ static void party_icons_kick(void) {  // made when missing (3 tries: cache/party
 // ~30 s - 1.5 min, in the background, once per game files and list: SHADER_GAME_CODE ".need" is what was asked for
 // (the game files' size and date, then each code hash), copied to ".made" when done; 3 tries for each request.
 #define SHADER_GAME_CODE "cache/shader_code_game.bin"
+static PlatProc g_shader_code_proc;  // (stop_game_file_helpers)
 extern "C" const char *shader_prep_shipped_list_za(void);  // runtime/nvn/shader_prep.c
 static void shader_code_kick(void) {
     static bool asked;  // (once a start)
@@ -2858,7 +2863,23 @@ static void shader_code_kick(void) {
     if (FILE *f = fopen(SHADER_GAME_CODE ".need", "wb")) fwrite(need.data(), 1, need.size(), f), fclose(f);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--shader-code", SHADER_GAME_CODE, "--shader-need", SHADER_GAME_CODE ".need", NULL};
     PlatProc p = plat_spawn(argv, SHADER_GAME_CODE ".log", false);
+    g_shader_code_proc = p;
     rt_launcher_log("[launcher] shader code: %s\n", p ? "being taken from the game files (" SHADER_GAME_CODE ".log)" : "zaprompts didn't start");
+}
+
+// #341: reading the game files again (another DLC or update) while a helper still had romfs.bin or an add-on open
+// failed on Windows ("being used by another process"): the old files couldn't be deleted nor written, and the
+// player's new package never took. Every helper that reads the game files is stopped before they're removed.
+static void stop_game_file_helpers(void) {
+    PlatProc *ps[] = {&g_verify_proc, &g_maxlod_proc, &g_drawdist_proc, &g_content_proc, &g_party_icons_proc,
+                      &g_prompts_proc, &g_shader_code_proc};
+    int n = 0;
+    for (PlatProc *p : ps)
+        if (*p) plat_proc_kill(*p), *p = 0, n++;
+    if (n) {
+        rt_launcher_log("[launcher] %d helper(s) reading the game files stopped before they're removed\n", n);
+        SDL_Delay(500);  // (their handles closed before the files are deleted)
+    }
 }
 
 #ifdef __APPLE__
@@ -3104,6 +3125,7 @@ extern "C" void launcher_run(const char *root) {
     }
     if (getenv("LARECOMP_LAUNCHER_DELETE")) {  // (test) what DELETE GAME FILES does, logged; then the start screen
         double gb = rt_game_files_size(g_root.c_str()) / 1e9;
+        stop_game_file_helpers();
         bool ok = rt_remove_game_files(g_root.c_str());
         status = check_game_files(g_root);
         rt_launcher_log("[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());

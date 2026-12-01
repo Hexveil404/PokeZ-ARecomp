@@ -466,7 +466,7 @@ static void gmem_fault_explain(uint64_t va) {
 
 // At a device fault: what held the faulting page [addr, addr + precision), and the live objects nearest to it
 static void ab_explain(uint64_t addr, uint64_t prec) {
-    if (!ab_on) { LOG("[vk]   address owner: unknown (%s)\n", ab_inst_ext ? "the driver has no address binding report" :
+    if (!ab_on) { LOG("[vk]   address owner: unknown (%s)\n", ab_inst_ext ? "no address binding report (off on AMD GPUs, #340), or the driver has none" :
                                                                   "no debug utils, or LARECOMP_VK_ADDR_REPORT=0"); return; }
     while (atomic_flag_test_and_set_explicit(&ab_lock, memory_order_acquire)) {}
     uint32_t n = ab_count();
@@ -838,7 +838,17 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME;
     }
     VkPhysicalDeviceAddressBindingReportFeaturesEXT ab_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
-    if (ab_inst_ext && has_ext(ep, ne, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME)) {  // (GPU address owners: ab_explain)
+    // Not on AMD GPUs unless asked (LARECOMP_VK_ADDR_REPORT=1): the feature turns on the AMD driver's GPU memory event
+    // handler (xgl gpumemory_event_handler.cpp), which takes one device-wide mutex for every GPU memory allocation,
+    // sub-allocation and bind - the driver's own command chunks and pipeline code included - and walks per-memory bind
+    // lists and whole 32-bucket hash maps of every live (sub)allocation under it. Those grow as the game streams objects
+    // in and out, so every frame cost more the longer one played: 60 fps falling to 6-12 within an hour on an RX 9060 XT
+    // (#340 #345 #375), the game thread waiting for the recorder thread to hand frames to the driver, the render thread
+    // waiting on a driver lock, pipelines from the cache taking 35-250 ms each instead of under 1 ms. NVIDIA's driver
+    // (where the report stays on) never slowed.
+    const char *abe = ENV("LARECOMP_VK_ADDR_REPORT");
+    bool ab_amd_off = g_vk.props.vendorID == 0x1002 && !(abe && *abe && atoi(abe) != 0);
+    if (ab_inst_ext && !ab_amd_off && has_ext(ep, ne, VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME)) {  // (GPU address owners: ab_explain)
         VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &ab_feat};
         vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
         ab_on = ab_feat.reportAddressBinding;
@@ -846,7 +856,9 @@ static void create_device(void) {
         if (ab_on) ext[n_ext++] = VK_EXT_DEVICE_ADDRESS_BINDING_REPORT_EXTENSION_NAME;
     }
     LOG("[vk] GPU address binding report: %s\n", ab_on ? "on (a device fault names the object at its address)"
-        : !ab_inst_ext ? "off (no debug utils, or LARECOMP_VK_ADDR_REPORT=0)" : "not offered by this driver");
+        : !ab_inst_ext ? "off (no debug utils, or LARECOMP_VK_ADDR_REPORT=0)"
+        : ab_amd_off ? "off on AMD GPUs (it slows their driver more the longer one plays, #340; LARECOMP_VK_ADDR_REPORT=1: on)"
+        : "not offered by this driver");
     // (LARECOMP_VK_DEVLOST_TRACE: the last draw / dispatch reached, from the driver)
     g_ckpt = ENV("LARECOMP_VK_DEVLOST_TRACE") && has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     if (g_ckpt) ext[n_ext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;

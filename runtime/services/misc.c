@@ -179,6 +179,95 @@ static int aoc_ids(uint64_t *ids, int max) {
     return n;
 }
 
+// #341 ("Downloadable content purchased" on the title screen instead of "ready", the Mega Dimension mission never
+// starting): what the game was given. Each aoc/ file: size, FNV-1a 64, whether it is the known Mega Dimension DLC data
+// (the official package's RomFS: one empty keyfile.dat, 604 bytes) and the files its RomFS lists; files in aoc/ left out
+// (a name that isn't <16 hex digits>.bin); aoc/<id>.src (zaimport: the package it came from).
+#define AOC_MEGA_DIMENSION_FNV 0xcc1b6f8f17bba8d6ull
+static void aoc_dir(char *dir, size_t n) {
+    snprintf(dir, n, "%s", g_romfs_dir ? g_romfs_dir : "extracted/romfs");
+    char *slash = strrchr(dir, '/');
+    snprintf(slash ? slash + 1 : dir, n - (slash ? (size_t)(slash + 1 - dir) : 0), "aoc");
+}
+static void aoc_report_file(const char *dir, uint64_t id) {
+    char path[1200];
+    snprintf(path, sizeof path, "%s/%016llx.bin", dir, (unsigned long long)id);
+    FILE *f = fopen(path, "rb");
+    if (!f) { LOG("[aoc] %016llx: can't open %s\n", (unsigned long long)id, path); return; }
+    fseek(f, 0, SEEK_END);
+    long size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    uint8_t *d = size > 0 && size <= (64 << 20) ? malloc((size_t)size) : NULL;
+    if (d && fread(d, 1, (size_t)size, f) != (size_t)size) { free(d); d = NULL; }
+    fclose(f);
+    uint64_t h = 0xCBF29CE484222645ull;
+    for (long i = 0; d && i < size; i++) h = (h ^ d[i]) * 0x100000001B3ull;
+    LOG("[aoc] %016llx: %ld bytes, FNV-1a %016llx%s\n", (unsigned long long)id, size, (unsigned long long)h,
+        id == 0x0100F43008C45002ull ? (h == AOC_MEGA_DIMENSION_FNV ? " = the official Mega Dimension DLC data"
+                                                                    : " - NOT the official Mega Dimension DLC data (#341)")
+                                    : "");
+    // RomFS: header u64 size, then (offset, size) of dir hash, dir meta, file hash, file meta, then the data offset;
+    // file meta entries: u32 parent, u32 sibling, u64 data offset, u64 size, u32 hash sibling, u32 name length, name
+    if (d && size >= 0x50) {
+        uint64_t fm, fms, data;
+        memcpy(&fm, d + 0x38, 8), memcpy(&fms, d + 0x40, 8), memcpy(&data, d + 0x48, 8);
+        int nf = 0;
+        for (uint64_t o = fm; o + 0x20 <= fm + fms && o + 0x20 <= (uint64_t)size && nf < 16; nf++) {
+            uint64_t fo, fsz;
+            uint32_t nl;
+            memcpy(&fo, d + o + 8, 8), memcpy(&fsz, d + o + 0x10, 8), memcpy(&nl, d + o + 0x1C, 4);
+            if (nl > 255 || o + 0x20 + nl > (uint64_t)size) break;
+            LOG("[aoc]   RomFS file %.*s: %llu bytes at %#llx\n", (int)nl, (const char *)d + o + 0x20,
+                (unsigned long long)fsz, (unsigned long long)(data + fo));
+            o += (0x20 + nl + 3) & ~3ull;
+        }
+        if (!nf) LOG("[aoc]   RomFS lists no files (not a RomFS image?)\n");
+    }
+    free(d);
+    snprintf(path, sizeof path, "%s/%016llx.src", dir, (unsigned long long)id);
+    if ((f = fopen(path, "rb"))) {
+        char src[512];
+        size_t k = fread(src, 1, sizeof src - 1, f);
+        fclose(f);
+        src[k] = 0;
+        while (k && (src[k - 1] == '\n' || src[k - 1] == '\r')) src[--k] = 0;
+        LOG("[aoc]   imported from %s\n", src);
+    } else
+        LOG("[aoc]   (no %016llx.src: imported before v0.1.29 or copied by hand)\n", (unsigned long long)id);
+}
+static void aoc_report(void) {
+    char dir[1100];
+    aoc_dir(dir, sizeof dir);
+    LOG("[aoc] add-on folder %s\n", dir);
+    DIR *d = opendir(dir);
+    uint64_t ids[64];
+    int n = 0;
+    for (struct dirent *e; d && (e = readdir(d));) {
+        if (e->d_name[0] == '.') continue;
+        unsigned long long id;
+        char ext[8] = "";
+        size_t len = strlen(e->d_name);
+        if (len == 20 && sscanf(e->d_name, "%16llx.%3s", &id, ext) == 2 && !strcmp(ext, "bin")) {
+            if (n < 64) ids[n++] = id;
+        } else if (!(len == 20 && !strcmp(e->d_name + 16, ".src")))
+            LOG("[aoc] left out (not <title id>.bin): %s\n", e->d_name);
+    }
+    if (d) closedir(d);
+    if (n > 1) qsort(ids, (size_t)n, sizeof ids[0], cmp_u64);
+    for (int i = 0; i < n; i++) aoc_report_file(dir, ids[i]);
+}
+// the guest's call chain at an IPC request: lr, then the return addresses of the frame records ([fp + 8])
+const char *aoc_guest_chain(void) {
+    static __thread char out[160];
+    Cpu *c = kernel_current_cpu();
+    if (!c) return "?";
+    int k = snprintf(out, sizeof out, "lr %llx", (unsigned long long)c->x[30]);
+    uint64_t fp = c->x[29];
+    for (int i = 0; i < 5 && fp >= GUEST_LO && fp < GUEST_HI && !(fp & 7) && k < (int)sizeof out - 20; i++, fp = LD64(fp))
+        k += snprintf(out + k, sizeof out - k, " < %llx", (unsigned long long)LD64(fp + 8));
+    return out;
+}
+
 SERVICE("aoc:u", aoc_u) {
     (void)s;
     uint64_t ids[64];
@@ -195,16 +284,32 @@ SERVICE("aoc:u", aoc_u) {
         LOG("[aoc] %d add-on content(s) installed", n);
         for (int i = 0; i < n; i++) LOG(" %016llx", (unsigned long long)ids[i]);
         LOG(hidden ? " - not offered: game 1.0.0, the DLC needs the 2.0.0 or 2.0.2 update (#304)\n" : "\n");
+        aoc_report();
     }
     if (hidden) n = 0;
+    static int ncalls;  // (#341: each request the game makes, with where in the game it came from)
+    if (ncalls++ < 64) {
+        char args[64] = "";
+        if (req->cmd == 3) snprintf(args, sizeof args, " offset %u count %u", IN(uint32_t, 0), IN(uint32_t, 4));
+        LOG("[aoc] request %u%s (%s)\n", req->cmd, args, aoc_guest_chain());
+    }
     switch (req->cmd) {
-    case 2: OUT(uint32_t, 0) = (uint32_t)n; resp_size(resp, 4); break;  // CountAddOnContent
+    case 2:  // CountAddOnContent
+        OUT(uint32_t, 0) = (uint32_t)n;
+        resp_size(resp, 4);
+        if (ncalls <= 64) LOG("[aoc]   -> %d\n", n);
+        break;
     case 3: {  // ListAddOnContent(offset, count) -> their indices
         uint32_t off = IN(uint32_t, 0), cnt = IN(uint32_t, 4), k = 0;
         IpcBuf *b = out_buf(req, 0);
         for (int i = (int)off; i < n && k < cnt && b && (k + 1) * 4 <= b->size; i++, k++)
             ((uint32_t *)(uintptr_t)b->addr)[k] = (uint32_t)(ids[i] - base);
         OUT(uint32_t, 0) = k;
+        if (ncalls <= 64) {
+            LOG("[aoc]   -> %u index(es):", k);
+            for (uint32_t i = 0; i < k; i++) LOG(" %u", ((uint32_t *)(uintptr_t)b->addr)[i]);
+            LOG("\n");
+        }
         resp_size(resp, 4);
         break;
     }

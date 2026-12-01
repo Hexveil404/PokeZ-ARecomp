@@ -767,6 +767,13 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
         SDL_Delay(100);
     }
     rt_launcher_log("[launcher] zaimport: exit %d, %s\n", r, last);
+    if (FILE *f = fopen(log.c_str(), "rb")) {  // (#341: which packages it read and which one each add-on came from)
+        char line[1024];
+        while (fgets(line, sizeof line, f))
+            if (strncmp(line, "progress ", 9) && (strstr(line, "add-on") || strstr(line, ": title ")))
+                rt_launcher_log("[launcher] zaimport: %s", line);
+        fclose(f);
+    }
     if (r != 0) {
         err = !strncmp(last, "error: ", 7) ? last + 7 : last;
         return false;

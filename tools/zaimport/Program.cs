@@ -23,6 +23,9 @@ using System.Text;
 using Path = System.IO.Path;
 
 const ulong ZaBase = 0x0100F43008C44000;  // Pokémon Legends Z-A (update: +0x800, DLC: +0x1000 + n)
+const ulong MarkerDlcTitleId = 0x0100F43008C45002;  // the Mega Dimension DLC (its package: see "keyless" below)
+const long MarkerDlcNcaSize = 114688;
+const string MarkerDlcNcaSha256 = "CB554C01FB6B07E7FD06B7026E3728F2DBBB903B780F9AD22BCF6CD51A097FBC";
 
 // (the error line is read by the start screen as UTF-8: without this "Pokémon ...nsp" came out as "Pok?mon ...nsp", #96)
 // (a writer of its own: Console.OutputEncoding needs a console, and the start screen starts this without a usable one)
@@ -122,6 +125,7 @@ static int Run(string[] args)
 
     // every NCA of every .xci/.nsp and every package of every .nup (the files stay open for the NCA storages)
     var ncas = new List<(Nca nca, string name)>();
+    var markerHashes = new Dictionary<string, string>();  // (NCAs of the Mega Dimension DLC's size: their SHA-256)
     var nups = new List<NupReader>();
     foreach (var pkg in packages)
     {
@@ -158,6 +162,12 @@ static int Run(string[] args)
         {
             var f = new UniqueRef<IFile>();
             fs.OpenFile(ref f.Ref, e.FullPath.ToU8Span(), OpenMode.Read).ThrowIfFailure();
+            if (e.Size == MarkerDlcNcaSize)  // (small: hashed whole, see "keyless" below)
+            {
+                var bytes = new byte[e.Size];
+                f.Get.Read(out _, 0, bytes).ThrowIfFailure();
+                markerHashes[$"{Path.GetFileName(pkg)}/{e.Name}"] = Convert.ToHexString(SHA256.HashData(bytes));
+            }
             ncas.Add((new Nca(ks!, f.Release().AsStorage()), $"{Path.GetFileName(pkg)}/{e.Name}"));
         }
     }
@@ -208,6 +218,43 @@ static int Run(string[] args)
             dlcNames[nca] = name;
         }
     }
+    // A DLC package without its ticket (an .nsp with no .tik) can't be decrypted without the title key from elsewhere.
+    // The Mega Dimension DLC's data is only a marker: a RomFS holding one empty keyfile.dat (the game mounts it and loads
+    // that file). That exact package, known by its NCA's SHA-256 (the NCA's name is the hash's first half), is turned
+    // into the same RomFS without the key (#341: the 114 KB download of the DLC has no ticket).
+    // Several packages of one add-on (#341: players tried more than one DLC download and left them all in the folder):
+    // every one was written to the same aoc/<title id>.bin, the last one winning. One is chosen: the known package
+    // first, then one whose title key is here, else the last; the others are named and left out.
+    bool HasKey(Nca d) => !d.Header.HasRightsId || ks!.ExternalKeySet.Contains(new RightsId(d.Header.RightsId));
+    bool Known(Nca d) => markerHashes.TryGetValue(dlcNames[d], out var kh) && kh == MarkerDlcNcaSha256;
+    foreach (var g in dlcs.GroupBy(d => d.Header.TitleId).Where(g => g.Count() > 1).ToList())
+    {
+        var pick = g.Select((d, i) => (d, score: (Known(d) ? 2 : 0) + (HasKey(d) ? 1 : 0), i))
+                    .OrderBy(x => x.score).ThenBy(x => x.i).Last().d;
+        Console.WriteLine($"add-on {g.Key:x16}: {g.Count()} packages ({string.Join(", ", g.Select(d => dlcNames[d]))}): " +
+                          $"using {dlcNames[pick]}");
+        foreach (var d in g) if (d != pick) dlcs.Remove(d);
+    }
+    foreach (var d in dlcs)
+        Console.WriteLine($"add-on {d.Header.TitleId:x16}: {dlcNames[d]}" +
+                          (markerHashes.TryGetValue(dlcNames[d], out var dh) ? $" (NCA SHA-256 {dh}{(Known(d) ? ", the known package" : "")})" : ""));
+    var addonSources = dlcs.ToDictionary(d => d.Header.TitleId,
+                                         d => dlcNames[d] + (Known(d) ? " (the known Mega Dimension package)" : ""));
+
+    var keyless = new List<(ulong TitleId, NupRomFs.Layout Layout)>();
+    foreach (var d in dlcs.ToList())
+    {
+        if (!d.Header.HasRightsId || ks!.ExternalKeySet.Contains(new RightsId(d.Header.RightsId))) continue;
+        if (d.Header.TitleId != MarkerDlcTitleId || !markerHashes.TryGetValue(dlcNames[d], out var h) || h != MarkerDlcNcaSha256)
+            continue;
+        dlcs.Remove(d);
+        if (keyless.Any(k => k.TitleId == d.Header.TitleId)) continue;
+        var empty = new NupRomFs.Entry("keyfile.dat", 0, SHA256.HashData(Array.Empty<byte>()), () => Stream.Null);
+        keyless.Add((d.Header.TitleId, NupRomFs.Build(new List<NupRomFs.Entry> { empty })));
+        Console.WriteLine($"{dlcNames[d]}: no ticket, but it's the known Mega Dimension DLC package (SHA-256 match): " +
+                          "its RomFS made without the title key");
+        addonSources[d.Header.TitleId] = dlcNames[d] + " (the known Mega Dimension package, no ticket: RomFS made without the key)";
+    }
     bool useNup = nupBase != null || nupUpdate != null;
     if (!useNup && base_ == null)
         return Fail(ncas.Count == 0 && nups.Count == 0 ? "no game packages found" : "the base game of Pokémon Legends Z-A isn't among these files");
@@ -223,8 +270,8 @@ static int Run(string[] args)
     // The add-ons: an .nsp's DLC is an NCA data section; a .nup's is a plain tree that has to be put back into a RomFS
     // image. The Switch 2 Edition's upgrade pack (0100f43008c45001) is a 0-byte dummy in the .nup, but the game's aoc
     // service still has to see it: its presence is the entitlement. If an .nsp DLC has the same title id it wins.
-    var dlcIds = new HashSet<ulong>(dlcs.Select(d => d.Header.TitleId));
-    var nupAddonImages = new List<(ulong TitleId, NupRomFs.Layout Layout)>();
+    var dlcIds = new HashSet<ulong>(dlcs.Select(d => d.Header.TitleId).Concat(keyless.Select(k => k.TitleId)));
+    var nupAddonImages = new List<(ulong TitleId, NupRomFs.Layout Layout)>(keyless);
     foreach (var (reader, pkg) in nupAddons)
     {
         if (dlcIds.Contains(pkg.TitleId))
@@ -241,6 +288,7 @@ static int Run(string[] args)
         foreach (var (path, file) in reader.EnumerateFiles(pkg.RomfsDir))
             entries.Add(new NupRomFs.Entry(path, file.Size, file.Sha256, () => reader.OpenFile(file)));
         nupAddonImages.Add((pkg.TitleId, NupRomFs.Build(entries)));
+        addonSources.TryAdd(pkg.TitleId, $"{Path.GetFileName(reader.Path)} (.nup add-on)");
         Console.WriteLine($"add-on {pkg.TitleId:x16}: {entries.Count} RomFS file(s), image {nupAddonImages[^1].Layout.ImageSize} bytes");
     }
 
@@ -354,6 +402,10 @@ static int Run(string[] args)
         LogMainBuildId(Path.Combine(outDir, "exefs", "main"));
     }
 
+    // aoc/<title id>.src: the package each add-on came from (the game's log names it: runtime/services/misc.c, #341)
+    foreach (var (tid, src) in addonSources)
+        if (File.Exists(Path.Combine(outDir, "aoc", $"{tid:x16}.bin")))
+            File.WriteAllText(Path.Combine(outDir, "aoc", $"{tid:x16}.src"), src + "\n");
     int addons = nupAddonImages.Count + dlcs.Count;
     Console.WriteLine($"done: update {(upd != null || nupUpdate != null ? "applied" : "none")}, {addons} add-on(s)");
     return 0;

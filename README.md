@@ -31,7 +31,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - [Screenshots](#screenshots)
 - [Features](#features)
 - [Requirements](#requirements)
-- [Installation](#installation) ([Mega Dimension DLC](#mega-dimension-dlc), [Linux (experimental)](#linux-experimental))
+- [Installation](#installation) ([Mega Dimension DLC](#mega-dimension-dlc), [Linux (experimental)](#linux-experimental), [Third-party launchers](#third-party-launchers))
 - [Controls](#controls)
 - [Saves](#saves)
 - [Mods](#mods)
@@ -140,6 +140,17 @@ Intel HD Graphics 520 / 530 (#291), and a GPU hang in Wild Zone 4 on Intel Iris 
 
 Your own files are never changed. Optionally, import your console's fonts on the start screen (**Settings > Files**)
 for the original text and button icons; without them a substitute font is used.
+
+### Third-party launchers
+
+ZA Recomp is meant to be opened directly (`lasrecomp.exe`). **Launchers that hide the game's logs, or move them
+somewhere else without telling the player what to attach to a report, aren't supported**: the logs that show a
+problem don't reach us, and a report from them can't be looked into.
+
+The only launcher supported at the moment is [RecompLauncher](https://github.com/elripalda/RecompLauncher). The
+support covers the game, not the launcher: problems with the launcher itself go to its own project. In a report, say
+that you play through it and attach its logs (**Settings > About > Troubleshoot > Export Logs**, a zip with what the
+game printed).
 
 ### Mega Dimension DLC
 
@@ -391,7 +402,7 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
 ## Troubleshooting
 
 - **Logs**: each session writes `logs/play.log` next to the exe (the previous one is kept as `logs/play-anterior.log`).
-  Please attach it to any bug report.
+  Please attach it to any bug report. Playing through a launcher: see [Third-party launchers](#third-party-launchers).
 - **Graphics driver errors** ("Your graphics driver crashed", a GPU page fault): open
   **Settings > Video > Compatibility** and turn the options off one at a time. They apply from the next start.
 - **The game crashes on Vulkan** (often on AMD cards): try **F1 > Display > Graphics API: DirectX 12**

@@ -31,7 +31,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - [Imagens](#imagens)
 - [Recursos](#recursos)
 - [Requisitos](#requisitos)
-- [Instalação](#instalação) ([DLC Mega Dimension](#dlc-mega-dimension), [Linux (experimental)](#linux-experimental))
+- [Instalação](#instalação) ([DLC Mega Dimension](#dlc-mega-dimension), [Linux (experimental)](#linux-experimental), [Launchers de terceiros](#launchers-de-terceiros))
 - [Controles](#controles)
 - [Saves](#saves)
 - [Mods](#mods)
@@ -138,6 +138,16 @@ HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plu
 
 Os seus arquivos nunca são alterados. Se quiser, importe as fontes do seu console na tela inicial
 (**Configurações > Arquivos**) para o texto e os ícones de botões originais; sem elas, é usada uma fonte substituta.
+
+### Launchers de terceiros
+
+O ZA Recomp é feito para ser aberto direto (`lasrecomp.exe`). **Launchers que escondem os logs do jogo, ou mudam eles
+de lugar sem informar ao jogador o que anexar num relato, não têm suporte**: os logs que mostram o problema não chegam
+até nós, e um relato vindo deles não tem como ser analisado.
+
+O único launcher com suporte no momento é o [RecompLauncher](https://github.com/elripalda/RecompLauncher). O suporte é
+ao jogo, não ao launcher: problemas do próprio launcher são com o projeto dele. No relato, diga que joga por ele e
+anexe os logs dele (**Settings > About > Troubleshoot > Export Logs**, um zip com o que o jogo escreveu).
 
 ### DLC Mega Dimension
 
@@ -350,7 +360,7 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
 ## Solução de problemas
 
 - **Logs**: cada sessão grava `logs/play.log` ao lado do exe (o anterior fica como `logs/play-anterior.log`). Anexe esse
-  arquivo em qualquer relato de bug.
+  arquivo em qualquer relato de bug. Jogando por um launcher: veja [Launchers de terceiros](#launchers-de-terceiros).
 - **Erros do driver de vídeo** ("Your graphics driver crashed", falha de página da GPU): abra
   **Configurações > Vídeo > Compatibilidade** e desligue as opções uma de cada vez. Elas valem a partir do próximo
   início.

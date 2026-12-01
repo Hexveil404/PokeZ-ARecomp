@@ -554,6 +554,9 @@ void rt_fatal_trace(void) {
         for (int i = 0; i < 31; i += 4)
             fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                     c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+        // (#359: the data these point into, where it was read from - a mod's file, or the game's own)
+        extern void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp);
+        fs_log_origins("[origin]", c->x, c->sp);
     }
     plat_fatal_notice();
     // our crash handler also catches SIGABRT: without this abort() re-entered it forever (a 5 GB log)

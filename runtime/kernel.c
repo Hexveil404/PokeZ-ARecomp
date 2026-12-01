@@ -1220,6 +1220,12 @@ void kernel_dump_threads(const char *prefix) {
             KObject *o = h > 0x100 && h - 0x100 < MAX_HANDLES ? handles[h - 0x100] : NULL;
             LOG("%s   handle %x type %d%s\n", prefix, h, o ? (int)o->type : 0, o && o->signaled ? " signaled" : "");
         }
+        if (!waiting) {  // (#359: a thread running through a hang - the data its registers and stack point into)
+            extern void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp);
+            char p[48];
+            snprintf(p, sizeof p, "%s   [origin]", prefix);
+            fs_log_origins(p, t->cpu.x, t->cpu.sp);
+        }
         uint64_t fp = t->cpu.x[29];  // guest frames: [fp] = caller's fp, [fp + 8] = return address
         for (int i = 0; i < 12 && fp >= STACK_BASE && fp < STACK_BASE + STACK_SIZE && !(fp & 15); i++) {
             LOG("%s   frame %d: lr %llx\n", prefix, i, (unsigned long long)*(uint64_t *)(uintptr_t)(fp + 8));

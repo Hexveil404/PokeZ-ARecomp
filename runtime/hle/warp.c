@@ -180,6 +180,7 @@ static void crash_test(uint64_t frame) {
     if (!strcmp(k, "terminate")) FATAL("no function at 0 (lr=70044c7380 _ZSt13get_terminatev+20)\n");
     if (!strcmp(k, "fatal")) FATAL("test fatal error\n");
     if (!strcmp(k, "break")) FATAL("svcBreak(reason=0, info=0, size=4) at 700817018c (test)\n");
+    if (!strcmp(k, "origin")) { extern void fs_origin_test(void); fs_origin_test(); return; }  // (#359: no crash)
     volatile uint64_t *p = NULL;
     (void)*p;
 }

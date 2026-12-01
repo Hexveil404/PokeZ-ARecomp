@@ -25,6 +25,7 @@
 #include "../xbox_attack_layout.h"
 #include "mod_layout.h"
 #include "../paths.h"
+#include "../kernel.h"  // (STACK_BASE: fs_log_origins)
 #include "../profiles.h"
 
 #ifndef O_BINARY
@@ -966,6 +967,96 @@ static const char *romfs_file_base(uint64_t off, uint64_t *base) {
 }
 const char *romfs_file_at(uint64_t off) { return romfs_file_base(off, NULL); }
 
+// ---- where the game's data came from (#359: a FlatBuffer table of garbage walked under a lock - a 30-90 s hang, then a
+// crash - and nothing in the log said which file it was read from; the player had model mods and a code mod on). Every
+// RomFS read, every file read and every decode of the game's archive reader keeps [address, size) and what filled it
+// (the RomFS file or the mod's file, the offset in it); a crash and a hang report then name, for each register and
+// stack word of the thread that points into such data, where it came from ("[origin]" lines: runtime/dispatch.c,
+// kernel.c). The newest first: memory the game used again for something else names the last thing read there.
+#define ORIGINS 4096
+typedef struct { uint64_t addr, size; char what[136]; } Origin;
+static Origin g_org[ORIGINS];
+static unsigned g_org_n;
+static pthread_mutex_t g_org_lock = PTHREAD_MUTEX_INITIALIZER;
+static void origin_note(uint64_t addr, uint64_t size, const char *what) {
+    if (!addr || !size) return;
+    pthread_mutex_lock(&g_org_lock);
+    Origin *o = &g_org[g_org_n++ % ORIGINS];
+    o->addr = addr, o->size = size;
+    snprintf(o->what, sizeof o->what, "%s", what);
+    pthread_mutex_unlock(&g_org_lock);
+}
+// what a RomFS image offset is: a mod's or the randomizer's file, or the game's own
+static void romfs_label(uint64_t off, char *out, size_t n) {
+    for (int i = 0; i < ov_n; i++)
+        if (off >= ov[i].start && off < ov[i].start + ov[i].size) {
+            snprintf(out, n, "%s +%llx", ov[i].path ? ov[i].path : "the packs' list (mods)", (unsigned long long)(off - ov[i].start));
+            return;
+        }
+    uint64_t base = 0;
+    const char *p = romfs_file_base(off, &base);
+    snprintf(out, n, "romfs %s +%llx", p ? p : "?", (unsigned long long)(off - base));
+}
+// [addr]: where the data there came from (false: not from a read or decode we kept)
+bool fs_data_origin(uint64_t addr, char *out, size_t n) {
+    bool found = false;
+    pthread_mutex_lock(&g_org_lock);
+    unsigned k = g_org_n < ORIGINS ? g_org_n : ORIGINS;
+    for (unsigned j = 0; j < k && !found; j++) {
+        const Origin *o = &g_org[(g_org_n - 1 - j) % ORIGINS];
+        if (addr >= o->addr && addr < o->addr + o->size) {
+            snprintf(out, n, "%s, at +%llx of the %llu bytes read to %llx", o->what, (unsigned long long)(addr - o->addr),
+                     (unsigned long long)o->size, (unsigned long long)o->addr);
+            found = true;
+        }
+    }
+    pthread_mutex_unlock(&g_org_lock);
+    return found;
+}
+// (test: LARECOMP_TEST_CRASH=<frame>:origin, runtime/hle/warp.c) registers pointing into the newest read, the newest
+// decode and the newest mod file read, as a crash report would show them
+void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp);
+void fs_origin_test(void) {
+    uint64_t x[31] = {0};
+    pthread_mutex_lock(&g_org_lock);
+    unsigned k = g_org_n < ORIGINS ? g_org_n : ORIGINS;
+    for (unsigned j = 0; j < k; j++) {
+        const Origin *o = &g_org[(g_org_n - 1 - j) % ORIGINS];
+        uint64_t a = o->addr + (o->size > 0x20 ? 0x20 : 0);
+        if (!x[19]) x[19] = a;
+        else if (!x[20] && !strncmp(o->what, "decoded", 7)) x[20] = a;
+        else if (!x[21] && strstr(o->what, "mods/")) x[21] = a;
+    }
+    pthread_mutex_unlock(&g_org_lock);
+    LOG("[origin test] %u reads and decodes kept\n", g_org_n);
+    fs_log_origins("[origin test]", x, 0);
+}
+// For a crash / hang report: each register, then the guest stack words near sp, that point into kept data (one line
+// each, a place once)
+void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp) {
+    char what[256];
+    uint64_t seen[24];
+    int ns = 0, lines = 0;
+    // (the stack: 32 words above sp, inside the guest stacks' region - the frames of the functions it is in, which a
+    // crash or a hang several calls deep has above it)
+    bool stack_ok = sp >= STACK_BASE && sp + 32 * 8 <= STACK_BASE + STACK_SIZE && !(sp & 7);
+    for (int i = 0; i < 31 + 32 && lines < 12; i++) {
+        uint64_t v = i < 31 ? x[i] : 0;
+        if (i >= 31) {
+            if (!stack_ok) break;
+            v = *(const uint64_t *)(uintptr_t)(sp + 8 * (uint64_t)(i - 31));
+        }
+        if (v < 0x1000 || !fs_data_origin(v, what, sizeof what)) continue;
+        bool dup = false;
+        for (int k = 0; k < ns; k++) dup |= seen[k] == v;
+        if (dup) continue;
+        if (ns < 24) seen[ns++] = v;
+        if (i < 31) LOG("%s x%d %llx: %s\n", prefix, i, (unsigned long long)v, what);
+        else LOG("%s [sp+%#x] %llx: %s\n", prefix, (i - 31) * 8, (unsigned long long)v, what);
+        lines++;
+    }
+}
+
 void romfs_file_read_hook(const char *path);
 
 // The last RomFS reads, for fs_log_recent_reads: #173, "OODLE ERROR : LZ corruption" leaving the lab on 2.0.0. Its
@@ -1064,6 +1155,11 @@ void rt_za_oodle_call(Cpu *c, uint64_t target) {
         static long every = -1, calls;
         if (every < 0) { const char *e = getenv("LARECOMP_TEST_OODLE_FAIL"); every = e ? atol(e) : 0; }
         if (every > 0 && ++calls % every == 0) LOG("[oodle] test: decode %ld made to fail\n", calls), c->x[0] = 0;
+    }
+    if (c->x[0] && x[2] && x[3]) {  // (#359: the decoded bytes, named after where the compressed ones came from)
+        char from[256], what[136];
+        snprintf(what, sizeof what, "decoded from %s", fs_data_origin(x[0], from, sizeof from) ? from : "data not kept");
+        origin_note(x[2], x[3], what);
     }
     uint8_t *own = NULL, *own_raw = NULL;  // (the retries' decoder memory: 64-byte aligned, as the game's)
     uint64_t mem_size = st[4];
@@ -1201,6 +1297,11 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = romfs_read((uint8_t *)(uintptr_t)b->addr, size, off);
         uint64_t t1 = plat_now_ns();
         recent_read_note(off, size, (const uint8_t *)(uintptr_t)b->addr, n);
+        if (n > 0) {  // (#359: where this data came from, for a crash or hang report)
+            char what[136];
+            romfs_label(off, what, sizeof what);
+            origin_note(b->addr, (uint64_t)n, what);
+        }
         {   // (test) LARECOMP_FS_RECENT_AT=<n>: fs_log_recent_reads after the n-th read, as on the game's Oodle error
             static long at = -1;
             if (at < 0) at = getenv("LARECOMP_FS_RECENT_AT") ? atol(getenv("LARECOMP_FS_RECENT_AT")) : 0;
@@ -1585,6 +1686,11 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (f->dropped && f->fd < 0) { OUT(int64_t, 0) = 0; resp_size(resp, 8); break; }  // (nothing open: empty)
         ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
         if (n < 0) resp->result = errno_result();
+        if (n > 0 && !f->scratch) {  // (#359: where this data came from)
+            char what[136];
+            snprintf(what, sizeof what, "file %s +%llx", f->path, (unsigned long long)off);
+            origin_note(b->addr, (uint64_t)n, what);
+        }
         if (n > 0 && !f->scratch && strstr(f->path, "savedata")) {
             LOG("[save] read %s off %lld size %lld -> guest %llx\n", f->path, (long long)off, (long long)size, (unsigned long long)b->addr);
             extern void save_editor_file_read(const char *path, uint64_t addr, int64_t off, int64_t size);

@@ -8,6 +8,7 @@
 #include <SDL3/SDL.h>
 #include <math.h>
 #include <pthread.h>
+#include <algorithm>
 #include <atomic>
 #include <string>
 #include <vector>
@@ -179,6 +180,7 @@ static ImGuiKey key_from_scancode(SDL_Scancode sc) {
     case SDL_SCANCODE_RIGHT: return ImGuiKey_RightArrow;
     case SDL_SCANCODE_RETURN: return ImGuiKey_Enter;
     case SDL_SCANCODE_KP_ENTER: return ImGuiKey_KeypadEnter;
+    case SDL_SCANCODE_ESCAPE: return ImGuiKey_Escape;
     case SDL_SCANCODE_SPACE: return ImGuiKey_Space;
     case SDL_SCANCODE_TAB: return ImGuiKey_Tab;
     case SDL_SCANCODE_BACKSPACE: return ImGuiKey_Backspace;
@@ -210,9 +212,11 @@ static ImGuiKey key_from_scancode(SDL_Scancode sc) {
 // directly when the player last used a keyboard, an on-screen keyboard (d-pad + confirm, back deletes, Start / + OK; buttons as in pad_nav.h) when
 // they last used a controller.
 static std::atomic<int> g_kbd{0};  // 1 open, 2 confirmed, 3 cancelled
+static std::atomic<unsigned> g_kbd_sequence{0};
 static std::atomic<bool> g_last_pad{false};
 static char g_kbd_text[96];
 static int g_kbd_max = 8;
+static int g_kbd_min = 1;
 // (DevTools, runtime/ui/devtools.mm - weak: absent from a build without it)
 extern "C" __attribute__((weak)) bool devtools_open(void);
 extern "C" __attribute__((weak)) void devtools_toggle(void);
@@ -251,26 +255,19 @@ bool menu_handle_event(const SDL_Event *e) {
     if (g_open.load() && bind_capture_event(e)) return true;  // Controls tab waiting for a new binding: it takes the press
     if (e->type == SDL_EVENT_KEY_DOWN) g_last_pad = false;
     if (e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN) g_last_pad = true;
-    if (g_kbd.load() == 1 && e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat) {  // Enter confirms, Esc cancels
-        if (e->key.scancode == SDL_SCANCODE_RETURN || e->key.scancode == SDL_SCANCODE_KP_ENTER) { g_kbd = 2; return true; }
-        if (e->key.scancode == SDL_SCANCODE_ESCAPE) { g_kbd = 3; return true; }
-    }
-    if (g_kbd.load() == 1 && e->type == SDL_EVENT_GAMEPAD_BUTTON_DOWN && e->gbutton.button == SDL_GAMEPAD_BUTTON_START) {
-        g_kbd = 2;
-        return true;
-    }
-    // typing (a text field, the on-screen keyboard, the name entry): keys are text, not menu shortcuts
-    bool typing = g_kbd.load() == 1 || (g_open.load() && g_text_busy.load());
+    const bool keyboard_open = g_kbd.load() == 1;
+    // Queue the keyboard actions with text input so the dialog validates the edited value.
+    bool typing = keyboard_open || (g_open.load() && g_text_busy.load());
     switch (e->type) {
     case SDL_EVENT_KEY_DOWN:
         if (!e->key.repeat && e->key.scancode == SDL_SCANCODE_F10 && devtools_toggle && getenv("LARECOMP_DEVTOOLS")) { devtools_toggle(); return true; }
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F1 ||
-                               (e->key.scancode == SDL_SCANCODE_ESCAPE && !g_open.load()))) {
+                               (e->key.scancode == SDL_SCANCODE_ESCAPE && !keyboard_open && !g_open.load()))) {
             if (!typing) set_open(!g_open.load());  // (Esc with the menu open goes to ImGui below: it cancels a field)
             return true;
         }
         if (!e->key.repeat && (e->key.scancode == SDL_SCANCODE_F11 ||
-                               (e->key.scancode == SDL_SCANCODE_RETURN && (e->key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) ||
+                               (!keyboard_open && e->key.scancode == SDL_SCANCODE_RETURN && (e->key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) ||
                                (e->key.scancode == SDL_SCANCODE_F && (e->key.mod & SDL_KMOD_GUI) && (e->key.mod & SDL_KMOD_CTRL)))) {
             g_settings.fullscreen = !g_settings.fullscreen;
             g_want_fullscreen_apply.store(true);
@@ -281,13 +278,16 @@ bool menu_handle_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_UP: {
         if (!capturing()) return false;
         bool down = e->type == SDL_EVENT_KEY_DOWN;
-        if (down && e->key.scancode == SDL_SCANCODE_ESCAPE) {  // Esc: back out of popups, else close
+        if (!keyboard_open && down && e->key.scancode == SDL_SCANCODE_ESCAPE) {  // Esc: back out of popups, else close
             QEvent q = {};
             q.kind = QEvent::KEY; q.key = ImGuiKey_Escape; q.down = true; push(q);
             q.down = false; push(q);
             return true;
         }
         ImGuiKey k = key_from_scancode(e->key.scancode);
+        if (keyboard_open && down && e->key.repeat &&
+            (k == ImGuiKey_Enter || k == ImGuiKey_KeypadEnter || k == ImGuiKey_Escape))
+            return true;
         if (k != ImGuiKey_None) { QEvent q = {}; q.kind = QEvent::KEY; q.key = k; q.down = down; push(q); }
         return true;
     }
@@ -1422,43 +1422,86 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::PushFont(g_font_big);
     ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Enter your name", "Digite seu nome"));
     ImGui::PopFont();
-    static bool was_open, was_pad;
+    static unsigned drawn_sequence;
+    static bool was_pad;
+    const unsigned sequence = g_kbd_sequence.load();
     // LARECOMP_KBD_KEYBOARD=1: type with the physical keyboard even while a pad is connected.
     // A connected controller gets the on-screen keyboard even when the last event was a key (#242: Steam Input sends
     // a pad's presses as keys, and the field then ignored the pad); the on-screen keyboard takes typed text too
     // (osk.mm), so a player typing on the keyboard loses nothing. LARECOMP_KBD_KEYBOARD=1: the plain field always.
     bool pad = !getenv("LARECOMP_KBD_KEYBOARD") && (g_last_pad.load() || SDL_HasGamepad()),
-         appearing = !was_open || pad != was_pad;  // (switching device: focus the new one)
-    was_open = true, was_pad = pad;
+         appearing = sequence != drawn_sequence || pad != was_pad;
+    drawn_sequence = sequence, was_pad = pad;
+    // A new prompt needs a fresh field even if it opens before an idle frame.
+    ImGui::PushID((int)sequence);
+    const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+    int answer;
     if (!pad) {  // keyboard: type straight into the field
+        const bool confirm_key = ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_KeypadEnter, false);
         if (appearing || !ImGui::IsAnyItemActive()) ImGui::SetKeyboardFocusHere();
         ImGui::SetNextItemWidth(-1);
         ImGui::PushFont(g_font_big);
-        ImGui::InputText("##name", g_kbd_text, (size_t)(g_kbd_max * 4 + 1 < (int)sizeof g_kbd_text ? g_kbd_max * 4 + 1 : sizeof g_kbd_text),
-                         ImGuiInputTextFlags_CallbackCharFilter,
-                         [](ImGuiInputTextCallbackData *d) -> int { return d->EventChar < 0x20 ? 1 : 0; });
+        // Enter is only a request to confirm. Keep focus for further edits if validation fails.
+        const bool keep_active = io.ConfigInputTextEnterKeepActive;
+        io.ConfigInputTextEnterKeepActive = true;
+        const bool entered = ImGui::InputText("##name", g_kbd_text,
+                            (size_t)(g_kbd_max * 4 + 1 < (int)sizeof g_kbd_text ? g_kbd_max * 4 + 1 : sizeof g_kbd_text),
+                            ImGuiInputTextFlags_CallbackCharFilter | ImGuiInputTextFlags_EnterReturnsTrue,
+                            [](ImGuiInputTextCallbackData *d) -> int { return d->EventChar < 0x20 ? 1 : 0; });
+        io.ConfigInputTextEnterKeepActive = keep_active;
+        if (entered) {
+            // ImGui selects the text on Enter when it keeps the field active.
+            if (ImGuiInputTextState *field = ImGui::GetInputTextState(ImGui::GetItemID()))
+                field->ClearSelection();
+        }
+        answer = (entered && confirm_key) || ImGui::IsKeyPressed(ImGuiKey_GamepadStart, false);
         ImGui::PopFont();
-        int units = kbd_cut(g_kbd_text, g_kbd_max);
+    } else {  // controller: on-screen keyboard (osk.mm, shared with our menus' text fields)
+        answer = osk_keys(g_kbd_text, sizeof g_kbd_text, g_kbd_max, appearing, scale, g_font_big);
+    }
+
+    const int units = kbd_cut(g_kbd_text, g_kbd_max);
+    if (!pad)
         ImGui::TextDisabled(TR("Enter  confirm      Esc  cancel      (%d / %d)", "Enter  confirma      Esc  cancela      (%d / %d)"),
                             units, g_kbd_max);
-    } else {  // controller: on-screen keyboard (osk.mm, shared with our menus' text fields)
-        int r = osk_keys(g_kbd_text, sizeof g_kbd_text, g_kbd_max, appearing, scale, g_font_big);
-        if (r) g_kbd = r > 0 ? 2 : 3;  // (Start / + confirms in menu_handle_event too)
+    if (units < g_kbd_min)
+        ImGui::TextDisabled(TR("Minimum name length: %d", "Tamanho mínimo do nome: %d"), g_kbd_min);
+    const bool cancelled = escape || answer < 0;
+    const bool finished = cancelled || (answer > 0 && units >= g_kbd_min);
+    if (finished) {
+        if (ImGui::GetCurrentContext()->ActiveIdWindow == ImGui::GetCurrentWindow())
+            ImGui::ClearActiveID();
+        // Release these keys here because their key-up can arrive after the dialog closes.
+        io.AddKeyEvent(ImGuiKey_Enter, false);
+        io.AddKeyEvent(ImGuiKey_KeypadEnter, false);
+        io.AddKeyEvent(ImGuiKey_GamepadStart, false);
+        io.AddKeyEvent(ImGuiKey_Escape, false);
     }
+    ImGui::PopID();
     ImGui::End();
-    if (g_kbd.load() != 1) was_open = false;
+    if (finished) {
+        int open = 1;
+        g_kbd.compare_exchange_strong(open, cancelled ? 3 : 2);
+    }
 }
 
 // Game thread (runtime/hle/swkbd.c): show the dialog, re-present the last frame until it's answered.
 // Returns 1 confirmed (out = text, UTF-8), 0 cancelled.
-extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, int cap) {
+extern "C" int menu_keyboard_run(const char *initial, int min_len, int max_len, char *out, int cap) {
     extern void backend_represent(void);
-    snprintf(g_kbd_text, sizeof g_kbd_text, "%s", initial ? initial : "");
-    g_kbd_max = max_len > 0 && max_len < (int)sizeof g_kbd_text / 4 ? max_len : 8;
+    const int max_units = max_len > 0 && max_len < (int)sizeof g_kbd_text / 4 ? max_len : 8;
+    const int min_units = std::clamp(min_len, 1, max_units);
     input_reset();
-    g_kbd = 1;
     // (test) LARECOMP_KBD_AUTO=<text>: answer at once
-    if (getenv("LARECOMP_KBD_AUTO")) { snprintf(g_kbd_text, sizeof g_kbd_text, "%s", getenv("LARECOMP_KBD_AUTO")); g_kbd = 2; }
+    if (const char *answer = getenv("LARECOMP_KBD_AUTO")) {
+        snprintf(out, cap, "%s", answer);
+        return kbd_cut(out, max_units) >= min_units;
+    }
+    snprintf(g_kbd_text, sizeof g_kbd_text, "%s", initial ? initial : "");
+    g_kbd_max = max_units;
+    g_kbd_min = min_units;
+    ++g_kbd_sequence;
+    g_kbd = 1;
     // Re-present only while the game itself doesn't: a game with its own render thread (Pokémon Z-A) keeps presenting
     // (its menu_render draws this dialog), and two threads in the backend at once break it (ImGui, Vulkan)
     extern uint64_t renderer_present_count(void);
@@ -1475,8 +1518,7 @@ extern "C" int menu_keyboard_run(const char *initial, int max_len, char *out, in
         uint64_t dt = SDL_GetTicks() - t0;
         if (dt < 16) SDL_Delay((uint32_t)(16 - dt));
     }
-    kbd_cut(g_kbd_text, g_kbd_max);  // (whatever entered it: typed, on-screen keys, the test hook)
-    bool ok = g_kbd.load() == 2 && g_kbd_text[0];
+    bool ok = g_kbd.load() == 2;
     if (ok) snprintf(out, cap, "%s", g_kbd_text);
     g_kbd = 0;
     input_reset();

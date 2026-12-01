@@ -226,6 +226,8 @@ static void lost_report(uint64_t done) {
     }
     vk_log_memory("device lost");
     vk_builds_log();
+    extern void vk_hang_rotate_lost(void);  // (#378 test build)
+    vk_hang_rotate_lost();
 }
 static void ir_dump(void) {
     uint64_t done = 0;

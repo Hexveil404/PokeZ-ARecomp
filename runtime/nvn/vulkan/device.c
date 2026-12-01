@@ -248,6 +248,68 @@ int vk_gpu_names(const char **names, int max) {
     for (int i = 0; i < n; i++) names[i] = g_gpu_names[i];
     return n;
 }
+
+// Test build for #378 (Intel Iris Plus, Ice Lake: device lost seconds into Wild Zone 4, on Vulkan and on DX12; the
+// unfinished submissions differ between hangs, so the logs alone don't name the cause). On Intel GPUs each start uses
+// one of the paths below that differ there; a device lost moves the next start on to the next one (cache/
+// hang_rotate.txt), and a session that plays 20 minutes says so. The player only plays: the log names which path the
+// hang went away with. Variables the player set themselves stay. LARECOMP_HANG_ROTATE=1: on any GPU, =0: off.
+static const struct { const char *name; const char *env[5]; } hang_hyp[] = {
+    {"as released (no change)", {NULL}},
+    {"the hardware's derivatives instead of quad swaps (LARECOMP_SHADER_QUAD_DERIV=1)", {"LARECOMP_SHADER_QUAD_DERIV=1"}},
+    {"GPU overlap off (LARECOMP_GPU_OVERLAP=0)", {"LARECOMP_GPU_OVERLAP=0"}},
+    {"transform feedback mirror off (LARECOMP_VK_XFB_MIRROR=0)", {"LARECOMP_VK_XFB_MIRROR=0"}},
+    {"straight-line shaders off (LARECOMP_SHADER_FLAT=0)", {"LARECOMP_SHADER_FLAT=0"}},
+    {"all four together", {"LARECOMP_SHADER_QUAD_DERIV=1", "LARECOMP_GPU_OVERLAP=0", "LARECOMP_VK_XFB_MIRROR=0",
+                           "LARECOMP_SHADER_FLAT=0"}},
+};
+#define HANG_HYP_N (int)(sizeof hang_hyp / sizeof *hang_hyp)
+int g_hang_hyp = -1;  // (the path this start uses; -1: not testing)
+void vk_hang_rotate_start(void) {
+    const char *e = getenv("LARECOMP_HANG_ROTATE");
+    if (e ? !atoi(e) : g_vk.props.vendorID != 0x8086) return;
+    int i = 0;
+    FILE *f = fopen("cache/hang_rotate.txt", "rb");
+    if (f) {
+        if (fscanf(f, "%d", &i) != 1) i = 0;
+        fclose(f);
+    }
+    if (i < 0) i = 0;
+    if (i >= HANG_HYP_N) i = HANG_HYP_N - 1;  // (every path hung: stays on all of them together)
+    g_hang_hyp = i;
+    for (int k = 0; k < 5 && hang_hyp[i].env[k]; k++) {
+        char name[64];
+        const char *eq = strchr(hang_hyp[i].env[k], '=');
+        snprintf(name, sizeof name, "%.*s", (int)(eq - hang_hyp[i].env[k]), hang_hyp[i].env[k]);
+        if (getenv(name)) continue;  // (the player's own)
+#ifdef _WIN32
+        _putenv_s(name, eq + 1);
+#else
+        setenv(name, eq + 1, 1);
+#endif
+    }
+    LOG("[hangtest] Intel GPU hang test (#378): this start uses path %d of %d: %s (after a device lost the next start "
+        "uses the next one; cache/hang_rotate.txt)\n", i + 1, HANG_HYP_N, hang_hyp[i].name);
+}
+void vk_hang_rotate_lost(void) {  // (exec.c lost_report, vk_device_fault_report: once)
+    static bool once;
+    if (g_hang_hyp < 0 || once) return;
+    once = true;
+    int next = g_hang_hyp + 1 < HANG_HYP_N ? g_hang_hyp + 1 : g_hang_hyp;
+    mkdir("cache", 0755);
+    FILE *f = fopen("cache/hang_rotate.txt", "wb");
+    if (f) fprintf(f, "%d\n", next), fclose(f);
+    LOG("[hangtest] device lost with path %d (%s); the next start uses path %d: %s\n", g_hang_hyp + 1,
+        hang_hyp[g_hang_hyp].name, next + 1, hang_hyp[next].name);
+}
+void vk_hang_rotate_played(double seconds) {  // (each fps line: a session that plays on without a hang)
+    static int said;
+    if (g_hang_hyp < 0 || said >= 3 || seconds < 600.0 * (said + 2)) return;  // (20, 30, 40 minutes)
+    said++;
+    LOG("[hangtest] path %d (%s): %.0f minutes without a hang so far\n", g_hang_hyp + 1, hang_hyp[g_hang_hyp].name,
+        seconds / 60);
+}
+
 static void pick_device(void) {
     uint32_t n = 0;
     vkEnumeratePhysicalDevices(g_vk.inst, &n, NULL);
@@ -317,6 +379,7 @@ static void pick_device(void) {
             t == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ? "dedicated" : t == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU ? "integrated" : "other",
             (double)vram / (1u << 30), dp.driverName, dp.driverInfo, VK_API_VERSION_MAJOR(g_vk.props.apiVersion),
             VK_API_VERSION_MINOR(g_vk.props.apiVersion), VK_API_VERSION_PATCH(g_vk.props.apiVersion));
+        vk_hang_rotate_start();
     }
     settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
     {   // this PC's recommended video settings (settings.c): applied at the first start, offered to older settings files
@@ -684,6 +747,7 @@ bool vk_compile_crash_recover(uint64_t pc, const char *what, uint64_t fa) {
 }
 
 void vk_device_fault_report(void) {
+    vk_hang_rotate_lost();  // (#378 test build)
     static int once;
     if (once++ || !g_fault_ext) return;
     PFN_vkGetDeviceFaultInfoEXT get = (PFN_vkGetDeviceFaultInfoEXT)vkGetDeviceProcAddr(g_vk.dev, "vkGetDeviceFaultInfoEXT");
@@ -2433,6 +2497,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         if (last_fps_time > 0)
             LOG("[vk] t=%.1f frame %llu %.1f fps max %.0fms level %s (%s%s)\n", now, (unsigned long long)frame,
                 frames / (now - last_fps_time), max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
+        if (last_fps_time > 0) vk_hang_rotate_played(now);  // (#378 test build)
         max_gap = 0;
         frames = 0;
         last_fps_time = now;
@@ -2483,7 +2548,7 @@ static void present_hooks(void) {
     {   // (test) LARECOMP_TEST_BAD_CODE=<frame>: as a device fault with an invalid instruction
         static long at = -1;
         if (at < 0) at = ENV("LARECOMP_TEST_BAD_CODE") ? atol(ENV("LARECOMP_TEST_BAD_CODE")) : 0;
-        if (at && (long)total_frames >= at) { vk_bad_code_note(); FATAL("[vk] test: device lost\n"); }
+        if (at && (long)total_frames >= at) { vk_bad_code_note(); vk_hang_rotate_lost(); FATAL("[vk] test: device lost\n"); }
     }
     extern void reboot_test_frame(uint64_t frame);  // runtime/main.c (LARECOMP_REBOOT_AT)
     reboot_test_frame(total_frames);

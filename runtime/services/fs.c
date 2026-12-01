@@ -1260,6 +1260,10 @@ static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = pread(st->fd, (uint8_t *)(uintptr_t)b->addr, size, (off_t)off);
         if (n < 0) n = 0;
         if ((uint64_t)n < size) memset((uint8_t *)(uintptr_t)b->addr + n, 0, size - n);
+        static int nreads;  // (#341: what the game reads of the DLC's RomFS)
+        if (nreads++ < 32)
+            LOG("[fs] add-on content read %#llx +%#llx: %lld bytes\n", (unsigned long long)off, (unsigned long long)size,
+                (long long)n);
         break;
     }
     case 4: OUT(uint64_t, 0) = st->size; resp_size(resp, 8); break;  // GetSize
@@ -1834,7 +1838,9 @@ SERVICE("fsp-srv", fsp_srv) {
                  (unsigned long long)id);
         int fd = open(path, O_RDONLY | O_BINARY);
         if (fd < 0) {
-            LOG("[fs] OpenDataStorageByDataId %llx (not available)\n", (unsigned long long)id);
+            extern const char *aoc_guest_chain(void);
+            LOG("[fs] OpenDataStorageByDataId %llx (not available: %s) (%s)\n", (unsigned long long)id, path,
+                aoc_guest_chain());
             resp->result = MAKE_RESULT(2, 1001);
             break;
         }
@@ -1843,7 +1849,8 @@ SERVICE("fsp-srv", fsp_srv) {
         struct stat sb;
         fstat(fd, &sb);
         st->size = sb.st_size;
-        LOG("[fs] add-on content %016llx: %s\n", (unsigned long long)id, path);
+        extern const char *aoc_guest_chain(void);
+        LOG("[fs] add-on content %016llx: %s (%s)\n", (unsigned long long)id, path, aoc_guest_chain());
         ipc_return_object(resp, service_new("IStorage(aoc)", plain_storage, st));
         break;
     }

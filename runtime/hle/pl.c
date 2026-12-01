@@ -368,6 +368,43 @@ const char *pl_prompt_set(void) {
     return set;
 }
 
+// The prompts' style now (#343): pl_prompt_set's rule, with the setting as it is now (F1 can change it) and, on "Auto",
+// the device played with last (runtime/hle/input.c input_last_device) - the keyboard's set once the keyboard or mouse
+// is used with a controller connected, the controller's again once it is. The game's own UI icons follow it while
+// playing (runtime/nvn/vulkan/textures.c prompts_switch). LARECOMP_PROMPTS_AT="<frame>:<set>,...": a test's switches.
+const char *pl_prompt_set_now(void) {
+    static const char *at_env;
+    static int at_read;
+    if (!at_read) at_read = 1, at_env = getenv("LARECOMP_PROMPTS_AT");
+    if (at_env) {  // (the last listed switch whose frame has come; before the first: the boot's set)
+        extern uint64_t renderer_present_count(void);
+        uint64_t f = renderer_present_count();
+        static char pick[16];
+        const char *set = NULL;
+        for (const char *q = at_env; q && *q;) {
+            unsigned long long at = strtoull(q, (char **)&q, 10);
+            if (*q != ':') break;
+            const char *name = ++q, *end = strchr(q, ',');
+            size_t n = end ? (size_t)(end - name) : strlen(name);
+            if (at <= f && n < sizeof pick) memcpy(pick, name, n), pick[n] = 0, set = pick;
+            q = end ? end + 1 : NULL;
+        }
+        if (set) return !strcmp(set, "none") ? NULL : set;
+        return pl_prompt_set();
+    }
+    extern int bind_label_family(void), input_last_device(void);
+    extern int settings_on_steam_deck(void);
+    bool pad = SDL_HasGamepad();
+    int fam = pad ? bind_label_family() : 0;
+    // ("Auto" and the keyboard and mouse played with last: as without a controller)
+    bool kbm = g_settings.prompts == PROMPTS_AUTO && pad && input_last_device() == 0;
+    bool deck = !kbm && (g_settings.prompts == PROMPTS_STEAMDECK || (g_settings.prompts == PROMPTS_AUTO && fam != 2 && settings_on_steam_deck()));
+    bool xbox = !deck && (g_settings.prompts == PROMPTS_XBOX || (g_settings.prompts == PROMPTS_AUTO && fam == 1));
+    bool ps = g_settings.prompts == PROMPTS_PLAYSTATION || (g_settings.prompts == PROMPTS_AUTO && fam == 2);
+    bool keys = g_settings.prompts == PROMPTS_KEYBOARD || (g_settings.prompts == PROMPTS_AUTO && ((!pad && !deck) || kbm));
+    return keys ? "keyboard" : deck ? "steamdeck" : xbox ? "xbox" : ps ? "playstation" : pad ? "nintendo" : NULL;
+}
+
 // SharedFontType: 0 Standard, 1 ChineseSimple, 2 ChineseSimpleExt, 3 ChineseTraditional, 4 Korean, 5 NintendoExt
 static const Font *font_for(uint64_t type) {
     load_fonts();

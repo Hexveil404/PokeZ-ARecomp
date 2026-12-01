@@ -425,6 +425,25 @@ static void note_family(void) {
     if (f != pad_family) LOG("[input] button prompts: %s controller\n", f == 1 ? "Xbox" : f == 2 ? "PlayStation" : "Nintendo");
     pad_family = f;
 }
+// The device played with last (#343: "Auto" button icons follow it while playing - runtime/hle/pl.c
+// pl_prompt_set_now): 1 a controller (a button, a stick or trigger pushed well past its dead zone), 0 the keyboard and
+// mouse (a key, a mouse button while the cursor is held, or the mouse turning the camera some way - a mouse nudged on
+// the desk doesn't count), -1 neither yet (then: a controller if one is connected). input_device_changes counts the
+// switches (the texture side looks for a change without asking every frame).
+static _Atomic int last_device = -1;
+static _Atomic unsigned device_changes;
+static _Atomic int32_t mouse_travel;  // (1/16 px of camera motion since the controller was last used)
+static void note_device(int d, const char *why) {
+    if (d == 1) mouse_travel = 0;
+    if (last_device == d) return;
+    last_device = d;
+    device_changes++;
+    if (d == 0) mouse_travel = 0;
+    LOG("[input] playing with the %s (%s)\n", d ? "controller" : "keyboard and mouse", why);
+}
+int input_last_device(void) { return last_device; }
+unsigned input_device_changes(void) { return device_changes; }
+
 int input_pad_family(void) {
     static int env = -2;
     if (env == -2) {
@@ -565,6 +584,7 @@ void input_handle_event(const SDL_Event *e) {
             if (bugrec_active()) bugrec_mark();  // (recording for a bug report: runtime/bugrec.c)
         }
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
+        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.which != TEST_DEVICE && !host_test) note_device(0, "a key");
         uint64_t before = key_buttons;
         recompute_keyboard();
         uint64_t now = key_buttons;
@@ -595,7 +615,10 @@ void input_handle_event(const SDL_Event *e) {
         break;
     }
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP:
-        if (e->gbutton.down && e->gbutton.which != TEST_DEVICE && !host_test) use_pad(e->gbutton.which, " (switched)");
+        if (e->gbutton.down && e->gbutton.which != TEST_DEVICE && !host_test) {
+            use_pad(e->gbutton.which, " (switched)");
+            note_device(1, "a button");
+        }
         if (pad && e->gbutton.which != TEST_DEVICE && e->gbutton.which != SDL_GetGamepadID(pad)) break;  // (another pad)
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
             uint64_t b = pad_bits(e->gbutton.button);
@@ -605,6 +628,7 @@ void input_handle_event(const SDL_Event *e) {
         break;
     case SDL_EVENT_GAMEPAD_AXIS_MOTION:
         if (!host_test && abs(e->gaxis.value) > 24000 && pad_at_rest()) use_pad(e->gaxis.which, " (switched)");
+        if (!host_test && abs(e->gaxis.value) > 24000 && e->gaxis.which != TEST_DEVICE) note_device(1, "a stick or trigger");
         if (pad && e->gaxis.which != SDL_GetGamepadID(pad)) break;  // (another pad's stick: not the game's)
         if ((e->gaxis.axis == SDL_GAMEPAD_AXIS_LEFT_TRIGGER || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) &&
             !host_test) {  // (the triggers as buttons: past half way)
@@ -623,7 +647,7 @@ void input_handle_event(const SDL_Event *e) {
         int m = bind_mouse_from_sdl(e->button.button);
         if (m < 0) break;
         if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) mouse_down[m] = 0;
-        else if (mouse_held) mouse_down[m] = 1;
+        else if (mouse_held) mouse_down[m] = 1, note_device(0, "a mouse button");
         recompute_mouse();
         break;
     }
@@ -632,6 +656,10 @@ void input_handle_event(const SDL_Event *e) {
         if (mouse_held || (g_settings.mouse_camera != MOUSE_CAM_OFF && !menu_input_captured() && (e->motion.state & SDL_BUTTON_RMASK))) {
             atomic_fetch_add(&mouse_acc_x, (int32_t)lroundf(e->motion.xrel * 16));  // (mouse_stick turns it into speed)
             atomic_fetch_add(&mouse_acc_y, (int32_t)lroundf(e->motion.yrel * 16));
+            // (the keyboard and mouse once the camera has been turned 150 px: a nudge stays the controller's)
+            if (last_device != 0 &&
+                atomic_fetch_add(&mouse_travel, (int32_t)lroundf((fabsf(e->motion.xrel) + fabsf(e->motion.yrel)) * 16)) > 150 * 16)
+                note_device(0, "the mouse");
         }
         break;
     }

@@ -742,6 +742,7 @@ static const char *hd_folder(const HdSet *s, uint64_t h) {
 }
 
 static bool hd_prompts_ready;  // (hd_sets[0] scanned for this boot's set; vk_textures_reset clears it)
+static char hd_prompts_set[16];  // (the set hd_sets[0] holds: "" none; prompts_switch changes it while playing)
 static void hd_init(void) {
     if (!hd_prompts_ready) {
         // The set is the one this boot chose: going back to the start screen (F1) and picking another reboots the
@@ -751,6 +752,7 @@ static void hd_init(void) {
         const char *set = pl_prompt_set();
         char dir[48];
         snprintf(dir, sizeof dir, "textures/prompts/%s", set ? set : "");
+        snprintf(hd_prompts_set, sizeof hd_prompts_set, "%s", set ? set : "");
         if (set) hd_scan(&hd_sets[0], dir);
     }
     if (hd_on >= 0) return;
@@ -774,6 +776,7 @@ static void hd_prompts_reset(void) {
     free(s->h), free(s->f), free(s->fold);
     memset(s, 0, sizeof *s);
     hd_prompts_ready = false;
+    hd_prompts_set[0] = 0;
 }
 static bool hd_prompt_listed(uint64_t h) { return hd_sets[0].n && bsearch(&h, hd_sets[0].h, hd_sets[0].n, sizeof h, hd_cmp); }
 
@@ -1146,6 +1149,56 @@ static void hd_switch(void) {
     LOG("[tex] textures: %s (%d re-uploaded)\n", hd_on ? "HD" : "original", n);
 }
 
+// The button prompts' set changed while playing (#343: on "Auto" the icons follow the keyboard / controller played with
+// last, runtime/hle/pl.c pl_prompt_set_now; or F1 > Button icons): between frames, hd_sets[0] holds the new set and
+// every texture drawn from the old set's image goes back to the game's own and is looked up again, as one the new set
+// has (the next upload check: the same name in every set - tools/za/prompt_textures.py names them by the game's
+// texture). Only the icons are re-uploaded: a few dozen small textures.
+static void prompts_switch(void) {
+    if (!hd_prompts_ready) return;
+    static uint64_t next;
+    uint64_t frame = vk_frame_counter();
+    if (frame < next) return;
+    next = frame + 6;  // (about ten checks a second)
+    extern const char *pl_prompt_set_now(void);
+    const char *set = pl_prompt_set_now();
+    if (!strcmp(set ? set : "", hd_prompts_set)) return;
+    HdSet old = hd_sets[0];
+    memset(&hd_sets[0], 0, sizeof hd_sets[0]);
+    char dir[48];
+    snprintf(dir, sizeof dir, "textures/prompts/%s", set ? set : "");
+    if (set) hd_scan(&hd_sets[0], dir);
+    if (set && !hd_sets[0].n) {  // (that set isn't made: the icons stay as they are)
+        free(hd_sets[0].h), free(hd_sets[0].f), free(hd_sets[0].fold);
+        hd_sets[0] = old;
+        snprintf(hd_prompts_set, sizeof hd_prompts_set, "%s", set);
+        LOG("[tex] button prompts: no %s set made - the icons stay\n", dir);
+        return;
+    }
+    char was[16];
+    snprintf(was, sizeof was, "%s", hd_prompts_set);
+    snprintf(hd_prompts_set, sizeof hd_prompts_set, "%s", set ? set : "");
+    int n = 0;
+    for (int i = 0; i < g_nlive; i++) {
+        TexBackend *b = g_live[i];
+        NvnTexture *t = b->owner;
+        bool in_old = old.n && bsearch(&b->name_hash, old.h, old.n, sizeof b->name_hash, hd_cmp);
+        bool in_new = hd_sets[0].n && bsearch(&b->name_hash, hd_sets[0].h, hd_sets[0].n, sizeof b->name_hash, hd_cmp);
+        if (b->hd && in_old) {  // (drawn from the old set's image: the game's own again, then the new set's)
+            destroy_image(b);
+            b->hd = false;
+            create_image(t, b);
+            b->uploaded = false;
+            n++;
+        } else if (in_new && !b->hd && !b->dynamic) {
+            b->uploaded = false;
+            n++;
+        }
+    }
+    free(old.h), free(old.f), free(old.fold);
+    LOG("[tex] button prompts: %s -> %s (%d icons re-uploaded)\n", was[0] ? was : "the game's own", set ? set : "the game's own", n);
+}
+
 // Dumps: queued at upload, saved between frames (vk_texdump_process, from the present: no pass to interrupt)
 typedef struct { NvnTexture *t; uint64_t h; } HdDump;
 static HdDump hd_q[4096];
@@ -1243,6 +1296,7 @@ static void hd_forget(NvnTexture *t) {
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 void vk_texdump_process(void) {  // (device.c backend_present_now, each frame)
     hd_switch();
+    prompts_switch();
     hd_pending_process();
     if (!hd_qn) return;
     int done = 0, k = 0;

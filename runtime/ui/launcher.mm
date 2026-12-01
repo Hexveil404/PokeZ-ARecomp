@@ -1076,13 +1076,15 @@ static void sha256_hex(FILE *f, char out[65]) {
     for (int i = 0; i < 8; i++) snprintf(out + 8 * i, 9, "%08x", h[i]);
 }
 static std::atomic<int> g_prog_state{0};  // 0 not checked, 1 checking, 2 all as shipped, 3 some changed
-static std::string g_prog_list;            // (the changed files, one per line, with what changed)
+static std::vector<std::pair<std::string, int>> g_prog_bad;  // (the changed files and what changed: 0 missing, 1 size, 2 bytes)
+static int g_prog_more;                    // (past the 12 shown: in launcher.log)
 static bool g_prog_looked;
 static void *program_check_thread(void *) {
     std::string dir = rt_exe_dir();
     FILE *m = fopen((dir + "/program-files.txt").c_str(), "rb");
     if (!m) { g_prog_state = 2; return NULL; }
-    std::string had, now = std::string(LARECOMP_VERSION) + "\n", list;
+    std::string had, now = std::string(LARECOMP_VERSION) + "\n";
+    std::vector<std::pair<std::string, int>> bad;
     if (FILE *c = fopen("cache/program-files.ok", "rb")) {
         char b[4096];
         size_t n;
@@ -1099,31 +1101,33 @@ static void *program_check_thread(void *) {
         nfiles++;
         std::string path = dir + "/" + rel;
         struct stat sb;
-        const char *what = NULL;
-        if (stat(path.c_str(), &sb)) what = "missing: removed or moved away (an antivirus quarantines files like this)";
-        else if ((unsigned long long)sb.st_size != size) what = "another size: something wrote into it";
+        static const char *const what_log[3] = {"missing: removed or moved away (an antivirus quarantines files like this)",
+                                                "another size: something wrote into it", "same size, other bytes: damaged"};
+        int what = -1;
+        if (stat(path.c_str(), &sb)) what = 0;
+        else if ((unsigned long long)sb.st_size != size) what = 1;
         else {
             char key[1200];
             snprintf(key, sizeof key, "%s %llu %lld\n", rel, size, (long long)sb.st_mtime);
             if (!(same_version && had.find(key) != std::string::npos)) {
                 char got[65] = "";
                 if (FILE *f = fopen(path.c_str(), "rb")) { sha256_hex(f, got); fclose(f); }
-                if (strcmp(got, sha)) what = "same size, other bytes: damaged";
+                if (strcmp(got, sha)) what = 2;
             }
-            if (!what) now += key;
+            if (what < 0) now += key;
         }
-        if (what) {
+        if (what >= 0) {
             nbad++;
-            if (nbad <= 12) list += std::string(rel) + " - " + what + "\n";
-            rt_launcher_log("[launcher] program files: %s - %s\n", rel, what);
+            if (nbad <= 12) bad.push_back({rel, what});
+            rt_launcher_log("[launcher] program files: %s - %s\n", rel, what_log[what]);
         }
     }
     fclose(m);
-    if (nbad > 12) list += "... (" + std::to_string(nbad - 12) + " more: launcher.log)\n";
     mkdir("cache", 0755);
     if (FILE *c = fopen("cache/program-files.ok", "wb")) fputs(now.c_str(), c), fclose(c);
     rt_launcher_log("[launcher] program files: %d checked, %d not as shipped\n", nfiles, nbad);
-    g_prog_list = list;
+    g_prog_bad = bad;
+    g_prog_more = nbad > 12 ? nbad - 12 : 0;
     g_prog_state = nbad ? 3 : 2;
     return NULL;
 }
@@ -1153,7 +1157,16 @@ static void program_prompt(float s) {
                               "Estes arquivos do programa (.exe / .dll) não são mais os da versão que você baixou. Algo "
                               "neste PC pode estar danificando eles, e por isso o jogo pode não abrir ou fechar sozinho:"));
     ImGui::Spacing();
-    ImGui::TextDisabled("%s", g_prog_list.c_str());
+    for (auto &b : g_prog_bad)  // (in the start screen's language; launcher.log has them in English)
+        ImGui::TextDisabled("%s - %s", b.first.c_str(),
+                            b.second == 0 ? TR("missing: removed or moved away (an antivirus quarantines files like this)",
+                                               "sumiu: foi removido ou movido (um antivírus põe arquivos assim em quarentena)")
+                            : b.second == 1 ? TR("another size: something wrote into it",
+                                                 "tamanho diferente: algo escreveu dentro dele")
+                                            : TR("same size, other bytes: damaged",
+                                                 "mesmo tamanho, conteúdo diferente: danificado"));
+    if (g_prog_more)
+        ImGui::TextDisabled(TR("... and %d more (launcher.log)", "... e mais %d (launcher.log)"), g_prog_more);
     ImGui::Spacing();
     ImGui::TextUnformatted(TR("What usually does this: an antivirus that removed or repaired them, a program or virus "
                               "that changes .exe / .dll files, or a damaged disk or download. To fix it: run a full scan "

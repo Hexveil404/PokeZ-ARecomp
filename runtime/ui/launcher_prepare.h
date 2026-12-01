@@ -126,6 +126,7 @@ extern "C" int launcher_prepare(int argc, char **argv) {
         why = check_game_files(g_root);
         if (!why.empty()) throw std::runtime_error(why);
         if (prompts_wanted()) make_prompts(true);
+        prepare_shader_code();  // (before the marker: a finished setup's first play has the shipped shaders' code)
         if (!stamp.empty()) {
             std::ofstream source(prepfs::u8path(g_root + "/.recomplauncher-source"));
             source << stamp << '\n';

@@ -56,6 +56,11 @@ static bool build_game_code() {
 static std::string check_game_files(const std::string &path) { return check_copied_files(path); }
 static bool prompts_wanted() { return false; }
 static bool make_prompts(bool) { return true; }
+static void prepare_shader_code() {  // (records where it ran, and whether the setup was already marked done)
+    fs::create_directory("cache");
+    std::ofstream("cache/shader_code_game.bin.made")
+        << g_root << '\n' << fs::exists(fs::path(g_root) / ".recomplauncher-ready") << '\n';
+}
 #include "runtime/ui/launcher_prepare.h"
 int main(int argc, char **argv) { return launcher_prepare(argc, argv); }
 '''
@@ -103,6 +108,16 @@ class SetupTests(unittest.TestCase):
         self.assertEqual((self.data / "extracted/imported").read_text().splitlines(),
                          [str(p) for p in (self.game, update, dlc, keys, titles)])
         self.assertIn("progress 1 Game ready", result.stdout)
+
+    def test_shader_code_before_ready_marker(self):
+        result = self.run_setup(f"--game={self.game}")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        made = self.data / "cache/shader_code_game.bin.made"
+        self.assertEqual(made.read_text().split(), [".recomplauncher-stage", "0"])
+        self.assertFalse((self.root / "cache").exists())
+        made.unlink()
+        self.assertEqual(self.run_setup().returncode, 0)  # (a rebuild without the copy: in the game folder)
+        self.assertEqual(made.read_text().split(), ["extracted", "0"])
 
     def test_failure_keeps_previous_game_and_saves(self):
         self.assertEqual(self.run_setup(f"--game={self.game}").returncode, 0)

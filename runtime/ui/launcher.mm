@@ -1664,6 +1664,7 @@ done:
     return NULL;
 }
 
+static void prepare_shader_code(void);  // (the setup step's: after shader_code_kick)
 #include "launcher_prepare.h"
 
 // ------------------------------------------------------------------ folder dialog (SDL calls back on any thread)
@@ -3118,6 +3119,29 @@ static void stop_game_file_helpers(void) {
         rt_launcher_log("[launcher] %d helper(s) reading the game files stopped before they're removed\n", n);
         SDL_Delay(500);  // (their handles closed before the files are deleted)
     }
+}
+
+// RecompLauncher's setup step (--prepare, launcher_prepare.h): the shader code taken out there too, and waited for. The
+// start screen kicks it when it draws PLAY, but a player of the launcher never sees that screen (--play skips it), so
+// their first play prepared none of the shipped list and compiled everything new as it was drawn. Waited for, not left
+// running: the first play's shader_prep_boot reads SHADER_GAME_CODE once, at its start, and a helper left behind would
+// hold romfs.bin open while the step swaps the game folders. Already made (the same .need): back at once, so the step
+// stays fast after every release. A cancel: on Windows zaprompts ends with the step (its job); on Linux the launcher
+// ends the step's process group, which plat_spawn's helpers aren't in, so it finishes or fails by itself (its file is
+// written whole, os.replace). The next run asks again (3 tries). Not the team icons: only the start screen shows them.
+// Waited for 10 min at most (prepare_wait_helper): a zaprompts that hangs is ended there, and the step carries on as on
+// a failure (done and marked ready without it; the next run tries again).
+static void prepare_shader_code(void) {
+    shader_code_kick();
+    if (!g_shader_code_proc) return;
+    bool late;
+    int r = prepare_wait_helper(g_shader_code_proc, "Preparing shaders from your game files", &late);
+    g_shader_code_proc = 0;
+    if (late)
+        rt_launcher_log("[launcher] shader code: timed out after %d min, zaprompts ended (" SHADER_GAME_CODE ".log)\n",
+                        PREPARE_HELPER_LIMIT_MS / 60000);
+    else
+        rt_launcher_log("[launcher] shader code: %s (zaprompts exit %d; " SHADER_GAME_CODE ".log)\n", r == 0 ? "taken" : "not taken", r);
 }
 
 #ifdef __APPLE__

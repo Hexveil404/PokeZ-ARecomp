@@ -3,7 +3,35 @@
 #include <stdexcept>
 #include <fstream>
 #include <sstream>
+#include <chrono>
 namespace prepfs = std::filesystem;
+
+// The setup step's wait for a helper (prepare_shader_code's zaprompts): its exit code, or -1 and *timed_out when it was
+// still running after PREPARE_HELPER_LIMIT_MS and was ended. The progress line every 5 s kept the launcher from taking
+// the step as stuck, so a helper that hung (~30 s - 1.5 min normally) kept the setup "preparing" for good. Ended, it
+// counts as a failure: its file is written whole or not at all, and the next run asks again (the 3 tries).
+// PREPARE_HELPER_LIMIT_MS is compile-time only (tools/test_recomplauncher.py's short one): 10 min for players.
+#ifndef PREPARE_HELPER_LIMIT_MS
+#define PREPARE_HELPER_LIMIT_MS (10 * 60 * 1000)
+#endif
+static int prepare_wait_helper(PlatProc p, const char *progress, bool *timed_out) {
+    auto start = std::chrono::steady_clock::now();
+    int r;
+    *timed_out = false;
+    for (unsigned n = 0; (r = plat_proc_wait(p, false)) < 0; n++) {
+        if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(PREPARE_HELPER_LIMIT_MS)) {
+            plat_proc_kill(p);  // (it and what it started: then it's gone, no wait)
+            *timed_out = true;
+            return -1;
+        }
+        if (n % 50 == 0) {  // (every 5 s: the launcher takes a step that prints nothing for an hour as stuck)
+            fprintf(stdout, "progress 0.96 %s\n", progress);
+            fflush(stdout);
+        }
+        SDL_Delay(100);
+    }
+    return r;
+}
 
 static std::string prepare_path(const char *value) {
     if (!*value) throw std::runtime_error("An input path is empty.");
@@ -126,6 +154,7 @@ extern "C" int launcher_prepare(int argc, char **argv) {
         why = check_game_files(g_root);
         if (!why.empty()) throw std::runtime_error(why);
         if (prompts_wanted()) make_prompts(true);
+        prepare_shader_code();  // (before the marker: a finished setup's first play has the shipped shaders' code)
         if (!stamp.empty()) {
             std::ofstream source(prepfs::u8path(g_root + "/.recomplauncher-source"));
             source << stamp << '\n';

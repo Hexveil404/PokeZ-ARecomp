@@ -32,7 +32,7 @@
     },
     {
       "id": "update",
-      "label": "Game update 2.0.0 or 2.0.2 (.nsp)",
+      "label": "Game update 2.0.0 or 2.0.2 (.nsp; not needed if your .nup already includes it)",
       "role": "update",
       "optional": true,
       "formats": [
@@ -50,7 +50,7 @@
     },
     {
       "id": "dlc",
-      "label": "Mega Dimension DLC (.nsp; requires game 2.0.0 or newer)",
+      "label": "Mega Dimension DLC (.nsp; requires game 2.0.0 or newer; not needed if your .nup already includes it)",
       "role": "dlc",
       "optional": true,
       "formats": [

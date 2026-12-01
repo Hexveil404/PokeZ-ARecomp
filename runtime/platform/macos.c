@@ -114,6 +114,8 @@ int plat_written_pages(uint64_t addr, uint64_t size, uint64_t *pages, int max, u
 
 bool plat_mem_usage(uint64_t *process, uint64_t *guest) { (void)process; (void)guest; return false; }
 void plat_sample_focus(void) {}
+void plat_slowdown_register(const char *name) { (void)name; }
+void plat_slowdown_sample(double secs, const char *why) { (void)secs, (void)why; }
 
 int plat_protect(uint64_t addr, uint64_t size, int prot) {
     int p = prot == PLAT_PROT_NONE ? PROT_NONE : prot == PLAT_PROT_READ ? PROT_READ : PROT_READ | PROT_WRITE;

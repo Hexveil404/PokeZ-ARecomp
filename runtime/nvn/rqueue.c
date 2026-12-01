@@ -263,6 +263,7 @@ static void *run(void *arg) {
     plat_thread_guest(44);  // (the game's GPU thread's class: performance cores on a Mac)
     plat_thread_perf_core(PLAT_PERF_RENDER);
     is_render = true;
+    plat_slowdown_register("render");  // (#340: the slowdown sampler watches it)
     rq_watch(NULL, 0);  // (registers this thread for the hang dump)
     for (;;) {
         pthread_mutex_lock(&lock);

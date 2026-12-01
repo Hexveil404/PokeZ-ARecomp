@@ -688,6 +688,117 @@ static void samp_add(uint64_t rip, uint32_t tid) {
 // only when it runs (not waiting inside ntdll / KernelBase / win32u) - who does the work while the game is held up.
 static volatile DWORD g_focus_tid;
 void plat_sample_focus(void) { if (!g_focus_tid) g_focus_tid = GetCurrentThreadId(); }
+
+// #340 #345 #375: on AMD the frame rate falls over a session (60 -> 10 fps) while the log's own counters (game / render
+// CPU, GPU, kernel and queue waits) account for a third of a slow frame. The slowdown sampler (platform.h): the
+// registered threads (game, render, exec) suspended ~every 2 ms for a few seconds, each sample their call chain
+// (RtlVirtualUnwind) WITH waits (a driver or a lock the thread sits in is the point); the most frequent chains go to the
+// log as module+offset lines ("[fpsdrop]"). Nothing is allocated while a thread is suspended.
+#define SD_T 4
+#define SD_DEPTH 8
+typedef struct { int t, pad; uint64_t pc[SD_DEPTH]; } SdSample;
+static struct { volatile DWORD tid; const char *name; } sd_thr[SD_T];
+static volatile LONG sd_n, sd_busy;
+static double sd_secs;
+static char sd_why[128];
+void plat_slowdown_register(const char *name) {
+    DWORD tid = GetCurrentThreadId();
+    for (LONG i = 0; i < sd_n && i < SD_T; i++) if (sd_thr[i].tid == tid) return;
+    LONG i = InterlockedIncrement(&sd_n) - 1;
+    if (i >= SD_T) return;
+    sd_thr[i].name = name;
+    sd_thr[i].tid = tid;
+}
+static int sd_cmp(const void *a, const void *b) { return memcmp(a, b, sizeof(SdSample)); }
+static void sd_name(uint64_t a, char *out, size_t n) {
+    HMODULE m = NULL;
+    char path[MAX_PATH];
+    if (a && GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                                (LPCSTR)(uintptr_t)a, &m) && GetModuleFileNameA(m, path, sizeof path)) {
+        const char *b = strrchr(path, '\\');
+        snprintf(out, n, "%s+%llx", b ? b + 1 : path, (unsigned long long)(a - (uint64_t)(uintptr_t)m));
+    } else
+        snprintf(out, n, "%llx", (unsigned long long)a);
+}
+static DWORD WINAPI sd_main(void *arg) {
+    (void)arg;
+    HANDLE hs[SD_T];
+    int ti[SD_T], nt = 0;
+    for (int i = 0; i < sd_n && i < SD_T; i++)
+        if (sd_thr[i].tid && (hs[nt] = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION,
+                                                  FALSE, sd_thr[i].tid)))
+            ti[nt++] = i;
+    size_t cap = (size_t)(sd_secs * 600) * (size_t)(nt ? nt : 1) + 16, n = 0;
+    SdSample *s = calloc(cap, sizeof *s);
+    ULONGLONG end = GetTickCount64() + (ULONGLONG)(sd_secs * 1000);
+    while (s && GetTickCount64() < end && n < cap) {
+        for (int t = 0; t < nt && n < cap; t++) {
+            CONTEXT c = {.ContextFlags = CONTEXT_FULL};
+            if (SuspendThread(hs[t]) == (DWORD)-1) continue;
+            if (GetThreadContext(hs[t], &c)) {
+                memset(&s[n], 0, sizeof s[n]);
+                s[n].t = ti[t];
+                for (int d = 0; d < SD_DEPTH && c.Rip; d++) {
+                    s[n].pc[d] = c.Rip;
+                    DWORD64 base;
+                    PRUNTIME_FUNCTION fe = RtlLookupFunctionEntry(c.Rip, &base, NULL);
+                    if (!fe) { c.Rip = *(const DWORD64 *)(uintptr_t)c.Rsp; c.Rsp += 8; continue; }  // (a leaf: no frame)
+                    void *hd;
+                    DWORD64 ef;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fe, &c, &hd, &ef, NULL);
+                }
+                n++;
+            }
+            ResumeThread(hs[t]);
+        }
+        Sleep(2);
+    }
+    for (int t = 0; t < nt; t++) CloseHandle(hs[t]);
+    fprintf(stderr, "[fpsdrop] %s: %llu samples of %d thread(s) over %.0f s\n", sd_why, (unsigned long long)n, nt, sd_secs);
+    if (s && n) {
+        qsort(s, n, sizeof *s, sd_cmp);  // (by thread, then chain: equal chains side by side)
+        for (int t = 0; t < SD_T; t++) {
+            size_t tot = 0;
+            for (size_t i = 0; i < n; i++) tot += s[i].t == t;
+            if (!tot) continue;
+            fprintf(stderr, "[fpsdrop] %s thread: %llu samples\n", sd_thr[t].name, (unsigned long long)tot);
+            size_t shown[10];
+            for (int k = 0; k < 10; k++) {  // this thread's 10 most frequent chains
+                size_t best = 0, best_at = 0;
+                for (size_t i = 0; i < n;) {
+                    size_t j = i + 1;
+                    while (j < n && !sd_cmp(&s[i], &s[j])) j++;
+                    bool used = false;
+                    for (int q = 0; q < k; q++) used |= shown[q] == i;
+                    if (s[i].t == t && !used && j - i > best) best = j - i, best_at = i;
+                    i = j;
+                }
+                if (!best) break;
+                shown[k] = best_at;
+                char line[1100];
+                int len = snprintf(line, sizeof line, "[fpsdrop]   %3.0f%%", 100.0 * (double)best / (double)tot);
+                for (int d = 0; d < SD_DEPTH && s[best_at].pc[d] && len < (int)sizeof line - 90; d++) {
+                    char nm[80];
+                    sd_name(s[best_at].pc[d], nm, sizeof nm);
+                    len += snprintf(line + len, sizeof line - len, "%s%s", d ? " < " : " ", nm);
+                }
+                fprintf(stderr, "%s\n", line);
+            }
+        }
+    }
+    free(s);
+    fflush(stderr);
+    InterlockedExchange(&sd_busy, 0);
+    return 0;
+}
+void plat_slowdown_sample(double secs, const char *why) {
+    if (InterlockedCompareExchange(&sd_busy, 1, 0)) return;
+    sd_secs = secs;
+    snprintf(sd_why, sizeof sd_why, "%s", why);
+    HANDLE h = CreateThread(NULL, 0, sd_main, NULL, 0, NULL);
+    if (h) CloseHandle(h);
+    else InterlockedExchange(&sd_busy, 0);
+}
 #define STK_DEPTH 24
 static DWORD WINAPI stack_sampler(double dur) {
     bool all = !strcmp(getenv("LARECOMP_SAMPLE_EXEC"), "all");

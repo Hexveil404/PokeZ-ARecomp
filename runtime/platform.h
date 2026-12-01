@@ -36,6 +36,11 @@ void plat_mem_free(uint64_t *phys, uint64_t *commit);  // (Windows, the game cod
 #endif
 // (profiling, LARECOMP_SAMPLE_EXEC: Windows) the calling thread is the one to sample; a no-op elsewhere
 void plat_sample_focus(void);
+// #340 #345 #375 (the frame rate falling over a session on AMD): the calling thread is one the slowdown sampler watches
+// (name: "game", "render", "exec"); plat_slowdown_sample: for secs, where those threads are (waits included), the most
+// frequent call chains logged as [fpsdrop] lines (Windows; elsewhere nothing).
+void plat_slowdown_register(const char *name);
+void plat_slowdown_sample(double secs, const char *why);
 #ifdef __linux__
 void plat_write_tracking_off(const char *why);  // tracking off from now on (unless LARECOMP_WRITE_TRACKING=1)
 #endif

@@ -13214,6 +13214,8 @@ static void exec_list(uint64_t handle, int depth) {
 static void execute_one(uint64_t handle, bool submit) {
     extern void plat_sample_focus(void);  // (runtime/platform.h: LARECOMP_SAMPLE_EXEC samples this thread)
     plat_sample_focus();
+    static __thread bool sd_registered;  // (#340: the slowdown sampler watches the thread running the command lists)
+    if (!sd_registered) { extern void plat_slowdown_register(const char *); sd_registered = true, plat_slowdown_register("exec"); }
     exec_gen++;
     uint64_t t0 = SDL_GetTicksNS();
     pw_check("before a submission");

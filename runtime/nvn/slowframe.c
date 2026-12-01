@@ -67,6 +67,8 @@ static bool level_check(uint64_t now, uint64_t *changed_at, char *name, size_t n
 }
 
 void slow_frame_present(uint64_t now, uint64_t gcpu) {
+    static __thread bool registered;  // (#340: the slowdown sampler watches the game thread)
+    if (!registered) registered = true, plat_slowdown_register("game");
     static int64_t limit = -1;  // ns (0: off)
     if (limit < 0) {
         const char *e = getenv("LARECOMP_SLOW_FRAME_MS");

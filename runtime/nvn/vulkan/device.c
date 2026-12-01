@@ -2430,9 +2430,35 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     pp_mark(PP_REST);  // (the fps line itself is not counted)
     if (now - last_fps_time >= fps_iv) {
         extern const char *game_level_name(void);
-        if (last_fps_time > 0)
+        static __thread bool sd_registered;  // (#340: and the thread presenting)
+        if (!sd_registered) sd_registered = true, plat_slowdown_register("present");
+        if (last_fps_time > 0) {
+            double fps_now = frames / (now - last_fps_time);
             LOG("[vk] t=%.1f frame %llu %.1f fps max %.0fms level %s (%s%s)\n", now, (unsigned long long)frame,
-                frames / (now - last_fps_time), max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
+                fps_now, max_gap * 1000.0, game_level_name(), renderer_stats(), pp_text());
+            // #340 #345 #375: the frame rate falling over a session (AMD). The best rate after the first minute; once
+            // it stays under 60%, 35%, 20% of that for 30 s, the slowdown sampler (platform.h) logs where the game and
+            // render threads are for 8 s ([fpsdrop]). LARECOMP_FPSDROP_SAMPLE_AT=<s>: once at that time (tests).
+            static double fps_best, force_at = -1;
+            static int low_lines, level;
+            static const double steps[3] = {0.6, 0.35, 0.2};
+            if (force_at < 0) force_at = getenv("LARECOMP_FPSDROP_SAMPLE_AT") ? atof(getenv("LARECOMP_FPSDROP_SAMPLE_AT")) : 0;
+            if (force_at > 0 && now >= force_at) {
+                force_at = 0;
+                plat_slowdown_sample(8, "sample asked for (LARECOMP_FPSDROP_SAMPLE_AT)");
+            }
+            if (now > 60 && fps_now > fps_best) fps_best = fps_now;
+            if (level < 3 && fps_best > 20 && fps_now < fps_best * steps[level]) {
+                if (++low_lines >= 15) {
+                    char why[128];
+                    snprintf(why, sizeof why, "frame rate down from %.0f to %.0f fps for 30 s, at %.0f min", fps_best,
+                             fps_now, now / 60);
+                    plat_slowdown_sample(8, why);
+                    level++, low_lines = 0;
+                }
+            } else
+                low_lines = 0;
+        }
         max_gap = 0;
         frames = 0;
         last_fps_time = now;

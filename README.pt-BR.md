@@ -97,6 +97,31 @@ O Linux roda nativamente (x86-64, sem Wine nem Proton) em uma versão **experime
 No Mac, use o [MonZaMac](https://github.com/lucabravi/MonZaMac), do
 [@lucabravi](https://github.com/lucabravi), um port nativo para macOS baseado neste projeto.
 
+### Desempenho medido nos logs dos jogadores
+
+**Como foi medido:** a partir dos `play.log` que os jogadores anexaram nas issues deste repositório (dezembro de 2026:
+310 logs, 45 PCs diferentes que jogaram pelo menos 5 minutos no mundo do jogo). Cada log registra a CPU, a RAM, a GPU e
+o driver do PC, e o FPS a cada 2 segundos; menus e telas de carregamento ficam de fora. Muitos PCs aparecem com
+exatamente 30 FPS porque o FPS estava limitado a 30 (pelo jogador ou pelas configurações recomendadas), então nesses
+casos 30 é o que foi pedido, não necessariamente o limite da máquina.
+
+**O que isso não quer dizer:** são exemplos de PCs em que o jogo rodou bem, não uma garantia. O mesmo hardware pode se
+comportar diferente com outro driver, versão do Windows, configuração ou versão do jogo, e algumas placas destas tabelas
+também têm problemas abertos em situações específicas (veja as notas abaixo). Se o seu PC está abaixo disso, ainda pode
+rodar; se está acima e não roda bem, abra uma issue com o seu `logs/play.log`.
+
+| Meta | CPU | RAM | GPU (exemplos que mantiveram) |
+|---|---|---|---|
+| **30 FPS** | 4 threads ou mais (AVX2 ajuda, mas não é obrigatório: um i7-3770 sem AVX2 manteve 30) | 8 GB | 2 GB+ de memória de vídeo: GTX 750 Ti, GTX 1050 Ti, RX 550, GTX 1650; integradas: Ryzen Z1 Extreme (Legion Go / ROG Ally), Intel Iris Plus |
+| **60 FPS** | 6 núcleos / 12 threads (Ryzen 5 3600, Core i5-10400F) | 16 GB | 6 GB+: GTX 1660 Super, RTX 2060, RX 6600, RX 7600, RTX 3050 (desktop e notebook 6 GB), RTX 3050 Ti Laptop |
+
+Abaixo de 30 FPS nos logs: Radeon Vega integradas com pouca memória de vídeo reservada (Ryzen 5 5600G / 5600U com 512 MB,
+5700G: 26-27 FPS), Ryzen 5 7520U (~24 FPS), Intel HD Graphics 620 (~16 FPS) e a opção DirectX 12 em gráficos integrados
+AMD (~9 FPS).
+
+Problemas conhecidos em parte desse hardware: o FPS caindo em sessões longas em GPUs AMD (#340), o mundo escuro na Intel
+HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plus (#378).
+
 ## Instalação
 
 1. Baixe o `ZA-Recomp-windows.zip` mais recente em [Releases](https://github.com/Hexveil404/PokeZ-ARecomp/releases/latest)

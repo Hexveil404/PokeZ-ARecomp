@@ -120,6 +120,13 @@ static void mg_fn(uint64_t a, uint64_t lr) {
 }
 
 void fnprof_hit(uint64_t a, uint64_t lr, uint64_t x0) {
+    {   // (runtime/hle/fontswap.c: the font caches emptied at their update's entry after a prompt set switch; g_fnprof 2
+        // = only that)
+        extern bool fontswap_armed(void);
+        extern void fontswap_fn_entry(uint64_t a, uint64_t x0);
+        if (fontswap_armed()) fontswap_fn_entry(a, x0);
+        if (g_fnprof == 2) return;
+    }
     if (g_mg_fn) { mg_fn(a, lr); if (bt_n <= 0) return; }
     if (bt_n) bt_check(a, lr, x0);
     {   // LARECOMP_FNPROF_X0=<fn hex>[,...] (#224): every entry of those functions inside the window, with its x0 and caller

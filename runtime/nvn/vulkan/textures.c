@@ -1155,6 +1155,8 @@ static void hd_switch(void) {
 // has (the next upload check: the same name in every set - tools/za/prompt_textures.py names them by the game's
 // texture). Only the icons are re-uploaded: a few dozen small textures.
 static void prompts_switch(void) {
+    extern void fontswap_frame(void), fontswap_set_live(const char *set);
+    fontswap_frame();
     if (!hd_prompts_ready) return;
     static uint64_t next;
     uint64_t frame = vk_frame_counter();
@@ -1197,6 +1199,7 @@ static void prompts_switch(void) {
     }
     free(old.h), free(old.f), free(old.fold);
     LOG("[tex] button prompts: %s -> %s (%d icons re-uploaded)\n", was[0] ? was : "the game's own", set ? set : "the game's own", n);
+    fontswap_set_live(set);  // (the icons inside message text: runtime/hle/fontswap.c)
 }
 
 // Dumps: queued at upload, saved between frames (vk_texdump_process, from the present: no pass to interrupt)

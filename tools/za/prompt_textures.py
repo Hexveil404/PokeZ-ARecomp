@@ -1148,6 +1148,24 @@ for style in args.styles.split(','):
     from fontTools.ttLib import TTFont
     patch = os.path.join(d, 'romfs.patch')
     if os.path.exists(patch): os.remove(patch)
+    # The same fonts on their own, every glyph relabelled (they don't have to fit a pack): fonts/<name>.ttf, <name> the
+    # game's font's own (name ID 4, what the game's font engine reports), named <name>_<set> inside so that the engine
+    # tells them apart. The romfs.patch fonts are what the game loads at boot; these let the icons inside message text
+    # follow the device played with while playing (#343, runtime/hle/fontswap.c: loaded next to the game's, picked by
+    # name when the set changes).
+    fdir = os.path.join(d, 'fonts')
+    for romfs, fonts in icon_fonts.items():
+        for ent, magic, ttf in fonts:
+            t = TTFont(io.BytesIO(ttf))
+            relabel_font(t, style, ())
+            nm = t['name'].getDebugName(4) or t['name'].getDebugName(6) or 'or_font_%d' % ent.index
+            out = os.path.join(fdir, re.sub(r'[^A-Za-z0-9_.-]', '_', nm) + '.ttf')
+            if os.path.exists(out): continue  # (another game version's copy of the same font)
+            for rec in t['name'].names:  # (family, full and PostScript names: <name>_<set>)
+                if rec.nameID in (1, 4, 6): rec.string = f'{nm}_{style}'
+            os.makedirs(fdir, exist_ok=True)
+            with open(out, 'wb') as f: f.write(font_bytes(t))
+            print(f'{out}: {len(ttf)} -> {os.path.getsize(out)} bytes')
     recs = []
     for romfs, fonts in icon_fonts.items():
         if not fonts: continue

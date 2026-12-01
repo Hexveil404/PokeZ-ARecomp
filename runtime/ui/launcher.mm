@@ -1019,6 +1019,160 @@ static void damaged_prompt(float s) {
     ImGui::EndPopup();
 }
 
+// ZA Recomp's own program files (#332: its .exe / .dll files kept turning invalid - error 193 - on two PCs, other
+// programs' too: something on the PC was changing them). program-files.txt (tools/za/dist.sh) lists each shipped .exe /
+// .dll's SHA-256 and size; once per start a thread checks them: missing (removed or quarantined), another size (written
+// into), same size but other bytes (damaged). A file whose size and time match the last full check isn't hashed again
+// (cache/program-files.ok, per version). Nothing listed (a build of one's own): no check.
+static void sha256_hex(FILE *f, char out[65]) {
+    static const uint32_t K[64] = {
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98,
+        0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786,
+        0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8,
+        0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13,
+        0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819,
+        0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a,
+        0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2};
+    uint32_t h[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    auto rotr = [](uint32_t x, int n) { return (x >> n) | (x << (32 - n)); };
+    auto block = [&](const uint8_t *p) {
+        uint32_t w[64];
+        for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | p[4 * i + 1] << 16 | p[4 * i + 2] << 8 | p[4 * i + 3];
+        for (int i = 16; i < 64; i++) {
+            uint32_t s0 = rotr(w[i - 15], 7) ^ rotr(w[i - 15], 18) ^ (w[i - 15] >> 3);
+            uint32_t s1 = rotr(w[i - 2], 17) ^ rotr(w[i - 2], 19) ^ (w[i - 2] >> 10);
+            w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+        }
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4], f2 = h[5], g = h[6], hh = h[7];
+        for (int i = 0; i < 64; i++) {
+            uint32_t t1 = hh + (rotr(e, 6) ^ rotr(e, 11) ^ rotr(e, 25)) + ((e & f2) ^ (~e & g)) + K[i] + w[i];
+            uint32_t t2 = (rotr(a, 2) ^ rotr(a, 13) ^ rotr(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+            hh = g, g = f2, f2 = e, e = d + t1, d = c, c = b, b = a, a = t1 + t2;
+        }
+        h[0] += a, h[1] += b, h[2] += c, h[3] += d, h[4] += e, h[5] += f2, h[6] += g, h[7] += hh;
+    };
+    static uint8_t buf[1 << 20];
+    uint64_t total = 0;
+    size_t n;
+    uint8_t tail[128];
+    size_t tn = 0;
+    while ((n = fread(buf, 1, sizeof buf, f)) > 0) {
+        total += n;
+        size_t i = 0;
+        if (tn) {  // (a partial block left from the previous read)
+            while (tn < 64 && i < n) tail[tn++] = buf[i++];
+            if (tn == 64) block(tail), tn = 0;
+        }
+        for (; i + 64 <= n; i += 64) block(buf + i);
+        while (i < n) tail[tn++] = buf[i++];
+    }
+    tail[tn++] = 0x80;
+    if (tn > 56) { while (tn < 64) tail[tn++] = 0; block(tail); tn = 0; }
+    while (tn < 56) tail[tn++] = 0;
+    uint64_t bits = total * 8;
+    for (int i = 7; i >= 0; i--) tail[tn++] = (uint8_t)(bits >> (8 * i));
+    block(tail);
+    for (int i = 0; i < 8; i++) snprintf(out + 8 * i, 9, "%08x", h[i]);
+}
+static std::atomic<int> g_prog_state{0};  // 0 not checked, 1 checking, 2 all as shipped, 3 some changed
+static std::string g_prog_list;            // (the changed files, one per line, with what changed)
+static bool g_prog_looked;
+static void *program_check_thread(void *) {
+    std::string dir = rt_exe_dir();
+    FILE *m = fopen((dir + "/program-files.txt").c_str(), "rb");
+    if (!m) { g_prog_state = 2; return NULL; }
+    std::string had, now = std::string(LARECOMP_VERSION) + "\n", list;
+    if (FILE *c = fopen("cache/program-files.ok", "rb")) {
+        char b[4096];
+        size_t n;
+        while ((n = fread(b, 1, sizeof b, c)) > 0) had.append(b, n);
+        fclose(c);
+    }
+    bool same_version = had.compare(0, now.size(), now) == 0;
+    char line[1200];
+    int nfiles = 0, nbad = 0;
+    while (fgets(line, sizeof line, m)) {
+        char sha[80], rel[1024];
+        unsigned long long size;
+        if (sscanf(line, "%64s %llu %1023[^\r\n]", sha, &size, rel) != 3) continue;
+        nfiles++;
+        std::string path = dir + "/" + rel;
+        struct stat sb;
+        const char *what = NULL;
+        if (stat(path.c_str(), &sb)) what = "missing: removed or moved away (an antivirus quarantines files like this)";
+        else if ((unsigned long long)sb.st_size != size) what = "another size: something wrote into it";
+        else {
+            char key[1200];
+            snprintf(key, sizeof key, "%s %llu %lld\n", rel, size, (long long)sb.st_mtime);
+            if (!(same_version && had.find(key) != std::string::npos)) {
+                char got[65] = "";
+                if (FILE *f = fopen(path.c_str(), "rb")) { sha256_hex(f, got); fclose(f); }
+                if (strcmp(got, sha)) what = "same size, other bytes: damaged";
+            }
+            if (!what) now += key;
+        }
+        if (what) {
+            nbad++;
+            if (nbad <= 12) list += std::string(rel) + " - " + what + "\n";
+            rt_launcher_log("[launcher] program files: %s - %s\n", rel, what);
+        }
+    }
+    fclose(m);
+    if (nbad > 12) list += "... (" + std::to_string(nbad - 12) + " more: launcher.log)\n";
+    mkdir("cache", 0755);
+    if (FILE *c = fopen("cache/program-files.ok", "wb")) fputs(now.c_str(), c), fclose(c);
+    rt_launcher_log("[launcher] program files: %d checked, %d not as shipped\n", nfiles, nbad);
+    g_prog_list = list;
+    g_prog_state = nbad ? 3 : 2;
+    return NULL;
+}
+static void program_check_kick(void) {
+    static bool started;
+    if (started) return;
+    started = true;
+    g_prog_state = 1;
+    pthread_t t;
+    if (pthread_create(&t, NULL, program_check_thread, NULL) == 0) pthread_detach(t);
+    else g_prog_state = 2;
+}
+// (the Play page, each frame) program files not as shipped: said once per start, with what changed and what to do
+static void program_prompt(float s) {
+    if (!g_prog_looked && g_prog_state == 3) {
+        g_prog_looked = true;
+        ImGui::OpenPopup("##progfiles");
+    }
+    if (!begin_question("##progfiles", s)) return;
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s",
+                       TR("Something changed ZA Recomp's own files", "Algo alterou os arquivos do próprio ZA Recomp"));
+    ImGui::Spacing();
+    ImGui::TextUnformatted(TR("These program files (.exe / .dll) are no longer the ones in the version you downloaded. "
+                              "Something on this PC may be damaging them, and the game may fail to start or crash "
+                              "because of it:",
+                              "Estes arquivos do programa (.exe / .dll) não são mais os da versão que você baixou. Algo "
+                              "neste PC pode estar danificando eles, e por isso o jogo pode não abrir ou fechar sozinho:"));
+    ImGui::Spacing();
+    ImGui::TextDisabled("%s", g_prog_list.c_str());
+    ImGui::Spacing();
+    ImGui::TextUnformatted(TR("What usually does this: an antivirus that removed or repaired them, a program or virus "
+                              "that changes .exe / .dll files, or a damaged disk or download. To fix it: run a full scan "
+                              "(Windows Security > Virus & threat protection > Microsoft Defender Offline), then download "
+                              "ZA Recomp again into a new folder (your saves are in the save folder: keep it).",
+                              "O que costuma causar isso: um antivírus que removeu ou consertou os arquivos, um programa "
+                              "ou vírus que altera arquivos .exe / .dll, ou um disco ou download danificado. Para "
+                              "corrigir: faça uma verificação completa (Segurança do Windows > Proteção contra vírus e "
+                              "ameaças > Microsoft Defender Offline) e baixe o ZA Recomp de novo numa pasta nova (seus "
+                              "saves ficam na pasta save: guarde ela)."));
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 14 * s));
+    ImGui::SetItemDefaultFocus();
+    if (ImGui::Button("OK", ImVec2(300 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
 // culling tables, ~15 s) when the setting isn't the game's and none was made for this data and distance
 // (cache/drawdist.src). Log: cache/drawdist.log.
@@ -2797,6 +2951,7 @@ extern "C" void launcher_run(const char *root) {
     launcher_content_kick();   // (F1 > Content: the same)
     launcher_verify_kick();    // (the game files checked once for each copy: damaged_prompt)
     g_damaged_looked = false;
+    program_check_kick();      // (ZA Recomp's own .exe / .dll files, once per start: program_prompt)
     static bool update_checked;  // (once per launch, not again after a "Title screen" reboot)
     if (!update_checked && !getenv("LARECOMP_NO_UPDATE_CHECK") && !getenv("RECOMPLAUNCHER")) {
         update_checked = true;
@@ -3379,6 +3534,7 @@ extern "C" void launcher_run(const char *root) {
                         bugreport_prompt(s);
                     }
                     damaged_prompt(s);  // (the game files' check found damaged packs: launcher_verify_kick)
+                    program_prompt(s);  // (ZA Recomp's own files changed since the download: program_check_kick)
                     if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
                     if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
                     if (video_prompt(s)) {

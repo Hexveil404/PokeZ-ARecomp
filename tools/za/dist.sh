@@ -113,6 +113,21 @@ for p in "amd_fidelityfx_loader_vk.dll 38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e
     cp $FFX/$1 "$D/"
 done
 cp third_party/ffx_api/LICENSE.md "$D/AMD-FSR-LICENSE.md"
+# program-files.txt: "<SHA-256> <size> <path>" for every .exe / .dll shipped - the start screen checks them against it
+# (runtime/ui/launcher.mm program_check: a virus that infects programs changed them on #332's PCs). Written last.
+py -3 - "$D" <<'EOF'
+import hashlib, os, sys
+root = sys.argv[1]
+rows = []
+for d, _, files in os.walk(root):
+    for f in files:
+        if f.lower().endswith(('.exe', '.dll')):
+            p = os.path.join(d, f)
+            h = hashlib.sha256(open(p, 'rb').read()).hexdigest()
+            rows.append(f"{h} {os.path.getsize(p)} {os.path.relpath(p, root).replace(os.sep, '/')}")
+open(os.path.join(root, 'program-files.txt'), 'w', newline='\n').write('\n'.join(sorted(rows, key=lambda r: r.split(' ', 2)[2])) + '\n')
+print(f'program-files.txt: {len(rows)} files')
+EOF
 du -sh "$D"
 if [ "${ZIP:-0}" = 1 ]; then
     (cd build/dist-za && /c/Windows/System32/tar.exe -a -cf ZA-Recomp-windows.zip "ZA Recomp")

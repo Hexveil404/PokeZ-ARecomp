@@ -156,6 +156,11 @@ static int g_update_rebuild = -1;
 extern "C" const char *gamelib_build_id(void);  // runtime/gamelib.c
 static pthread_mutex_t g_update_lock = PTHREAD_MUTEX_INITIALIZER;
 #define UPDATE_ASSET "ZA-Recomp-windows.zip"
+// Every release (vX.Y.Z, with the Windows zip), newest first: About > Change version installs any of them the way an
+// update is installed (g_update_lock)
+struct RelInfo { std::string tag, url, date; long long size; int rebuild; };
+static std::vector<RelInfo> g_releases;
+static bool g_releases_fetched;  // (the list came: an empty one then means none to offer)
 
 static void *update_thread(void *) {
     std::string body;
@@ -191,32 +196,45 @@ static void *update_thread(void *) {
     std::string best, url;
     long long best_rank = tag_rank(LARECOMP_VERSION), size = 0;
     int rebuild = -1;
+    std::vector<RelInfo> rels;
     for (size_t at = 0; (at = body.find("\"tag_name\"", at)) != std::string::npos;) {
         size_t q1 = body.find('"', body.find(':', at) + 1), q2 = q1 == std::string::npos ? q1 : body.find('"', q1 + 1);
         if (q2 == std::string::npos) break;
         std::string tag = body.substr(q1 + 1, q2 - q1 - 1);
-        if (tag_rank(tag) > best_rank) {
-            best_rank = tag_rank(tag), best = tag, url.clear(), size = 0, rebuild = -1;
+        if (tag_rank(tag) > 0) {
+            RelInfo r = {tag, "", "", 0, -1};
             // its assets follow the tag in GitHub's release object, up to the next release's tag
             size_t end = body.find("\"tag_name\"", q2), u = q2;
+            if (end == std::string::npos) end = body.size();
             // (its notes, in the same object: the game-code id it was built with - runtime/update_marker.h)
-            rebuild = update_notes_rebuild(body.c_str() + q2, (end == std::string::npos ? body.size() : end) - q2,
-                                           gamelib_build_id());
+            r.rebuild = update_notes_rebuild(body.c_str() + q2, end - q2, gamelib_build_id());
+            size_t pd = body.find("\"published_at\"", q2);  // ("2026-11-26T23:06:10Z": the day)
+            if (pd != std::string::npos && pd < end) {
+                size_t a = body.find('"', body.find(':', pd) + 1);
+                if (a != std::string::npos) r.date = body.substr(a + 1, 10);
+            }
             while ((u = body.find("\"browser_download_url\"", u)) != std::string::npos && u < end) {
                 size_t a = body.find('"', body.find(':', u) + 1), b = a == std::string::npos ? a : body.find('"', a + 1);
                 if (b == std::string::npos) break;
                 std::string link = body.substr(a + 1, b - a - 1);
                 if (link.size() > strlen(UPDATE_ASSET) && link.compare(link.size() - strlen(UPDATE_ASSET), std::string::npos, UPDATE_ASSET) == 0) {
-                    url = link;
+                    r.url = link;
                     size_t sz = body.rfind("\"size\"", u);  // (the asset's own size comes before its link)
-                    if (sz != std::string::npos && sz > q2) size = atoll(body.c_str() + body.find(':', sz) + 1);
+                    if (sz != std::string::npos && sz > q2) r.size = atoll(body.c_str() + body.find(':', sz) + 1);
                     break;
                 }
                 u = b;
             }
+            if (!r.url.empty()) rels.push_back(r);
+            if (tag_rank(tag) > best_rank) best_rank = tag_rank(tag), best = tag, url = r.url, size = r.size, rebuild = r.rebuild;
         }
         at = q2;
     }
+    std::sort(rels.begin(), rels.end(), [](const RelInfo &a, const RelInfo &b) { return tag_rank(a.tag) > tag_rank(b.tag); });
+    pthread_mutex_lock(&g_update_lock);
+    g_releases = rels;
+    g_releases_fetched = true;
+    pthread_mutex_unlock(&g_update_lock);
     if (const char *z = getenv("LARECOMP_UPDATE_ZIP"))  // (test) install this zip: a local file or a link
         url = strncmp(z, "http", 4) ? std::string("file:") + z : std::string(z), size = getenv("LARECOMP_UPDATE_SIZE") ? atoll(getenv("LARECOMP_UPDATE_SIZE")) : 0;
     if (!best.empty()) rt_launcher_log("[launcher] update available: %s (this build %s)%s; game code: %s\n", best.c_str(),
@@ -258,10 +276,18 @@ static void upd_fail(const char *what) {
     g_upd_state = UPD_FAILED;
 }
 
+static bool save_backup_copy(const char *why, std::string &backup);  // (below, with the Saves page)
 static void *upd_thread(void *) {
     pthread_mutex_lock(&g_update_lock);
     std::string url = g_update_url, tag = g_update_tag;
     pthread_mutex_unlock(&g_update_lock);
+    {   // (every install - an update or another version from About > Change version - copies the save first: it shows
+        // on the Saves page's backups, restorable)
+        std::string backup;
+        char why[96];
+        snprintf(why, sizeof why, "before installing %s over %s", tag.c_str(), LARECOMP_VERSION);
+        if (!save_backup_copy(why, backup)) return upd_fail("your save couldn't be backed up, so nothing was installed"), (void *)NULL;
+    }
     std::string dir = rt_exe_dir(), work = dir + "\\_update", zip = work + "\\" UPDATE_ASSET;
     std::error_code ec;
     fs::remove_all(u8p(work), ec);
@@ -1187,6 +1213,97 @@ static void program_prompt(float s) {
     ImGui::EndPopup();
 }
 
+// About > Change version: every release (g_releases, from the update check), installed the way an update is
+// (upd_thread: the save copied first, the files swapped, the program started again). Each says whether it keeps the
+// compiled game code or builds it again (its notes' game-code id against this build's); an older one leaves "Update
+// now" on the start screen to come back to the newest.
+static void versions_prompt(float s) {
+    if (!begin_question("##versions", s)) return;
+    static int sel = -1;
+    pthread_mutex_lock(&g_update_lock);
+    std::vector<RelInfo> rels = g_releases;
+    bool fetched = g_releases_fetched;
+    pthread_mutex_unlock(&g_update_lock);
+    long long cur = tag_rank(LARECOMP_VERSION);
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Change version", "Mudar de versão"));
+    ImGui::Spacing();
+    ImGui::Text(TR("Installed: %s. Choose the version to install:", "Instalada: %s. Escolha a versão para instalar:"),
+                tag_label(LARECOMP_VERSION, false).c_str());
+    ImGui::Spacing();
+    if (rels.empty()) {
+        ImGui::TextDisabled("%s", fetched ? TR("No versions to offer.", "Nenhuma versão para oferecer.")
+                                          : TR("The list of versions couldn't be fetched (no internet connection?).",
+                                               "Não deu para buscar a lista de versões (sem conexão com a internet?)."));
+        sel = -1;
+    } else {
+        if (sel < 0 || sel >= (int)rels.size()) {  // (the installed one, else the newest)
+            sel = 0;
+            for (int i = 0; i < (int)rels.size(); i++)
+                if (tag_rank(rels[i].tag) == cur) { sel = i; break; }
+        }
+        ImGui::BeginChild("##verlist", ImVec2(0, fminf(260 * s, (float)rels.size() * 34 * s + 8 * s)), ImGuiChildFlags_Borders);
+        for (int i = 0; i < (int)rels.size(); i++) {
+            std::string row = tag_label(rels[i].tag, false) + "   " + rels[i].date;
+            if (i == 0) row += TR("   (newest)", "   (mais nova)");
+            if (tag_rank(rels[i].tag) == cur) row += TR("   (installed)", "   (instalada)");
+            if (ImGui::Selectable((row + "##v" + std::to_string(i)).c_str(), sel == i, 0, ImVec2(0, 26 * s))) sel = i;
+        }
+        ImGui::EndChild();
+        const RelInfo &r = rels[sel];
+        long long rank = tag_rank(r.tag);
+        ImGui::Spacing();
+        if (rank == cur) ImGui::TextDisabled("%s", TR("This is the version you have.", "Esta é a versão que você tem."));
+        else {
+            if (r.rebuild == 0)
+                ImGui::TextUnformatted(TR("Keeps your compiled game code: ready to play once it restarts.",
+                                          "Mantém o código do jogo já compilado: pronto para jogar assim que reiniciar."));
+            else
+                ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s",
+                                   r.rebuild == 1
+                                       ? TR("This version needs the game code compiled again before you can play (about "
+                                            "10 to 30 minutes, once).",
+                                            "Esta versão precisa compilar o código do jogo de novo antes de você poder "
+                                            "jogar (de 10 a 30 minutos, uma vez).")
+                                       : TR("Its notes don't say whether it needs the game code compiled again: it may "
+                                            "take 10 to 30 minutes before you can play.",
+                                            "As notas dela não dizem se precisa compilar o código do jogo de novo: pode "
+                                            "levar de 10 a 30 minutos antes de você poder jogar."));
+            ImGui::TextUnformatted(TR("Your save is copied first (Saves > Backups). Your settings, mods and game files stay.",
+                                      "O seu save é copiado antes (Saves > Backups). Configurações, mods e arquivos do "
+                                      "jogo ficam."));
+            if (rank < cur)
+                ImGui::TextUnformatted(TR("To come back later: choose the newest version here, or \"Update now\" on the "
+                                          "start screen.",
+                                          "Para voltar depois: escolha a versão mais nova aqui, ou \"Atualizar agora\" na "
+                                          "tela inicial."));
+        }
+    }
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 14 * s));
+    bool can = sel >= 0 && sel < (int)rels.size() && tag_rank(rels[sel].tag) != cur && g_upd_state == UPD_IDLE;
+    std::string go = can ? (rels[sel].rebuild != 0 ? std::string(TR("Install and compile ", "Instalar e compilar "))
+                                                   : std::string(TR("Install ", "Instalar "))) + tag_label(rels[sel].tag, false)
+                         : TR("Install", "Instalar");
+    ImGui::BeginDisabled(!can);
+    if (ImGui::Button(go.c_str(), ImVec2(320 * s, 44 * s))) {
+        const RelInfo &r = rels[sel];
+        rt_launcher_log("[launcher] version change asked: %s -> %s (game code %s)\n", LARECOMP_VERSION, r.tag.c_str(),
+                        r.rebuild == 1 ? "built again" : r.rebuild == 0 ? "kept" : "not said in its notes");
+        pthread_mutex_lock(&g_update_lock);
+        g_update_tag = r.tag, g_update_url = r.url, g_update_size = r.size, g_update_rebuild = r.rebuild;
+        pthread_mutex_unlock(&g_update_lock);
+        g_update_go = true;  // (the bottom bar installs it, with its progress: upd_thread)
+        ImGui::CloseCurrentPopup();
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(200 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Escape, false) ||
+        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))
+        sel = -1, ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
 // culling tables, ~15 s) when the setting isn't the game's and none was made for this data and distance
 // (cache/drawdist.src). Log: cache/drawdist.log.
@@ -2010,6 +2127,21 @@ static bool save_set_aside(std::string &backup) {
     backup = name;
     for (int i = 2; file_exists(backup); i++) backup = std::string(name) + "-" + std::to_string(i);
     return rename("save/save_0", backup.c_str()) == 0;
+}
+// a copy of the current save as a dated backup, the save itself left in place ("" when there was none; false: it
+// couldn't be copied) - before installing another version (upd_thread)
+static bool save_backup_copy(const char *why, std::string &backup) {
+    backup.clear();
+    if (!is_dir("save/save_0")) return true;
+    char name[64];
+    time_t now = time(NULL);
+    strftime(name, sizeof name, "save/backup-%Y%m%d-%H%M%S", localtime(&now));
+    backup = name;
+    for (int i = 2; file_exists(backup); i++) backup = std::string(name) + "-" + std::to_string(i);
+    bool ok = copy_save_tree("save/save_0", backup);
+    rt_launcher_log("[launcher] save %s %s (%s)\n", ok ? "backed up to" : "NOT backed up to", backup.c_str(), why);
+    g_save_scanned = false;  // (the Saves page lists it)
+    return ok;
 }
 static void save_restore(const std::string &dir) {
     std::string backup;
@@ -3534,7 +3666,18 @@ extern "C" void launcher_run(const char *root) {
                     }
                     party_icons_kick();
                     shader_code_kick();
-                    party_panel(dl, x, ty + 68 + 34, w);
+                    float party_y = ty + 68 + 34;
+#ifdef _WIN32
+                    {   // under PLAY: the installed version, and any released one installed like an update (versions_prompt)
+                        std::string vl = std::string("ZA Recomp ") + tag_label(LARECOMP_VERSION, false) + "  ·  " +
+                                         TR("Change version", "Mudar de versão");
+                        if (button("##versions", vl.c_str(), x, ty + 68 + 12, 0, 34, BTN_SECONDARY))
+                            ImGui::OpenPopup("##versions");
+                        versions_prompt(g_s);
+                        party_y += 34 + 4;
+                    }
+#endif
+                    party_panel(dl, x, party_y, w);
                     if (g_play_pending) pressed = true, g_play_pending = false;
                     // (the files checked again at PLAY: the status is from when the screen opened, and #332's library
                     // was deleted - or damaged - meanwhile: "the game code hasn't been built" at boot. Not ready now:
@@ -3877,13 +4020,13 @@ extern "C" void launcher_run(const char *root) {
                 y += text(dl, F_H1, 40, x, y, C_TEXT, "ZA Recomp").y + 4;
                 y += text(dl, F_LABEL, 16, x, y, C_GOLD_HI,
                           (std::string(TR("Version ", "Versão ")) + tag_label(LARECOMP_VERSION, false)).c_str()).y + 18;
-                const char *about = TR("A PC port of Pokémon Legends: Z-A made by static recompilation: the game's code is "
+                const char *about = TR("A native PC version of Pokémon Legends: Z-A made by static recompilation: the game's code is "
                                        "turned into native code for your PC, and the Switch's system and graphics are "
                                        "rebuilt around it. Built on LAS Recomp by Peiikai and its contributors, with "
                                        "Ryujinx as a reference.\n\nNo part of the game is included: you bring your own "
                                        "dump and keys. Pokémon and Nintendo Switch are trademarks of their owners; this "
                                        "project isn't affiliated with them.",
-                                       "Um port para PC de Pokémon Legends: Z-A feito por recompilação estática: o código "
+                                       "Uma versão nativa para PC de Pokémon Legends: Z-A feita por recompilação estática: o código "
                                        "do jogo vira código nativo para o seu PC, e o sistema e os gráficos do Switch são "
                                        "refeitos em volta dele. Feito sobre o LAS Recomp, do Peiikai e colaboradores, com "
                                        "o Ryujinx como referência.\n\nNenhuma parte do jogo vem junto: você usa o seu "

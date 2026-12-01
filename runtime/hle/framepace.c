@@ -163,7 +163,8 @@ static const PaceRec *pace_replayed(void) {
 }
 static bool za_dyn30, za_dyn30_prev;  // (rt_za_frame_cfg: this frame / the one before ran in the game's 30 fps mode)
 uint64_t rt_za_frame_dt(uint64_t real_ns) {
-    static uint64_t acc, last_ns;
+    static int64_t acc;  // (signed: below zero, the world is ahead of the clock - see below)
+    static uint64_t last_ns;
     static bool was_on;
     if (!g_settings.frame_dt) { was_on = false, za_step_n = 0; return real_ns; }
     uint64_t now = plat_now_ns();
@@ -182,12 +183,20 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
     uint64_t n;
     if (force >= 0) n = (uint64_t)(force > 4 ? 4 : force);
     else {
-        acc += dt;
-        uint64_t owed = acc / step;  // whole 1/60 s vsyncs owed since the last call
-        acc -= owed * step;          // (the remainder is under one step)
+        // Whole 1/60 s vsyncs owed since the last call - at least one: every frame moves the world one tick, so a
+        // frame shorter than a tick is charged that tick too (#368, found and fixed by mgt1309). Charged nothing, it
+        // left its time in the accumulator for a later longer frame to spend again as a second tick: frames of 10, 10
+        // and 30 ms (three ticks of time) gave 1, 1, 2 ticks; uneven pacing around 60 fps ran the world up to 7%
+        // fast over 11 s with the fps counter on 60. Below zero the world is ahead; no further ahead than 100 ms (the
+        // dt clamp's horizon) after a run of early frames, so it doesn't hold back the catch-up for long afterwards.
+        acc += (int64_t)dt;
+        int64_t owed = acc / (int64_t)step;
+        if (owed < 1) owed = 1;
+        acc -= owed * (int64_t)step;  // (a long frame's time past the cap below is dropped, as before)
+        if (acc < -100000000ll) acc = -100000000ll;
         // The subsystems' step is this value + 1 (their "0" is one tick: the 30 fps mode's configured 1 gives two), so
         // the vsyncs owed less one: 60 fps -> 0 (one tick), 40 fps -> 0, 1, 0, 1 (1.5: full speed), 30 fps -> 1
-        n = owed ? owed - 1 : 0;
+        n = (uint64_t)(owed - 1);
         // At most 1 (two ticks, the 30 fps frame): a battle move's hit is checked once a frame, and a dash moved further
         // than that passed through its target - Flame Wheel did no damage at ~22 fps, steps 1 and 2 by turns (#222: 10 of
         // 10 hits with the game's own step, most missed with the catch-up; ~45 ms on every frame missed them all; speed
@@ -207,6 +216,17 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
         if (nc++ < 20 || nc % 60 == 0)
             LOG("[framedt] call %d dt %llu ns (game %llu) -> step %llu (%s)\n", nc, (unsigned long long)dt,
                 (unsigned long long)real_ns, (unsigned long long)n, force >= 0 ? "forced" : "accumulated");
+    }
+    {   // the world's speed against the clock, once every 3600 frames (#368: 64 ticks/s for 11 s at 60 fps went unseen):
+        // ~60 ticks/s at 30 fps and up; below 30 fps less (two ticks a frame at most, #222). Time past 100 ms a frame
+        // (a load) isn't counted - the world skips it by design.
+        static uint64_t calls, ticks, ns;
+        ticks += n + 1, ns += dt;
+        if (++calls % 3600 == 0) {
+            LOG("[pace] world: %llu ticks over %.1f s of frames (%.2f ticks/s)\n", (unsigned long long)ticks, ns / 1e9,
+                ns ? ticks * 1e9 / ns : 0.0);
+            ticks = ns = 0;
+        }
     }
     za_step_n = (uint32_t)n;
     return band[n];

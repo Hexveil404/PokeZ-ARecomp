@@ -121,6 +121,26 @@ int main(int argc, char **argv) {
         assert(smooth == 0);                   // (v0.1.24: every frame - stuck at the top of a ladder)
         assert(drift > 0.97 && drift < 1.03);  // (the world's pace)
         assert(ch0_changes < 3000 / 6);        // (runs, #237)
+    } else if (which == 8) {  // uneven pacing around 60 fps (#368): the world's ticks follow the clock, not the frames
+        // the step alone (rt_za_frame_dt: n + 1 ticks a call), counting the first call (nothing owed yet: one tick)
+        static const uint64_t uneven[] = {10000000, 10000000, 30000001};  // (three ticks of time in three frames)
+        static const char *name[] = {"steady 60 fps", "10 / 10 / 30 ms", "jitter +-6 ms around 60 fps"};
+        uint64_t seed = 368;  // (an LCG of its own: Windows' rand() stops at 32767)
+        for (int k = 0; k < 3; k++) {
+            g_settings.frame_dt = false, rt_za_frame_dt(16666667), g_settings.frame_dt = true;  // (off and on: afresh)
+            uint64_t ticks = 0, elapsed = 0;
+            rt_za_frame_dt(16666667), ticks += za_step_n + 1;
+            for (int i = 0; i < 600; i++) {
+                seed = seed * 6364136223846793005ull + 1442695040888963407ull;
+                uint64_t d = k == 0 ? 16666667 : k == 1 ? uneven[i % 3] : 10666667 + (seed >> 33) % 12000001;
+                now_ns += d, elapsed += d;
+                rt_za_frame_dt(16666667), ticks += za_step_n + 1;
+            }
+            double want = (double)elapsed / 16666667.0 + 1;
+            printf("%s: %llu ticks for %.1f ticks of time (+1, the first call)\n", name[k], (unsigned long long)ticks,
+                   want - 1);
+            assert(fabs((double)ticks - want) <= 2);  // (before #368: 801 for 10 / 10 / 30 ms - a third too fast)
+        }
     }
     printf("ok\n");
     return 0;

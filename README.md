@@ -276,6 +276,20 @@ backups; every import keeps your previous save as a backup.
 - **Game versions**: a 2.0.x save needs the game set up with the 2.0.x update. Version 2.0.0 converts a 1.0.0 save the
   first time it saves, and the converted save no longer loads on 1.0.0. Keep a backup.
 
+### Profiles
+
+For more than one person playing on the same PC: **Profile: Main · Change** under **PLAY** lists the profiles, creates
+a new one and switches to it (the start screen opens again with it). Each profile has its own save and its own
+settings (video, controls, language); the game files, mods and caches are shared. The **Saves** page follows the
+profile in use.
+
+- The **Main** profile is the one from before profiles existed: `save/` and `larecomp.ini` next to `lasrecomp.exe`.
+- Every other profile lives in `profiles/<name>/` (`save/` and `larecomp.ini`). A new profile starts with a copy of the
+  settings of the profile in use and no save.
+- **A shortcut per player** (Steam, desktop): add `--profile=<name>` to the shortcut's launch options. A name that
+  doesn't exist yet is created.
+- The profile chosen last is the one used at the next start.
+
 ## Mods
 
 Mods that replace game files (a `romfs` folder): translations, textures, models. Install them from the **Mods** page

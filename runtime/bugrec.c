@@ -104,6 +104,7 @@ bool bugrec_zip_dir(const char *dir, const char *zip_path) {
 // window closes, or at the next start after a crash or a kill (bugrec_pack_pending: the recording is flushed as it goes).
 #include "platform.h"
 #include "rt.h"
+#include "profiles.h"
 #include "settings.h"
 #ifdef _WIN32
 #include <direct.h>
@@ -223,10 +224,13 @@ void bugrec_start(const char *root) {
     snprintf(g_dir, sizeof g_dir, "bug-reports/%s", stamp);
     if (MKDIR(g_dir) != 0) { LOG("[bugrec] can't make %s: not recording\n", g_dir); g_dir[0] = 0; return; }
     lock_take(g_dir);
+    // (the profile's save and settings: runtime/profiles.h)
+    char from[300];
     snprintf(p, sizeof p, "%s/save", g_dir);
-    copy_tree("save/save_0", p);  // (no save yet: an empty folder - the replay starts a new game, as the player did)
+    snprintf(from, sizeof from, "%s/save_0", rt_save_root());
+    copy_tree(from, p);  // (no save yet: an empty folder - the replay starts a new game, as the player did)
     snprintf(p, sizeof p, "%s/larecomp.ini", g_dir);
-    copy_file("larecomp.ini", p);
+    copy_file(rt_settings_path(), p);
     snprintf(text, sizeof text, "%lld\n", (long long)now);
     write_text(g_dir, "clock.txt", text);
     write_text(g_dir, "gamelib.txt", "\n");  // (DevTools' "which library": the release's own)

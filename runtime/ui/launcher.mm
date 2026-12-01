@@ -14,6 +14,7 @@
 #include <dirent.h>
 #include <pthread.h>
 #include <string>
+#include <strings.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +38,7 @@ extern "C" {
 #include "bugrec.h"
 #include "platform.h"
 #include "paths.h"
+#include "profiles.h"
 #include "gamebuild.h"
 #include "gamelib.h"
 #include "update_marker.h"
@@ -370,7 +372,8 @@ static void *upd_cleanup(void *) {
     for (auto it = fs::recursive_directory_iterator(dir, ec); !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
         if (it->is_directory(ec)) {
             std::string name = it->path().filename().u8string();
-            if (name == "extracted" || name == "save" || name == "cache" || name == "mods" || name == "textures" || name == "logs")
+            if (name == "extracted" || name == "save" || name == "profiles" || name == "cache" || name == "mods" ||
+                name == "textures" || name == "logs")
                 it.disable_recursion_pending();
             continue;
         }
@@ -862,8 +865,7 @@ static bool make_prompts(bool wait) {
     int tries = 0;
     prompts_marked("textures/prompts.tried", &tries);
     if (FILE *f = fopen("textures/prompts.tried", "wb")) fprintf(f, "%s %d", stamp.c_str(), tries + 1), fclose(f);
-    const char *ini = getenv("LARECOMP_SETTINGS");  // (as runtime/settings.c: the bindings the icons name)
-    if (!ini || !*ini) ini = "larecomp.ini";
+    const char *ini = rt_settings_path();  // (as runtime/settings.c: the bindings the icons name - the profile's)
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--settings", ini, "--mods", "mods", "--out", "textures/prompts",
                           "--install", stamp.c_str(), NULL};
     PlatProc p = plat_spawn(argv, "textures/prompts.log", false);
@@ -1304,6 +1306,95 @@ static void versions_prompt(float s) {
     ImGui::EndPopup();
 }
 
+// PLAY > Profile (#371): the profiles (runtime/profiles.h), a new one, and the one to use - the start screen starts
+// again with it (its settings and save are read at the start, as the game's). Each profile: its own save and settings;
+// game files, mods and caches are shared.
+static bool g_profiles_test;  // (test: LARECOMP_LAUNCHER_SHOT=<n>:profiles - the window open)
+// The start screen again with that profile (runtime/profiles.h rt_profile_choose): its settings and save are read at the
+// start. Returns only if it couldn't start again.
+static void profile_switch(const char *name) {
+    rt_profile_choose(name);
+    unsetenv("LARECOMP_LAUNCHER_PROFILE");  // (the test that asked for it: not again in the new process)
+#ifdef _WIN32
+    if (plat_relaunch()) exit(0);
+#endif
+    rt_paths_restart();
+}
+static void profiles_prompt(float s) {
+    if (!begin_question("##profiles", s)) return;
+    static char names[RT_PROFILES_MAX][RT_PROFILE_NAME_MAX + 1];
+    static int n = 0, sel = 0;
+    static char typed[RT_PROFILE_NAME_MAX * 4 + 1];
+    static std::string err;
+    if (ImGui::IsWindowAppearing()) {
+        n = rt_profile_list(names, RT_PROFILES_MAX);
+        sel = 0;
+        for (int i = 0; i < n; i++)
+            if (!strcmp(names[i], rt_profile())) sel = i;
+        typed[0] = 0, err.clear();
+    }
+    ImGui::PushTextWrapPos(0);
+    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Profiles", "Perfis"));
+    ImGui::Spacing();
+    ImGui::TextUnformatted(TR("Each profile has its own save and its own settings, for more than one person playing on this "
+                              "PC. The game files and mods are shared.",
+                              "Cada perfil tem o seu próprio save e as suas próprias configurações, para mais de uma "
+                              "pessoa jogar neste PC. Os arquivos do jogo e os mods são compartilhados."));
+    ImGui::Spacing();
+    ImGui::BeginChild("##proflist", ImVec2(0, fminf(220 * s, (float)n * 34 * s + 8 * s)), ImGuiChildFlags_Borders);
+    for (int i = 0; i < n; i++) {
+        std::string row = rt_profile_label(names[i], g_pt);
+        if (!strcmp(names[i], rt_profile())) row += TR("   (in use)", "   (em uso)");
+        if (ImGui::Selectable((row + "##p" + std::to_string(i)).c_str(), sel == i, 0, ImVec2(0, 26 * s))) sel = i;
+    }
+    ImGui::EndChild();
+    ImGui::Spacing();
+    ImGui::TextUnformatted(TR("New profile:", "Novo perfil:"));
+    ImGui::SetNextItemWidth(320 * s);
+    bool enter = ui_input_text("##newprofile", typed, sizeof typed, ImGuiInputTextFlags_EnterReturnsTrue,
+                               TR("Name", "Nome"), TR("Profile name", "Nome do perfil"));
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Create", "Criar"), ImVec2(140 * s, 0)) || (enter && typed[0])) {
+        char why[200] = "";
+        if (const char *bad = rt_profile_name_problem(typed, g_pt)) err = bad;
+        else if (!rt_profile_create(typed, why, sizeof why))
+            err = std::string(TR("It couldn't be created: ", "Não deu para criar: ")) + why;
+        else {
+            err.clear();
+            std::string made = typed;  // (as rt_profile_create names it: without the spaces around)
+            made.erase(0, made.find_first_not_of(' '));
+            made.erase(made.find_last_not_of(' ') + 1);
+            n = rt_profile_list(names, RT_PROFILES_MAX);
+            for (int i = 0; i < n; i++)  // (the new one selected: "Use" is the next step)
+                if (!strcasecmp(names[i], made.c_str())) sel = i;
+            typed[0] = 0;
+        }
+    }
+    if (!err.empty()) ImGui::TextColored(ImVec4(1, 0.54f, 0.44f, 1), "%s", err.c_str());
+    ImGui::Spacing();
+    bool other = sel >= 0 && sel < n && strcmp(names[sel], rt_profile()) != 0;
+    if (other)
+        ImGui::TextUnformatted(TR("The start screen opens again with this profile (a few seconds).",
+                                  "A tela inicial abre de novo com este perfil (alguns segundos)."));
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 14 * s));
+    std::string go = std::string(TR("Use ", "Usar ")) + (sel >= 0 && sel < n ? rt_profile_label(names[sel], g_pt) : "");
+    ImGui::BeginDisabled(!other);
+    if (ImGui::Button(go.c_str(), ImVec2(320 * s, 44 * s))) {
+        ImGui::CloseCurrentPopup();
+        ImGui::EndDisabled();
+        ImGui::EndPopup();
+        profile_switch(names[sel]);
+        return;
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(200 * s, 44 * s)) ||
+        (!ui_text_busy() && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false))))
+        ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
+
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
 // culling tables, ~15 s) when the setting isn't the game's and none was made for this data and distance
 // (cache/drawdist.src). Log: cache/drawdist.log.
@@ -1641,6 +1732,29 @@ static void strip_links(const std::string &dir, int depth = 0) {
 }
 
 // plain copies (never links: the game writes its save in place, the backup it came from stays as it was)
+// The profile's save folder (runtime/profiles.h): save_0 and its backups. LARECOMP_SAVE_DIR (an absolute path) too:
+// the Saves page used to show save/ while the game played that one (#371).
+static std::string save_root(void) { return rt_save_root(); }
+static std::string save0(void) { return save_root() + "/save_0"; }
+static std::string save_in_data(const std::string &rel) {  // (a log path for a tool: absolute)
+    std::string r = save_root();
+    bool abs = !r.empty() && (r[0] == '/' || r[0] == '\\' || (r.size() > 1 && r[1] == ':'));
+    return (abs ? r : std::string(rt_data_root()) + "/" + r) + "/" + rel;
+}
+static void save_root_make(void) {
+    std::string r = save_root();
+    for (size_t i = 1; i < r.size(); i++)
+        if (r[i] == '/' || r[i] == '\\') mkdir(r.substr(0, i).c_str(), 0755);
+    mkdir(r.c_str(), 0755);
+}
+static std::string backup_name(void) {  // <save root>/backup-<date> (another one that second: -2, -3...)
+    char name[64];
+    time_t now = time(NULL);
+    strftime(name, sizeof name, "/backup-%Y%m%d-%H%M%S", localtime(&now));
+    std::string b = save_root() + name;
+    for (int i = 2; file_exists(b); i++) b = save_root() + name + "-" + std::to_string(i);
+    return b;
+}
 static bool copy_save_tree(const std::string &src, const std::string &dst, int depth = 0) {
     if (depth > 32) return false;  // (a folder linked into itself: stop instead of copying forever)
     mkdir(dst.c_str(), 0755);
@@ -1677,13 +1791,13 @@ static void import_save() {
     pthread_mutex_unlock(&g_lock);
     if (pick.empty()) return;
     g_save_failed = true;
-    mkdir("save", 0755);
+    save_root_make();
     std::string tmp;
     if (!is_dir(pick)) {  // a file: a .zip of the save (JKSV can zip its backups), opened into save/.import
-        tmp = "save/.import";
+        tmp = save_root() + "/.import";
         plat_remove_tree(tmp.c_str());
         mkdir(tmp.c_str(), 0755);
-        std::string tar = system_tar(), log = std::string(rt_data_root()) + "/save/.import.log";
+        std::string tar = system_tar(), log = save_in_data(".import.log");
         if (!run_tool({tar.c_str(), "-x", "-f", pick.c_str(), "-C", tmp.c_str()}, log.c_str())) {
             plat_remove_tree(tmp.c_str());
             g_save_msg = TR("That file couldn't be opened: choose the save's folder, or a .zip of it.",
@@ -1703,19 +1817,16 @@ static void import_save() {
         return;
     }
     std::string backup;
-    if (is_dir("save/save_0")) {
-        char name[64];
-        time_t now = time(NULL);
-        strftime(name, sizeof name, "save/backup-%Y%m%d-%H%M%S", localtime(&now));
-        backup = name;
-        if (rename("save/save_0", backup.c_str()) != 0) {
+    if (is_dir(save0())) {
+        backup = backup_name();
+        if (rename(save0().c_str(), backup.c_str()) != 0) {
             if (!tmp.empty()) plat_remove_tree(tmp.c_str());
             g_save_msg = TR("The current save couldn't be moved aside: nothing changed.",
                             "Não deu para guardar o save atual: nada mudou.");
             return;
         }
     }
-    bool ok = copy_save_tree(from, "save/save_0");
+    bool ok = copy_save_tree(from, save0());
     if (!tmp.empty()) plat_remove_tree(tmp.c_str());
     if (!ok) {
         g_save_msg = std::string(TR("The save couldn't be copied.", "Não deu para copiar o save.")) +
@@ -2098,19 +2209,18 @@ static std::string g_export_pick;
 
 static void saves_scan(void) {
     g_save_time = 0, g_save_bytes = 0;
-    // (the save the game plays: LARECOMP_SAVE_DIR as runtime/services/fs.c, else the data root's - as party_load)
-    const char *sd = getenv("LARECOMP_SAVE_DIR");
-    std::string s0 = sd && *sd ? std::string(sd) + "/save_0" : std::string("save/save_0");
-    if (is_dir(s0.c_str())) tree_stat(s0.c_str(), g_save_time, g_save_bytes);
+    // (the save the game plays: the profile's, or LARECOMP_SAVE_DIR - as runtime/services/fs.c and party_load)
+    std::string s0 = save0();
+    if (is_dir(s0)) tree_stat(s0, g_save_time, g_save_bytes);
     g_backups.clear();
-    if (DIR *d = opendir("save")) {
+    if (DIR *d = opendir(save_root().c_str())) {
         while (struct dirent *e = readdir(d)) {
             int Y, M, D, h, m, sec;
             if (sscanf(e->d_name, "backup-%4d%2d%2d-%2d%2d%2d", &Y, &M, &D, &h, &m, &sec) != 6) continue;
             struct tm tm = {};
             tm.tm_year = Y - 1900, tm.tm_mon = M - 1, tm.tm_mday = D, tm.tm_hour = h, tm.tm_min = m, tm.tm_sec = sec;
             tm.tm_isdst = -1;
-            g_backups.push_back({std::string("save/") + e->d_name, mktime(&tm)});
+            g_backups.push_back({save_root() + "/" + e->d_name, mktime(&tm)});
         }
         closedir(d);
     }
@@ -2120,25 +2230,17 @@ static void saves_scan(void) {
 // the current save moved aside as a dated backup ("" when there was none; false: it couldn't be)
 static bool save_set_aside(std::string &backup) {
     backup.clear();
-    if (!is_dir("save/save_0")) return true;
-    char name[64];
-    time_t now = time(NULL);
-    strftime(name, sizeof name, "save/backup-%Y%m%d-%H%M%S", localtime(&now));
-    backup = name;
-    for (int i = 2; file_exists(backup); i++) backup = std::string(name) + "-" + std::to_string(i);
-    return rename("save/save_0", backup.c_str()) == 0;
+    if (!is_dir(save0())) return true;
+    backup = backup_name();
+    return rename(save0().c_str(), backup.c_str()) == 0;
 }
 // a copy of the current save as a dated backup, the save itself left in place ("" when there was none; false: it
 // couldn't be copied) - before installing another version (upd_thread)
 static bool save_backup_copy(const char *why, std::string &backup) {
     backup.clear();
-    if (!is_dir("save/save_0")) return true;
-    char name[64];
-    time_t now = time(NULL);
-    strftime(name, sizeof name, "save/backup-%Y%m%d-%H%M%S", localtime(&now));
-    backup = name;
-    for (int i = 2; file_exists(backup); i++) backup = std::string(name) + "-" + std::to_string(i);
-    bool ok = copy_save_tree("save/save_0", backup);
+    if (!is_dir(save0())) return true;
+    backup = backup_name();
+    bool ok = copy_save_tree(save0(), backup);
     rt_launcher_log("[launcher] save %s %s (%s)\n", ok ? "backed up to" : "NOT backed up to", backup.c_str(), why);
     g_save_scanned = false;  // (the Saves page lists it)
     return ok;
@@ -2148,7 +2250,7 @@ static void save_restore(const std::string &dir) {
     g_save_failed = true;
     if (!save_set_aside(backup)) { g_save_msg = TR("The current save couldn't be moved aside: nothing changed.",
                                                    "Não deu para guardar o save atual: nada mudou."); return; }
-    if (!copy_save_tree(dir, "save/save_0")) {
+    if (!copy_save_tree(dir, save0())) {
         g_save_msg = TR("The backup couldn't be copied.", "Não deu para copiar o backup.");
         return;
     }
@@ -2171,15 +2273,15 @@ static void save_export(void) {
     pthread_mutex_unlock(&g_lock);
     if (out.empty()) return;
     if (lower(out).size() < 4 || lower(out).compare(lower(out).size() - 4, 4, ".zip")) out += ".zip";
-    std::string tar = system_tar(), log = std::string(rt_data_root()) + "/save/.export.log";
+    std::string tar = system_tar(), log = save_in_data(".export.log"), root = save_root();
     remove(out.c_str());
     // -a: the archive type from the name (.zip)
-    bool ok = run_tool({tar.c_str(), "-a", "-c", "-f", out.c_str(), "-C", "save", "save_0"}, log.c_str());
+    bool ok = run_tool({tar.c_str(), "-a", "-c", "-f", out.c_str(), "-C", root.c_str(), "save_0"}, log.c_str());
     if (ok) remove(log.c_str());
     g_save_failed = !ok;
     g_save_msg = ok ? std::string(TR("Save exported to ", "Save exportado para ")) + out
-                    : TR("The save couldn't be exported (save/.export.log says why).",
-                         "Não deu para exportar o save (o motivo está em save/.export.log).");
+                    : std::string(TR("The save couldn't be exported (", "Não deu para exportar o save (o motivo está em ")) +
+                          root + TR("/.export.log says why).", "/.export.log).");
     rt_launcher_log("[launcher] save export to %s: %s\n", out.c_str(), ok ? "ok" : "failed");
 }
 
@@ -2234,7 +2336,7 @@ static void panel(ImDrawList *dl, float x, float y, float w, float h, ImU32 fill
 
 // line icons, drawn (the fonts have none): size = the box's side in units, centred on cx, cy
 enum Icon { IC_NONE, IC_PLAY, IC_FOLDER, IC_UP_ARROW, IC_DOWN_ARROW, IC_CHECK, IC_CHEV_UP, IC_CHEV_DOWN, IC_TRASH,
-            IC_LAYERS, IC_SAVE, IC_RESTORE, IC_GLOBE };
+            IC_LAYERS, IC_SAVE, IC_RESTORE, IC_GLOBE, IC_PERSON };
 static void icon(ImDrawList *dl, int k, float cx, float cy, float size, ImU32 col) {
     float u = size / 24, t = 2.0f * u * g_s;
     auto Q = [&](float x, float y) { return P(cx + (x - 12) * u, cy + (y - 12) * u); };
@@ -2274,6 +2376,11 @@ static void icon(ImDrawList *dl, int k, float cx, float cy, float size, ImU32 co
         dl->AddCircle(Q(12, 12), 9 * u * g_s, col, 24, t);
         dl->AddEllipse(Q(12, 12), ImVec2(4 * u * g_s, 9 * u * g_s), col, 0, 24, t);
         L(3, 12, 21, 12);
+        break;
+    case IC_PERSON:  // (a head and shoulders: the profile)
+        dl->AddCircle(Q(12, 8), 4 * u * g_s, col, 20, t);
+        dl->PathArcTo(Q(12, 21), 8 * u * g_s, 3.14159f, 3.14159f * 2, 20);
+        dl->PathStroke(col, 0, t);
         break;
     }
 }
@@ -2839,10 +2946,9 @@ static int party_model(int species);
 static void party_load(void) {
     g_party.clear();
     g_party_time = g_save_time;
-    // (the save the game plays: LARECOMP_SAVE_DIR, as runtime/services/fs.c, else the data root's - the panel showed
+    // (the save the game plays: the profile's or LARECOMP_SAVE_DIR, as runtime/services/fs.c - the panel showed
     // another team than the one played when a run pointed the game at a copy)
-    const char *sd = getenv("LARECOMP_SAVE_DIR");
-    std::string main_path = sd && *sd ? std::string(sd) + "/save_0/main" : std::string("save/save_0/main");
+    std::string main_path = save0() + "/main";
     FILE *f = fopen(main_path.c_str(), "rb");
     if (!f) return;
     std::vector<uint8_t> p, blk;
@@ -3221,6 +3327,16 @@ extern "C" void launcher_run(const char *root) {
         if (pg && !strncmp(pg + 1, "tip", 3)) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "aspect", 6)) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "video", 5)) g_settings.video_rec = VREC_ASK, g_video_test = true;
+        if (strstr(spec, ":profiles")) g_profiles_test = true;  // (with :ready before it: the ready page)
+    }
+    if (const char *t = getenv("LARECOMP_LAUNCHER_PROFILE")) {  // (test) <name>: create it if new, then "Use" it
+        char why[200] = "";
+        char names[RT_PROFILES_MAX][RT_PROFILE_NAME_MAX + 1];
+        int n = rt_profile_list(names, RT_PROFILES_MAX);
+        bool have = !strcmp(t, "<main>");
+        for (int i = 0; i < n; i++) have = have || !strcasecmp(names[i], t);
+        if (!have && !rt_profile_create(t, why, sizeof why)) rt_launcher_log("[launcher] profile test: %s\n", why);
+        else profile_switch(strcmp(t, "<main>") ? t : "");
     }
 
     static int runs;  // (test: =once - only the first time, so a "Title screen" reboot lands on the start screen)
@@ -3667,16 +3783,26 @@ extern "C" void launcher_run(const char *root) {
                     party_icons_kick();
                     shader_code_kick();
                     float party_y = ty + 68 + 34;
+                    {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
+                        // and any released one installed like an update (versions_prompt)
+                        std::string pl = std::string(TR("Profile: ", "Perfil: ")) + rt_profile_label(rt_profile(), g_pt) +
+                                         "  ·  " + TR("Change", "Trocar");
+                        if (button("##profiles", pl.c_str(), x, ty + 68 + 12, 0, 34, BTN_SECONDARY, true, IC_PERSON) ||
+                            g_profiles_test)
+                            ImGui::OpenPopup("##profiles"), g_profiles_test = false;
+                        float bx = x + ImGui::GetItemRectSize().x / g_s + 10;
+                        profiles_prompt(g_s);
 #ifdef _WIN32
-                    {   // under PLAY: the installed version, and any released one installed like an update (versions_prompt)
                         std::string vl = std::string("ZA Recomp ") + tag_label(LARECOMP_VERSION, false) + "  ·  " +
                                          TR("Change version", "Mudar de versão");
-                        if (button("##versions", vl.c_str(), x, ty + 68 + 12, 0, 34, BTN_SECONDARY))
+                        if (button("##versions", vl.c_str(), bx, ty + 68 + 12, 0, 34, BTN_SECONDARY))
                             ImGui::OpenPopup("##versions");
                         versions_prompt(g_s);
+#else
+                        (void)bx;
+#endif
                         party_y += 34 + 4;
                     }
-#endif
                     party_panel(dl, x, party_y, w);
                     if (g_play_pending) pressed = true, g_play_pending = false;
                     // (the files checked again at PLAY: the status is from when the screen opened, and #332's library
@@ -3901,11 +4027,13 @@ extern "C" void launcher_run(const char *root) {
                 float ly = y + 22;
                 ly += text(dl, F_H1, 32, x + 26, ly, C_TEXT, TR("Saves", "Saves")).y + 10;
                 panel(dl, x + 26, ly, cw - 52, 96, IM_COL32(63, 208, 201, 26), IM_COL32(63, 208, 201, 90), 14);
-                text(dl, F_SMALL, 12, x + 44, ly + 14, C_TEAL, TR("CURRENT SAVE", "SAVE ATUAL"));
+                text(dl, F_SMALL, 12, x + 44, ly + 14, C_TEAL,
+                     (std::string(TR("CURRENT SAVE  ·  PROFILE ", "SAVE ATUAL  ·  PERFIL ")) +
+                      rt_profile_label(rt_profile(), g_pt)).c_str());
                 std::string cur = g_save_time ? std::string(TR("Saved ", "Salvo em ")) + fmt_time(g_save_time)
                                               : TR("No save yet", "Nenhum save ainda");
                 text(dl, F_H2, 20, x + 44, ly + 32, C_TEXT, cur.c_str());
-                if (g_save_time) text(dl, F_BODY, 13, x + 44, ly + 66, C_SOFT, (fmt_size(g_save_bytes) + " · save/save_0").c_str());
+                if (g_save_time) text(dl, F_BODY, 13, x + 44, ly + 66, C_SOFT, (fmt_size(g_save_bytes) + " · " + save0()).c_str());
                 ly += 112;
                 float bx = x + 26;
                 if (button("##import", TR("Import save...", "Importar save..."), bx, ly, 0, 46, BTN_PRIMARY, true, IC_UP_ARROW,
@@ -3914,12 +4042,15 @@ extern "C" void launcher_run(const char *root) {
                 bx += ImGui::GetItemRectSize().x / g_s + 10;
                 static const SDL_DialogFileFilter zip_f[] = {{"Zip", "zip"}};
                 if (button("##export", TR("Export (.zip)", "Exportar (.zip)"), bx, ly, 0, 46, BTN_SECONDARY, g_save_time != 0,
-                           IC_DOWN_ARROW))
-                    SDL_ShowSaveFileDialog(picked_export, NULL, win, zip_f, 1, "ZA Recomp save.zip");
+                           IC_DOWN_ARROW)) {
+                    static std::string zip_name;  // (the dialog keeps the pointer: the profile's name in it)
+                    zip_name = rt_profile()[0] ? std::string("ZA Recomp save - ") + rt_profile() + ".zip" : "ZA Recomp save.zip";
+                    SDL_ShowSaveFileDialog(picked_export, NULL, win, zip_f, 1, zip_name.c_str());
+                }
                 bx += ImGui::GetItemRectSize().x / g_s + 10;
                 if (button("##opensave", TR("Open folder", "Abrir pasta"), bx, ly, 0, 46, BTN_SECONDARY, true, IC_FOLDER)) {
-                    mkdir("save", 0755);
-                    reveal_folder("save");
+                    save_root_make();
+                    reveal_folder(save_root());
                 }
                 ly += 64;
                 const char *from = TR("Where from: a JKSV backup (modded Switch: JKSV/Pokémon Legends Z-A/...), a save from "
@@ -3987,7 +4118,12 @@ extern "C" void launcher_run(const char *root) {
                     ImGui::Dummy(ImVec2(1, 0));
                 }
                 ImGui::EndChild();
-                bar = {C_TEAL, TR("Saves live in the save folder next to ZA Recomp", "Os saves ficam na pasta save, ao lado do ZA Recomp")};
+                if (rt_profile()[0]) {  // (another profile's: under profiles/, #371)
+                    static std::string where;
+                    where = std::string(TR("This profile's saves live in ", "Os saves deste perfil ficam em ")) + save_root();
+                    bar = {C_TEAL, where.c_str()};
+                } else
+                    bar = {C_TEAL, TR("Saves live in the save folder next to ZA Recomp", "Os saves ficam na pasta save, ao lado do ZA Recomp")};
                 if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
             }
 

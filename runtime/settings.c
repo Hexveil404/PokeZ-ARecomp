@@ -8,14 +8,13 @@
 
 #include "hle.h"
 #include "input_bind.h"
+#include "profiles.h"
 
 #define SETTINGS_FILE settings_file()
 
-// LARECOMP_SETTINGS=<path>: another settings file (test runs never touch the player's larecomp.ini)
-static const char *settings_file(void) {
-    const char *e = getenv("LARECOMP_SETTINGS");
-    return e && *e ? e : "larecomp.ini";
-}
+// The profile's larecomp.ini (runtime/profiles.c); LARECOMP_SETTINGS=<path>: another settings file (test runs never
+// touch the player's)
+static const char *settings_file(void) { return rt_settings_path(); }
 
 const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES] = {"Off", "Random per seed", "Random every load"};
 static const char *const k_enemy_colour_keys[N_ENEMY_COLOUR_MODES] = {"off", "seed", "load"};  // (larecomp.ini)

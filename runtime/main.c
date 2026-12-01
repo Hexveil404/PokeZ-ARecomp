@@ -322,8 +322,10 @@ int main(int argc, char **argv) {
     bool skip_launcher = no_launcher || getenv("LARECOMP_INPUT");  // tests boot straight in
     if (getenv("LARECOMP_FORCE_LAUNCHER")) skip_launcher = false;  // (test: the start screen, then the scripted input)
     static char arg_root[1024], build_mod[1024];
+    const char *arg_profile = NULL;  // (--profile=<name>: runtime/profiles.h)
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--play")) skip_launcher = true;
+        else if (!strncmp(argv[i], "--profile=", 10)) arg_profile = argv[i] + 10;
         // (dev: --build-mod <a code mod's NSO>: its library built - runtime/gamebuild.c modbuild_run - then exit)
         else if (!strcmp(argv[i], "--build-mod") && i + 1 < argc) {
             if (!realpath(argv[++i], build_mod)) snprintf(build_mod, sizeof build_mod, "%s", argv[i]);
@@ -333,6 +335,10 @@ int main(int argc, char **argv) {
     }
     rt_paths_init();  // the data root becomes the working directory (runtime/paths.h)
     launcher_log_open();
+    {   // the player's profile: its save and settings (runtime/profiles.h) - before anything reads them
+        extern void rt_profile_init(const char *arg);
+        rt_profile_init(arg_profile);
+    }
     bugrec_pack_pending();  // (a bug recording whose session crashed: before the log rotation below moves its log)
     bugrec_check_replay();  // (a bug report from another version: refused before anything starts)
     if (build_mod[0]) {

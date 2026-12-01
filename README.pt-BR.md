@@ -268,6 +268,20 @@ backups; toda importação guarda o seu save anterior como backup.
 - **Versões do jogo**: um save da 2.0.x precisa do jogo preparado com a atualização 2.0.x. A versão 2.0.0 converte um
   save da 1.0.0 na primeira vez que salva, e o save convertido não abre mais na 1.0.0. Guarde um backup.
 
+### Perfis
+
+Para mais de uma pessoa jogar no mesmo PC: **Perfil: Principal · Trocar**, embaixo do **JOGAR**, lista os perfis, cria
+um novo e troca para ele (a tela inicial abre de novo com ele). Cada perfil tem o seu próprio save e as suas próprias
+configurações (vídeo, controles, idioma); os arquivos do jogo, os mods e os caches são compartilhados. A página
+**Saves** segue o perfil em uso.
+
+- O perfil **Principal** é o de antes dos perfis existirem: `save/` e `larecomp.ini` ao lado do `lasrecomp.exe`.
+- Cada outro perfil fica em `profiles/<nome>/` (`save/` e `larecomp.ini`). Um perfil novo começa com uma cópia das
+  configurações do perfil em uso e sem save.
+- **Um atalho por jogador** (Steam, área de trabalho): coloque `--profile=<nome>` nas opções de inicialização do
+  atalho. Um nome que ainda não existe é criado.
+- O último perfil escolhido é o usado no próximo início.
+
 ## Mods
 
 Mods que trocam arquivos do jogo (uma pasta `romfs`): traduções, texturas, modelos. Instale pela página **Mods** (ou

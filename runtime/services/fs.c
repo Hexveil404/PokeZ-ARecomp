@@ -25,6 +25,7 @@
 #include "../xbox_attack_layout.h"
 #include "mod_layout.h"
 #include "../paths.h"
+#include "../profiles.h"
 
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -1779,10 +1780,12 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
 
 static Service *open_host_fs(const char *sub) {
     HostFs *fs = calloc(1, sizeof *fs);
-    if (getenv("LARECOMP_SAVE_DIR")) g_save_dir = getenv("LARECOMP_SAVE_DIR");  // test runs use a scratch copy
-    else if (rando_seed_dir()) {  // each randomizer seed has its own save slots
+    g_save_dir = rt_save_root();  // the profile's (runtime/profiles.c; LARECOMP_SAVE_DIR: test runs use a scratch copy)
+    if (!getenv("LARECOMP_SAVE_DIR") && rando_seed_dir()) {  // each randomizer seed has its own save slots
         static char seed_save[600];
-        snprintf(seed_save, sizeof seed_save, "%s/save", rando_seed_dir());
+        // (another profile's: under its own save folder, so two players' runs of one seed don't share slots)
+        if (rt_profile()[0]) snprintf(seed_save, sizeof seed_save, "%s/%s", rt_save_root(), rando_seed_dir());
+        else snprintf(seed_save, sizeof seed_save, "%s/save", rando_seed_dir());
         g_save_dir = seed_save;
     }
     snprintf(fs->root, sizeof fs->root, "%s/%s", g_save_dir, sub);

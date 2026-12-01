@@ -163,6 +163,8 @@ static void *run(void *arg) {
     (void)arg;
     plat_thread_perf_core(PLAT_PERF_RENDER);  // (Windows hybrid CPUs: the performance cores, as the render thread)
     rq_watch(NULL, 0);                        // (the hang dump knows this thread)
+    // (#340: the slowdown sampler watches this thread too - it makes the driver's calls, where AMD's frames went)
+    plat_slowdown_register("recorder");
     uint64_t t = 0;
     for (;;) {
         uint64_t h = atomic_load_explicit(&head, memory_order_acquire);

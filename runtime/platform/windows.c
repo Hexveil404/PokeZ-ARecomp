@@ -694,7 +694,7 @@ void plat_sample_focus(void) { if (!g_focus_tid) g_focus_tid = GetCurrentThreadI
 // registered threads (game, render, exec) suspended ~every 2 ms for a few seconds, each sample their call chain
 // (RtlVirtualUnwind) WITH waits (a driver or a lock the thread sits in is the point); the most frequent chains go to the
 // log as module+offset lines ("[fpsdrop]"). Nothing is allocated while a thread is suspended.
-#define SD_T 4
+#define SD_T 6  // (game, present, exec, recorder and room)
 #define SD_DEPTH 8
 typedef struct { int t, pad; uint64_t pc[SD_DEPTH]; } SdSample;
 static struct { volatile DWORD tid; const char *name; } sd_thr[SD_T];

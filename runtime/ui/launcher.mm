@@ -109,6 +109,7 @@ static bool build_is_za(const uint8_t id[8]) { return build_version(id) && memcm
 #define LARECOMP_VERSION "v0.1.28"
 extern "C" void rt_launcher_log(const char *fmt, ...);  // runtime/launcher_log.c: logs/launcher.log and stderr
 extern "C" void launcher_log_open(void);
+extern "C" const char *za_romfs_missing(const char *dir);  // runtime/services/fs.c: files a game folder lacks (#311 #377)
 extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtime/main.c: the log's first line)
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
@@ -926,13 +927,14 @@ static void launcher_verify_kick(void) {
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[64] = "", had[64] = "";
     struct stat sb;
-    if (is_dir(romfs) && (stat(data.c_str(), &sb) || sb.st_size < (1 << 20)) && file_exists(romfs + "/arc/data.trpfd")) {
-        // (#311: a folder extracted by another tool, with the index but not the packs: the game crashes as it starts.
-        // runtime/services/fs.c stops there too, with the same words)
+    const char *miss = is_dir(romfs) && file_exists(romfs + "/arc/data.trpfd") ? za_romfs_missing(romfs.c_str()) : NULL;
+    if (miss) {
+        // (#311 #377: a folder extracted by another tool, with the index but not all the game reads as it starts: the
+        // game crashes at once. runtime/services/fs.c stops there too, with the same names)
         mkdir("cache", 0755);
         remove("cache/verify.src");
-        if (FILE *f = fopen("cache/verify.txt", "wb")) fprintf(f, "missing arc/data.trpfs\n"), fclose(f);
-        rt_launcher_log("[launcher] game files: %s/arc/data.trpfs is missing (incomplete game files)\n", romfs.c_str());
+        if (FILE *f = fopen("cache/verify.txt", "wb")) fprintf(f, "missing %s\n", miss), fclose(f);
+        rt_launcher_log("[launcher] game files: missing from %s: %s (incomplete game files)\n", romfs.c_str(), miss);
         return;
     }
     if (stat(data.c_str(), &sb)) return;
@@ -951,7 +953,8 @@ static void launcher_verify_kick(void) {
 static bool begin_question(const char *id, float s);  // (below)
 // (the Play page, each frame) a finished check that found damaged packs: said once per visit, with what to do
 static void damaged_prompt(float s) {
-    static bool missing;  // (state 4: arc/data.trpfs not in the folder, #311)
+    static bool missing;  // (state 4: files not in the folder, #311 #377)
+    static std::string missing_names;
     if (!g_damaged_looked && launcher_verify_state() >= 3) {
         g_damaged_looked = true;
         missing = launcher_verify_state() == 4;
@@ -961,7 +964,11 @@ static void damaged_prompt(float s) {
             int n = 0;
             while (fgets(line, sizeof line, f)) {
                 line[strcspn(line, "\r\n")] = 0;
-                if (n++ == 0) { rt_launcher_log("[launcher] game files: %s (cache/verify.txt)\n", line); continue; }
+                if (n++ == 0) {
+                    rt_launcher_log("[launcher] game files: %s (cache/verify.txt)\n", line);
+                    if (!strncmp(line, "missing ", 8)) missing_names = line + 8;
+                    continue;
+                }
                 if (n <= 6) g_damaged += std::string(n > 2 ? "\n" : "") + line;
                 else if (n == 7) g_damaged += "\n...";
             }
@@ -974,12 +981,11 @@ static void damaged_prompt(float s) {
     if (missing) {
         ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Your game files are incomplete", "Seus arquivos do jogo estão incompletos"));
         ImGui::Spacing();
-        ImGui::TextUnformatted(TR("arc/data.trpfs, the file with the game's models, maps and texts (about 4.7 GB), is "
-                                  "missing from the game files' folder (extracted/romfs). The game closes as soon as it "
-                                  "starts without it.",
-                                  "Falta o arc/data.trpfs, o arquivo com os modelos, mapas e textos do jogo (cerca de "
-                                  "4,7 GB), na pasta dos arquivos do jogo (extracted/romfs). Sem ele o jogo fecha assim "
-                                  "que começa."));
+        ImGui::TextUnformatted(TR("Files the game reads as it starts are missing from the game files' folder "
+                                  "(extracted/romfs). The game closes as soon as it starts without them:",
+                                  "Faltam na pasta dos arquivos do jogo (extracted/romfs) arquivos que o jogo lê ao "
+                                  "começar. Sem eles o jogo fecha assim que começa:"));
+        ImGui::TextDisabled("%s", missing_names.c_str());
         ImGui::Spacing();
         ImGui::TextUnformatted(TR("To fix it: Settings > Delete game files, then choose your .xci / .nsp files again - "
                                   "the setup extracts everything itself.",

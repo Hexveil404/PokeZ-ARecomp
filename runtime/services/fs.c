@@ -132,13 +132,13 @@ static void base_open(void) {
         snprintf(path, sizeof path, "%s/arc/data.trpfd", g_romfs_dir);
         if (stat(path, &sb) == 0) {
             LOG("[fs] romfs: arc/data.trpfd %lld bytes (a folder extracted by another tool)\n", (long long)sb.st_size);
-            // (#311: a folder with Pokémon Z-A's index but not its packs - the game read null as it started. The start
-            // screen says so too: runtime/ui/launcher.mm launcher_verify_kick)
-            snprintf(path, sizeof path, "%s/arc/data.trpfs", g_romfs_dir);
-            bool none = stat(path, &sb) != 0;
-            if (none || sb.st_size < (1 << 20))
-                FATAL("the game files are incomplete: %s/arc/data.trpfs is %s (the game's packs, about 4.7 GB)\n",
-                      g_romfs_dir, none ? "missing" : "almost empty");
+            // (#311 #377: a folder with Pokémon Z-A's index but not all it reads as it starts - the game read null. The
+            // start screen says so too: runtime/ui/launcher.mm launcher_verify_kick)
+            extern const char *za_romfs_missing(const char *dir);
+            const char *miss = za_romfs_missing(g_romfs_dir);
+            if (miss)
+                FATAL("the game files are incomplete: missing from %s: %s (choose your .xci / .nsp files again: the "
+                      "setup extracts everything itself)\n", g_romfs_dir, miss);
         }
     } else {
         snprintf(path, sizeof path, "%s.bin", g_romfs_dir);  // (an older version's image)
@@ -1249,6 +1249,27 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
 }
 
 // a plain storage: a host file's bytes (add-on content)
+// Pokémon Z-A's files that a game folder extracted by another tool must have (the game reads them as it starts and
+// crashes on null without them): the packs (#311: only the index was there), the engine's config and the sound banks
+// (#377: a folder with arc/ alone). In the 2.0.0 and 2.0.2 RomFS. NULL: none missing, else their names,
+// comma-separated (also runtime/ui/launcher.mm launcher_verify_kick).
+const char *za_romfs_missing(const char *dir) {
+    static const char *const need[] = {"arc/data.trpfs", "system/config/data/trinity_config.trowc",
+                                       "audio/wwise/bin/Switch/Init.bnk", "audio/wwise/bin/Switch/COMMON.bnk",
+                                       "audio/wwise/bin/Switch/Stream.pck"};
+    static char out[512];
+    out[0] = 0;
+    for (size_t i = 0; i < sizeof need / sizeof *need; i++) {
+        char path[1200];
+        struct stat sb;
+        snprintf(path, sizeof path, "%s/%s", dir, need[i]);
+        if (stat(path, &sb) == 0 && (i || sb.st_size >= (1 << 20))) continue;  // (the packs: ~4.7 GB, not a stub)
+        size_t k = strlen(out);
+        snprintf(out + k, sizeof out - k, "%s%s", k ? ", " : "", need[i]);
+    }
+    return out[0] ? out : NULL;
+}
+
 static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
     switch (req->cmd) {

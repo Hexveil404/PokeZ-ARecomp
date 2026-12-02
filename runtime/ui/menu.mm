@@ -466,7 +466,23 @@ static void init(void) {
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
         if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg);
-        if (g_font && !g_font_big) { ImFontConfig b = cfg; b.FontNo = 0; g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b); }
+        if (g_font && !g_font_big) {
+            ImFontConfig b = cfg;
+            b.FontNo = 0;
+            g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b);
+#ifdef _WIN32
+            if (g_font_big) {
+                if (FILE *f = fopen("C:/Windows/Fonts/meiryo.ttc", "rb")) {
+                    fclose(f);
+                    ImFontConfig jp;
+                    jp.MergeMode = true;
+                    jp.OversampleH = jp.OversampleV = 1;
+                    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 56,
+                                                 &jp, io.Fonts->GetGlyphRangesJapanese());
+                }
+            }
+#endif
+        }
     }
     // the menu window itself: Baloo 2 SemiBold, as on the start screen (shipped, OFL), at its Settings window's sizes; the
     // FPS counter, overlays and on-screen keyboard keep the fonts above

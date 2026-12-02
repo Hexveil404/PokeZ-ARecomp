@@ -3302,7 +3302,19 @@ extern "C" void launcher_run(const char *root) {
         // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
         g_fb = b2 ? 1.5f : 1;
         auto add = [&](float units) { return io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges); };
-        F_SMALL = add(13), F_BODY = add(15), F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
+        F_SMALL = add(13);
+        F_BODY = add(15);
+#ifdef _WIN32
+        // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
+        if (F_BODY && file_exists("C:/Windows/Fonts/meiryo.ttc")) {
+            ImFontConfig jp;
+            jp.MergeMode = true;
+            jp.OversampleH = jp.OversampleV = 1;
+            io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 15 * g_fb * 1.5f,
+                                         &jp, io.Fonts->GetGlyphRangesJapanese());
+        }
+#endif
+        F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
     }
     if (!g_font_menu) {
         g_font_small = g_font_menu = io.Fonts->AddFontDefault();

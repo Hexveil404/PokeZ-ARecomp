@@ -52,7 +52,7 @@ bool maxwell_quad_ops;  // (vk_exec_init: the device has quad subgroup operation
 int maxwell_gather_bias_default;  // (vk_exec_init: the sub-texel bits on AMD / Intel Windows; gather_bias)
 bool maxwell_quad_deriv_default;  // (vk_exec_init: AMD; quad_deriv)
 bool maxwell_quad_control_ok, maxwell_quad_control_default;  // (vk_exec_init: the device has quad control; AMD: on)
-bool maxwell_lockstep_default = true;  // (vk_exec_init: helpers guaranteed - NVIDIA, or quad control on; quad_lockstep)
+bool maxwell_lockstep_default = true;  // (vk_exec_init: NVIDIA, AMD - bounded, quad_lockstep_turns - or quad control on)
 // (vulkan/device.c: the device has shaderOutputLayer. Without it - Dozen, DirectX 12 underneath - a vertex shader's
 // render target layer is written to a local and dropped: the draw goes to layer 0 instead of its pipeline failing)
 bool maxwell_output_layer = true;
@@ -491,13 +491,29 @@ static bool quad_control_on(void) {
 // the lockstep only runs where helpers are guaranteed: NVIDIA (seen here) or quad control on; elsewhere off - v0.1.17's eyes
 // (AMD GCN #203; Intel's frozen Ice Lake driver hung the GPU on it, #208).
 // 6 test: helpers never step, and don't count; 7 test: helpers never step and do count (v0.1.18 on GCN: the bug).
+// That cost GCN its eyes, though: v0.1.18's lockstep had fixed the player's eyes on a Ryzen 5600G's Vega 7 (#74, its
+// reporter's word), and with it off since v0.1.20 the grain came back there (#361, same PC, AMD 26.5.2). Only some
+// shaders stalled on GCN (#203: every NPC's eyes but the main cast's; #189: NPCs and a raid boss, the player's fine).
+// So now the lockstep has a bound of its own (quad_lockstep_turns): a quad still in step after that many turns is one
+// whose pcs no longer meet, and each pixel goes on alone from there - v0.1.17's way, for that quad only (helper
+// invocations, which draw nothing, stop at twice the bound). A stalled shader costs those turns instead of the
+// 100000-turn guard, and the lockstep runs on AMD without quad control again (vk_exec_init).
 static int quad_lockstep(void) {
     static int m = -1;
     if (m < 0) {
         const char *e = getenv("LARECOMP_SHADER_QUAD_LOCKSTEP");
-        m = e ? atoi(e) : maxwell_lockstep_default;  // (vk_exec_init: NVIDIA, or quad control on)
+        m = e ? atoi(e) : maxwell_lockstep_default;  // (vk_exec_init: NVIDIA, AMD, or quad control on)
     }
     return m;
+}
+
+// The lockstep's bound in turns of the pc state machine (quad_lockstep). A quad in step takes one turn per block any
+// of its pixels runs (the iris: the march loop's steps, ~10-30, plus ~15 blocks), far below it. LARECOMP_SHADER_
+// QUAD_LOCKSTEP_TURNS=<n> another bound (test), 0 none (v0.1.18's lockstep: up to the loop guard)
+static unsigned quad_lockstep_turns(void) {
+    static long t = -1;
+    if (t < 0) { const char *e = getenv("LARECOMP_SHADER_QUAD_LOCKSTEP_TURNS"); t = e ? atol(e) : 512; if (t < 0) t = 0; }
+    return (unsigned)t;
 }
 
 // Whether the SHFL at pc (into register d) is read by an FSWZADD as its first operand within the next few
@@ -2984,6 +3000,12 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         bool report = maxwell_guard_word && c->stage == STAGE_COMPUTE && c->info->uses_gmem;
         sp(&s, "  uint guard = 0u;\n  for (; guard < %uu; guard++) {\n", loop_guard());
         if (c->quad_lockstep && quad_lockstep() != 5) {  // (the quad's lowest pc runs, the others wait: quad_lockstep)
+            // (past quad_lockstep_turns - guard is the same in every pixel still in the loop - each pixel goes on
+            // alone and a finished one leaves, as without the lockstep. Helper invocations go on too, as their values
+            // still feed the real pixels' derivatives, but leave at twice the bound: one that doesn't step - the
+            // stall's other possible cause, LARECOMP_SHADER_QUAD_LOCKSTEP=7 - can't hold its quad to the guard)
+            unsigned lt = quad_lockstep_turns();
+            if (lt) sp(&s, "  if (guard < %uu) {\n", lt);
             sp(&s, quad_lockstep() != 6 ? "  { float pf_ = float(min(pc, 16777215u));\n"
                                         : "  { float pf_ = gl_HelperInvocation ? 16777215.0f : float(min(pc, 16777215u));\n");
             sp(&s, "%s"
@@ -2991,6 +3013,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
                    "    m_ = min(m_, m_ + dFdyFine(m_) * ((uint(gl_FragCoord.y) & 1u) == 0u ? 1.0f : -1.0f));\n"
                    "    if (m_ >= 16777215.0f) break;\n    if (float(min(pc, 16777215u)) != m_) { %scontinue; } }\n",
                "", quad_lockstep() == 4 ? "waited_ = true; " : "");
+            if (lt) sp(&s, "  } else if (pc >= 16777215u || (gl_HelperInvocation && guard >= %uu)) break;\n", lt * 2);
             if (quad_lockstep() == 6 || quad_lockstep() == 7)  // (test: helpers never step, as on AMD without quad control)
                 sp(&s, "  if (gl_HelperInvocation) continue;\n");
             // a case's fall-through into the next one: a jump, so the next block starts at the top of a turn
@@ -3526,7 +3549,7 @@ static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const
         if ((((const uint64_t *)code)[i] & 0xfff0000000000000ull) == 0xe250000000000000ull) return 0;  // BRX
     // (the straight-line switch is in the key: on and off translations of one shader differ, and a GPU that changes
     // the default - AMD - or a player's LARECOMP_SHADER_FLAT must not load the other form)
-    uint64_t v[7] = {(uint64_t)stage, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep(), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
+    uint64_t v[7] = {(uint64_t)stage, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep() + ((uint64_t)quad_lockstep_turns() << 12), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, cache_build, sizeof cache_build), v, sizeof v), key, sizeof *key);
     h = fnv(h, blob, (size_t)(code - blob) + end * 8);
     return h ? h : 1;

@@ -1542,9 +1542,14 @@ void vk_exec_init(void) {
         // The iris lockstep (translate.c quad_lockstep) needs helper invocations that step with the quad: NVIDIA's do (seen
         // here), and quad control's full quads promise it. Elsewhere it ran to its loop guard on every eye: 9 fps on AMD
         // GCN (#203), and on Intel's frozen Ice Lake driver (Vulkan 1.3.215, no quad control) the slow iGPU took long
-        // enough to hang the GPU - device lost after 25 s to 4 min, at any resolution (#208)
+        // enough to hang the GPU - device lost after 25 s to 4 min, at any resolution (#208). Since the lockstep's own
+        // bound (translate.c quad_lockstep_turns: a quad whose pcs don't meet goes on pixel by pixel after 512 turns)
+        // AMD without quad control has it again: on GCN it fixed the player's eyes (#74, Vega 7) and only some shaders
+        // stalled (#203 NPCs), now for 512 turns instead of the guard's 100000; without it the grain is back (#361).
+        // Intel without quad control stays off (no report that it helps there, and #208's GPU is slow).
         extern bool maxwell_lockstep_default;
-        maxwell_lockstep_default = g_vk.props.vendorID == 0x10de || qc_on;
+        bool amd_noqc = g_vk.props.vendorID == 0x1002 && !qc_on;
+        maxwell_lockstep_default = g_vk.props.vendorID == 0x10de || qc_on || amd_noqc;
         LOG("[vk] fragment shaders' own derivatives: %s (LARECOMP_SHADER_QUAD_CONTROL, LARECOMP_SHADER_QUAD_DERIV); the driver's "
             "quad control and maximal reconvergence: %s; quads in step through the iris loop: %s (LARECOMP_SHADER_QUAD_LOCKSTEP)\n",
             qc_on ? "quad swaps in full quads, quads kept together (quad control)"
@@ -1552,7 +1557,9 @@ void vk_exec_init(void) {
             : maxwell_quad_deriv_default ? "the hardware's (AMD: helpers in quad swaps)" : "quad swaps",
             g_vk.quad_control ? "yes" : "no",
             getenv("LARECOMP_SHADER_QUAD_LOCKSTEP") ? getenv("LARECOMP_SHADER_QUAD_LOCKSTEP")
-            : !maxwell_lockstep_default ? "no (no quad control: helpers can't be relied on, #203 #208)" : "yes");
+            : !maxwell_lockstep_default ? "no (no quad control: helpers can't be relied on, #203 #208)"
+            : amd_noqc ? "yes, bounded (AMD without quad control: a quad that doesn't meet goes on alone after 512 turns, "
+                         "#203 #361; LARECOMP_SHADER_QUAD_LOCKSTEP_TURNS)" : "yes");
     }
     LOG("[vk] subgroups: %u lanes, quad operations in fragment shaders: %s\n", sg.subgroupSize, maxwell_quad_ops ? "yes" : "no");
     if (!getenv("LARECOMP_SHADER_FLAT") && !maxwell_flat_default)

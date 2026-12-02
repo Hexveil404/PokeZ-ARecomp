@@ -289,7 +289,10 @@ Mods que trocam arquivos do jogo (uma pasta `romfs`): traduções, texturas, mod
 arraste o mod para a janela); eles ficam em `mods/`. Quando dois mods trocam o mesmo arquivo, vale o que está mais
 acima na lista.
 
-Mods que mudam o código do jogo (`exefs`, patches IPS, plugins de cheats) não funcionam num jogo recompilado.
+Mods que mudam o código do jogo (uma pasta `exefs`) funcionam quando são um programa exlaunch / Hakkun (`subsdk0`-`9`,
+como o Atmosphère carrega) ou patches `.pchtxt` do IPSwitch. O código deles fica desligado até você ligar o botão
+**Código** do mod na página Mods; aí ele é compilado para o seu PC uma vez (cerca de um minuto). Patches `.ips` binários
+e códigos de cheat (`cheats/*.txt`) não funcionam.
 
 ## Multiplayer (teste)
 

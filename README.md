@@ -296,7 +296,10 @@ Mods that replace game files (a `romfs` folder): translations, textures, models.
 (or drop the mod onto the window); they are kept in `mods/`. When two mods replace the same file, the one higher in the
 list wins.
 
-Mods that change the game's code (`exefs`, IPS patches, cheat plugins) do not work with a recompiled game.
+Mods that change the game's code (an `exefs` folder) work when they are an exlaunch / Hakkun program (`subsdk0`-`9`,
+as Atmosphère loads it) or IPSwitch `.pchtxt` patches. Their code stays off until you turn on the mod's **Code** switch on
+the Mods page; it is then compiled for your PC once (about a minute). Binary `.ips` patches and cheat codes
+(`cheats/*.txt`) don't work.
 
 ## Multiplayer (test)
 

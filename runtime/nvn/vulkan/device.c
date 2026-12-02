@@ -1276,6 +1276,56 @@ static void create_device(void) {
         ai.pHeapSizeLimit = heap_limit;
     }
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
+    // (test, #362: LARECOMP_TEST_VRAM_LEAVE_MB=<n> - video memory taken up at the start, in 256 MB blocks of device-local
+    // memory each written once, until about n MB of the device-local heap's budget is left: a smaller GPU's memory
+    // pressure on the driver, with LARECOMP_TEST_HEAP_LIMIT_MB=<n> for what our own allocator sees. Never freed.)
+    if (getenv("LARECOMP_TEST_VRAM_LEAVE_MB")) {
+        uint64_t leave = (uint64_t)atoll(getenv("LARECOMP_TEST_VRAM_LEAVE_MB")) << 20, taken = 0;
+        // (the driver's own numbers: VMA's are cut to LARECOMP_TEST_HEAP_LIMIT_MB)
+        VkPhysicalDeviceMemoryBudgetPropertiesEXT bp = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_BUDGET_PROPERTIES_EXT};
+        VkPhysicalDeviceMemoryProperties2 mp2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PROPERTIES_2, .pNext = &bp};
+        vkGetPhysicalDeviceMemoryProperties2(g_vk.phys, &mp2);
+        const VkPhysicalDeviceMemoryProperties *mp = &mp2.memoryProperties;
+        struct { uint64_t budget, usage; } b[VK_MAX_MEMORY_HEAPS];
+        for (uint32_t h = 0; h < mp->memoryHeapCount; h++)
+            b[h].budget = budget ? bp.heapBudget[h] : mp->memoryHeaps[h].size, b[h].usage = budget ? bp.heapUsage[h] : 0;
+        uint32_t type = UINT32_MAX;
+        for (uint32_t i = 0; i < mp->memoryTypeCount && type == UINT32_MAX; i++)
+            if (mp->memoryTypes[i].propertyFlags == VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) type = i;
+        if (type != UINT32_MAX) {
+            uint32_t heap = mp->memoryTypes[type].heapIndex;
+            uint64_t want = b[heap].budget > leave + b[heap].usage ? b[heap].budget - leave - b[heap].usage : 0;
+            VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .queueFamilyIndex = g_vk.qfam};
+            VkCommandPool pool;
+            VkCommandBuffer cb;
+            VkCommandBufferAllocateInfo ci = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO,
+                                              .level = VK_COMMAND_BUFFER_LEVEL_PRIMARY, .commandBufferCount = 1};
+            VK_CHECK(vkCreateCommandPool(g_vk.dev, &pi, NULL, &pool));
+            ci.commandPool = pool;
+            VK_CHECK(vkAllocateCommandBuffers(g_vk.dev, &ci, &cb));
+            VkCommandBufferBeginInfo bi = {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+            vkBeginCommandBuffer(cb, &bi);
+            const uint64_t block = 256ull << 20;
+            while (taken + block <= want) {
+                VkMemoryAllocateInfo mai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = block, .memoryTypeIndex = type};
+                VkDeviceMemory mem;
+                VkBufferCreateInfo bci = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = block,
+                                          .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+                VkBuffer buf;
+                if (vkAllocateMemory(g_vk.dev, &mai, NULL, &mem) != VK_SUCCESS) break;
+                if (vkCreateBuffer(g_vk.dev, &bci, NULL, &buf) != VK_SUCCESS) break;
+                vkBindBufferMemory(g_vk.dev, buf, mem, 0);
+                vkCmdFillBuffer(cb, buf, 0, VK_WHOLE_SIZE, 0x5a5a5a5a);  // (written: really placed in video memory)
+                taken += block;
+            }
+            vkEndCommandBuffer(cb);
+            VkSubmitInfo si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cb};
+            vkQueueSubmit(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+            vkQueueWaitIdle(g_vk.queue);
+            LOG("[vk] test: %llu MB of video memory taken up, about %llu MB left (LARECOMP_TEST_VRAM_LEAVE_MB)\n",
+                (unsigned long long)(taken >> 20), (unsigned long long)(leave >> 20));
+        }
+    }
     vk_log_memory("start");
 
     VkSemaphoreTypeCreateInfo st = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,

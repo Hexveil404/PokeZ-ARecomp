@@ -426,6 +426,46 @@ static void ch_set_install(void) {
     }
     LOG("[pace] channel 0: smooth duration (clock set function %llx)\n", (unsigned long long)fn);
 }
+// The player on a ladder (#384): at ~37 fps the smooth duration (and runs) left the player held at the top of a ladder
+// and then fallen back down, every time on a replay of the reporter's save; 60 / 30 / 17 fps climbed over. A climb's
+// end needs channel 0 on the world's own ticks, frame by frame (the accumulator's step: over the edge at once on the
+// replay), which is what gets a roll stuck (see frame_step) - and nobody rolls on a ladder. So while the climb's update
+// runs (a vtable's per-frame call made only from a ladder's foot to its top or a fall: found by counting the functions
+// a climb runs that walking doesn't), and a few frames after, channel 0 takes the world's step. 2.0.0 and 2.0.2, by
+// their code; other builds keep the rule in frame_step. LARECOMP_CLIMB_CH0=0 off.
+static GuestFn g_climb_orig;
+static _Atomic bool g_climb_seen;  // (the climb's update ran since channel 0's last step)
+static void climb_hook(Cpu *c) {
+    atomic_store_explicit(&g_climb_seen, true, memory_order_relaxed);
+    g_climb_orig(c);
+}
+static void climb_install(void) {
+    static bool tried;
+    if (tried) return;
+    tried = true;
+    const char *e = ENV("LARECOMP_CLIMB_CH0");
+    if (e && !atoi(e)) { LOG("[pace] ladder: channel 0 as everywhere else (LARECOMP_CLIMB_CH0=0)\n"); return; }
+    static const struct { uint8_t id[8]; uint64_t off; } builds[] = {
+        {{0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A}, 0x26ae458},  // 2.0.2
+        {{0x8A, 0x1C, 0x86, 0xC4, 0x37, 0x39, 0x4B, 0x69}, 0x26aea78},  // 2.0.0
+    };
+    // (its first instructions, the same in both: sub sp, sp, #0x190 / str d8 / stp x29, x30 / stp x28..x19 / add x29 /
+    // ldr x10, [x0, #0x328])
+    static const uint32_t code[] = {0xd10643ff, 0xfd0093e8, 0xa9137bfd, 0xa9146ffc, 0xa91567fa, 0xa9165ff8,
+                                    0xa91757f6, 0xa9184ff4, 0x9104c3fd, 0xf941940a};
+    if (!g_nmodules) return;
+    for (size_t i = 0; i < sizeof builds / sizeof builds[0]; i++) {
+        if (memcmp(g_main_build_id, builds[i].id, 8)) continue;
+        uint64_t fn = g_modules[0].base + builds[i].off;
+        if (memcmp((const void *)(uintptr_t)fn, code, sizeof code) || !(g_climb_orig = dispatch_lookup(fn))) {
+            LOG("[pace] ladder: climb update not recognised (%llx)\n", (unsigned long long)fn);
+            return;
+        }
+        hle_override(fn, climb_hook, "za_climb_update");
+        LOG("[pace] ladder: channel 0 on the world's step while climbing (climb update %llx)\n", (unsigned long long)fn);
+        return;
+    }
+}
 static uint32_t frame_step(uint32_t game_step, uint32_t channel, bool on) {
     // The per-frame mode (rt_za_frame_cfg, below) brought the stuck-after-a-roll back: the player's code takes the
     // game's frame mode a frame late, so the first frame run in the 30 fps mode after a 60 fps one handed channel 0 two
@@ -483,9 +523,17 @@ static uint32_t frame_step(uint32_t game_step, uint32_t channel, bool on) {
             g_cam_dur = cam ? cam_duration(g_ch0_world, !was) : 0;
             was = cam;
         }
-        g_ch0_smooth = dyn0 && (ch0 == 6 || (ch0 == 7 && slow)) && g_ch_set_hooked;
+        // (on a ladder - climb_install - and LARECOMP_CLIMB_HOLD (20) frames after its update last ran: the world's step)
+        static int climb, hold = -1;
+        if (hold < 0) hold = ENV("LARECOMP_CLIMB_HOLD") ? atoi(ENV("LARECOMP_CLIMB_HOLD")) : 20;
+        if (atomic_exchange_explicit(&g_climb_seen, false, memory_order_relaxed)) {
+            if (!climb && dyn0) LOG("[pace] ladder: climbing\n");
+            climb = hold + 1;
+        } else if (climb) climb--;
+        g_ch0_smooth = dyn0 && !climb && (ch0 == 6 || (ch0 == 7 && slow)) && g_ch_set_hooked;
         if (!g_ch0_smooth) g_ch0_restart = true;
         if (g_ch0_smooth) return g_ch0_world - 1;  // (the set function's override hands channel 0 its duration instead)
+        if (dyn0 && climb) return g_ch0_world - 1;
     }
     if (dyn0 && ch0 >= 5 && ch0 <= 7) {
         static int run = -1;
@@ -520,7 +568,7 @@ uint32_t rt_za_frame_step(uint32_t game_step, uint32_t channel) {
     static bool counted;
     if (!counted && channel == 0 && last_channel > 0) counted = true, LOG("[pace] clock channels: %u\n", last_channel + 1);
     last_channel = channel;
-    if (channel == 0 && on && g_settings.frame_dt) ch_set_install();  // (once: channel 0's smooth duration)
+    if (channel == 0 && on && g_settings.frame_dt) { ch_set_install(); climb_install(); }  // (once: channel 0's smooth duration, its ladder rule)
     uint32_t r = frame_step(game_step, channel, on);
     {   // ticks handed to channel 0 and channel 1 (the world's speed), logged once a minute of channel-0 calls: with
         // the per-frame mode they must stay equal, or channel 0 runs slower than the world (see frame_step)

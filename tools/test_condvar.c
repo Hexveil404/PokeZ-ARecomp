@@ -22,6 +22,7 @@ const char *plat_symbol(uint64_t pc, uint64_t *offset) { abort(); }
 void plat_print_backtrace(void) { abort(); }
 // (ZA Recomp's kernel.c: the audio threads in a hang dump, guest memory reset on reboot, HLE allocations - unused here)
 void audio_wait_dump(void) {}
+void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp) { (void)prefix, (void)x, (void)sp; }  // (#359)
 bool plat_reset_guest(uint64_t lo, uint64_t hi) { (void)lo; (void)hi; abort(); }
 void *hle_alloc(uint64_t size) { (void)size; abort(); }
 void crash_handler_install(void) { abort(); }

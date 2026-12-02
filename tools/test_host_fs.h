@@ -74,6 +74,10 @@ bool settings_list_has(const char *list, const char *name) { return false; }
 bool settings_mod_code_on(const char *name) { return false; }  // (and where its romfs / exefs is: the real code)
 #include "../runtime/services/mod_layout.c"
 const char *pl_prompt_set(void) { return NULL; }
+// (runtime/profiles.c: the save folder as without profiles - LARECOMP_SAVE_DIR, else save)
+const char *rt_save_root(void) { const char *e = getenv("LARECOMP_SAVE_DIR"); return e && *e ? e : "save"; }
+const char *rt_profile(void) { return ""; }
+const char *aoc_guest_chain(void) { return ""; }  // (runtime/services/misc.c: the [aoc] lines' caller chain)
 #ifdef _WIN32  /* (as runtime/platform/windows.c: shared for delete, so an open save can be renamed over - the autosave fix) */
 #include <windows.h>
 #include <io.h>

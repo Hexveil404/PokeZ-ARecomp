@@ -1428,6 +1428,18 @@ RT_ON_RESET(menu_reset) {
     pthread_mutex_unlock(&q_lock);
 }
 
+// #385: the name entry's on-screen keyboard (a controller connected) opens with the cursor on its "A" key; since #374
+// Enter reaches ImGui (it confirms there), and ImGui's keyboard navigation pressed the key under the cursor with it:
+// "Talos" + Enter became "TalosA" (Space too). While the on-screen keyboard is up, keys are text and Enter / Esc only
+// confirm / cancel, as in osk_draw: keyboard navigation off, given back when it closes.
+static bool g_kbd_nav_off;
+static void kbd_nav_keyboard(ImGuiIO &io, bool off) {
+    if (off && !g_kbd_nav_off && (io.ConfigFlags & ImGuiConfigFlags_NavEnableKeyboard))
+        io.ConfigFlags &= ~ImGuiConfigFlags_NavEnableKeyboard, g_kbd_nav_off = true;
+    else if (!off && g_kbd_nav_off)
+        io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard, g_kbd_nav_off = false;
+}
+
 static void keyboard_draw(ImGuiIO &io, float scale) {
     ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(0, 0, 0, 120));
     float w = fminf(io.DisplaySize.x * 0.9f, 1100 * scale);
@@ -1448,6 +1460,7 @@ static void keyboard_draw(ImGuiIO &io, float scale) {
     bool pad = !getenv("LARECOMP_KBD_KEYBOARD") && (g_last_pad.load() || SDL_HasGamepad()),
          appearing = sequence != drawn_sequence || pad != was_pad;
     drawn_sequence = sequence, was_pad = pad;
+    kbd_nav_keyboard(io, pad);
     // A new prompt needs a fresh field even if it opens before an idle frame.
     ImGui::PushID((int)sequence);
     const bool escape = ImGui::IsKeyPressed(ImGuiKey_Escape, false);
@@ -1999,6 +2012,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     }
 
     if (kbd) keyboard_draw(io, scale);
+    else kbd_nav_keyboard(io, false);  // (#385: the name entry closed - keyboard navigation back)
     ImGui::Render();
     g_text_busy = open && ui_text_busy();
 #ifdef __APPLE__

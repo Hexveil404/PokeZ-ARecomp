@@ -94,6 +94,7 @@ SETTINGS_HARNESS = r'''
 #include "settings.h"
 bool bind_settings_load(const char *k,const char *v) {(void)k;(void)v;return false;}
 void bind_settings_save(FILE *f) {(void)f;}
+const char *rt_settings_path(void) {const char *e=getenv("LARECOMP_SETTINGS");return e&&*e?e:"larecomp.ini";}
 int main(int argc,char **argv) {
     assert(argc==3 && !g_settings.xbox_attack_layout);
     settings_load();

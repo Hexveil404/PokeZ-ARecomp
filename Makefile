@@ -35,6 +35,14 @@ DEPS      ?=
 MINFLAG  := $(if $(MACOS_MIN),-mmacosx-version-min=$(MACOS_MIN))
 CC       := clang $(MINFLAG) $(CROSS)
 CXX      := clang++ $(MINFLAG) $(CROSS)
+# Windows (MSYS2): clang.exe, clang++.exe, clang-cl.exe and clang-cpp.exe are hard links of one program, which takes C
+# or C++ from its own file name - and under make -j that name can come back as another link's, one a job running at the
+# same moment started: C files were built as C++ on the CI's runner ("treating 'c' input as 'c++' when in C++ mode",
+# then void * errors), from e87c5dd9 on. The mode said outright, whatever the name.
+ifeq ($(PLATFORM),windows)
+CC       := clang --driver-mode=gcc $(MINFLAG) $(CROSS)
+CXX      := clang --driver-mode=g++ $(MINFLAG) $(CROSS)
+endif
 IMGUI    := third_party/imgui
 # GENOPT: the generated code's optimization (-O0 builds in seconds: some lifted functions take clang -O1 minutes)
 GENOPT   ?= -O1

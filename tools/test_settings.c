@@ -1,6 +1,7 @@
 // Exercise the actual parser/resolver/save path with isolated configuration files.
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "settings.h"
 
@@ -74,4 +75,6 @@ int main(int argc, char **argv) {
 }
 // (ZA Recomp's settings.c sizes its recommended video settings by the machine)
 int SDL_GetNumLogicalCPUCores(void) { return 8; }
+// (runtime/profiles.c: the settings file as without profiles - LARECOMP_SETTINGS, else larecomp.ini)
+const char *rt_settings_path(void) { const char *e = getenv("LARECOMP_SETTINGS"); return e && *e ? e : "larecomp.ini"; }
 int SDL_GetSystemRAM(void) { return 16384; }

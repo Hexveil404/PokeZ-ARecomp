@@ -143,14 +143,14 @@ for the original text and button icons; without them a substitute font is used.
 
 ### Third-party launchers
 
-ZA Recomp is meant to be opened directly (`lasrecomp.exe`). **Launchers that hide the game's logs, or move them
-somewhere else without telling the player what to attach to a report, aren't supported**: the logs that show a
-problem don't reach us, and a report from them can't be looked into.
+ZA Recomp is meant to be opened directly (`lasrecomp.exe`). **External launchers aren't supported**, RecompLauncher
+included: they aren't part of this project, and the way they start the game, the folders they use and where they put
+the logs are theirs. A problem that only happens through a launcher goes to that launcher's own project (RecompLauncher:
+[its issues](https://github.com/elripalda/RecompLauncher/issues)).
 
-The only launcher supported at the moment is [RecompLauncher](https://github.com/elripalda/RecompLauncher). The
-support covers the game, not the launcher: problems with the launcher itself go to its own project. In a report, say
-that you play through it and attach its logs (**Settings > About > Troubleshoot > Export Logs**, a zip with what the
-game printed).
+`recomplauncher.json` is only there so [RecompLauncher](https://github.com/elripalda/RecompLauncher) can pick up our
+releases and updates; nothing else of it is ours. Before reporting a bug here, check that it also happens when
+`lasrecomp.exe` is opened directly, and attach that run's logs (`logs/`).
 
 ### Mega Dimension DLC
 

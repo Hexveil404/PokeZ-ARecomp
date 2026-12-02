@@ -141,13 +141,14 @@ Os seus arquivos nunca são alterados. Se quiser, importe as fontes do seu conso
 
 ### Launchers de terceiros
 
-O ZA Recomp é feito para ser aberto direto (`lasrecomp.exe`). **Launchers que escondem os logs do jogo, ou mudam eles
-de lugar sem informar ao jogador o que anexar num relato, não têm suporte**: os logs que mostram o problema não chegam
-até nós, e um relato vindo deles não tem como ser analisado.
+O ZA Recomp é feito para ser aberto direto (`lasrecomp.exe`). **Launchers externos não têm suporte**, incluindo o
+RecompLauncher: eles não fazem parte deste projeto, e o jeito como abrem o jogo, as pastas que usam e onde guardam os
+logs são deles. Um problema que só acontece por um launcher vai para o projeto do próprio launcher (RecompLauncher:
+[issues dele](https://github.com/elripalda/RecompLauncher/issues)).
 
-O único launcher com suporte no momento é o [RecompLauncher](https://github.com/elripalda/RecompLauncher). O suporte é
-ao jogo, não ao launcher: problemas do próprio launcher são com o projeto dele. No relato, diga que joga por ele e
-anexe os logs dele (**Settings > About > Troubleshoot > Export Logs**, um zip com o que o jogo escreveu).
+O `recomplauncher.json` existe só para o [RecompLauncher](https://github.com/elripalda/RecompLauncher) receber os
+nossos lançamentos e atualizações; nada além disso é nosso. Antes de relatar um bug aqui, veja se ele também acontece
+abrindo o `lasrecomp.exe` direto, e anexe os logs dessa execução (`logs/`).
 
 ### DLC Mega Dimension
 

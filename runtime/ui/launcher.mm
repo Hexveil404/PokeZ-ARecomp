@@ -551,6 +551,40 @@ static bool is_dir(const std::string &p) {
     return stat(p.c_str(), &st) == 0 && S_ISDIR(st.st_mode);
 }
 
+// #341 #383: the Mega Dimension DLC (add-on 0100f43008c45002) the game files hold. The official package's data is a
+// 604-byte RomFS with one empty keyfile.dat (FNV-1a below, the same check as the [aoc] line at boot, services/misc.c);
+// anything else (another package of that id, a made-up one) leaves the title screen on "Downloadable content purchased"
+// and the Mega Dimension mission never starts, while the Play page said "+ DLC". Read again when the file changes.
+enum DlcState { DLC_NONE, DLC_OFFICIAL, DLC_NOT_OFFICIAL };
+static DlcState mega_dimension_dlc(const std::string &root) {
+    static std::string s_path;
+    static time_t s_mtime = -1;
+    static off_t s_size = -1;
+    static DlcState s_state = DLC_NONE;
+    std::string path = root + "/aoc/0100f43008c45002.bin";
+    struct stat st;
+    if (stat(path.c_str(), &st) != 0) return s_path = path, s_mtime = -1, s_size = -1, s_state = DLC_NONE;
+    if (path == s_path && st.st_mtime == s_mtime && st.st_size == s_size) return s_state;
+    s_path = path, s_mtime = st.st_mtime, s_size = st.st_size;
+    uint64_t h = 0xCBF29CE484222645ull;
+    bool read = false;
+    if (st.st_size > 0 && st.st_size <= (1 << 20))
+        if (FILE *f = fopen(path.c_str(), "rb")) {
+            uint8_t b[4096];
+            for (size_t n; (n = fread(b, 1, sizeof b, f)) > 0;)
+                for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001B3ull;
+            read = !ferror(f);
+            fclose(f);
+        }
+    s_state = read && h == 0xcc1b6f8f17bba8d6ull ? DLC_OFFICIAL : DLC_NOT_OFFICIAL;
+    rt_launcher_log("[launcher] Mega Dimension DLC: %s (aoc/0100f43008c45002.bin, %lld bytes, FNV-1a %016llx)\n",
+                    s_state == DLC_OFFICIAL ? "the official data"
+                                            : "NOT the official data: its mission won't start, the title screen says "
+                                              "\"purchased\" (#383)",
+                    (long long)st.st_size, (unsigned long long)h);
+    return s_state;
+}
+
 // The game data's RomFS: the image a package setup makes (romfs.bin), or the folder an extracted / .nup
 // setup leaves (romfs/). zaprompts reads either.
 static std::string romfs_source(void) {
@@ -2848,11 +2882,16 @@ static void page_title(ImDrawList *dl, float x, float y, const char *kicker, con
 }
 
 // chips under the Play page's title: version, mods on, the save's date
-static float chip(ImDrawList *dl, float x, float y, int ic, const std::string &t) {
+static float chip(ImDrawList *dl, float x, float y, int ic, const std::string &t, ImU32 accent = 0) {
     float tw = text_size(F_BODY, 14, t.c_str()).x, w = tw + 30 + 22, h = 34;
     dl->AddRectFilled(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 18), h / 2 * g_s);
-    dl->AddRect(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 32), h / 2 * g_s, 0, 1.2f * g_s);
-    icon(dl, ic, x + 22, y + h / 2, 16, C_TEAL);
+    dl->AddRect(P(x, y), P(x + w, y + h), accent ? accent : IM_COL32(255, 255, 255, 32), h / 2 * g_s, 0, 1.2f * g_s);
+    if (ic == IC_NONE && accent) {  // (a warning: "!" in a ring)
+        dl->AddCircle(P(x + 22, y + h / 2), 7.5f * g_s, accent, 0, 1.6f * g_s);
+        dl->AddLine(P(x + 22, y + h / 2 - 4), P(x + 22, y + h / 2 + 1), accent, 1.8f * g_s);
+        dl->AddCircleFilled(P(x + 22, y + h / 2 + 4), 1.1f * g_s, accent);
+    } else
+        icon(dl, ic, x + 22, y + h / 2, 16, accent ? accent : C_TEAL);
     text(dl, F_BODY, 14, x + 36, y + (h - text_size(F_BODY, 14, t.c_str()).y) / 2, C_TEXT, t.c_str());
     return w;
 }
@@ -3793,8 +3832,16 @@ extern "C" void launcher_run(const char *root) {
                                                                               "compilado para este PC."), w).y + 18;
                     if (!g_save_scanned) saves_scan();
                     float cx = x;
-                    cx += chip(dl, cx, ty, IC_CHECK, std::string(TR("Version ", "Versão ")) + game_version(g_root) +
-                                                      (is_dir(g_root + "/aoc") ? " + DLC" : "")) + 8;
+                    DlcState dlc = mega_dimension_dlc(g_root);
+                    std::string ver = std::string(TR("Version ", "Versão ")) + game_version(g_root);
+                    if (dlc == DLC_NOT_OFFICIAL) {  // (#383: "+ DLC" while the game gets data that isn't the DLC's)
+                        cx += chip(dl, cx, ty, IC_NONE, ver + TR(" + DLC not official", " + DLC não oficial"), C_GOLD) + 8;
+                        bar = {C_GOLD, TR("The Mega Dimension DLC file isn't the official one: its mission won't start · "
+                                          "Change game folder and pick the official DLC .nsp",
+                                          "O arquivo do DLC Mega Dimension não é o oficial: a missão dele não começa · "
+                                          "Trocar pasta do jogo e escolha o .nsp oficial do DLC")};
+                    } else
+                        cx += chip(dl, cx, ty, IC_CHECK, ver + (is_dir(g_root + "/aoc") ? " + DLC" : "")) + 8;
                     int on = mods_on_count();
                     char mods_t[64];
                     snprintf(mods_t, sizeof mods_t, on == 1 ? TR("1 mod on", "1 mod ativo") : TR("%d mods on", "%d mods ativos"), on);

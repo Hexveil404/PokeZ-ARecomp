@@ -70,13 +70,27 @@
       "id": "keys",
       "label": "Nintendo Switch prod.keys",
       "role": "key",
-      "shared": "switch.prod-keys"
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "keys"
+          ]
+        }
+      ]
     },
     {
       "id": "title-keys",
       "label": "Nintendo Switch title.keys",
       "role": "key",
-      "shared": "switch.title-keys"
+      "formats": [
+        {
+          "type": "file",
+          "extensions": [
+            "keys"
+          ]
+        }
+      ]
     }
   ],
   "start": {

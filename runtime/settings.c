@@ -64,6 +64,7 @@ Settings g_settings = {
     .tex_hd = true,
     .tex_hd_cache_mb = 512,
     .taa_render = 100,
+    .dlss_render = 67,
     .shadow_res = 1,
     .shadow_sharp = 1,
     .gtao_strength = 100,
@@ -171,7 +172,8 @@ void settings_resolve_defaults(bool integrated) {
     if (g_settings.upscaler_auto) g_settings.upscaler = g_default_upscaler;
     if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
     LOG("[settings] %s GPU: upscaler %s (%s), resolution %s (%s), anti-aliasing %s\n", integrated ? "integrated" : "discrete / other",
-        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "metalfx",
+        g_settings.upscaler == UPSCALE_BILINEAR ? "bilinear" : g_settings.upscaler == UPSCALE_FSR1 ? "fsr1"
+        : g_settings.upscaler == UPSCALE_DLSS ? "dlss" : "metalfx",
         g_settings.upscaler_auto ? "default" : "chosen", res_name(g_settings.res_mode), g_settings.res_auto ? "default" : "chosen",
         g_settings.antialias == AA_SMAA ? "smaa" : "off");
 }
@@ -361,7 +363,12 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
-            if (!g_settings.upscaler_auto) g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR : UPSCALE_SHARP;
+            if (!g_settings.upscaler_auto)
+                g_settings.upscaler = !strcmp(val, "bilinear") ? UPSCALE_BILINEAR
+#ifndef __APPLE__
+                                      : !strcmp(val, "dlss") ? UPSCALE_DLSS
+#endif
+                                      : UPSCALE_SHARP;
             else g_settings.upscaler = g_default_upscaler;
         }
         else if (!strcmp(key, "antialias")) g_settings.antialias = !strcmp(val, "off") ? AA_OFF : AA_SMAA;  // ("fxaa": SMAA now)
@@ -373,6 +380,7 @@ void settings_load(void) {
             for (int i = 0; i < TAA_N; i++) if (!strcmp(val, taa_names[i])) g_settings.taa = i;
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
+        else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
@@ -519,11 +527,12 @@ void settings_save(void) {
     fprintf(f, "water_vivid = %d\n", g_settings.water_vivid);
     fprintf(f, "tex_dump = %d\n", g_settings.tex_dump);
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :
-                                   g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : "bilinear");
+                                   g_settings.upscaler == UPSCALE_FSR1 ? "fsr1" : g_settings.upscaler == UPSCALE_DLSS ? "dlss" : "bilinear");
     fprintf(f, "antialias = %s\n", g_settings.antialias == AA_SMAA ? "smaa" : "off");
     fprintf(f, "sharpening = %s\n", sharpen_names[g_settings.sharpen >= 0 && g_settings.sharpen < SHARPEN_N ? g_settings.sharpen : 0]);
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
+    fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);

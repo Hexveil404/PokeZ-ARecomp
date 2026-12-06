@@ -63,6 +63,11 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
+#ifdef _WIN32
+#define DLSS_FILE "nvngx_dlss.dll"
+#else
+#define DLSS_FILE "libnvidia-ngx-dlss.so.*"
+#endif
 extern "C" bool vk_fsr4_available(void);
 }
 
@@ -836,24 +841,76 @@ static void tab_display(bool in_game) {
                             "upscaler, sharper. Bilinear: plain and soft.",
                             "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. MetalFX: o "
                             "upscaler da Apple, mais nítido. Bilinear: simples e suave.");
+        const int n_ups = 2;
 #else
-        const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1"};
+        // (NVIDIA DLSS: the 3D scene drawn at a share of the internal resolution - DLSS mode below - and rebuilt at the
+        // whole of it by DLSS from several frames, in place of the temporal anti-aliasing: exec.c vk_taa_render_share)
+        const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "NVIDIA DLSS"};
+        const int n_ups = 3;
         const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                            "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft.",
-                            "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. AMD FSR 1: "
-                            "ampliação que respeita as bordas, com nitidez - mais nítido. Bilinear: simples e suave.");
+                            "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft. NVIDIA DLSS: the "
+                            "world is drawn at a share of the internal resolution (DLSS mode below) and NVIDIA's DLSS "
+                            "rebuilds it at the full one from several frames - faster, and it smooths edges too, in "
+                            "place of Temporal anti-aliasing. The HUD stays sharp. NVIDIA RTX GPUs, with "
+#ifdef _WIN32
+                            "nvngx_dlss.dll next to lasrecomp.exe; "
+#else
+                            "NVIDIA's driver and libnvidia-ngx-dlss.so.* in the data folder; "
 #endif
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
-        char udm[700];
-        if (g_settings.res_mode == RES_MATCH) {  // (renders at the window's size: nothing to scale up)
+                            "the first time, it applies from the next start.",
+                            "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. AMD FSR 1: "
+                            "ampliação que respeita as bordas, com nitidez - mais nítido. Bilinear: simples e suave. "
+                            "NVIDIA DLSS: o mundo é desenhado numa parte da resolução interna (Modo do DLSS abaixo) e o "
+                            "DLSS da NVIDIA o reconstrói na resolução cheia a partir de vários quadros - mais rápido, e "
+                            "também suaviza as bordas, no lugar do Anti-aliasing temporal. O HUD fica nítido. GPUs NVIDIA "
+#ifdef _WIN32
+                            "RTX, com o nvngx_dlss.dll ao lado do lasrecomp.exe; "
+#else
+                            "RTX, com o driver da NVIDIA e o libnvidia-ngx-dlss.so.* na pasta de dados; "
+#endif
+                            "na primeira vez, vale a partir do próximo início.");
+#endif
+        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : g_settings.upscaler == UPSCALE_DLSS ? 2 : 1;
+        char udm[1400];
+        if (g_settings.res_mode == RES_MATCH && g_settings.upscaler != UPSCALE_DLSS) {  // (renders at the window's size: nothing to scale up)
             snprintf(udm, sizeof udm, "%s\n\n%s", ud,
                      TR("Not used at Match display: the game already renders at your display's resolution.",
                         "Não é usado em Igual à tela: o jogo já renderiza na resolução da sua tela."));
             ud = udm;
             opt_disable_next();
         }
-        if (opt_choice("Upscaler", &ui, ups, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
+        if (opt_choice("Upscaler", &ui, ups, n_ups, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
+            g_settings.upscaler = ui == 2 ? UPSCALE_DLSS : ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
+#ifndef __APPLE__
+        if (g_settings.upscaler == UPSCALE_DLSS) {
+            // NVIDIA's modes (Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra Performance 3x); an ini value between
+            // them shows as the nearest, kept until a pick. Applies at once (exec.c vk_taa_render_share).
+            static const int pcts[] = {67, 58, 50, 33};
+            int r = 0;
+            for (int i = 1; i < 4; i++)
+                if (abs(g_settings.dlss_render - pcts[i]) < abs(g_settings.dlss_render - pcts[r])) r = i;
+            const int r0 = r;
+            const char *rs[] = {TR("Quality (67%)", "Qualidade (67%)"), TR("Balanced (58%)", "Equilibrado (58%)"),
+                                TR("Performance (50%)", "Desempenho (50%)"),
+                                TR("Ultra Performance (33%)", "Ultra desempenho (33%)")};
+            ImGui::BeginDisabled(g_settings.res_mode == RES_DYNAMIC);
+            if (opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
+                           TR("How much of the internal resolution the world is drawn at before DLSS rebuilds it: lower "
+                              "is faster and softer. For DLAA (no upscaling) pick Temporal anti-aliasing NVIDIA DLAA "
+                              "with another upscaler. Not with Dynamic resolution.",
+                              "Em quanto da resolução interna o mundo é desenhado antes de o DLSS reconstruí-lo: mais "
+                              "baixo é mais rápido e mais suave. Para o DLAA (sem ampliação) escolha o Anti-aliasing "
+                              "temporal NVIDIA DLAA com outro upscaler. Não com a Resolução dinâmica.")))
+                if (r != r0) g_settings.dlss_render = pcts[r];
+            ImGui::EndDisabled();
+            if (!vk_dlaa_available())
+                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                                   vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                                         "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
+                                                    : TR("DLSS starts with the next start of the game.",
+                                                         "O DLSS começa no próximo início do jogo."));
+        }
+#endif
     }
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
@@ -988,24 +1045,36 @@ static void tab_display(bool in_game) {
                           "missing). FSR 4.1.2: Radeon RX 7000/9000 on Linux, with a user-supplied "
                           "libamd_fidelityfx_upscaler_vk.so next to lasrecomp (FSR 2/3 if it is missing). With any on, "
                           "Anti-aliasing (SMAA) above isn't needed. DLAA: NVIDIA RTX GPUs, "
+#ifdef _WIN32
                           "with nvngx_dlss.dll next to lasrecomp.exe; it applies from the next start.",
+#else
+                          "with NVIDIA's driver and libnvidia-ngx-dlss.so.* in the data folder; it applies from the next start.",
+#endif
                           "AMD FSR ou NVIDIA DLAA no lugar da suavização de bordas do próprio jogo: eles combinam vários "
                           "quadros, então grades, corrimões, folhas e linhas finas ficam lisos e param de tremular quando "
                           "você anda. Usa um pouco da GPU. O FSR 3.1 deixa menos rastro atrás do que se move que o FSR 2 (FSR 2 se a "
                           "DLL dele faltar). FSR 4.1.2: Radeon RX 7000/9000 no Linux, com um "
                           "libamd_fidelityfx_upscaler_vk.so fornecido pelo usuário ao lado do lasrecomp (FSR 2/3 se faltar). "
                           "Com um deles ligado, o Anti-aliasing (SMAA) acima não é "
-                          "necessário. DLAA: GPUs NVIDIA RTX, com o nvngx_dlss.dll ao lado do lasrecomp.exe; vale a partir "
-                          "do próximo início.")))
+                          "necessário. DLAA: GPUs NVIDIA RTX, "
+#ifdef _WIN32
+                          "com o nvngx_dlss.dll ao lado do lasrecomp.exe; vale a partir do próximo início.")))
+#else
+                          "com o driver da NVIDIA e o libnvidia-ngx-dlss.so.* na pasta de dados; vale a partir do próximo início.")))
+#endif
             g_settings.taa = t;
-        if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
+        if (g_settings.upscaler == UPSCALE_DLSS)  // (exec.c taa_kind: DLSS resolves the scene, this one waits)
+            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                               TR("Upscaler NVIDIA DLSS does the temporal anti-aliasing while it is on.",
+                                  "O upscaler NVIDIA DLSS faz o anti-aliasing temporal enquanto está ligado."));
+        else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
             ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
                                // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
                                vk_dlaa_wanted() && g_settings.dx12
                                    ? TR("DLAA works only with Graphics API = Vulkan: DirectX 12 is on.",
                                         "O DLAA só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.")
-                               : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and nvngx_dlss.dll are needed.",
-                                                     "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o nvngx_dlss.dll.")
+                               : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                                     "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
                                                 : TR("DLAA starts with the next start of the game.",
                                                      "O DLAA começa no próximo início do jogo."));
         if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())

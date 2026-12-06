@@ -45,6 +45,18 @@ features, the game falls back to FSR 2 (FSR 3.1 on Windows) and logs why. `LAREC
 without changing the saved setting. FSR 4 currently receives neutral depth (the provider cannot use PokeZ's D32S8
 depth directly), so depth-based disocclusion is left to the model's color/motion-vector path.
 
+### NVIDIA DLAA and DLSS (optional, Linux)
+
+F1 > Video > Temporal anti-aliasing > **NVIDIA DLAA** (anti-aliasing at the scene's own size) and F1 > Video >
+Upscaler > **NVIDIA DLSS** with its **DLSS mode** (Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33% of
+the internal resolution, rebuilt to the whole of it; DLSS then does the temporal anti-aliasing) run on Linux as on
+Windows, through the NGX core of NVIDIA's proprietary driver (`libnvidia-ngx.so.1`, loaded at run time: nothing of
+NVIDIA's is compiled in or shipped). Needs an RTX GPU and the DLSS model library, `libnvidia-ngx-dlss.so.<version>`
+from NVIDIA's DLSS SDK (`lib/Linux_x86_64/rel/` in https://github.com/NVIDIA/DLSS): put it in the data folder
+(`~/.local/share/zarecomp`), or set `LARECOMP_DLSS_PATH` to it or its folder. NGX needs its Vulkan extensions when the
+device is made, so the first choice of DLAA or DLSS applies from the next start; the log says
+`[dlaa] NGX up; DLSS available` when it runs. `LARECOMP_NGX_LOG=1` adds NGX's own log lines.
+
 ## Building from source
 Ubuntu / Debian packages (other distributions: the same libraries under their names). SDL3 must be 3.4 or newer
 (LAS Recomp loads and saves PNGs through it); where the distribution ships an older one (Debian 13 has 3.2), build SDL3

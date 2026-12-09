@@ -3741,7 +3741,9 @@ float vk_taa_render_share(void) {
         logged = true;
         LOG("[taa] setting %d, running %d, render %d%%\n", g_settings.taa, kind, pct);
     }
-    if (pct == 100 || kind == TAA_GAME || fsr2_up_broken ||  // (TAA_DLAA below 100%: Upscaler DLSS, dlaa.c)
+    // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
+    // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
+    if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
         g_settings.res_mode == RES_DYNAMIC || fsr2_ok_frame == ~0ull || fsr2_ok_frame + 30 < vk_frame_counter())
         return 1;
     return pct / 100.0f;

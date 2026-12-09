@@ -1,20 +1,29 @@
 // NVIDIA DLAA for the temporal anti-aliasing (exec.c fsr2_copy, F1 > Video > Temporal anti-aliasing): DLSS at the scene's
 // own size, fed what FSR 2 is fed - the jittered picture, the scene depth (reversed), the camera's motion vectors.
 //
-// No NVIDIA SDK code or header is compiled in. NGX is loaded at run time from the driver's NGX core (_nvngx.dll, found
-// through HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore); the DLSS model (nvngx_dlss.dll) is loaded by NGX from the
-// folder of lasrecomp.exe. The few NGX types used are declared here from the SDK's documented ABI. This follows
+// No NVIDIA SDK code or header is compiled in. NGX is loaded at run time from the driver's NGX core: on Windows
+// _nvngx.dll, found through HKLM\SOFTWARE\NVIDIA Corporation\Global\NGXCore, which loads the DLSS model (nvngx_dlss.dll)
+// from the folder of lasrecomp.exe; on Linux libnvidia-ngx.so.1 (NVIDIA's proprietary driver), which loads the model
+// (libnvidia-ngx-dlss.so.<version>, from NVIDIA's DLSS SDK) from the folders handed to it: LARECOMP_DLSS_PATH, the data
+// folder, lasrecomp's folder. The few NGX types used are declared here from the SDK's documented ABI. This follows
 // totk-pc-recomp's runtime/vk_dlaa.c (valentderah, MIT licence), adapted to this backend.
 //
-// The core's parameter object is a C++ class whose virtual functions are called through the MSVC vtable: the Set
-// overloads in slots 0-7 and the Get overloads in 8-15, each group in reverse declaration order. vtable_ok checks that
-// layout with a set-then-get round trip before anything relies on it.
+// The core's parameter object is a C++ class whose virtual functions are called through its vtable: the Set
+// overloads in slots 0-7 and the Get overloads in 8-15 - with MSVC each group in reverse declaration order, with the
+// Itanium ABI (GCC / Clang on Linux) in declaration order. vtable_ok checks that layout with a set-then-get round trip
+// before anything relies on it.
 #include "vk_dlaa.h"
 #include "../../rt.h"
 #include "../../settings.h"
 
+#if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <limits.h>
+#include "../../paths.h"
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +33,10 @@ typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
 #define NGX_FEATURE_SUPERSAMPLING 1
+#define NGX_PERFQ_MAXPERF 0
+#define NGX_PERFQ_BALANCED 1
 #define NGX_PERFQ_MAXQUALITY 2
+#define NGX_PERFQ_ULTRAPERF 3
 #define NGX_PERFQ_DLAA 5
 // NVSDK_NGX_DLSS_Feature_Flags: motion vectors at the render size, reversed depth (the game's picture is tone-mapped
 // already: no IsHDR, no auto exposure)
@@ -48,8 +60,17 @@ typedef struct {  // NVSDK_NGX_Resource_VK
     _Bool rw;
 } NgxResourceVK;
 
+// (the driver's Init_Ext2: the version, then NVSDK_NGX_FeatureCommonInfo - as the SDK's static library calls it)
 typedef NgxResult (*PFN_Init)(unsigned long long app, const wchar_t *path, VkInstance, VkPhysicalDevice, VkDevice,
                               PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, int version, const void *info);
+#ifndef _WIN32
+// NVSDK_NGX_FeatureCommonInfo: the folders the DLSS model is looked for in, and NGX's log
+typedef struct {
+    struct { const wchar_t *const *path; unsigned n; } paths;  // NVSDK_NGX_PathListInfo
+    void *internal;
+    struct { void (*callback)(const char *msg, int level, int feature); int min_level; _Bool other_sinks_off; } log;
+} NgxCommonInfo;
+#endif
 typedef NgxResult (*PFN_ReqExt)(unsigned *ni, const char ***ie, unsigned *nd, const char ***de);
 typedef NgxResult (*PFN_Params)(NgxParam **);
 typedef NgxResult (*PFN_DestroyParams)(NgxParam *);
@@ -58,7 +79,11 @@ typedef NgxResult (*PFN_Evaluate)(VkCommandBuffer, const NgxHandle *, const NgxP
 typedef NgxResult (*PFN_Release)(NgxHandle *);
 
 static struct {
+#ifdef _WIN32
     HMODULE core;
+#else
+    void *core;
+#endif
     PFN_Init init;
     PFN_ReqExt req_ext;
     PFN_Params caps, alloc_params;
@@ -82,7 +107,11 @@ typedef NgxResult (*GetI)(const NgxParam *, const char *, int *);
 typedef NgxResult (*GetU)(const NgxParam *, const char *, unsigned *);
 typedef NgxResult (*GetF)(const NgxParam *, const char *, float *);
 typedef NgxResult (*GetP)(const NgxParam *, const char *, void **);
+#ifdef _WIN32
 enum { S_P = 0, S_D12, S_D11, S_I, S_U32, S_D, S_F, S_U64, G_P, G_D12, G_D11, G_I, G_U32, G_D, G_F, G_U64 };
+#else
+enum { S_U64 = 0, S_F, S_D, S_U32, S_I, S_D11, S_D12, S_P, G_U64, G_F, G_D, G_U32, G_I, G_D11, G_D12, G_P };
+#endif
 static void p_seti(NgxParam *p, const char *n, int v) { ((SetI)p->vt->slot[S_I])(p, n, v); }
 static void p_setu(NgxParam *p, const char *n, unsigned v) { ((SetU)p->vt->slot[S_U32])(p, n, v); }
 static void p_setf(NgxParam *p, const char *n, float v) { ((SetF)p->vt->slot[S_F])(p, n, v); }
@@ -96,7 +125,7 @@ bool vk_dlaa_wanted(void) {
     static int wanted = -1;
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLAA");
-        wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA;
+        wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA || g_settings.upscaler == UPSCALE_DLSS;
     }
     return wanted;
 }
@@ -104,6 +133,7 @@ bool vk_dlaa_wanted(void) {
 static bool core_load(void) {
     if (N.tried) return N.loaded;
     N.tried = true;
+#ifdef _WIN32
     char dir[MAX_PATH] = {0}, path[MAX_PATH + 32];
     DWORD n = sizeof dir;
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", "FullPath", RRF_RT_REG_SZ, NULL,
@@ -118,6 +148,15 @@ static bool core_load(void) {
         return false;
     }
 #define FN(f, name) N.f = (void *)GetProcAddress(N.core, name)
+#else
+    const char *path = "libnvidia-ngx.so.1";  // (NVIDIA's proprietary driver; not in the AppImage)
+    N.core = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+    if (!N.core) {
+        LOG("[dlaa] the driver has no NGX core (%s: %s; NVIDIA's proprietary driver needed): DLAA off\n", path, dlerror());
+        return false;
+    }
+#define FN(f, name) N.f = (void *)dlsym(N.core, name)
+#endif
     FN(init, "NVSDK_NGX_VULKAN_Init_Ext2");
     FN(req_ext, "NVSDK_NGX_VULKAN_RequiredExtensions");
     FN(caps, "NVSDK_NGX_VULKAN_GetCapabilityParameters");
@@ -162,6 +201,35 @@ void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
     }
 }
 
+#ifndef _WIN32
+// UTF-8 -> wchar_t (UTF-32 here), as NGX takes its paths; false: too long or not UTF-8
+static bool widen(const char *s, wchar_t *out, size_t n) {
+    size_t k = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned c = *p++, more = c < 0x80 ? 0 : c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 9;
+        if (more == 9) return false;
+        if (more) c &= 0x3Fu >> more;
+        for (unsigned i = 0; i < more; i++) {
+            if ((*p & 0xC0) != 0x80) return false;
+            c = c << 6 | (*p++ & 0x3Fu);
+        }
+        if (k + 1 >= n) return false;
+        out[k++] = (wchar_t)c;
+    }
+    out[k] = 0;
+    return true;
+}
+
+// NGX's own log lines (LARECOMP_NGX_LOG=1)
+static void ngx_log(const char *msg, int level, int feature) {
+    (void)level, (void)feature;
+    size_t l = msg ? strlen(msg) : 0;
+    while (l && (msg[l - 1] == '\n' || msg[l - 1] == '\r')) l--;
+    if (l) LOG("[dlaa] ngx: %.*s\n", (int)l, msg);
+}
+#endif
+
 static bool vtable_ok(void) {
     NgxParam *p = NULL;
     if (!NGX_OK(N.alloc_params(&p)) || !p) return false;
@@ -190,12 +258,40 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         return;
     }
     if (!core_load()) return;
+#ifdef _WIN32
     wchar_t wdir[MAX_PATH];
     DWORD len = GetModuleFileNameW(NULL, wdir, MAX_PATH);
     while (len && wdir[len - 1] != L'\\') len--;
     wdir[len] = 0;
     // 231313132: the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id
     NgxResult r = N.init(231313132ull, wdir, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, NULL);
+#else
+    // NGX writes into the data folder; the model is looked for in LARECOMP_DLSS_PATH (its folder, if a .so file), the
+    // data folder, then lasrecomp's (read-only inside the AppImage)
+    static wchar_t wdata[PATH_MAX], wenv[PATH_MAX], wexe[PATH_MAX];
+    const wchar_t *dirs[3];
+    unsigned nd = 0;
+    const char *e = getenv("LARECOMP_DLSS_PATH");
+    if (e && *e) {
+        char env[PATH_MAX];
+        snprintf(env, sizeof env, "%s", e);
+        char *sl = strrchr(env, '/');
+        if (sl && strstr(sl, ".so")) *sl = 0;  // (a file: its folder)
+        if (widen(env, wenv, PATH_MAX)) dirs[nd++] = wenv;
+    }
+    if (widen(rt_data_root(), wdata, PATH_MAX)) dirs[nd++] = wdata;
+    if (rt_exe_dir() && widen(rt_exe_dir(), wexe, PATH_MAX)) dirs[nd++] = wexe;
+    const char *lg = getenv("LARECOMP_NGX_LOG");
+    bool verbose = lg && atoi(lg) != 0;
+    NgxCommonInfo info;
+    memset(&info, 0, sizeof info);
+    info.paths.path = dirs;
+    info.paths.n = nd;
+    info.log.callback = ngx_log;
+    info.log.min_level = verbose ? 1 : 0;  // (NVSDK_NGX_LOGGING_LEVEL_ON / _OFF)
+    info.log.other_sinks_off = !verbose;    // (otherwise NGX writes log files of its own)
+    NgxResult r = N.init(231313132ull, wdata, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, &info);
+#endif
     if (!NGX_OK(r)) {
         LOG("[dlaa] NGX init failed (%08x): DLAA off\n", (unsigned)r);
         return;
@@ -208,7 +304,12 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
     }
     N.available = avail != 0;
-    LOG("[dlaa] NGX up; DLSS %s%s\n", avail ? "available" : "NOT available (is nvngx_dlss.dll next to lasrecomp.exe?)",
+#ifdef _WIN32
+#define DLSS_MODEL_HINT "is nvngx_dlss.dll next to lasrecomp.exe?"
+#else
+#define DLSS_MODEL_HINT "is libnvidia-ngx-dlss.so.* in the data folder, or LARECOMP_DLSS_PATH set?"
+#endif
+    LOG("[dlaa] NGX up; DLSS %s%s\n", avail ? "available" : "NOT available (" DLSS_MODEL_HINT ")",
         driver ? "; the driver needs an update" : "");
 }
 
@@ -258,11 +359,18 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
             char k[64];
             for (int i = 0; i < 6; i++) snprintf(k, sizeof k, "DLSS.Hint.Render.Preset.%s", q[i]), p_setu(p, k, pr);
         }
-        // DLAA's quality value; an older DLSS (before it had one) gets Max Quality at the same size
-        p_seti(p, "PerfQualityValue", NGX_PERFQ_DLAA);
+        // DLAA's quality value at the scene's own size; an older DLSS (before it had one) gets Max Quality at the same
+        // size. Below it (F1 > Upscaler NVIDIA DLSS: exec.c vk_taa_render_share) DLSS upscales, in the mode whose share
+        // of the output is nearest: Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%
+        float share = f->ow ? (float)f->w / f->ow : 1;
+        int mode = f->w >= f->ow ? NGX_PERFQ_DLAA : share > 0.625f ? NGX_PERFQ_MAXQUALITY
+                                                  : share > 0.54f  ? NGX_PERFQ_BALANCED
+                                                  : share > 0.42f  ? NGX_PERFQ_MAXPERF : NGX_PERFQ_ULTRAPERF;
+        p_seti(p, "PerfQualityValue", mode);
         NgxResult r = N.create(cmd, NGX_FEATURE_SUPERSAMPLING, p, &N.feat[sl]);
         if (!NGX_OK(r) || !N.feat[sl]) {
             N.feat[sl] = NULL;
+            if (mode != NGX_PERFQ_DLAA) return fail("DLSS feature creation", r);  // (upscaling: no fallback)
             p_seti(p, "PerfQualityValue", NGX_PERFQ_MAXQUALITY);
             r = N.create(cmd, NGX_FEATURE_SUPERSAMPLING, p, &N.feat[sl]);
             if (!NGX_OK(r) || !N.feat[sl]) {
@@ -278,7 +386,10 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         N.fw[sl] = f->w, N.fh[sl] = f->h;
         reset = true;
         if (sl) LOG("[dlaa] DLSS feature %d (clothing screen's character) created at %ux%u\n", sl, f->w, f->h);
-        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u\n", f->w, f->h, f->ow, f->oh);
+        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (%s)\n", f->w, f->h, f->ow, f->oh,
+                 mode == NGX_PERFQ_DLAA ? "DLAA" : mode == NGX_PERFQ_MAXQUALITY ? "DLSS Quality"
+                 : mode == NGX_PERFQ_BALANCED ? "DLSS Balanced" : mode == NGX_PERFQ_MAXPERF ? "DLSS Performance"
+                 : "DLSS Ultra Performance");
     }
     NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
     NgxResourceVK ro = res_image(f->out_view, f->out, f->out_format, f->ow, f->oh, VK_IMAGE_ASPECT_COLOR_BIT, true);
@@ -317,7 +428,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     return true;
 }
 
-#else  // (NGX is Windows-only)
+#else  // (NGX: Windows and Linux only)
 bool vk_dlaa_wanted(void) { return false; }
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) { (void)ext, (void)n, (void)max; }
 void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max) {

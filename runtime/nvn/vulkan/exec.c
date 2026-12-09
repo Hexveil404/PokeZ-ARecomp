@@ -3706,10 +3706,13 @@ static bool fsr2_up_broken;  // (fsr2_copy: the picture and its depth weren't dr
 // The temporal anti-aliasing that runs (TAA_*): F1 > Video > Temporal anti-aliasing (LARECOMP_FSR2=0 / 1 overrides it:
 // the game's / FSR 2). DLAA when it came up at the start - chosen but not up, a change waiting for the restart or no
 // RTX GPU: the game's; FSR 3.1 while its DLL loads and its context works, else FSR 2.
+// Upscaler NVIDIA DLSS, when NGX came up: DLSS resolves the scene (dlaa.c) whatever the temporal anti-aliasing says.
+static bool dlss_upscaling(void) { return g_settings.upscaler == UPSCALE_DLSS && vk_dlaa_available(); }
 static int taa_kind(void) {
     static int env = -2;
     if (env == -2) env = ENV("LARECOMP_FSR2") ? atoi(ENV("LARECOMP_FSR2")) != 0 : -1;
     if (env >= 0) return env ? TAA_FSR2 : TAA_GAME;
+    if (dlss_upscaling()) return TAA_DLAA;
     switch (g_settings.taa) {
     case TAA_FSR2: return TAA_FSR2;
     case TAA_FSR3: return vk_fsr3_available() ? TAA_FSR3 : TAA_FSR2;
@@ -3731,13 +3734,14 @@ float vk_taa_render_share(void) {
     if (env == -2) env = ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : -1;
     int pct = env > 0 ? env : g_settings.taa_render;
     pct = pct < 50 ? 50 : pct > 100 ? 100 : pct;
+    if (env <= 0 && dlss_upscaling()) pct = g_settings.dlss_render < 33 ? 33 : g_settings.dlss_render > 99 ? 99 : g_settings.dlss_render;
     int kind = taa_kind();
     static bool logged;
     if (!logged) {  // (one line: which of the temporal paths the setting chose)
         logged = true;
         LOG("[taa] setting %d, running %d, render %d%%\n", g_settings.taa, kind, pct);
     }
-    if (pct == 100 || kind == TAA_GAME || kind == TAA_DLAA || fsr2_up_broken ||  // (DLAA: anti-aliasing only)
+    if (pct == 100 || kind == TAA_GAME || fsr2_up_broken ||  // (TAA_DLAA below 100%: Upscaler DLSS, dlaa.c)
         g_settings.res_mode == RES_DYNAMIC || fsr2_ok_frame == ~0ull || fsr2_ok_frame + 30 < vk_frame_counter())
         return 1;
     return pct / 100.0f;

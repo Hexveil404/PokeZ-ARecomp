@@ -134,6 +134,7 @@ static void base_open(void) {
         snprintf(path, sizeof path, "%s/arc/data.trpfd", g_romfs_dir);
         if (stat(path, &sb) == 0) {
             LOG("[fs] romfs: arc/data.trpfd %lld bytes (a folder extracted by another tool)\n", (long long)sb.st_size);
+            rt_romfs_foreign = true;  // (runtime/crash_explain.c: a crash at boot then points at these files, #392)
             // (#311 #377: a folder with Pokémon Z-A's index but not all it reads as it starts - the game read null. The
             // start screen says so too: runtime/ui/launcher.mm launcher_verify_kick)
             extern const char *za_romfs_missing(const char *dir);
@@ -141,6 +142,21 @@ static void base_open(void) {
             if (miss)
                 FATAL("the game files are incomplete: missing from %s: %s (choose your .xci / .nsp files again: the "
                       "setup extracts everything itself)\n", g_romfs_dir, miss);
+            // (#392: data.trpfs there, but the game got none of its boot data from it - null at f_700096d570 on 2.0.2.
+            // Its size tells the version - tools/za/pack_hashes.py - and its header whether it is a pack at all)
+            snprintf(path, sizeof path, "%s/arc/data.trpfs", g_romfs_dir);
+            if (stat(path, &sb) == 0) {
+                long long sz = (long long)sb.st_size;
+                const char *ver = sz == 3322680544LL ? "1.0.0" : sz == 4753802096LL ? "2.0.0" : sz == 4753821072LL ? "2.0.2" : NULL;
+                unsigned char h[16] = {0};
+                int fd = open(path, O_RDONLY | O_BINARY), got = fd >= 0 ? (int)read(fd, h, 16) : -1;
+                if (fd >= 0) close(fd);
+                uint64_t root = 0;
+                memcpy(&root, h + 8, 8);
+                bool hdr = got == 16 && !memcmp(h, "ONEPACK", 8) && root < (uint64_t)sz;
+                LOG("[fs] romfs: arc/data.trpfs %lld bytes (%s%s), header %s\n", sz, ver ? ver : "not a known version's size",
+                    ver ? "'s size" : "", hdr ? "ok" : "NOT a pack file the game can read");
+            }
         }
     } else {
         snprintf(path, sizeof path, "%s.bin", g_romfs_dir);  // (an older version's image)
@@ -1355,6 +1371,27 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
 // crashes on null without them): the packs (#311: only the index was there), the engine's config and the sound banks
 // (#377: a folder with arc/ alone). In the 2.0.0 and 2.0.2 RomFS. NULL: none missing, else their names,
 // comma-separated (also runtime/ui/launcher.mm launcher_verify_kick).
+// Every part of rel spelled as on disk: the game's RomFS lookup is case-sensitive, Windows' stat() is not - a folder
+// with arc/Data.trpfs passed the check below and crashed at boot exactly like #392
+static bool exact_name(const char *dir, const char *rel) {
+    char cur[1200], part[256];
+    snprintf(cur, sizeof cur, "%s", dir);
+    for (const char *p = rel; *p;) {
+        size_t k = strcspn(p, "/");
+        snprintf(part, sizeof part, "%.*s", (int)k, p);
+        DIR *d = opendir(cur);
+        bool found = false;
+        for (struct dirent *e; d && (e = readdir(d));)
+            if (!strcmp(e->d_name, part)) { found = true; break; }
+        if (d) closedir(d);
+        if (!found) return false;
+        size_t n = strlen(cur);
+        snprintf(cur + n, sizeof cur - n, "/%s", part);
+        p += k + (p[k] == '/');
+    }
+    return true;
+}
+
 const char *za_romfs_missing(const char *dir) {
     static const char *const need[] = {"arc/data.trpfs", "system/config/data/trinity_config.trowc",
                                        "audio/wwise/bin/Switch/Init.bnk", "audio/wwise/bin/Switch/COMMON.bnk",
@@ -1365,7 +1402,8 @@ const char *za_romfs_missing(const char *dir) {
         char path[1200];
         struct stat sb;
         snprintf(path, sizeof path, "%s/%s", dir, need[i]);
-        if (stat(path, &sb) == 0 && (i || sb.st_size >= (1 << 20))) continue;  // (the packs: ~4.7 GB, not a stub)
+        if (stat(path, &sb) == 0 && (i || sb.st_size >= (1 << 20)) && exact_name(dir, need[i]))
+            continue;  // (the packs: ~4.7 GB, not a stub; names in the game's own case)
         size_t k = strlen(out);
         snprintf(out + k, sizeof out - k, "%s%s", k ? ", " : "", need[i]);
     }

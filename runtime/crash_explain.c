@@ -17,6 +17,7 @@ static char g_line[512];   // the first fatal line (FATAL message / "signal 11 a
 static uint64_t g_pc;      // a crash's host pc (0: a FATAL)
 bool rt_game_data_bad;
 bool rt_game_huge_alloc;
+bool rt_romfs_foreign;
 int rt_mods_on;
 int rt_gpu_bad_code;
 int rt_romfs_files = -1;   // the game's own RomFS files (runtime/services/fs.c; -1: not read yet)
@@ -40,6 +41,12 @@ void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc) {
 static bool has(const char *s) { return strstr(g_line, s) != NULL; }
 
 const char *rt_host_fn_name(uint64_t pc, uint64_t *offset);  // runtime/dispatch.c: inside the game code?
+// (2.0.2's f_700096d570 reads the first entry of an empty list of boot data objects: none came from the data packs, #392)
+static bool za_boot_data_null(void) {
+    uint64_t off = 0;
+    const char *fn = g_pc ? rt_host_fn_name(g_pc, &off) : NULL;
+    return fn && !strcmp(fn, "f_700096d570") && has("accessing 0");
+}
 
 static bool contains_nocase(const char *hay, const char *needle) {  // (no strcasestr on Windows)
     for (; *hay; hay++) {
@@ -126,6 +133,12 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(what, sizeof what, "arc/data.trpfs, the file with the game's models, maps and texts (about 4.7 GB), "
                  "is missing from the game files' folder (extracted/romfs). On the start screen: Settings > Delete game "
                  "files, then choose your .xci / .nsp files again - the setup extracts everything itself.");
+    } else if (rt_romfs_foreign && za_boot_data_null()) {  // (#392: data.trpfs there, none of its boot data reached the game)
+        snprintf(head, sizeof head, "Your game files can't be used");
+        snprintf(what, sizeof what, "The game found arc/data.trpfs in your game files' folder (extracted by another tool) "
+                 "but got none of its data out of it, and stopped as it started. The pack is from another source or "
+                 "damaged. On the start screen: Settings > Delete game files, then choose your .xci / .nsp files (base "
+                 "game + update) - the setup extracts and checks everything itself.");
     } else if (has("doesn't fit its language")) {
         snprintf(head, sizeof head, "Your game files' text has been changed");
         snprintf(what, sizeof what, "The game's text for this language comes from another language (a translation "

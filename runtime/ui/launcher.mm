@@ -685,6 +685,13 @@ static int keys_kind(const std::string &path) {
     return title ? KEYS_TITLE : KEYS_NONE;
 }
 
+// A name that says it is keys ("prod.keys", "keys.txt", "prod (1).keys"...): only those are named in the error, never
+// a readme or licence .txt that happens to sit in the folder (#394: our own Baloo2-OFL.txt was shown as "not a prod.keys")
+static bool keys_like_name(std::string n) {
+    for (auto &ch : n) ch = (char)tolower((unsigned char)ch);
+    return n.find("key") != std::string::npos || n.find("prod") != std::string::npos;
+}
+
 // A keys file of that kind in dir (prod.keys / title.keys first), "" if none. bad: a keys-named file that is neither
 // (for the error: the player sees which file was looked at).
 static std::string keys_in_dir(const std::string &dir, int kind, std::string *bad) {
@@ -700,7 +707,7 @@ static std::string keys_in_dir(const std::string &dir, int kind, std::string *ba
     for (auto &n : names) {
         int k = keys_kind(dir + "/" + n);
         if (k == kind) return dir + "/" + n;
-        if (k == KEYS_NONE && bad && bad->empty()) *bad = n;
+        if (k == KEYS_NONE && bad && bad->empty() && keys_like_name(n)) *bad = n;
     }
     return "";
 }

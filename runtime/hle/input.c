@@ -584,7 +584,11 @@ void input_handle_event(const SDL_Event *e) {
             if (bugrec_active()) bugrec_mark();  // (recording for a bug report: runtime/bugrec.c)
         }
         if (e->key.scancode < SDL_SCANCODE_COUNT) keys_down[e->key.scancode] = e->type == SDL_EVENT_KEY_DOWN;
-        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.which != TEST_DEVICE && !host_test) note_device(0, "a key");
+        // (F1-F12 are the app's own keys - menu, bug-report mark F8, captures F9 / F10 -, not play: they don't switch the
+        // "Auto" icons to the keyboard's. #398: a Steam Deck's F8 mark did, and each switch restarts the game's font caches)
+        bool app_key = e->key.scancode >= SDL_SCANCODE_F1 && e->key.scancode <= SDL_SCANCODE_F12;
+        if (e->type == SDL_EVENT_KEY_DOWN && !e->key.repeat && e->key.which != TEST_DEVICE && !host_test && !app_key)
+            note_device(0, "a key");
         uint64_t before = key_buttons;
         recompute_keyboard();
         uint64_t now = key_buttons;
@@ -647,7 +651,13 @@ void input_handle_event(const SDL_Event *e) {
         int m = bind_mouse_from_sdl(e->button.button);
         if (m < 0) break;
         if (e->type == SDL_EVENT_MOUSE_BUTTON_UP) mouse_down[m] = 0;
-        else if (mouse_held) mouse_down[m] = 1, note_device(0, "a mouse button");
+        else if (mouse_held) {
+            mouse_down[m] = 1;
+            // (a Steam Deck's "mouse" is its trackpads, touched while playing with the built-in controls: not the keyboard
+            // and mouse - #398, a trackpad press switched the icons to the keyboard's and back)
+            extern int settings_on_steam_deck(void);
+            if (!settings_on_steam_deck()) note_device(0, "a mouse button");
+        }
         recompute_mouse();
         break;
     }
@@ -657,7 +667,8 @@ void input_handle_event(const SDL_Event *e) {
             atomic_fetch_add(&mouse_acc_x, (int32_t)lroundf(e->motion.xrel * 16));  // (mouse_stick turns it into speed)
             atomic_fetch_add(&mouse_acc_y, (int32_t)lroundf(e->motion.yrel * 16));
             // (the keyboard and mouse once the camera has been turned 150 px: a nudge stays the controller's)
-            if (last_device != 0 &&
+            extern int settings_on_steam_deck(void);
+            if (last_device != 0 && !settings_on_steam_deck() &&
                 atomic_fetch_add(&mouse_travel, (int32_t)lroundf((fabsf(e->motion.xrel) + fabsf(e->motion.yrel)) * 16)) > 150 * 16)
                 note_device(0, "the mouse");
         }

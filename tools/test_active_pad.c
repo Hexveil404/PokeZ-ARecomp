@@ -37,6 +37,7 @@ int bind_pad_default(int slot) { return g_bind_pad[slot]; }
 bool menu_input_captured(void) { return false; }
 bool menu_cursor_needed(void) { return false; }
 bool bugrec_active(void) { return false; }  // (bug-report recording: F8 marks only while recording)
+int settings_on_steam_deck(void) { return 0; }  // (a Steam Deck: trackpads aren't keyboard and mouse, #398)
 void bugrec_mark(void) { abort(); }
 
 static SDL_JoystickID attach(const char *name) {

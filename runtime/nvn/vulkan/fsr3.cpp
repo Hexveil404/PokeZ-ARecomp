@@ -40,8 +40,11 @@ static void message(uint32_t type, const wchar_t *m) { vk_fsr_message("fsr3", ty
 
 bool vk_fsr3_available(void) { return !failed && load(); }
 
+extern "C" void rec_drain(void);  // (record.c)
+
 static void destroy(VkDevice dev) {
     if (!have) return;
+    rec_drain();  // (the recorder idle first: it submits on its own thread, and the queue must be still for the wait)
     vkDeviceWaitIdle(dev);
     p_destroy(&ctx, NULL);
     have = false;

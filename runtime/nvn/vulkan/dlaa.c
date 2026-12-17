@@ -13,6 +13,7 @@
 // Itanium ABI (GCC / Clang on Linux) in declaration order. vtable_ok checks that layout with a set-then-get round trip
 // before anything relies on it.
 #include "vk_dlaa.h"
+#include "vk.h"
 #include "../../rt.h"
 #include "../../settings.h"
 
@@ -97,7 +98,35 @@ static struct {
     // its colour and its alpha (exec.c pv_resolve)
     NgxHandle *feat[3];
     uint32_t fw[3], fh[3];
+    uint64_t used[3];  // (the submission number the feature's last evaluation went into)
+    // Features left behind by a size change, released once the GPU is done with the submission that last used them
+    // (#400 #408: released at once, after a vkDeviceWaitIdle, the previous frames' evaluations - recorded, but still in
+    // the recorder's queue, not submitted - ran on freed NGX memory: a page fault and a lost device right after
+    // "DLSS feature created", when the render scale changed on opening the map or the Pokédex app)
+    struct { NgxHandle *h; uint64_t seq; } dead[8];
+    int ndead;
 } N;
+
+static void reap(void) {
+    if (!N.ndead) return;
+    uint64_t done = vk_completed_seq();
+    int k = 0;
+    for (int i = 0; i < N.ndead; i++) {
+        if (N.dead[i].seq <= done) N.release(N.dead[i].h);
+        else N.dead[k++] = N.dead[i];
+    }
+    N.ndead = k;
+}
+
+static void retire(int sl) {
+    if (N.ndead == (int)(sizeof N.dead / sizeof N.dead[0])) {  // (never expected: 8 size changes inside a few frames)
+        vk_wait_seq(N.dead[0].seq);
+        reap();
+    }
+    N.dead[N.ndead].h = N.feat[sl];
+    N.dead[N.ndead++].seq = N.used[sl] + VK_DEAD_MARGIN;
+    N.feat[sl] = NULL;
+}
 
 typedef void (*SetI)(NgxParam *, const char *, int);
 typedef void (*SetU)(NgxParam *, const char *, unsigned);
@@ -336,11 +365,9 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     NgxParam *p = N.params;
     bool reset = f->reset;
     int sl = f->slot > 0 && f->slot < 3 ? f->slot : 0;
-    if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h)) {  // (another size: a new feature)
-        vkDeviceWaitIdle(dev);
-        N.release(N.feat[sl]);
-        N.feat[sl] = NULL;
-    }
+    (void)dev;
+    reap();
+    if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h)) retire(sl);  // (another size: a new feature)
     if (!N.feat[sl]) {
         p_setu(p, "CreationNodeMask", 1);
         p_setu(p, "VisibilityNodeMask", 1);
@@ -416,6 +443,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     p_setf(p, "DLSS.Pre.Exposure", 1.0f);
     p_setf(p, "DLSS.Exposure.Scale", 1.0f);
     p_setf(p, "FrameTimeDeltaInMsec", f->dt_ms);
+    N.used[sl] = vk_pending_seq();  // (cmd is executed inside the pending submission's command buffer)
     NgxResult r = N.evaluate(cmd, N.feat[sl], p, NULL);
     if (!NGX_OK(r)) {
         if (sl) {

@@ -38,8 +38,11 @@ static bool failed;  // (the context couldn't be made: not tried again until the
 
 static void message(FfxFsr2MsgType type, const wchar_t *m) { vk_fsr_message("fsr2", type == FFX_FSR2_MESSAGE_TYPE_ERROR, m); }
 
+extern "C" void rec_drain(void);  // (record.c)
+
 void vk_fsr2_destroy(VkDevice dev) {
     if (!have) return;
+    rec_drain();  // (the recorder idle first: it submits on its own thread, and the queue must be still for the wait)
     vkDeviceWaitIdle(dev);
     ffxFsr2ContextDestroy(&ctx);
     have = false;

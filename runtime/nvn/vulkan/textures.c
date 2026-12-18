@@ -412,6 +412,16 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     }
     uint32_t samples = t->samples > 1 ? t->samples : 1;
     if (samples > 1) levels = 1;
+    {   // A depth pyramid drawn at 2x / 4x (scalable, mipmapped, depth): log2(scale) levels more, so the GPU culling's view
+        // of it can start that many levels down (vk_view_pyramid) and still have all of the game's. Nothing draws them:
+        // they keep the far value they are cleared to below, which hides nothing.
+        uint32_t k = vk_pyramid_shift(b);
+        if (k && levels > 1 && renderer_format_is_depth(t->format)) {
+            uint32_t m = 1, sz = tw > th ? tw : th;
+            while (sz > 1) { sz >>= 1; m++; }
+            levels = levels + k < m ? levels + k : m;
+        }
+    }
     VkFormat vf = mf.vf;
     VkFormatFeatureFlags need = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_TRANSFER_DST_BIT;
     b->astc_bw = b->astc_bh = 0;
@@ -1836,6 +1846,32 @@ VkImageView vk_render_view(NvnTexture *t, const NvnTextureView *v, bool has_view
     if (layers) *layers = nly;
     VkImageViewType type = is3d || nly > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     return vk_image_view(b, type, fmt, lv0, 1, ly0, nly, IDENTITY, b->aspect);
+}
+
+// A scalable texture's scale as a whole number of mip levels: 1 at 2x, 2 at 4x (allocated and drawn at that scale on
+// both axes); 0 at 1x and at any other scale (1.5x, 3x, Match display, Dynamic's part of the image).
+uint32_t vk_pyramid_shift(const TexBackend *b) {
+    if (!b || !b->scalable || b->ax != b->ay || b->sx != b->ax || b->sy != b->ay) return 0;
+    return b->ax == 2.0f ? 1 : b->ax == 4.0f ? 2 : 0;
+}
+
+// The GPU culling's view of a depth pyramid drawn at 2x / 4x (exec.c texture_info, #412): the image's levels from
+// log2(scale) on. Pokemon Z-A tests an object against the pyramid's level whose texels cover its size on screen. At 2x
+// that level holds twice the texels, each covering a quarter of what the game's does - too small to take the farthest
+// depth over the object's area - and low grass at mid range was culled as hidden (more of it at 3x and 4x, none at 1x).
+// One level down the 2x pyramid has the game's size and coverage at every level, texel for texel; the shader reads it
+// unscaled. NULL when there is no such view.
+VkImageView vk_view_pyramid(NvnTexture *t, const NvnTextureView *v, bool has_view, int want_textype) {
+    TexBackend *b = t ? (TexBackend *)t->backend : NULL;
+    uint32_t k = vk_pyramid_shift(b);
+    if (!k || b->levels <= k) return VK_NULL_HANDLE;
+    NvnTextureView sv;
+    if (has_view) sv = *v;
+    else memset(&sv, 0, sizeof sv);
+    if (!(sv.setmask & 1)) sv.base_level = 0, sv.num_levels = 0;
+    sv.setmask |= 1;
+    sv.base_level += k;
+    return vk_view(t, &sv, true, false, want_textype);
 }
 
 // render: attachment view (vk_render_view). Otherwise a sampled view of type want_textype (TEXTYPE_*),

@@ -6827,21 +6827,27 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
         if (stage == 5 && dummy_cs && st.program && (dummy_cs == 1 || st.program->stages[5].code_addr == dummy_cs))
             view = VK_NULL_HANDLE;  // (1: every compute shader - code addresses change between runs)
     }
-    {   // A compute shader reading a scaled depth target with a mip chain at a non-integer scale (1.5x, Match display,
-        // Dynamic, the shares) gets a 1x1 dummy: no occluder, so nothing is culled for being hidden. That is Pokémon
-        // Z-A's GPU occlusion culling reading its depth pyramid (the scene depth's own mip levels). Scaled by 1.5 the
-        // levels don't keep the ratio (135 -> 202, 33 -> 50, 16 -> 25), the culling read the wrong depths and dropped
-        // visible objects - lamp posts, hedges, parts of buildings vanishing as the player walked. Integer scales are
-        // exact and keep it. The game's frustum and distance culling still run. LARECOMP_FRACTIONAL_OCCLUSION=1: keep it.
+    {   // A compute shader reading a scaled depth target with a mip chain: Pokémon Z-A's GPU occlusion culling reading its
+        // depth pyramid (the scene depth's own mip levels). Scaled, each level's texels cover less of the screen than the
+        // game's (a 2x level: a quarter), so the farthest depth it takes over an object's area is taken over too small an
+        // area, and visible things were culled as hidden: low grass at mid range at 2x, more at 3x and 4x (#412).
+        // At 2x / 4x it reads the levels from log2(scale) on, unscaled - the game's sizes, texel for texel
+        // (vk_view_pyramid). At other scales (1.5x, 3x, Match display, Dynamic, the shares) the levels don't keep the
+        // ratio (1.5x: 135 -> 202, 33 -> 50, 16 -> 25): a 1x1 dummy, no occluder, nothing culled for being hidden (lamp
+        // posts, hedges, parts of buildings vanished as the player walked). The game's frustum and distance culling
+        // still run. LARECOMP_SCALED_OCCLUSION=1: the scaled pyramid as it is (the old way, for comparison).
         static int keep = -1;
-        if (keep < 0) keep = ENV("LARECOMP_FRACTIONAL_OCCLUSION") && atoi(ENV("LARECOMP_FRACTIONAL_OCCLUSION"));
+        if (keep < 0) keep = ENV("LARECOMP_SCALED_OCCLUSION") && atoi(ENV("LARECOMP_SCALED_OCCLUSION"));
         TexBackend *pb = stage == 5 && view && !keep && ent && ent->tex ? (TexBackend *)ent->tex->backend : NULL;
-        if (pb && pb->scalable && pb->levels > 1 && (pb->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) &&
-            (pb->sx != floorf(pb->sx) || pb->sy != floorf(pb->sy))) {
+        if (pb && pb->scalable && pb->levels > 1 && (pb->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) && (pb->sx != 1 || pb->sy != 1)) {
+            VkImageView pv = vk_view_pyramid(ent->tex, &ent->view, ent->has_view, st_->type);
             static int nlog;
-            if (nlog++ < 3) LOG("[vk] non-integer scale %.2f: occlusion culling's depth pyramid (%ux%u, %u levels) off for this compute shader\n",
-                                pb->sx, ent->tex->width, ent->tex->height, pb->levels);
-            view = VK_NULL_HANDLE;
+            if (nlog++ < 3) LOG("[vk] scale %.2f: occlusion culling's depth pyramid (%ux%u, %u levels) %s\n", pb->sx,
+                                ent->tex->width, ent->tex->height, pb->levels,
+                                pv ? "read from the level that has the game's size" : "off for this compute shader");
+            view = pv;
+            sc[0] = sc[1] = 1;
+            fr[0] = fr[1] = 1;
         }
     }
     if (st_->shadow)

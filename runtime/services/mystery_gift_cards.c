@@ -13,6 +13,13 @@
 // It runs once per start, on its own thread, from the first use of bcat:u (the game opens it while it boots); the
 // game's sync request (Get via Internet) waits for it, up to 30 s. curl's messages: cache/mystery_gift/curl.log.
 // LARECOMP_MG_OFFLINE=1: no downloads.
+//
+// A card already distributed but still waiting in a pull request on the gallery is fetched from that request's own
+// file (by its git blob, through the same API) until the gallery lists its id; from then on the gallery's file is
+// used, under the same cache name (#413: Kalos Shiny Yveltal, code ENJ0YH0L1DAYS, 2026-12-10). Which cards: this
+// project's mystery_gift/pending.json (MG_PENDING, on the main branch) - checked by us and edited there when a new
+// event waits in a request, so players get it at their next start, without a release. Its last copy:
+// cache/mystery_gift/pending.json. Format: [{"id": 1614, "name": "1614 ZA - X.wa9", "blob": "<40 hex digits>"}, ...]
 #include <dirent.h>
 #include <pthread.h>
 #include <stdio.h>
@@ -34,7 +41,11 @@ typedef struct {
     int id;
     int nfiles;
     char files[16][200];  // the gallery's file names for this card id
+    char blob[41];        // (pending.json) the git blob of its one file, not in the gallery's folder yet
 } MgCard;
+
+#define MG_PENDING "https://api.github.com/repos/Hexveil404/PokeZ-ARecomp/contents/mystery_gift/pending.json?ref=pokemon-za"
+#define MG_BLOBS "https://api.github.com/repos/projectpokemon/EventsGallery/git/blobs"
 
 static pthread_mutex_t g_mg_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_mg_cond = PTHREAD_COND_INITIALIZER;
@@ -155,6 +166,36 @@ static int mg_parse_list(const char *json, MgCard *cards, int max) {
     return kept;
 }
 
+// pending.json's cards whose id the gallery's list (cards[0..n)) doesn't have, appended -> the new count. Each object's
+// "id", "name" and "blob" are read in turn; an entry missing one, or with a bad name / blob, is skipped.
+static int mg_parse_pending(const char *json, MgCard *cards, int n, int max) {
+    for (const char *p = json; n < max && (p = strchr(p, '{')); ) {
+        const char *end = strchr(p, '}');
+        if (!end) break;
+        char obj[600];
+        snprintf(obj, sizeof obj, "%.*s", (int)(end - p < 599 ? end - p : 599), p);
+        p = end + 1;
+        const char *ki = strstr(obj, "\"id\""), *kn = strstr(obj, "\"name\""), *kb = strstr(obj, "\"blob\"");
+        if (!ki || !kn || !kb) continue;
+        int id = atoi(strchr(ki + 4, ':') ? strchr(ki + 4, ':') + 1 : "0");
+        char name[200] = "", blob[64] = "";
+        const char *a = strchr(kn + 6, ':'), *b = strchr(kb + 6, ':');
+        if (!a || !b || sscanf(a + 1, " \"%199[^\"]\"", name) != 1 || sscanf(b + 1, " \"%63[^\"]\"", blob) != 1) continue;
+        bool hex = strlen(blob) == 40;
+        for (int i = 0; hex && blob[i]; i++) hex = strchr("0123456789abcdef", blob[i]) != NULL;
+        if (id <= 0 || id > 0xFFFF || atoi(name) != id || !mg_name_ok(name) || !hex) continue;
+        bool have = false;
+        for (int i = 0; i < n && !have; i++) have = cards[i].id == id;
+        if (have) continue;
+        memset(&cards[n], 0, sizeof cards[n]);
+        cards[n].id = id;
+        cards[n].nfiles = 1;
+        snprintf(cards[n].files[0], 200, "%s", name);
+        snprintf(cards[n++].blob, sizeof cards[0].blob, "%s", blob);
+    }
+    return n;
+}
+
 // One of a card's files: the same one every time for this install
 static const char *mg_pick(const MgCard *c) {
     if (c->nfiles == 1) return c->files[0];
@@ -196,6 +237,14 @@ static void *mg_thread(void *arg) {
     static MgCard cards[MG_MAX];
     int n = list ? mg_parse_list(list, cards, MG_MAX) : 0;
     LOG("[mystery-gift] EventsGallery: %d card(s) (%s)\n", n, fresh ? "list fetched" : list ? "last list" : "no list");
+    bool pfresh = mg_curl(MG_PENDING, mg_path("cache/mystery_gift/pending.json"), true);
+    char *pend = mg_read(mg_path("cache/mystery_gift/pending.json"), NULL);
+    int np = pend ? mg_parse_pending(pend, cards, n, MG_MAX) - n : 0;
+    if (pend) LOG("[mystery-gift] pending.json (%s): %d card(s) not in the gallery yet\n", pfresh ? "fetched" : "last copy", np);
+    for (int i = n; i < n + np; i++)
+        LOG("[mystery-gift] card %d: from its pull request (%s)\n", cards[i].id, cards[i].files[0]);
+    n += np;
+    free(pend);
 
     int served = 0;
     for (int i = 0; i < n; i++) {
@@ -207,7 +256,8 @@ static void *mg_thread(void *arg) {
         if (!card || len != MG_CARD) {
             free(card);
             mg_url_name(name, enc, sizeof enc);
-            snprintf(url, sizeof url, "%s/%s", MG_GALLERY, enc);
+            if (cards[i].blob[0]) snprintf(url, sizeof url, "%s/%s", MG_BLOBS, cards[i].blob);
+            else snprintf(url, sizeof url, "%s/%s", MG_GALLERY, enc);
             card = mg_curl(url, mg_path(rel), true) ? mg_read(mg_path(rel), &len) : NULL;
         }
         if (!card || len != MG_CARD || ((card[8] & 0xFF) | (card[9] & 0xFF) << 8) != cards[i].id) {

@@ -538,7 +538,7 @@ uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max) {
 #define BAD_CODE_FILE "cache/gpu_bad_code"
 #define PCACHE_FILE "cache/vk_pipelines.bin"
 #define PCACHE_TAG "cache/vk_pipelines.bin.tag"
-#define PCACHE_MAX (512ull << 20)
+#define PCACHE_MAX (2048ull << 20)
 bool g_vk_no_opt;
 uint32_t g_vk_spirv_salt;
 static bool pcache_off;
@@ -1348,7 +1348,9 @@ static void create_device(void) {
         fseek(fp, 0, SEEK_END);
         sz = (size_t)ftell(fp);
         fseek(fp, 0, SEEK_SET);
-        // (it only ever grows - 703 MB on #93's PC, ours about 200 after long sessions: past this, a new one)
+        // (it only ever grows - 703 MB on #93's PC, ours about 200 after long sessions: past this, a new one. Not 512
+        // MB: on NVIDIA, Prepare shaders at start's 8781 pipelines alone make 845 MB, so a long-time player's cache was
+        // thrown away at every start and all of them built again, 4.5 minutes, #415)
         if (sz > PCACHE_MAX) {
             LOG("[vk] pipeline cache: %zu MB is too much: starting a new one\n", sz >> 20);
             sz = 0;

@@ -7331,8 +7331,10 @@ void renderer_prepare_end(void) {
     if (prep_release_on()) prep_release();
 }
 
-// Under 12 GB of RAM the prepared programs and pipelines are let go once built (#222: an 8 GB laptop, the game at
-// 9.1 GB, Windows paging it out - stalls of 1-7 s in battles). Kept, they cost ~2.3 GB of process memory (4261 pipelines
+// Under 24 GB of RAM the prepared programs and pipelines are let go once built (#222: an 8 GB laptop, the game at
+// 9.1 GB, Windows paging it out - stalls of 1-7 s in battles; #415: a 16 GB laptop, 8781 pipelines kept, the process at
+// 11.7 GB right after them and 14 GB in play, the GPU's submissions waiting 100-400 ms each for 16 ms of work and the
+// frame rate sinking from 60 to 4 over half an hour). Kept, they cost ~2.3 GB of process memory (4261 pipelines
 // from 4404 programs, most of it the driver's: Lumiose walk, RTX 2080 Ti, 9.7 -> 7.4 GB) for the ~240 one area uses.
 // Their builds stay in the pipeline cache (saved just before) and the driver's own: the game makes what it uses again
 // at first use, a cache hit each (entering Lumiose: 314 in about a second, one 98 ms frame). Graphics only - the few
@@ -7342,7 +7344,7 @@ void renderer_prepare_end(void) {
 static bool prep_release_on(void) {
     const char *e = ENV("LARECOMP_SHADER_PREP_KEEP");
     if (e && *e) return atoi(e) == 0;
-    return g_settings.gpu_compat[GPU_SHADER_PREP] != GPU_ON && SDL_GetSystemRAM() < 12 * 1024;
+    return g_settings.gpu_compat[GPU_SHADER_PREP] != GPU_ON && SDL_GetSystemRAM() < 24 * 1024;
 }
 static void prep_release(void) {
     pthread_mutex_lock(&prep_lock);
@@ -7370,7 +7372,7 @@ static void prep_release(void) {
     prep_pipes_cap = prep_progs_cap = prep_pipes_n = prep_progs_n = 0;
     pthread_mutex_unlock(&prep_lock);
     LOG("[vk] prepared shaders let go (%d MB RAM%s): %zu pipelines, %zu programs - the game builds what it uses from the "
-        "warm caches\n", SDL_GetSystemRAM(), ENV("LARECOMP_SHADER_PREP_KEEP") ? ", LARECOMP_SHADER_PREP_KEEP=0" : ", under 12 GB",
+        "warm caches\n", SDL_GetSystemRAM(), ENV("LARECOMP_SHADER_PREP_KEEP") ? ", LARECOMP_SHADER_PREP_KEEP=0" : ", under 24 GB",
         np, ng);
 }
 

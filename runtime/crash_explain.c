@@ -194,6 +194,12 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                  "its update file if you have one. %s",
                  rt_mods_on ? "Turn your mods off first: a mod made for another version of the game can also do this. " : "",
                  report);
+    } else if (has("svcBreak") && rt_fs_refused[0]) {  // (#402: the game stops when its save folder refuses a change)
+        snprintf(head, sizeof head, "Your save folder refused a change");
+        snprintf(what, sizeof what, "The game stopped because the computer refused it this: %.300s. Make sure the ZA Recomp "
+                 "folder isn't read-only, isn't in a OneDrive or other synced folder, and that your antivirus (or Windows "
+                 "Security's Controlled folder access) lets lasrecomp.exe write there - or move the whole ZA Recomp folder "
+                 "to a plain folder such as C:\\Games. Your progress up to your last save is safe.", rt_fs_refused);
     } else if (has("svcBreak")) {  // (the game's own check failed: Pokémon Z-A, rarely, while it starts - a timing race)
         snprintf(head, sizeof head, "The game stopped at one of its own checks");
         snprintf(what, sizeof what, "Start it again: this happens now and then while the game starts, and the next "

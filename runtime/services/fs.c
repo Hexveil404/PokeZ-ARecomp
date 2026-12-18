@@ -1699,12 +1699,46 @@ static void host_path(HostFs *fs, const char *p, char *out, size_t n) {
     snprintf(out, n, "%s%s%s", fs->root, p[0] == '/' ? "" : "/", p);
 }
 
-static uint32_t errno_result(void) {
-    if (errno == ENOENT || errno == ENOTDIR) return FS_PATH_NOT_FOUND;
-    if (errno == EEXIST) return FS_PATH_EXISTS;
-    if (errno == ENOTEMPTY) return FS_NOT_EMPTY;
-    LOG("[fs] host error %d (%s): result 2002-4000\n", errno, strerror(errno));  // (the game aborts on it)
+// The last file operation the game was refused (runtime/crash_explain.c: the game aborts on 2002-4000, #402)
+char rt_fs_refused[600];
+
+static uint32_t errno_result_at(const char *op, const char *path) {
+    int e = errno;
+#ifdef _WIN32
+    DWORD we = GetLastError();  // (first: the CRT's and plat_*'s errno says EACCES for most Windows errors)
+#endif
+    if (e == ENOENT || e == ENOTDIR) return FS_PATH_NOT_FOUND;
+    if (e == EEXIST) return FS_PATH_EXISTS;
+    if (e == ENOTEMPTY) return FS_NOT_EMPTY;
+    char why[160];
+#ifdef _WIN32
+    char msg[120] = "";
+    FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, we, 0, msg, sizeof msg, NULL);
+    for (char *c = msg; *c; c++) if (*c == '\r' || *c == '\n') *c = ' ';
+    snprintf(why, sizeof why, "Windows error %lu: %s", (unsigned long)we, msg);
+#else
+    snprintf(why, sizeof why, "%s", strerror(e));
+#endif
+    LOG("[fs] %s %s refused (host error %d, %s): result 2002-4000\n", op, path ? path : "", e, why);  // (the game aborts on it)
+    snprintf(rt_fs_refused, sizeof rt_fs_refused, "%s %s (%s)", op, path ? path : "", why);
     return MAKE_RESULT(2, 4000);
+}
+
+// A refused change to an existing file or folder that has the read-only attribute (a save copied from a read-only
+// place, a backup tool, a download): cleared, so the caller tries again once (#402: every Pokémon Center visit
+// aborted on "Permission denied" in the save folder). Windows only; true when it cleared one.
+static bool clear_read_only(const char *path) {
+#ifdef _WIN32
+    if (errno != EACCES || !path) return false;
+    DWORD a = GetFileAttributesA(path);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_READONLY)) return false;
+    if (!SetFileAttributesA(path, a & ~FILE_ATTRIBUTE_READONLY)) return false;
+    LOG("[fs] %s was read-only: made writable\n", path);
+    return true;
+#else
+    (void)path;
+    return false;
+#endif
 }
 
 // a save file's write / flush / resize failed: that save is dropped at the Commit (the game is told it worked)
@@ -1723,7 +1757,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if ((uint64_t)size > b->size) size = (int64_t)b->size;
         if (f->dropped && f->fd < 0) { OUT(int64_t, 0) = 0; resp_size(resp, 8); break; }  // (nothing open: empty)
         ssize_t n = pread(f->fd, (void *)(uintptr_t)b->addr, (size_t)size, off);
-        if (n < 0) resp->result = errno_result();
+        if (n < 0) resp->result = errno_result_at("read", f->path);
         if (n > 0 && !f->scratch) {  // (#359: where this data came from)
             char what[136];
             snprintf(what, sizeof what, "file %s +%llx", f->path, (unsigned long long)off);
@@ -1759,7 +1793,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
             if (!flags_ext_save_written(f->path, a->addr, off, size)) error = errno ? errno : EIO;
         }
         if (error && f->fs) file_failed(f, "write", error);
-        else if (error) { errno = error; resp->result = errno_result(); }
+        else if (error) { errno = error; resp->result = errno_result_at("write", f->path); }
         break;
     }
     case 2:  // Flush
@@ -1770,7 +1804,7 @@ static void file(Service *s, IpcReq *req, IpcResp *resp) {
         if (f->dropped) break;
         if (!ftruncate(f->fd, IN(int64_t, 0))) break;
         if (f->fs) file_failed(f, "resize", errno);
-        else resp->result = errno_result();
+        else resp->result = errno_result_at("resize", f->path);
         break;
     case 4: {
         struct stat sb;
@@ -1853,18 +1887,22 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     switch (req->cmd) {
     case 0: {  // CreateFile(option, size)
         int fd = plat_open_file(p, O_CREAT | O_EXCL | O_RDWR);
-        if (fd < 0) { resp->result = errno_result(); break; }
-        if (ftruncate(fd, IN(int64_t, 8))) resp->result = errno_result();
+        if (fd < 0) { resp->result = errno_result_at("create file", p); break; }
+        if (ftruncate(fd, IN(int64_t, 8))) resp->result = errno_result_at("size file", p);
         close(fd);
         break;
     }
-    case 1: if (unlink(p)) resp->result = errno_result(); break;
-    case 2: if (mkdir(p, 0755)) resp->result = errno_result(); break;
-    case 3: if (rmdir(p)) resp->result = errno_result(); break;
-    case 4: if (rm_rf(p, false)) resp->result = errno_result(); break;
+    case 1:
+        if (unlink(p) && !(clear_read_only(p) && !unlink(p))) resp->result = errno_result_at("delete file", p);
+        break;
+    case 2: if (mkdir(p, 0755)) resp->result = errno_result_at("create folder", p); break;
+    case 3:
+        if (rmdir(p) && !(clear_read_only(p) && !rmdir(p))) resp->result = errno_result_at("delete folder", p);
+        break;
+    case 4: if (rm_rf(p, false)) resp->result = errno_result_at("delete folder", p); break;
     case 5: case 6:
         host_path(fs, in_path(req, 1), p2, sizeof p2);
-        if (plat_rename(p, p2)) resp->result = errno_result();
+        if (plat_rename(p, p2) && !(clear_read_only(p) && !plat_rename(p, p2))) resp->result = errno_result_at("rename", p);
         break;
     case 7: {  // GetEntryType
         struct stat sb;
@@ -1896,7 +1934,8 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         }
         // (plat_open_file: renamable / deletable while open, as on the console - Pokémon Z-A renames its save files)
         if (fd < 0 && !scratch) fd = plat_open_file(p, (mode & 2) ? O_RDWR : O_RDONLY);
-        if (fd < 0 && !dropped) { resp->result = errno_result(); break; }
+        if (fd < 0 && !scratch && (mode & 2) && clear_read_only(p)) fd = plat_open_file(p, O_RDWR);
+        if (fd < 0 && !dropped) { resp->result = errno_result_at((mode & 2) ? "open for writing" : "open", p); break; }
         HostFile *f = calloc(1, sizeof *f);
         f->fd = fd;
         snprintf(f->path, sizeof f->path, "%s%s", p, dropped ? " (writes dropped)" : scratch ? " (scratch copy)" : "");
@@ -1908,7 +1947,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
     }
     case 9: {  // OpenDirectory(mode)
         DIR *d = opendir(p);
-        if (!d) { resp->result = errno_result(); break; }
+        if (!d) { resp->result = errno_result_at("open folder", p); break; }
         HostDir *hd = calloc(1, sizeof *hd);
         hd->d = d;
         hd->mode = (int)IN(uint32_t, 0);
@@ -1993,7 +2032,7 @@ SERVICE("fsp-srv", fsp_srv) {
         snprintf(sub, sizeof sub, "save_%u", type);
         Service *mount = open_host_fs(sub);
         if (mount) ipc_return_object(resp, mount);
-        else resp->result = errno_result();
+        else resp->result = errno_result_at("open save folder", sub);
         break;
     }
     case 200: ipc_return_object(resp, open_romfs_storage()); break;  // OpenDataStorageByCurrentProcess

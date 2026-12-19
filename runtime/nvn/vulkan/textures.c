@@ -1478,6 +1478,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
 #define TEX_BUDGET_TAKE(n) (full_hash_budget = full_hash_budget > (n) ? full_hash_budget - (n) : 0)
     bool budget_ok = full_hash_budget >= total || full_hash_budget == (4u << 20);
     bool periodic = frame - b->full_frame >= (uint64_t)recheck && budget_ok;
+    bool by_periodic = !full && periodic;  // (only the safety net hashes it whole this time)
     if (!full && periodic) { full = true; TEX_BUDGET_TAKE(total); }
     bool identified_now = !b->tp;  // (button prompts / Hero Mode icon: re-uploaded when their look changes)
     if (identified_now) b->tp = texpatch_marker(t);
@@ -1523,6 +1524,12 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!fast) b->sample_hash = fnv_sample(mem, total);
     else if (!b->dynamic && !(b->uploaded && h != b->data_hash)) b->sample_hash = tex_hash_sample(mem, total);
     if (b->uploaded && h == b->data_hash && !restyle) return;
+    if (by_periodic && !tracked_clean && b->uploaded && h != b->data_hash) {
+        static int nsmiss;
+        if (nsmiss++ < 40)
+            LOG("[tex] %llx+%llx %ux%u changed and only the periodic full hash saw it (the sample missed it)\n",
+                (unsigned long long)t->addr, (unsigned long long)total, t->width, t->height);
+    }
     if (tracked_clean && h != b->data_hash) {
         static int nmiss;
         if (nmiss++ < 20)

@@ -1,6 +1,7 @@
 #include "build_cache.h"
 #include "cache_sha256.h"
 #include <cassert>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
@@ -147,6 +148,27 @@ int main(int argc, char **argv) {
     SetFileAttributesW((work / "sdk").c_str(), FILE_ATTRIBUTE_READONLY | FILE_ATTRIBUTE_DIRECTORY);
     assert(build_cache_clear(game.c_str(), why, sizeof why));
     assert(!fs::exists(work / "sdk"));
+#endif
+#ifdef _WIN32
+    {   // #409: an input held without sharing (an antivirus scanning it) - a short hold is waited out, a long one is named
+        build_cache_clear(game.c_str(), why, sizeof why);
+        auto hold = [&] {
+            return CreateFileW(fs::u8path(data).c_str(), GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
+        };
+        HANDLE h = hold();
+        assert(h != INVALID_HANDLE_VALUE);
+        HANDLE t = CreateThread(NULL, 0, [](LPVOID p) -> DWORD { Sleep(1500); CloseHandle((HANDLE)p); return 0; }, h, 0, NULL);
+        cache = open();
+        assert(cache);
+        build_cache_close(cache);
+        WaitForSingleObject(t, INFINITE);
+        CloseHandle(t);
+        build_cache_clear(game.c_str(), why, sizeof why);
+        h = hold();
+        assert(!open());
+        CloseHandle(h);
+        assert(strstr(why, "input") && strstr(why, "Windows error 32"));
+    }
 #endif
     std::error_code ec;
     fs::create_directory_symlink(root / "extracted", root / "linked", ec);

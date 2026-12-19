@@ -2,7 +2,9 @@
 // Generated source and logs survive interruption, but are removed after successful publication.
 #include "build_cache.h"
 #include "cache_sha256.h"
+#include <cerrno>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -74,8 +76,41 @@ void plain_tree(const fs::path &p) {
 std::string digest(const fs::path &p) {
     plain(p);
     need(fs::is_regular_file(p), "A build input is missing.");
-    std::ifstream f(p, std::ios::binary);
-    need(bool(f), "Cannot read a build input.");
+    // (#409: right after the import, exefs/main could be there and still not open - an antivirus scanning the new
+    // file holds it for a moment - and the build stopped at once with no name. A few tries over 5 s, then the file's
+    // name and the system's reason)
+    std::ifstream f;
+    for (int attempt = 0;; attempt++) {
+        f.open(p, std::ios::binary);
+        if (f) break;
+        std::string reason;
+#ifdef _WIN32
+        HANDLE h = CreateFileW(p.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        DWORD err = h == INVALID_HANDLE_VALUE ? GetLastError() : 0;
+        if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+        wchar_t wmsg[256] = L"";
+        char msg[768] = "";
+        if (err && FormatMessageW(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, NULL, err, 0, wmsg, 256, NULL))
+            WideCharToMultiByte(CP_UTF8, 0, wmsg, -1, msg, sizeof msg, NULL, NULL);
+        for (size_t k = strlen(msg); k && (msg[k - 1] == '\n' || msg[k - 1] == '\r' || msg[k - 1] == '.'); ) msg[--k] = 0;
+        reason = err ? "Windows error " + std::to_string(err) + ": " + msg : "it opens now, but didn't a moment ago";
+#else
+        int e = errno;
+        reason = e ? strerror(e) : "unknown reason";
+#endif
+        if (attempt >= 9) {
+            fprintf(stderr, "[gamebuild] can't read %s (%s)\n", p.u8string().c_str(), reason.c_str());
+            throw std::runtime_error("Cannot read a build input: " + p.filename().u8string() + " (" + reason +
+                                     "). An antivirus may be holding it: allow the ZA Recomp folder, then retry.");
+        }
+        f.clear();
+#ifdef _WIN32
+        Sleep(500);
+#else
+        usleep(500000);
+#endif
+    }
     CacheSha256 hash;
     char block[65536];
     while (f.read(block, sizeof block) || f.gcount())

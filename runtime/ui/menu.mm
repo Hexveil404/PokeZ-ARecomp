@@ -594,43 +594,57 @@ static void tab_display(bool in_game) {
     }
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
                TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
-    {   // Pokémon Z-A's frame mode (runtime/hle/framepace.c rt_za_frame_cfg): applies from the next frame. Two rows: the
-        // rate, and whether 60 falls back to 30 by itself (fps60_lock off) - that fallback is the player's own choice,
-        // the recommended settings (settings.c) set 60 without it. Shown on the start screen too (saved for the next
-        // start); in game only with the frame hook (a supported game version).
-        extern bool g_za_frame_hook, g_fps60_fell_back;
+    {   // Pokémon Z-A's frame rate (runtime/hle/framepace.c za_fps_target): applies from the next frame. fps60 goes along
+        // for the game versions that only have 30 and 60 (1.0.0, 2.0.0), as do the two rows after it, shown in those only.
+        // Shown on the start screen too (saved for the next start); in game only with the frame hook (a supported game
+        // version).
+        extern bool g_za_frame_hook, g_za_any_rate, g_fps60_fell_back;
         if (!in_game || g_za_frame_hook) {  // (g_game_is_la stays 1 until the boot: no help on the start screen)
-            int fr = g_settings.fps60 ? 1 : 0;
-            const char *rates[] = {TR("30 fps (Switch)", "30 fps (Switch)"), "60 fps"};
-            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, rates, 2, 0,
-                           TR("30 fps: as on the Switch. 60 fps: the game presents every refresh and steps its world 1/60 s "
-                              "a frame - smoother, but it needs a fast CPU and GPU: the game counts frames, not time, so "
-                              "below 60 fps everything moves in slow motion (see the next option).",
-                              "30 fps: como no Switch. 60 fps: o jogo mostra um quadro a cada atualização da tela e avança o "
-                              "mundo 1/60 s por quadro - mais fluido, mas pede CPU e GPU rápidas: o jogo conta quadros, não "
-                              "tempo, então abaixo de 60 fps tudo fica em câmera lenta (veja a próxima opção).")))
-                g_settings.fps60 = fr == 1;
-            bool fall = !g_settings.fps60_lock;
-            ImGui::BeginDisabled(!g_settings.fps60);
-            if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false,
-                           TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
-                              "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
-                              "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
-                              "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
-                              "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
-                              "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")))
-                g_settings.fps60_lock = !fall;
-            ImGui::EndDisabled();
-            opt_toggle(TR("Constant game speed", "Velocidade constante"), &g_settings.frame_dt, true,
-                       TR("The world runs at the same speed from 30 to 60 fps: the game's step comes from the time that "
-                          "really passed, so 50 fps plays at full speed, not in slow motion. Below 30 fps it slows down, "
-                          "as on the Switch (bigger steps make dash moves miss). Off: the game's own step - below the "
-                          "chosen rate everything moves in slow motion. Applies from the next frame.",
-                          "O mundo roda na mesma velocidade de 30 a 60 fps: o passo do jogo vem do tempo que realmente "
-                          "passou, então 50 fps joga em velocidade normal, não em câmera lenta. Abaixo de 30 fps fica "
-                          "mais lento, como no Switch (passos maiores fazem golpes de investida errarem). Desligado: o "
-                          "passo do próprio jogo - abaixo da taxa escolhida tudo fica em câmera lenta. Vale a partir do "
-                          "próximo quadro."));
+            static const int fps[] = {30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240, 1000};
+            const char *rates[] = {TR("30 fps (Switch)", "30 fps (Switch)"), "40 fps", "45 fps", "50 fps", "60 fps", "72 fps", "75 fps",
+                                   "90 fps", "100 fps", "120 fps", "144 fps", "165 fps", "240 fps", TR("Uncapped", "Sem limite")};
+            const int nfps = (int)(sizeof fps / sizeof fps[0]);
+            bool two = in_game && !g_za_any_rate;
+            int now = g_settings.fps_target && !two ? g_settings.fps_target : g_settings.fps60 ? 60 : 30, fr = 0;
+            while (fr < nfps - 1 && fps[fr + 1] <= now) fr++;  // (another number in larecomp.ini: shown as the one below it)
+            static const int fps_two[] = {30, 60};
+            const char *rates_two[] = {rates[0], rates[4]};
+            if (two) fr = g_settings.fps60;
+            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
+                           TR("The most frames a second. It is only a limit: with fewer frames the game still runs at its normal "
+                              "speed, down to 30 fps. Below that it slows down, as on the Switch. Uncapped: as many as this PC makes. With Frame pacing "
+                              "on Smooth, never more than the display's refresh rate. Game versions before 2.0.2 have 30 and "
+                              "60 only.",
+                              "O máximo de quadros por segundo. É só um limite: com menos quadros o jogo continua na velocidade "
+                              "normal, até 30 fps. Abaixo disso ele fica mais lento, como no Switch. Sem limite: quantos este PC fizer. Com "
+                              "Ritmo dos quadros em Suave, nunca mais que a taxa de atualização da tela. As versões do jogo "
+                              "anteriores à 2.0.2 só têm 30 e 60."))) {
+                int n = two ? fps_two[fr] : fps[fr];
+                g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
+            }
+            if (two) {
+                bool fall = !g_settings.fps60_lock;
+                ImGui::BeginDisabled(!g_settings.fps60);
+                if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false,
+                               TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
+                                  "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
+                                  "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
+                                  "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
+                                  "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
+                                  "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")))
+                    g_settings.fps60_lock = !fall;
+                ImGui::EndDisabled();
+                opt_toggle(TR("Constant game speed", "Velocidade constante"), &g_settings.frame_dt, true,
+                           TR("The world runs at the same speed from 30 to 60 fps: the game's step comes from the time that "
+                              "really passed, so 50 fps plays at full speed, not in slow motion. Below 30 fps it slows down, "
+                              "as on the Switch (bigger steps make dash moves miss). Off: the game's own step - below the "
+                              "chosen rate everything moves in slow motion. Applies from the next frame.",
+                              "O mundo roda na mesma velocidade de 30 a 60 fps: o passo do jogo vem do tempo que realmente "
+                              "passou, então 50 fps joga em velocidade normal, não em câmera lenta. Abaixo de 30 fps fica "
+                              "mais lento, como no Switch (passos maiores fazem golpes de investida errarem). Desligado: o "
+                              "passo do próprio jogo - abaixo da taxa escolhida tudo fica em câmera lenta. Vale a partir do "
+                              "próximo quadro."));
+            }
             opt_toggle(TR("Smooth distant animation", "Animação suave à distância"), &g_settings.smooth_anim, true,
                        TR("Characters and Pokémon away from the camera animate every frame, as those close by do, instead of "
                           "in visible steps. Costs a little CPU in crowded places. Off: the game's own. Game version 2.0.2 only.",
@@ -679,7 +693,7 @@ static void tab_display(bool in_game) {
                     ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
                                        TR("Preparing the draw distance...", "Preparando a distância de visão..."));
             }
-            if (in_game && g_settings.fps60 && g_fps60_fell_back)
+            if (two && g_settings.fps60 && g_fps60_fell_back)
                 ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
                                    TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
         }

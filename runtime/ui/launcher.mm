@@ -2628,14 +2628,18 @@ static bool video_prompt(float s) {
         ImGui::Spacing();
         ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, g_pt));
         ImGui::Spacing();
-        auto fps_text = [](bool fps60, bool lock) {
-            return !fps60 ? "30 fps" : lock ? TR("60 fps (stays at 60)", "60 fps (sem cair para 30)")
-                                            : TR("60 fps (drops to 30 when needed)", "60 fps (cai para 30 quando preciso)");
+        auto fps_text = [](int fps) {
+            static char text[2][32];
+            static int at;
+            char *t = text[at ^= 1];
+            if (fps >= 1000) return TR("no frame rate cap", "sem limite de fps");
+            snprintf(t, sizeof text[0], "%d fps", fps);
+            return (const char *)t;
         };
         ImGui::Text("%s  %s %s, %s", TR("Recommended:", "Recomendado:"), TR("resolution", "resolução"), res_label(r->res_mode),
-                    fps_text(r->fps60, r->fps60));
+                    fps_text(r->fps60 ? 60 : 30));
         ImGui::TextDisabled("%s  %s %s, %s", TR("Now:", "Agora:"), TR("resolution", "resolução"), res_label(g_settings.res_mode),
-                            fps_text(g_settings.fps60, g_settings.fps60_lock));
+                            fps_text(g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30));
         ImGui::Spacing();
         ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
         ImGui::PopTextWrapPos();

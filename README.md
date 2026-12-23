@@ -57,7 +57,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 ## Features
 
 **Performance**
-- 60 fps at the game's normal speed, or 30 fps as on the Switch
+- Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
 - Internal resolution from 25% up to 4x (1x = 1080p), plus Dynamic and Match display
 - Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
 
@@ -236,8 +236,8 @@ Press **F1** in game (or open **Settings** on the start screen) for the settings
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
 On its first start, ZA Recomp picks the resolution and frame rate for your PC (from your GPU, CPU and RAM); an
-install from an earlier version is asked once on the start screen whether to use them. With 60 fps, **Drop to 30 fps
-when needed** (off by default) goes back to 30 fps when your PC can't keep 60, instead of slow motion.
+install from an earlier version is asked once on the start screen whether to use them. **Frame rate** is
+only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
 | Keyboard (default) | Switch |
 |---|---|

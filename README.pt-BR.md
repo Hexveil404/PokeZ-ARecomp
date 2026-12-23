@@ -55,7 +55,7 @@ para *The Legend of Zelda: Link's Awakening*.
 ## Recursos
 
 **Desempenho**
-- 60 fps na velocidade normal do jogo, ou 30 fps como no Switch
+- Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
 - Resolução interna de 25% até 4x (1x = 1080p), além de Dinâmica e Igual à tela
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
 
@@ -234,8 +234,8 @@ Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu 
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
 Na primeira vez que abre, o ZA Recomp escolhe a resolução e o fps para o seu PC (pela placa de vídeo, CPU e RAM); quem
-vem de uma versão anterior recebe uma pergunta única na tela inicial. Com 60 fps, **Cair para 30 fps quando preciso**
-(desligado por padrão) volta para 30 fps quando o PC não segura 60, em vez de ficar em câmera lenta.
+vem de uma versão anterior recebe uma pergunta única na tela inicial. A **Taxa de quadros** é
+só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
 | Teclado (padrão) | Switch |
 |---|---|

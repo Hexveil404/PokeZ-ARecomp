@@ -115,6 +115,7 @@ typedef struct {
     uint64_t guest;  // the guest NVNcommandBuffer*
     uint64_t owner;  // in a host overflow chunk (cmdbuf.c): the guest chunk whose list jumped there, else 0
     uint64_t copy_row_stride, copy_image_stride;  // (SetCopyRowStride / SetCopyImageStride: this buffer's own)
+    uint64_t *mark;  // while recording: where the list's next fence or call record goes (LIST_MARKS)
 } NvnCmdBuf;
 
 // One recorded command: header, the call's integer and float arguments, then copied data.
@@ -124,6 +125,11 @@ typedef struct {
     float f[4];         // s0..s3 of the call
     uint8_t extra[];
 } CmdRec;
+// A list's fence and call records form a chain: its first record (the barrier BeginRecording writes) holds the address
+// of the first in x[5] and LIST_MARKS(its own address) in x[6], each of them the next one's in x[6] (none of these
+// calls has that many arguments). A submission looks for exactly those (rqueue.c prescan), and used to read every
+// record of every list for them.
+#define LIST_MARKS(handle) ((handle) ^ 0x6d61726b73ull << 16)
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,

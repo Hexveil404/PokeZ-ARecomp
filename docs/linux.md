@@ -167,8 +167,8 @@ shaders (a few seconds of skipped draws); later runs reuse the caches.
 
 Build: SteamOS' root file system is read-only and has no compiler, so build in a container (distrobox, Ubuntu 24.04 or
 any recent distribution) with the packages above plus SDL3 built from source into a prefix (`DEPS=<prefix>`), then
-`make gen` and `make -j8 DEPS=<prefix> B=build/o1 GENOPT="-O1 -DGUEST_VOLATILE"`. clang 18 can sit for an hour on one giant
-generated function at -O1: build such objects at -O0. Run `build/o1/lasrecomp extracted --play` inside the container (it
+`make gen` and `make -j8 DEPS=<prefix> B=build/o1 GENOPT="-O2 -Xclang -O3 -DGUEST_VOLATILE"`. Should clang sit on one giant
+generated function, build that object at -O0. Run `build/o1/lasrecomp extracted --play` inside the container (it
 shares the host's display and GPU); add the launcher script to Steam as a non-Steam game to play in Game Mode.
 Do not touch a header to force a rebuild: every generated object depends on them (1411 objects, 34 minutes on the Deck).
 
@@ -232,10 +232,8 @@ installs it into `/opt/zarecomp`, with a `zarecomp` command and a menu entry (`s
 removed with `sudo apt remove zarecomp`, which leaves `~/.local/share/zarecomp` alone). Its `libc6` dependency is the
 newest glibc symbol the build needed: 2.39 from Mint 22 / Ubuntu 24.04, 2.35 from the CI workflow's Ubuntu 22.04 image.
 
-The app is built with the Windows release's game code flags (`GENOPT="-O1 -DGUEST_VOLATILE"`, x86-64-v3).
-`GAME=1` compiles giant functions at -O0 first, with the start screen's own rule (`runtime/gamebuild.c` cold_giant),
-so no single file holds the build for an hour. Each compiler process takes up to ~1.1 GB: lower `JOBS` on machines
-with little RAM.
+The app is built with the Windows release's game code flags (`GENOPT="-O2 -Xclang -O3 -DGUEST_VOLATILE"`, x86-64-v3).
+Each compiler process takes up to ~1.1 GB: lower `JOBS` on machines with little RAM.
 
 ### Game files (your own)
 The start screen (AppImage) reads your .xci / .nsp packages (base game, update, DLC) with your `prod.keys` through

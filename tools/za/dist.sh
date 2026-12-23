@@ -8,7 +8,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 export PATH="/c/msys64/ucrt64/bin:/c/msys64/usr/bin:$PATH"
-GENOPT="-O1 -DGUEST_VOLATILE" GENARCH=-march=x86-64-v3  # (the game code's flags: part of the library id)
+# (the game code's flags: part of the library id. zig cc compiles -O1, -O2 and -O3 alike at clang's -O2; -Xclang -O3 is
+# its real -O3: 2.4% more fps in Pokémon Z-A's city on two cores, in the same compile time)
+GENOPT="-O2 -Xclang -O3 -DGUEST_VOLATILE" GENARCH=-march=x86-64-v3
 B=build/za-dist D="build/dist-za/ZA Recomp"
 
 # 1. the compiler (Windows' curl: MSYS2's one rejects TLS-inspecting proxies' certificates)

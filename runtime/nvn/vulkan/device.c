@@ -1402,6 +1402,7 @@ void vk_pipeline_cache_save(void) {
 }
 
 // ================================================================== swapchain
+static bool swapchain_synced;    // (the swapchain shows a frame a refresh at most: FIFO, chosen or all there is)
 static bool present_fifo_made;  // (the Frame pacing setting the swapchain was made with: vk_frame_begin)
 static VkPresentModeKHR present_mode(void) {
     present_fifo_made = g_settings.present_fifo;
@@ -1506,6 +1507,7 @@ static void create_swapchain(void) {
 #endif
         if (sr != VK_SUCCESS) FATAL("vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain) failed: %d (%s:%d)\n", sr, __FILE__, __LINE__);
     }
+    swapchain_synced = ci.presentMode == VK_PRESENT_MODE_FIFO_KHR || ci.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s%s\n", ext.width, ext.height, count,
         ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode",
@@ -2793,6 +2795,15 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        {   // (the display's refresh rate when the swapchain waits for it, once a second: runtime/hle/framepace.c za_fps_target)
+            extern volatile uint32_t g_display_mhz;
+            static uint64_t looked;
+            if (!looked || SDL_GetTicksNS() - looked > 1000000000ull) {
+                looked = SDL_GetTicksNS();
+                const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+                g_display_mhz = swapchain_synced && dm && dm->refresh_rate > 1 ? (uint32_t)(dm->refresh_rate * 1000 + 0.5f) : 0;
+            }
+        }
         SDL_Event e;
         atomic_store(&ui_beat, SDL_GetTicksNS());
         atomic_store(&ui_stage, "waiting for events");

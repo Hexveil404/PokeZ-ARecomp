@@ -1034,6 +1034,13 @@ static void present_pace(int interval) {
     if (interval != logged && !g_za_mode_dyn_interval) { logged = interval; LOG("[nvn] present interval %d\n", interval); }
     extern int g_out_present_interval;  // (output_scale.c: dynamic resolution's frame budget)
     g_out_present_interval = interval;
+    extern int za_fps_target(void);  // (framepace.c)
+    extern bool za_uncapped(void);
+    extern void za_pace_wait(void);
+    extern double g_out_frame_vsyncs;
+    int target = za_fps_target();
+    g_out_frame_vsyncs = target && !za_uncapped() ? 60.0 / target : 0;  // (uncapped: dynamic resolution keeps to 60 fps)
+    if (forced < 0 && target) { za_pace_wait(); next = 0; return; }  // (fps_target: one present an update, its own pacing)
     if (interval <= 0) return;
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();

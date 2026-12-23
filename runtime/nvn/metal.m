@@ -1626,6 +1626,15 @@ int ui_run(void) {
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        {   // (the display's refresh rate when the layer waits for it, once a second: runtime/hle/framepace.c za_fps_target)
+            extern volatile uint32_t g_display_mhz;
+            static uint64_t looked;
+            if (!looked || SDL_GetTicksNS() - looked > 1000000000ull) {
+                looked = SDL_GetTicksNS();
+                const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+                g_display_mhz = layer.displaySyncEnabled && dm && dm->refresh_rate > 1 ? (uint32_t)(dm->refresh_rate * 1000 + 0.5f) : 0;
+            }
+        }
         SDL_Event e;
         while (SDL_WaitEventTimeout(&e, 16)) {
             input_rumble_poll();

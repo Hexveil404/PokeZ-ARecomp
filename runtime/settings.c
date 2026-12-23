@@ -260,12 +260,13 @@ void settings_video_apply_recommended(void) {
     if (!r->known) return;
     g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
     g_settings.fps60 = g_settings.fps60_lock = r->fps60;  // (60 fps: "always", not the experimental fallback)
+    g_settings.fps_target = 0;
     g_settings.aniso16 = r->aniso16;
 }
 
 bool settings_video_matches_recommended(void) {
     const VideoRec *r = &g_video_rec;
-    return r->known && g_settings.res_mode == r->res_mode && g_settings.fps60 == r->fps60 &&
+    return r->known && g_settings.res_mode == r->res_mode && g_settings.fps60 == r->fps60 && !g_settings.fps_target &&
            g_settings.fps60_lock == r->fps60 && g_settings.aniso16 == r->aniso16;
 }
 
@@ -319,6 +320,7 @@ void settings_load(void) {
         else if (!strcmp(key, "content_trade")) g_settings.content_trade = atoi(val) != 0;
         else if (!strcmp(key, "fps60")) g_settings.fps60 = atoi(val) != 0;
         else if (!strcmp(key, "fps60_lock")) g_settings.fps60_lock = atoi(val) != 0;
+        else if (!strcmp(key, "fps_target")) { int n = atoi(val); g_settings.fps_target = n <= 0 ? 0 : n < 30 ? 30 : n > 1000 ? 1000 : n; }
         else if (!strcmp(key, "frame_dt")) g_settings.frame_dt = atoi(val) != 0;
         else if (!strcmp(key, "smooth_anim")) g_settings.smooth_anim = atoi(val) != 0;
         else if (!strcmp(key, "full_detail_models")) g_settings.full_detail = atoi(val) != 0;
@@ -493,6 +495,7 @@ void settings_save(void) {
     fprintf(f, "content_stones = %d\ncontent_trade = %d\n", g_settings.content_stones, g_settings.content_trade);
     fprintf(f, "fps60 = %d\n", g_settings.fps60);
     fprintf(f, "fps60_lock = %d\n", g_settings.fps60_lock);
+    fprintf(f, "fps_target = %d\n", g_settings.fps_target);
     fprintf(f, "frame_dt = %d\n", g_settings.frame_dt);
     fprintf(f, "smooth_anim = %d\n", g_settings.smooth_anim);
     fprintf(f, "full_detail_models = %d\n", g_settings.full_detail);

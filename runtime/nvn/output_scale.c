@@ -35,6 +35,7 @@ int rt_game_dynres(void) {
 }
 // (objects.c: vsyncs per presented frame the game asks for - 2 when Pokémon Z-A runs at 30 fps: its frame budget)
 int g_out_present_interval = 1;
+double g_out_frame_vsyncs;  // (Pokémon Z-A's fps_target: a frame's 1/60 s, e.g. 0.5 at 120 fps. 0: the interval above)
 
 // Dynamic resolution: a factor on the Match display scale, from the floor to 1 in coarse 0.1 steps. The floor: 1/3 of
 // the Match display, but never under 540 lines (half the Switch's 1080): a 1080p window 0.50 (960x540), 1440 lines
@@ -228,6 +229,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
     // the budget is the game's frame period: Pokémon Z-A at 30 fps (interval 2) takes 33 ms a frame by design - judged
     // against 60 fps it read as too slow, lowering the resolution to the floor (#18)
     double iv = g_out_present_interval >= 1 && g_out_present_interval <= 4 ? g_out_present_interval : 1;
+    if (g_out_frame_vsyncs > 0) iv = g_out_frame_vsyncs;
     double budget = DYN_BUDGET * iv;
     bool hold_up = false;  // (20 -> 30 fps this time: the factor was set to fit it already)
     if (gpu) {

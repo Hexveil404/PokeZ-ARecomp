@@ -145,6 +145,7 @@ typedef struct {
     char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
     char rando_options[48];  // the Randomizer tab's New seed options: a seed ID without its random part (empty = defaults)
     bool fps60_lock;  // with fps60: stays at 60 even when this PC can't hold it (slow motion below; runtime/hle/framepace.c)
+    int fps_target;   // Pokémon Z-A 2.0.2: any frame rate, 30..1000 (= uncapped; runtime/hle/framepace.c za_fps_target). 0: 60 or 30, by fps60
     bool frame_dt;    // Pokémon Z-A: the world's step from a wall-clock accumulator (runtime/hle/framepace.c
                       // rt_za_frame_dt) - the same game speed at any frame rate. Off: the game's own step (slow motion
                       // below 60 fps). On by default; LARECOMP_FRAME_DT=0 / 1 overrides it at load.

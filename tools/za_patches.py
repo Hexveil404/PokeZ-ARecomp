@@ -74,6 +74,22 @@ def _za_oodle_call(gen, a, target):
             f'  /* {a:#x}: bl {target:#x} (OodleLZ_Decompress, decoded again if it fails) */')
 
 
+# The collision code's distance between two convex shapes (f_7000048720 on 2.0.2, called from one place): the runtime
+# keeps the answers and hands one back when the same question comes again, every frame while the shapes stand still
+# (runtime/hle/hull_memo.c). 2.0.2 only, the `bl` checked as above.
+HULL_DISTANCE = {'b1f12fd919eae86a': (0x7000048638, 0x7000048720)}
+
+
+def _za_hull_distance(gen, a, target):
+    w = struct.unpack_from('<I', gen.nso.image, a - gen.base)[0]
+    off = (w & 0x3ffffff) - (1 << 26 if w & 0x2000000 else 0)
+    if w >> 26 != 0x25 or a + off * 4 != target:  # (not this call: the plain one)
+        return f'c->x[30] = {a + 4:#x}ull; f_{target:x}(c);'
+    return ('{ extern void rt_za_hull_distance(Cpu *, uint64_t); '
+            f'c->x[30] = {a + 4:#x}ull; rt_za_hull_distance(c, {target:#x}ull); }}'
+            f'  /* {a:#x}: bl {target:#x} (the distance between two shapes, kept while they stand still) */')
+
+
 # Smooth distant animation: the per-frame animation update (f_7001dcdf40) reads one byte of each entity's context,
 # `ldrb w8, [x8, #0x1f4]` ([x8] is [this+0x48]). Set: the entity is updated every frame. Clear: it goes through the
 # reduced path that makes distant characters and Pokemon move in visible steps (about 24 of 70 entities are set in the
@@ -101,6 +117,9 @@ def za_patches(build):
     if build in OODLE_CALL:
         a, target = OODLE_CALL[build]
         out[a] = lambda gen, a, target=target: _za_oodle_call(gen, a, target)
+    if build in HULL_DISTANCE:
+        a, target = HULL_DISTANCE[build]
+        out[a] = lambda gen, a, target=target: _za_hull_distance(gen, a, target)
     if build in SMOOTH_ANIM:
         out[SMOOTH_ANIM[build]] = _za_smooth_anim
     return out

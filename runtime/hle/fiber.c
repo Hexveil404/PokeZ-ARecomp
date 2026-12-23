@@ -110,12 +110,24 @@ static void identity(Cpu *to, const Cpu *from) {
     to->fpsr = from->fpsr;
 }
 
+// The host's FTZ / DAZ as this fiber's FPCR says: a Win32 fiber (FIBER_FLAG_FLOAT_SWITCH) and a ucontext bring back the
+// MXCSR they last had, which is the default one on a first run. So does a longjmp on Windows (gen.py's setjmp sites),
+// and a new thread starts with its creator's (kernel.c thread_main). runtime/simd.h simd_fpcr_local counts on it.
+void rt_host_fpcr(const Cpu *c) {
+#ifndef __aarch64__
+    simd_fpcr_sync(c->fpcr);
+#else
+    (void)c;
+#endif
+}
+
 // A fiber's first run, on its own host stack: the SDK's InitializeImpl frame holds x0 = the FiberType and
 // x30 = the entry trampoline (it calls the fiber function, then switches to the fiber it returns - never returns).
 static void co_main(void) {
     Co *co = co_starting;
     Cpu *c = co->cpu;
     frame_load(c, LD64(co->key));
+    rt_host_fpcr(c);
     c->pc = c->x[30];
     rt_dispatch(c);
     FATAL("[fiber] fiber at %llx returned\n", (unsigned long long)co->key);
@@ -208,4 +220,5 @@ HLE_FUNC("_ZN2nn2os6detail20DispatchFiberContextEPPNS1_22FiberContextForHorizonE
 #endif
     // resumed (perhaps on another thread: whoever switched back copied its identity into c)
     frame_load(c, LD64(from));
+    rt_host_fpcr(c);
 }

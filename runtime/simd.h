@@ -33,6 +33,11 @@ static inline int rt_fesetround(int m) {
 typedef __uint128_t u128;
 #define SI static inline __attribute__((always_inline))
 #define SN static __attribute__((noinline))
+#if defined(_WIN32) && defined(__x86_64__)
+#define SIMD_VCALL __attribute__((vectorcall))  // vectors in registers (the Windows convention passes them in memory)
+#else
+#define SIMD_VCALL
+#endif
 #define SIMD_CAT2(a, b) a##_##b
 #define SIMD_CAT(a, b) SIMD_CAT2(a, b)
 
@@ -45,7 +50,7 @@ typedef uint32_t __attribute__((may_alias)) sa32;
 typedef uint64_t __attribute__((may_alias)) sa64;
 typedef float __attribute__((may_alias)) saf32;
 typedef double __attribute__((may_alias)) saf64;
-typedef u128 __attribute__((aligned(1), may_alias)) u128u;
+typedef GUEST_MEM u128 __attribute__((aligned(1), may_alias)) u128u;
 
 // ---- registers: VREG = whole V register as a vector type; VQ = source with the upper half cleared when
 // Q=0; VW = write, zeroing the upper half when Q=0. Scalar views of lane 0: VS8..VS64, VSF32/VSF64.
@@ -80,7 +85,7 @@ typedef u128 __attribute__((aligned(1), may_alias)) u128u;
 #define SIMD_MX_FZ 0x8040u  // FTZ | DAZ
 static inline __attribute__((always_inline)) int simd_fz_host(uint64_t fpcr) {
     unsigned m = _mm_getcsr();
-    if ((fpcr & FPCR_SLOW) == FPCR_FZ) {
+    if ((fpcr & FPCR_SLOW) == FPCR_FZ && !(m & 0x6000)) {  // (the host rounds to nearest too, as it always does in a game)
         if ((m & SIMD_MX_FZ) != SIMD_MX_FZ) _mm_setcsr(m | SIMD_MX_FZ);
         return 1;
     }
@@ -90,6 +95,34 @@ static inline __attribute__((always_inline)) int simd_fz_host(uint64_t fpcr) {
 #define SIMD_FZ_FAST(fpcr) simd_fz_host(fpcr)
 #else
 #define SIMD_FZ_FAST(fpcr) 0
+#endif
+#ifdef __SSSE3__
+#include <tmmintrin.h>
+#endif
+// A function that keeps the guest's registers in a local copy (tools/localregs.py) has FZ_HOST in its copy of FPCR
+// instead of FZ: its ops and compares go straight to the host's, without a look at MXCSR (slow to read: 6% of Pokémon
+// Z-A's CPU time once per call). The host's bits are right by then: an FPCR write sets them, and so does a fiber switch
+// (runtime/hle/fiber.c). -DSIMD_FZ_CHECK in GENOPT: says so when they aren't.
+#define FPCR_FZ_HOST (1ull << 32)
+#define FPCR_ANYFZ (FPCR_FZ | FPCR_FZ_HOST)
+#if defined(__x86_64__) && !defined(LARECOMP_NO_HOST_FTZ)
+#ifdef SIMD_FZ_CHECK
+#include <stdio.h>
+static __attribute__((noinline, cold)) void simd_fz_bad(void) {
+    static int n;
+    if (n++ < 3) fprintf(stderr, "[simd] FPCR.FZ is on, the host's FTZ / DAZ are not\n");
+}
+#define SIMD_FZ_CHECKED() ((_mm_getcsr() & SIMD_MX_FZ) != SIMD_MX_FZ ? simd_fz_bad() : (void)0)
+#else
+#define SIMD_FZ_CHECKED() (void)0
+#endif
+static inline __attribute__((always_inline)) uint64_t simd_fpcr_local(uint64_t f) {
+    if (__builtin_expect((f & FPCR_SLOW) != FPCR_FZ, 1)) return f;
+    SIMD_FZ_CHECKED();
+    return (f & ~(uint64_t)FPCR_FZ) | FPCR_FZ_HOST;
+}
+#else
+static inline __attribute__((always_inline)) uint64_t simd_fpcr_local(uint64_t f) { return f; }
 #endif
 // An FPCR write (MSR FPCR: tools/lifter.py) brings the host bits in line with the new FPCR at once (a fiber resumed on
 // another thread takes that thread's FPCR: runtime/hle/fiber.c identity - nothing to bring in line there). Only an op under FPCR.FZ / RMode looked at them before: an FZ op left FTZ + DAZ set, and the
@@ -327,10 +360,10 @@ SI double simd_s2d(Cpu *c, float x) {
     }
     return (double)fv_s(u);
 }
-SN float simd_d2s_slow(Cpu *c, double x) {
+SN float simd_d2s_slow(uint64_t fpcr, double x) {
 #pragma STDC FENV_ACCESS ON
     int old = simd_host_round();
-    simd_set_host_round(simd_fe_mode(c->fpcr));
+    simd_set_host_round(simd_fe_mode(fpcr));
     volatile double vx = x;
     volatile float r = (float)vx;
     simd_set_host_round(old);
@@ -343,9 +376,9 @@ SI float simd_d2s(Cpu *c, double x) {
         return fv_s((uint32_t)(u >> 63) << 31 | 0x7fc00000u | (uint32_t)((u >> 29) & 0x3fffff));
     }
     x = fv_d(u);
-    if (__builtin_expect(c->fpcr & FPCR_SLOW, 0)) {
-        if ((c->fpcr & FPCR_FZ) && __builtin_fabs(x) < 0x1p-126 && x != 0) return fv_s((uint32_t)(u >> 63) << 31);
-        return simd_d2s_slow(c, x);
+    if (__builtin_expect(c->fpcr & (FPCR_SLOW | FPCR_FZ_HOST), 0)) {
+        if ((c->fpcr & FPCR_ANYFZ) && __builtin_fabs(x) < 0x1p-126 && x != 0) return fv_s((uint32_t)(u >> 63) << 31);
+        if (c->fpcr & FPCR_SLOW) return simd_d2s_slow(c->fpcr, x);
     }
     return (float)x;
 }
@@ -354,7 +387,7 @@ SI float simd_d2s_odd(Cpu *c, double x) {
     uint64_t u = fb_d(fz_d(c, x));
     if (isnan_d(u)) return simd_d2s(c, x);
     x = fv_d(u);
-    if ((c->fpcr & FPCR_FZ) && __builtin_fabs(x) < 0x1p-126 && x != 0) return fv_s((uint32_t)(u >> 63) << 31);
+    if ((c->fpcr & FPCR_ANYFZ) && __builtin_fabs(x) < 0x1p-126 && x != 0) return fv_s((uint32_t)(u >> 63) << 31);
     float f = (float)x;
     if ((double)f != x && x == x) {
         uint32_t b = fb_s(f);
@@ -716,6 +749,16 @@ SI void sv_fcvtn(Cpu *c, int sz, int part, int odd, int d, int n) {
 
 // TBL / TBX with len+1 table registers
 SI void sv_tbl(Cpu *c, int Q, int len, int tbx, int d, int n, int m) {
+#ifdef __SSSE3__
+    if (len <= 1 && !tbx) {  // PSHUFB: a set top bit gives 0, so an index past its 16 bytes gets it (saturating add)
+        const __m128i top = _mm_set1_epi8(0x70), ix = (__m128i)c->v[m];
+        __m128i r = _mm_shuffle_epi8((__m128i)c->v[n], _mm_adds_epu8(ix, top));
+        if (len) r = _mm_or_si128(r, _mm_shuffle_epi8((__m128i)c->v[(n + 1) & 31],
+                                                      _mm_adds_epu8(_mm_xor_si128(ix, _mm_set1_epi8(0x10)), top)));
+        c->v[d] = Q ? (u128)r : (u128)(uint64_t)(u128)r;
+        return;
+    }
+#endif
     uint8_t tab[64];
     for (int i = 0; i <= len; i++) memcpy(tab + 16 * i, &c->v[(n + i) & 31], 16);
     u128 idx = c->v[m], o = c->v[d], r = 0;

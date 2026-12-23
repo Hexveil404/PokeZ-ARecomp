@@ -171,12 +171,17 @@ GuestFn dispatch_lookup(uint64_t addr) {
 
 // Small direct-mapped cache in front of the binary search
 #define DCACHE 4096
-static __thread struct { uint64_t addr; GuestFn fn; } dcache[DCACHE];
+// (the address's higher bits mixed in: with the low ones alone, functions 16 KB apart shared a slot and took turns)
+#define DCACHE_SLOT(pc) ((unsigned)((pc) >> 2 ^ (pc) >> 14) & (DCACHE - 1))
 // An override installed after a function's first call (the clock's channel getter, framepace.c: found from the game's
 // own frame loop, long after its first use) was never seen by a thread that had it cached. hle_override bumps the
 // generation, and a thread whose cache is older empties it at its next dispatch (one load of a line nothing writes
 // while playing).
-static __thread unsigned t_dcache_gen;  // (g_dcache_gen: with the overrides, above)
+// (one struct: rt_dispatch finds the thread's storage once)
+static __thread struct {
+    unsigned gen;  // (g_dcache_gen: with the overrides, above)
+    struct { uint64_t addr; GuestFn fn; } e[DCACHE];
+} dcache;
 
 // Guest setjmp sites of this thread (cpu.h RtJmp): one per guest jmp_buf. A site whose function has returned is never
 // told to us, so the table fills with dead ones; it used to replace them in turn, the oldest first - and the oldest is
@@ -468,9 +473,9 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
     }
     if (g_mg_trace && g_nmodules && pc >= g_modules[0].base && pc < g_modules[0].base + g_modules[0].size)
         return f;  // (tracing: main's calls stay uncached, so every caller -> callee pair passes mg_trace)
-    unsigned h = (unsigned)(pc >> 2) & (DCACHE - 1);
-    dcache[h].addr = pc;
-    dcache[h].fn = f;
+    unsigned h = DCACHE_SLOT(pc);
+    dcache.e[h].addr = pc;
+    dcache.e[h].fn = f;
     return f;
 }
 
@@ -482,15 +487,22 @@ __attribute__((noinline)) static void dispatch_miss(Cpu *c) {
     __attribute__((musttail)) return f(c);
 }
 
+// The cache is older than the last override: emptied. (Out of rt_dispatch for the same reason as dispatch_miss: with
+// the memset inside, every call saved and restored three registers)
+__attribute__((noinline, cold)) static void dispatch_stale(Cpu *c) {
+    memset(dcache.e, 0, sizeof dcache.e);
+    dcache.gen = atomic_load_explicit(&g_dcache_gen, memory_order_relaxed);
+    __attribute__((musttail)) return rt_dispatch(c);
+}
+
 // Always tail-calls, so chains of indirect jumps don't grow the host stack.
 void rt_dispatch(Cpu *c) {
-    if (__builtin_expect(atomic_load_explicit(&g_dcache_gen, memory_order_relaxed) != t_dcache_gen, 0)) {
-        memset(dcache, 0, sizeof dcache);
-        t_dcache_gen = atomic_load_explicit(&g_dcache_gen, memory_order_relaxed);
-    }
-    unsigned h = (unsigned)(c->pc >> 2) & (DCACHE - 1);
-    if (__builtin_expect(dcache[h].addr == c->pc, 1)) {
-        GuestFn f = dcache[h].fn;
+    __typeof__(dcache) *d = &dcache;
+    if (__builtin_expect(atomic_load_explicit(&g_dcache_gen, memory_order_relaxed) != d->gen, 0))
+        __attribute__((musttail)) return dispatch_stale(c);
+    unsigned h = DCACHE_SLOT(c->pc);
+    if (__builtin_expect(d->e[h].addr == c->pc, 1)) {
+        GuestFn f = d->e[h].fn;
         __attribute__((musttail)) return f(c);
     }
     __attribute__((musttail)) return dispatch_miss(c);

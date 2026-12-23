@@ -264,7 +264,17 @@ def make_case(r, w):
     return fpcr, x, sp, nzcv, v
 
 
-def compile_tests(work, bodies, jobs, cflags):
+def local_copy(name, body):
+    """The test as a function on a local copy of the registers (tools/localregs.py). It leaves by a tail call, which hands
+    the flags over too."""
+    import localregs
+    fn = [f'void {name}(Cpu *c) {{', '    ;'] + ['    ;'] * 3 + body.split('\n') + \
+         ['    __attribute__((musttail)) return t_end(c);', '}']
+    out = localregs.promote(fn, name)
+    return '\n'.join(out) + '\n' if out else None
+
+
+def compile_tests(work, bodies, jobs, cflags, local=False):
     cc = os.environ.get('CC', 'clang')
     flags = ['-O1'] + cflags.split() + ['-fno-strict-aliasing', '-Wno-unused-label', '-I',
              os.path.join(ROOT, 'runtime')]
@@ -274,9 +284,9 @@ def compile_tests(work, bodies, jobs, cflags):
     for j in range(n):
         path = os.path.join(work, f'tests_{j}.c')
         with open(path, 'w') as f:
-            f.write('#include "cpu.h"\n')
+            f.write('#include "cpu.h"\nstatic __attribute__((noinline)) void t_end(Cpu *c) { (void)c; }\n')
             for k in range(j * per, min(len(bodies), (j + 1) * per)):
-                f.write(f'void t{k}(Cpu *c) {{ {bodies[k]} }}\n')
+                f.write(local and local_copy(f't{k}', bodies[k]) or f'void t{k}(Cpu *c) {{ {bodies[k]} }}\n')
         srcs.append(path)
     with open(os.path.join(work, 'table.c'), 'w') as f:
         f.write('#include "cpu.h"\n')
@@ -307,6 +317,7 @@ def main():
     ap.add_argument('--no-validity', action='store_true', help='skip the full validity enumeration')
     ap.add_argument('--filter', help='only encodings with (w & MASK) == VAL, as VAL/MASK in hex')
     ap.add_argument('--show', type=int, default=40)
+    ap.add_argument('--local', action='store_true', help='the functions on a local register copy (tools/localregs.py)')
     ap.add_argument('--cflags', default='-march=x86-64-v3' if platform.machine().lower() in ('amd64', 'x86_64') else '',
                     help='extra compiler flags for the lifted tests')
     args = ap.parse_args()
@@ -375,7 +386,7 @@ def main():
     work = os.path.join(ROOT, 'build', 'test_simd')
     os.makedirs(work, exist_ok=True)
     t1 = time.time()
-    exe = compile_tests(work, bodies, args.jobs, args.cflags)
+    exe = compile_tests(work, bodies, args.jobs, args.cflags, args.local)
     print(f'compiled {len(bodies)} tests ({time.time() - t1:.0f}s)')
 
     mu = emu.mu

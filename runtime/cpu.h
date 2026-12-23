@@ -37,6 +37,7 @@ void rt_dispatch(Cpu *c);                 // call function at c->pc
 // setjmp too; the guest longjmp's final `br x30` to that return address (with that sp) lands back there.
 typedef struct RtJmp { jmp_buf host; uint64_t buf, ret, sp; } RtJmp;
 RtJmp *rt_setjmp_site(Cpu *c, uint64_t ret);
+void rt_host_fpcr(const Cpu *c);  // the host's FTZ / DAZ as c->fpcr says (runtime/hle/fiber.c)
 // hook site (tools/patches.py HOOKS, runtime/hle/hooks.c): 0 = run the instruction, 1 = the hook did it all,
 // 2.. = jump to the site's first.. target
 int rt_hook(Cpu *c, uint64_t site);

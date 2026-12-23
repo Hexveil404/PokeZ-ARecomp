@@ -1,6 +1,9 @@
 // The game's controller follows the gamepad in use (#455 / #456: a two-port adapter is two gamepads, the working
-// controller in port 2). Two SDL virtual gamepads, real SDL events, the real input.c. Never touches a physical pad.
+// controller in port 2), and Back + Start is the menu's alone (each of the two still reaches the game by itself).
+// Two SDL virtual gamepads, real SDL events, the real input.c. Never touches a physical pad.
 #include <SDL3/SDL.h>
+static uint64_t clock_ns = 1000000000;  // (input.c's clock: a slow machine can't fail the test)
+#define SDL_GetTicksNS() clock_ns
 static void input_reset(void);
 static void input_load_user_mappings(void);
 static bool input_user_blocked(const SDL_Event *e);
@@ -34,7 +37,10 @@ int16_t g_bind_pad[BIND_PAD_COUNT], g_bind_key[BIND_KEY_COUNT];  // (A on the bo
 int16_t g_bind_mouse[MOUSEB_COUNT];  // (ZA Recomp's mouse buttons and menus: unused here)
 int bind_mouse_from_sdl(int b) { return -1; }
 int bind_pad_default(int slot) { return g_bind_pad[slot]; }
-bool menu_input_captured(void) { return false; }
+static bool menu_open;
+bool menu_input_captured(void) { return menu_open; }
+static uint64_t frames;
+uint64_t renderer_present_count(void) { return frames; }
 bool menu_cursor_needed(void) { return false; }
 bool bugrec_active(void) { return false; }  // (bug-report recording: F8 marks only while recording)
 int settings_on_steam_deck(void) { return 0; }  // (a Steam Deck: trackpads aren't keyboard and mouse, #398)
@@ -49,10 +55,27 @@ static SDL_JoystickID attach(const char *name) {
     assert(id && SDL_OpenJoystick(id));  // (open already, as the start screen leaves every controller)
     return id;
 }
+static uint64_t seen;  // (the buttons the game could have read between two events)
 static void pump(void) {  // the event loop: every event to input.c, as ui_run does
     SDL_UpdateJoysticks();
     SDL_Event e;
-    while (SDL_PollEvent(&e)) input_handle_event(&e);
+    while (SDL_PollEvent(&e)) {
+        static bool back, start;  // (as runtime/ui/menu.mm menu_handle_event: Back + Start, else the open menu takes them)
+        if (e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN || e.type == SDL_EVENT_GAMEPAD_BUTTON_UP) {
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_BACK) back = e.gbutton.down;
+            if (e.gbutton.button == SDL_GAMEPAD_BUTTON_START) start = e.gbutton.down;
+            if (e.gbutton.down && back && start) { menu_open = !menu_open; input_reset(); continue; }
+        }
+        if (!menu_open) input_handle_event(&e);
+        seen |= menu_open ? 0 : pad_given();
+    }
+}
+static void wait_ms(int ms) { clock_ns += (uint64_t)ms * 1000000; }
+static uint64_t game(void) {  // the buttons the game reads in a new frame
+    frames++;
+    uint64_t b = player_buttons();
+    assert(player_buttons() == b);  // (it reads several times a frame)
+    return menu_open ? 0 : b;
 }
 static void button(SDL_JoystickID id, int b, bool down) {
     SDL_Joystick *j = SDL_GetJoystickFromID(id);
@@ -66,6 +89,58 @@ static void axis(SDL_JoystickID id, int a, int16_t v) {
 }
 static uint64_t south(void) { return pad_bits(SDL_GAMEPAD_BUTTON_SOUTH); }
 
+static void menu_buttons(SDL_JoystickID id) {
+    const int two[] = {SDL_GAMEPAD_BUTTON_BACK, SDL_GAMEPAD_BUTTON_START};
+    for (int k = 0; k < 2; k++) {
+        int first = two[k], second = two[!k];
+        uint64_t mine = pad_bits(first);
+        assert(mine && !game());
+        // the two together, 60 ms apart: the menu opens and closes, the game gets nothing at any point
+        for (int round = 0; round < 2; round++) {
+            button(id, first, true), assert(!game());
+            wait_ms(60), assert(!game());
+            button(id, second, true), assert(menu_open == !round && !game());
+            wait_ms(300), assert(!game());
+            button(id, k ? first : second, false), assert(!game());
+            button(id, k ? second : first, false), assert(!game());
+            assert(!game());
+        }
+        // one alone, short: the game gets it once, as it is let go
+        button(id, first, true), assert(!game());
+        assert(input_buttons_now() == mine);  // (a movie's skip has it at once)
+        wait_ms(50), button(id, first, false);
+        assert(game() == mine && !game());
+        // one alone, held: from 250 ms on, until it is let go
+        button(id, first, true), assert(!game());
+        wait_ms(300);
+        assert(game() == mine && game() == mine);
+        button(id, first, false), assert(!game() && !game());
+    }
+    // both in one report, the stick moving too: nothing in between either
+    SDL_Joystick *j = SDL_GetJoystickFromID(id);
+    for (int round = 0; round < 2; round++) {
+        wait_ms(1000), seen = 0;
+        SDL_SetJoystickVirtualAxis(j, SDL_GAMEPAD_AXIS_LEFTX, round ? 0 : 20000);
+        for (int k = 0; k < 2; k++) SDL_SetJoystickVirtualButton(j, two[k], true);
+        pump();
+        assert(menu_open == !round && !seen && !game());
+        for (int k = 0; k < 2; k++) SDL_SetJoystickVirtualButton(j, two[k], false);
+        pump();
+        assert(!seen && !game() && !game());
+    }
+    // a button held as the menu closes (the B that closes it) is nothing for the game, the next press of it is; the stick works
+    button(id, two[0], true), button(id, two[1], true), button(id, two[0], false), button(id, two[1], false);
+    assert(menu_open);
+    button(id, SDL_GAMEPAD_BUTTON_SOUTH, true);
+    menu_open = false, input_reset();
+    axis(id, SDL_GAMEPAD_AXIS_LEFTX, 32767);
+    assert(!game() && pad_lx == 32767);
+    axis(id, SDL_GAMEPAD_AXIS_LEFTX, 0);
+    button(id, SDL_GAMEPAD_BUTTON_SOUTH, false), assert(!game() && !game());
+    button(id, SDL_GAMEPAD_BUTTON_SOUTH, true), assert(game() == south());
+    button(id, SDL_GAMEPAD_BUTTON_SOUTH, false), assert(!game());
+}
+
 int main(void) {
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     const char *off[] = {SDL_HINT_JOYSTICK_HIDAPI, SDL_HINT_JOYSTICK_IOKIT, SDL_HINT_JOYSTICK_MFI, SDL_HINT_JOYSTICK_RAWINPUT,
@@ -75,11 +150,13 @@ int main(void) {
     assert(SDL_Init(SDL_INIT_GAMEPAD));
     for (int i = 0; i < BIND_PAD_COUNT; i++) g_bind_pad[i] = -1;
     g_bind_pad[BIND_A] = SDL_GAMEPAD_BUTTON_SOUTH;
+    g_bind_pad[BIND_MINUS] = SDL_GAMEPAD_BUTTON_BACK, g_bind_pad[BIND_PLUS] = SDL_GAMEPAD_BUTTON_START;
     SDL_JoystickID p1 = attach("port 1 (virtual)"), p2 = attach("port 2 (virtual)");
     SDL_Event none = {0};
     input_handle_event(&none);  // (the first event: connected pads opened, the first one is the game's)
     pump();
     assert(input_active_pad() == p1);
+    menu_buttons(p1);
 
     // held on port 2: the game's pad switches and the hold stays held (#456), not just a tap
     button(p2, SDL_GAMEPAD_BUTTON_SOUTH, true);
@@ -120,6 +197,6 @@ int main(void) {
     pump();
     assert(input_active_pad() == 0 && !pad_buttons);
     SDL_Quit();
-    puts("PASS: press / stick on port 2 takes the game's pad and holds stay held; drift and in-use guard; unplug fallback");
+    puts("PASS: press / stick on port 2 takes the game's pad and holds stay held; drift and in-use guard; unplug fallback; Back + Start");
     return 0;
 }

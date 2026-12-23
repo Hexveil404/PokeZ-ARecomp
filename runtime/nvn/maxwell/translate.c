@@ -18,6 +18,7 @@
 #else
 #include <sys/stat.h>  // mkdir
 #endif
+#include <ctype.h>
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
@@ -151,6 +152,10 @@ typedef struct {
     bool tex_weak[64];            // slot type only guessed (from a size query): the next sample decides
     bool fail;
     bool branchy;  // program uses the pc state machine
+    bool slot_reg[256];  // (slot_trace) the register's value comes from a storage slot's address
+    bool slot_insn;      // the instruction reads such an address, or a register that has one
+    bool slot_data;      // it loads global memory: what it gets is data, no slot's address
+    bool gmem_stray;     // a load from an address that doesn't
     int ipa_mode;  // interpolation mode of the IPA being translated (-1 for plain loads)
     int ipa_mul;   // its multiplier register (mode 1: the result is the "pass" value attr/w times this register)
     // GLSL (fields kept last: the MSL path's layout, including its out-of-range reg_used writes, is unchanged)
@@ -214,6 +219,7 @@ static bool cs_bda(const Ctx *c) {
 static const char *cbuf_ref(Ctx *c, int idx, int64_t off, const char *dyn, char *buf) {
     c->info->cbuf_mask |= 1u << idx;
     if (idx == 0) {  // a storage buffer binding: which slot (any, when indexed with a register)
+        if (dyn || (((off >= 0x110 && off < 0x210) || (off >= 0x510 && off < 0x610)) && ((off - 0x110) & 15) < 8)) c->slot_insn = true;
         if (dyn) c->info->ssbo_read = 0xFFFF;
         else if (off >= 0x110 && off < 0x210) c->info->ssbo_read |= (uint16_t)(1u << ((off - 0x110) >> 4));
         else if (off >= 0x510 && off < 0x610) c->info->ssbo_read |= (uint16_t)(1u << ((off - 0x510) >> 4));
@@ -2001,6 +2007,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int size = (int)bits(w, 48, 3);
         int64_t off = sbits(w, 20, 24);
         c->info->uses_gmem = true;
+        if (a == RZ || !c->slot_reg[a] || (wide && !c->slot_reg[a + 1])) c->gmem_stray = true;
+        c->slot_data = true;
         char addr[256];
         if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
         else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
@@ -2716,11 +2724,33 @@ static int maxwell_flat_on(void) {
 
 bool maxwell_flat_state(void) { return maxwell_flat_on() != 0; }  // (vulkan/device.c: the device fault's state line)
 
+// Which registers hold an address out of a storage slot (or a sum with one), from the text the instruction became: every
+// "r<n> = " in it takes what the instruction read; under a predicate the old value may stay, so both have to be one, and
+// a choice between two has to be between addresses.
+// (straight code only: glsl_finish doesn't ask a program with branches)
+static void slot_trace(Ctx *c, size_t at) {
+    const char *t = c->body.buf ? c->body.buf + at : "";
+    bool set[256] = {0}, from = c->slot_insn, other = false, may = strstr(t, "if (") != NULL;
+    for (const char *p = t; (p = strchr(p, 'r')); p++) {
+        if (p[1] < '0' || p[1] > '9' || (p > t && (isalnum((unsigned char)p[-1]) || p[-1] == '_'))) continue;
+        char *e;
+        long n = strtol(p + 1, &e, 10);
+        if (n > 254 || isalpha((unsigned char)*e) || *e == '_') continue;
+        if (!strncmp(e, " = ", 3)) set[n] = true;
+        else if (c->slot_reg[n]) from = true;
+        else other = true;
+    }
+    if (c->slot_data || (other && strstr(t, " ? "))) from = false;
+    for (int n = 0; n < 255; n++)
+        if (set[n]) c->slot_reg[n] = from && (!may || c->slot_reg[n]);
+}
+
 static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     ShaderInfo *info = c->info;
     const ShaderKey *key = c->key;
     int stage = c->stage;
     bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
+    info->gmem_unknown = info->uses_gmem && (c->gmem_stray || any_branch || c->uses_gmem_store);
     if (xfb) { info->uses_gmem = true; c->uses_gmem_store = true; info->uses_gmem_store = true; }
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
@@ -3263,7 +3293,10 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         uint32_t pc = (uint32_t)(i * 8);
         if (any_branch && label[i]) sp(&c->body, "  case %uu:\n", pc);
         if (annotate) sp(&c->body, "    // pc %x: %016llx\n", pc, (unsigned long long)((const uint64_t *)code)[i]);
+        size_t at = c->body.len;
+        c->slot_insn = c->slot_data = false;
         emit_insn(c, ((const uint64_t *)code)[i], pc);
+        slot_trace(c, at);
         light_tiles_fix(c, (const uint64_t *)code, end, pc);
         if (dbg && pc == maxwell_dbg_pc) {
             int rr = maxwell_dbg_reg % 1000, half = maxwell_dbg_reg / 1000;  // +1000: low f16, +2000: high f16

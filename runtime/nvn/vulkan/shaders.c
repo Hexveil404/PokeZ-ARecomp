@@ -1079,6 +1079,80 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src;
     }
+    // ---- contact shadows (exec.c contact_before_lighting: the push constants). t0 the scene depth, t1 the G-buffer's
+    // normals, t2 the game's half-size sun shadow mask; out .r = how much of the sun gets past what is near (1: all).
+    // The ray is straight in clip space, so nothing goes through the world: a pixel's clip position is its ndc x its w
+    // (1 / w is linear in the depth, whichever way that runs), and each metre towards the sun adds the same vector to it.
+    if (!strcmp(name, "contact.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(push_constant) uniform P { vec4 r0, r1, r2, dir, sun, sz, prm; } pc;\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "float view_w(ivec2 p) { return 1.0 / (texelFetch(t0, p, 0).r * pc.r0.w + pc.r1.w); }\n"
+               "float bias;\n"
+               // Is a point of the ray (clip x, y, w) behind a surface, but by no more than what is likely the thickness of what
+               // drew it? A person far in front of a wall doesn't shade it
+               "bool blocked(vec3 p) {\n"
+               "  vec2 q = (p.xy / p.z * vec2(1.0, pc.sun.w) * 0.5 + 0.5) * pc.sz.xy;\n"
+               "  if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.sz.xy))) return false;\n"
+               "  float behind = p.z - view_w(ivec2(q));\n"
+               "  return behind > bias && behind < pc.r2.w;\n"
+               "}\n"
+               "float march(ivec2 ip, float w) {\n"
+               "  if (!(w > 0.0 && w < 150.0)) return 0.0;\n"  // (sky, far: a ray shorter than a few pixels)
+               // the normal, as gtao.frag decodes it. Turned from the sun: none of its light there to take
+               "  uvec3 g = uvec3(texelFetch(t1, ip, 0).rgb * 255.0 + 0.5);\n"
+               "  vec2 e = vec2(float(g.r * 16u + (g.g >> 4)), float((g.g & 15u) * 256u + g.b)) / 4095.0 * 2.0 - 1.0;\n"
+               "  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));\n"
+               "  if (n.z < 0.0) n.xy = (1.0 - abs(e.yx)) * vec2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);\n"
+               "  n = normalize(n);\n"
+               "  float nl = dot(n, pc.sun.xyz);\n"
+               "  if (nl <= 0.0) return 0.0;\n"
+               // in the game's own shadow already: the lower of the two counts, no ray needed
+               "  vec4 s = textureGather(t2, (gl_FragCoord.xy / pc.sz.xy) * pc.sz.zw / vec2(textureSize(t2, 0)), 0);\n"
+               "  if (max(max(s.x, s.y), max(s.z, s.w)) < 0.02) return 0.0;\n"
+               "  vec2 ndc = (gl_FragCoord.xy / pc.sz.xy * 2.0 - 1.0) * vec2(1.0, pc.sun.w);\n"
+               "  vec2 half_px = 0.5 * pc.sz.xy * vec2(1.0, pc.sun.w);\n"  // (ndc -> pixels)
+               // the start, off the surface by a pixel or so along its normal: past what the depth's texels can't tell apart
+               "  float px = w / pc.prm.w;\n"  // (a pixel's size there, metres)
+               "  vec3 c = vec3(ndc * w, w) + (n.x * pc.r0.xyz + n.y * pc.r1.xyz + n.z * pc.r2.xyz) * px * 1.5;\n"
+               "  float len = pc.dir.w;\n"
+               "  if (pc.dir.z < 0.0) len = min(len, -0.5 * c.z / pc.dir.z);\n"  // (never past the camera)
+               "  vec3 c1 = c + pc.dir.xyz * len;\n"
+               "  float reach = length((c1.xy / c1.z - ndc) * half_px);\n"  // (the ray in pixels)
+               // close up it would cross half the screen in a few steps: no more than prm.x pixels of it
+               "  len *= min(1.0, pc.prm.x / max(reach, 1e-3));\n"
+               "  reach = min(reach, pc.prm.x);\n"
+               "  float fade = smoothstep(1.5, 4.0, reach) * smoothstep(0.0, 0.2, nl);\n"
+               "  if (fade <= 0.0) return 0.0;\n"
+               "  int steps = clamp(int(reach + 0.5), 3, int(pc.prm.y));\n"
+               // the four pixels of a 2x2 block start a quarter of a step apart (their mean, in main, has four times the steps).
+               // The same pattern in every frame: nothing to crawl
+               "  float j = 0.125 + 0.25 * float((ip.x & 1) * 2 ^ (ip.y & 1) * 3);\n"
+               "  bias = px * 0.5 + w * 0.0005;\n"
+               // How much of the ray is behind something, prm.z metres of it for a full shadow, the far end counting less: a
+               // blade of grass takes a part of the light, a shoe all of it. (The first thing hit as a full shadow made lawns
+               // black and speckled.)
+               "  float shade = 0.0, each = len / (float(steps) * pc.prm.z);\n"
+               "  for (int i = 0; i < steps && shade < 1.0; i++) {\n"
+               "    float t = (float(i) + j) / float(steps);\n"
+               "    if (blocked(c + pc.dir.xyz * (len * t))) shade += each * (1.0 - smoothstep(0.4, 1.0, t));\n"
+               "  }\n"
+               "  return fade * min(shade, 1.0);\n"
+               "}\n"
+               "void main() {\n"
+               "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
+               "  float w = view_w(ip), v = march(ip, w);\n"
+               // the block's mean, by the differences the GPU has at hand, where its pixels are of one surface
+               "  vec2 odd = vec2(ip & 1) - 0.5, near = step(abs(vec2(dFdxFine(w), dFdyFine(w))), vec2(0.01 * w + 0.01));\n"
+               "  v -= dFdxFine(v) * odd.x * near.x;\n"
+               "  v -= dFdyFine(v) * odd.y * near.y;\n"
+               "  o = vec4(1.0 - clamp(v, 0.0, 1.0));\n"
+               "}\n";
+    }
     // ---- water reflections (exec.c water_apply), with GTAO's camera (gtao_common; sz.zw = the picture's size, sz.xy the fraction of t4 / t5 it takes):
     // t0 = the depth now (the water's surface in it), t1 = the depth before the water, t2 = the lit image before it,
     // t3 = the lighting's reflection cube (where the ray leaves the picture).

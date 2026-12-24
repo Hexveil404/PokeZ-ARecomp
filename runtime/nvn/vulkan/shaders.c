@@ -1242,6 +1242,27 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src;
     }
+    // ---- soft shadows (exec.c sun_blur_pending): t0 the sun shadow mask, t1 the depth, as large or twice as large; sz the
+    // part drawn, gap 1 then 2. The mean of 3x3 pixels as far away as this one (the depth is about 1 / the distance)
+    if (!strcmp(name, "sun_blur.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(push_constant) uniform P { vec2 sz; float gap; } pc;\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "void main() {\n"
+               "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(pc.sz) - 1, k = max(textureSize(t1, 0) / textureSize(t0, 0), ivec2(1));\n"
+               "  float v = texelFetch(t0, ip, 0).r, d = texelFetch(t1, ip * k, 0).r, sum = v, n = 1.0;\n"
+               "  for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) {\n"
+               "    if (x == 0 && y == 0) continue;\n"
+               "    ivec2 q = clamp(ip + ivec2(x, y) * int(pc.gap), ivec2(0), last);\n"
+               "    float a = exp(-abs(texelFetch(t1, q * k, 0).r - d) / (0.03 * d + 1e-7)) * (x == 0 || y == 0 ? 0.8 : 0.6);\n"
+               "    sum += a * texelFetch(t0, q, 0).r; n += a;\n"
+               "  }\n"
+               "  o = vec4(sum / n);\n"
+               "}\n";
+    }
     // ---- contact shadows (exec.c contact_before_lighting: the push constants). t0 the scene depth, t1 the G-buffer's
     // normals, t2 the game's half-size sun shadow mask; out .r = how much of the sun gets past what is near (1: all).
     // The ray is straight in clip space, so nothing goes through the world: a pixel's clip position is its ndc x its w

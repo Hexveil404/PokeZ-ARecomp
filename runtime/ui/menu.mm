@@ -25,6 +25,7 @@ extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" bool g_drawdist_on;
+extern "C" int vk_soft_known(void);  // vulkan/exec.c: -1 this game's shader isn't one we know
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
@@ -1012,15 +1013,31 @@ static void tab_display(bool in_game) {
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
-        const char *shd = TR("How soft the edges of the sun's shadows are: the game's own blur, or 2-4 times narrower - "
-                             "sharper shadows. At most the shadow resolution (its blur is measured in the map's texels). "
-                             "Changes at once.",
-                             "O quanto as bordas das sombras do sol são suaves: o desfoque do próprio jogo, ou 2-4 vezes "
-                             "mais estreito - sombras mais nítidas. No máximo a resolução das sombras (o desfoque é medido "
-                             "nos texels do mapa). Muda na hora.");
-        if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
+        const char *shd = TR("How sharp the edges of the sun's shadows are. Game's: soft, as on the Switch. 2x to 4x: "
+                             "sharper with each step. It can't go above Shadow resolution, so raise that first and restart the "
+                             "game. Soft shadows sets the edges itself.\n"
+                             "CPU: none. GPU: none.",
+                             "O quão nítidas são as bordas das sombras do sol. Do jogo: suaves, como no Switch. 2x a "
+                             "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
+                             "aquela primeiro e reinicie o jogo. Sombras suaves define as bordas por conta própria.\n"
+                             "CPU: nenhum. GPU: nenhum.");
+        if (g_settings.shadow_res == 1 || g_settings.soft_shadows) opt_disable_next();  // (nothing to narrow at the game's size; soft shadows have widths of their own)
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
+    }
+    {   // (vulkan/exec.c sun_twin)
+        const bool no = la || vk_soft_known() < 0;
+        if (no) opt_disable_next();
+        opt_toggle(TR("Soft shadows", "Sombras suaves"), &g_settings.soft_shadows, false,
+                   no ? TR("Not available in this game or game version: its shadows are drawn in a way this doesn't know.",
+                           "Não disponível neste jogo ou nesta versão dele: as sombras são desenhadas de um jeito desconhecido.")
+                      : TR("The sun's shadows are sharp where they begin and get softer farther away, as in real life: crisp at "
+                           "someone's feet, blurry at the far end of a tower's shadow. Goes well with a high Shadow resolution.\n"
+                           "CPU: none. GPU: some.",
+                           "As sombras do sol são nítidas onde começam e ficam mais suaves com a distância, como na vida real: "
+                           "definidas nos pés de alguém, borradas no fim da sombra de uma torre. Combina com uma Resolução das "
+                           "sombras alta.\n"
+                           "CPU: nenhum. GPU: algum."));
     }
     if (!la)  // (Pokémon Z-A's lighting only: vulkan/exec.c contact_before_lighting)
         opt_toggle(TR("Contact shadows", "Sombras de contato"), &g_settings.contact_shadows, false,

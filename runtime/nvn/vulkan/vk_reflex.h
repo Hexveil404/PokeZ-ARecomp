@@ -25,6 +25,11 @@ void vk_rfx_lock(void);                 // around vkAcquireNextImageKHR and vkQu
 void vk_rfx_unlock(void);               // the swapchain too, from the game's thread
 void vk_rfx_present_start(uint64_t id); // (the recorder) right before and after vkQueuePresentKHR; id 0: not the game's
 void vk_rfx_present_end(uint64_t id);
+// Frame generation (fg_present.c): the recorder calls the two above when it hands the game's frame over; these are around
+// each real present, made frames too, on a queue the driver is told about
+void vk_rfx_present_queue(VkQueue q);
+void vk_rfx_late_present_start(uint64_t id);
+void vk_rfx_late_present_end(uint64_t id);
 void vk_rfx_quit(void);                 // no driver call after this (backend_quit)
 
 // ---- the game's frame (framepace.c, input.c, objects.c, exec.c)
@@ -35,6 +40,8 @@ void vk_rfx_input(void);                // the game reads the controller
 void vk_rfx_submitted(void);            // the game's render thread hands over the frame's command lists,
 bool vk_rfx_paced(void);                // ... and presents: the frame had the cap's wait at its start
 void vk_rfx_render_start(void);         // our render thread starts on the lists
+uint64_t vk_rfx_frame_id_now(void);     // the id of the frame our render thread is at
+uint64_t vk_rfx_input_at(uint64_t id);  // when the game read the controller for it (plat_now_ns; 0: not known)
 uint64_t vk_rfx_frame_id(uint64_t frame);  // the id of the game's present number `frame` (0: none)
 
 #ifdef __cplusplus

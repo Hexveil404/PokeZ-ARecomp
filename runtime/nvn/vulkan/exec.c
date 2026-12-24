@@ -22,6 +22,7 @@
 #include "record.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "vk_framegen.h"
 #include "vk_reflex.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -3697,13 +3698,19 @@ void vk_alias_texture_destroyed(NvnTexture *t) {
 // copies that opaque - edge anti-aliased on the way, so not the same pixels - into the image it presents, and draws the
 // HUD over it with blending. After an opaque draw into an image that has been presented, that image is copied
 // (hdr_snapshot, two: the game alternates two such images): what differs from the copy when it is shown is the HUD.
-static struct { NvnTexture *shown; TexBackend img; } hdr_snaps[2];
+static struct { NvnTexture *shown; TexBackend img; uint64_t frame; } hdr_snaps[2];
 static TexBackend *hdr_game;  // (vk_present_draw: this frame's game image, its place in the window, uv crop and flip)
 static float hdr_place[9];
 static void hdr_snapshot(NvnTexture *t);
 static TexBackend *hdr_snap_of(TexBackend *shown) {
     for (int i = 0; i < 2; i++)
         if (hdr_snaps[i].shown && hdr_snaps[i].shown->backend == shown && hdr_snaps[i].img.image) return &hdr_snaps[i].img;
+    return vk_fg_scene_of(shown);  // (a made frame)
+}
+// (framegen.c) that picture, if it was taken in this frame
+TexBackend *vk_scene_before_hud(const TexBackend *shown, uint64_t frame) {
+    for (int i = 0; i < 2; i++)
+        if (hdr_snaps[i].shown && hdr_snaps[i].shown->backend == shown && hdr_snaps[i].img.image && hdr_snaps[i].frame == frame) return &hdr_snaps[i].img;
     return NULL;
 }
 static NvnTexture *mv_depth;  // (mv_note_draw below)
@@ -3974,6 +3981,33 @@ static void mv_note_draw(Prog *pr) {
     float fx = vp[2] / (float)mv_depth->width, fy = fabsf(vp[3]) / (float)mv_depth->height;
     bool part = vp[0] == 0 && (vp[1] == 0 || vp[1] == -vp[3]) && fx > 0.2f && fx < 0.99f && fabsf(fx - fy) < 0.01f;
     mv_fx = part ? fx : 1, mv_fy = part ? fy : 1;
+}
+
+// Where the camera of a view x projection stands: the point whose clip x, y and w are all 0 (Cramer's rule)
+static bool camera_at(const float m[16], float at[3]) {
+    const float *x = m, *y = m + 4, *z = m + 8, *t = m + 12;  // (what a step along each axis adds to the clip position)
+    #define DET(a, b, c) ((a)[0] * ((b)[1] * (c)[3] - (b)[3] * (c)[1]) - (b)[0] * ((a)[1] * (c)[3] - (a)[3] * (c)[1]) + \
+                          (c)[0] * ((a)[1] * (b)[3] - (a)[3] * (b)[1]))
+    float d = DET(x, y, z);
+    if (fabsf(d) < 1e-12f) return false;
+    at[0] = -DET(t, y, z) / d, at[1] = -DET(x, t, z) / d, at[2] = -DET(x, y, t) / d;
+    #undef DET
+    return true;
+}
+// (framegen.c) No made frames between the last frame's picture and this one's: no scene was drawn in one of them, the camera
+// turned by more than 18 degrees, or it jumped - by more than 1.5 m (the game's unit) and four times its last step. Running
+// with the camera swinging around is up to 0.35 m a frame at 35 fps; what is faster than that still speeds up over a few
+bool vk_camera_cut(uint64_t f) {
+    static uint64_t step_f;
+    static float step;
+    if (mv_frame[0] != f || mv_frame[1] + 1 != f) return true;
+    const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's column)
+    float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
+    float p[3], q[3], last = step_f + 1 == f ? step : 0;
+    if (!camera_at(a, p) || !camera_at(b, q)) return true;
+    step = sqrtf((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])), step_f = f;
+    if (step > 1.5f && step > 4 * last) return true;
+    return la > 0 && lb > 0 && (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f;
 }
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
@@ -4929,7 +4963,7 @@ static bool host_import(uint64_t off, uint64_t size, VkBuffer *out_buf, VkDevice
 static bool whole_import_probe_oom(void) {
     const uint64_t size = HEAP_MAX, align = 64 << 10;  // (minImportedHostPointerAlignment: 4 KB here, 64 KB at most)
     const char *sim = getenv("LARECOMP_VK_SIM_HEAP_OOM");
-    rec_drain();  // (the queue below is the recorder's: idle and empty while this runs)
+    rec_idle();  // (the queue below is the recorder's: idle and empty while this runs)
     uint64_t t0 = plat_now_ns();
     VkResult r = VK_ERROR_OUT_OF_HOST_MEMORY;
     const char *step = "host memory";
@@ -8364,7 +8398,7 @@ static void draw(CmdRec *r, bool indexed) {
     draw_(r, indexed);
     // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
     // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
-    if (g_vk.hdr && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
+    if ((g_vk.hdr || vk_fg_n() > 1) && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
     PROF_ADD(prof_draw);
@@ -8504,7 +8538,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     mv_note_draw(pr);
-    if (taa_kind() != TAA_GAME && fsr2_copy(pr)) {  // (FSR 2 resolved the frame in place of the game's copy)
+    // (FSR 2 resolved the frame in place of the game's copy; for DLSS Frame Generation alone it only takes the motion)
+    if ((taa_kind() != TAA_GAME || vk_fg_wants_motion()) && fsr2_copy(pr)) {
         extern uint64_t renderer_exec_frame(void);
         wide_frame = scene_frame = renderer_exec_frame();
         return;
@@ -10591,9 +10626,9 @@ static VkImageView post_view(TexBackend *d) {
 // resolution, vk_taa_render_share): FSR 2 then upscales it to the whole shown image.
 
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8);
-// 3-6 pv_resolve's
+// 3-6 pv_resolve's; 7 the motion for DLSS Frame Generation, where the upscaler gets less than it wants
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[7];
+    static TexBackend img[8];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -10617,12 +10652,15 @@ static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImage
 // A command buffer for FSR 2 to record into itself (a secondary one the recorder executes in its place). Four in turn:
 // the fourth back has been executed by the GPU (waited for when not), so at most three FSR 2 frames are in flight -
 // its backend keeps four frames of descriptor sets.
-static VkCommandBuffer fsr2_cmd(void) {
-    static VkCommandPool pool[4];
-    static VkCommandBuffer buf[4];
-    static uint64_t seq[4];
-    static int k;
-    k = (k + 1) & 3;
+static VkCommandBuffer own_cmd(int who) {  // (who: a set of four of its own)
+    static VkCommandPool pools[2][4];
+    static VkCommandBuffer bufs[2][4];
+    static uint64_t seqs[2][4];
+    static int ks[2];
+    VkCommandPool *pool = pools[who];
+    VkCommandBuffer *buf = bufs[who];
+    uint64_t *seq = seqs[who];
+    int k = ks[who] = (ks[who] + 1) & 3;
     if (!pool[k]) {
         VkCommandPoolCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_TRANSIENT_BIT,
                                       .queueFamilyIndex = g_vk.qfam};
@@ -10641,6 +10679,8 @@ static VkCommandBuffer fsr2_cmd(void) {
     VK_CHECK(vkBeginCommandBuffer(buf[k], &bi));
     return buf[k];
 }
+static VkCommandBuffer fsr2_cmd(void) { return own_cmd(0); }
+VkCommandBuffer vk_fg_cmd(void) { return own_cmd(1); }  // (framegen.c)
 
 // The texture the bound fragment shader reads as its texture i (as texture_info finds it), or NULL
 static NvnTexture *frag_tex(Prog *pr, int i) {
@@ -10714,7 +10754,9 @@ static bool fsr2_copy(Prog *pr) {
     // (once a frame: FSR has resolved this frame's scene already - #175, the Bag menu: its full-screen background drawn
     // unblended into the shown image afterwards, from a mipmapped picture whose blurred levels it reads, went through
     // FSR as a second "copy" and showed as a mosaic of mip 0's stale squares. A copy's source has one level)
-    if (fsr2_ok_frame == f) return false;
+    static uint64_t fg_frame = ~0ull;
+    const bool fg = vk_fg_wants_motion(), only = taa_kind() == TAA_GAME;  // (only: nothing but the motion for vk_fg_motion)
+    if ((only ? fg_frame : fsr2_ok_frame) == f) return false;
     if (!db || st.color_state[0] || !db->presented || mv_frame[0] != f || !mv_depth || !mv_depth->backend) return false;
     NvnTexture *src = frag_tex(pr, 0);
     TexBackend *sb = src ? src->backend : NULL, *zb = mv_depth->backend;
@@ -10726,7 +10768,7 @@ static bool fsr2_copy(Prog *pr) {
     if (db->scalable && (db->ax != db->sx || db->ay != db->sy)) return false;
     uint32_t w = (uint32_t)content_extent((int)sb->width, sb->scalable, sb->sx, sb->ax), h = (uint32_t)content_extent((int)sb->height, sb->scalable, sb->sy, sb->ay);
     if (w != (uint32_t)content_extent((int)zb->width, zb->scalable, zb->sx, zb->ax) || h != (uint32_t)content_extent((int)zb->height, zb->scalable, zb->sy, zb->ay)) {
-        if (!fsr2_up_broken && (w != sb->width || zb->sx != zb->ax) && ++fsr2_uneven >= 3)  // (one such frame: a change of size)
+        if (!only && !fsr2_up_broken && (w != sb->width || zb->sx != zb->ax) && ++fsr2_uneven >= 3)  // (one such frame: a change of size)
             fsr2_up_broken = true, LOG("[fsr2] picture %ux%u and depth drawn at different sizes: upscaling off\n", w, h);
         return false;
     }
@@ -10738,16 +10780,17 @@ static bool fsr2_copy(Prog *pr) {
     // stays whole is resolved as it is; so is one drawn with a jitter, after a change of the render resolution in F1)
     static int whole;
     bool jittered = fsr2_jit_frame == f && (fsr2_jx != 0 || fsr2_jy != 0);
-    if (w < ow || h < oh) whole = 0;
+    if (only) {
+    } else if (w < ow || h < oh) whole = 0;
     else if (whole < 2 && !jittered && taa_share_wanted() < 1) {
         whole++, fsr2_ok_frame = f;
         return false;
     }
     vk_end_pass();
-    TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    TexBackend *ob = fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    if (!mvb || !rb || !ob) return false;
+    TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (!mvb || !rb || (!ob && !only)) return false;
     static const VkComponentMapping id = {0};
     VkImageView zv = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
     VkImageView sv = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT);
@@ -10797,7 +10840,7 @@ static bool fsr2_copy(Prog *pr) {
         VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
     }
     // camera cuts (another view: a scene change, a cutscene's cut) start FSR 2's history again
-    bool reset = mv_frame[1] + 1 != f || fsr2_hist_frame + 1 != f;
+    bool reset = mv_frame[1] + 1 != f || (!only && fsr2_hist_frame + 1 != f);
     {
         const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's row of the projection x view)
         float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
@@ -10863,9 +10906,28 @@ static bool fsr2_copy(Prog *pr) {
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, true);
     cb = vk_cmd();  // (the check may have submitted the command buffer)
-    objmv_replay(mvb, zv, w, h);  // (DLAA: the characters' own motion over the camera's)
+    // DLSS Frame Generation wants the characters' motion with every anti-aliasing; FSR goes on without it (objmv_on)
+    TexBackend *full = mvb;
+    if (fg && taa_kind() != TAA_DLAA && !only) {
+        full = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .extent = {w, h, 1}};
+        if (full) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, full->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
+    }
+    if (full) objmv_replay(full, zv, w, h);  // (DLAA: the characters' own motion over the camera's)
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, false);
+    if (fg && full) {
+        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .w = w, .h = h, .ow = ow, .oh = oh, .vp = mv_vp[0], .jx = fsr2_jx, .jy = fsr2_jy,
+                        .reset = reset};
+        // (a cut's motion is left at none, as FSR's)
+        memcpy(m.to_prev, u, sizeof m.to_prev);
+        reproject(reset ? mv_vp[0] : mv_vp[1], mv_vp[0], m.to_cur);
+        vk_fg_motion(&m);
+        fg_frame = f;
+        ss_forget();  // (a compute pass: the next draw sets its own again)
+    }
+    if (only) return false;
     cb = vk_cmd();
     // ---- FSR 2
     static uint64_t last_ns;
@@ -12059,11 +12121,12 @@ static struct {
 typedef struct { uint64_t key, size, frame[2]; uint32_t mask, len[2][18], cap[2][18]; uint8_t *data[2][18]; } MvCbuf;
 static MvCbuf mo_cb[2048];
 
-// With DLAA only (FSR 2 / 3.1 read the same motion image but weren't tried with it); LARECOMP_OBJMV=0: off
+// With DLAA only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation, which
+// then gets an image of its own (fsr2_copy); LARECOMP_OBJMV=0: off
 static int objmv_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_OBJMV"); on = !e || atoi(e) != 0; }
-    return on && taa_kind() == TAA_DLAA;
+    return on && (taa_kind() == TAA_DLAA || vk_fg_wants_motion());
 }
 
 // An entry not drawn in the last 2 frames is taken for a new mesh. Without that, the table filled up after travelling
@@ -12945,6 +13008,7 @@ static void hdr_snapshot(NvnTexture *t) {
     static int next;
     int k = hdr_snaps[0].shown == t ? 0 : hdr_snaps[1].shown == t ? 1 : !hdr_snaps[0].shown ? 0 : !hdr_snaps[1].shown ? 1 : (next ^= 1);
     hdr_snaps[k].shown = t;
+    hdr_snaps[k].frame = vk_frame_counter();
     TexBackend *d = &hdr_snaps[k].img;
     VkFormat f = b->format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : b->format == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : b->format;
     if (d->image && (d->width != b->width || d->height != b->height || d->format != f)) {
@@ -12966,6 +13030,7 @@ static void hdr_snapshot(NvnTexture *t) {
     }
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
+    gp_mark(cb, "the picture kept from before the HUD %ux%u", b->width, b->height);
     vk_full_barrier(cb);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .extent = {b->width, b->height, 1}};

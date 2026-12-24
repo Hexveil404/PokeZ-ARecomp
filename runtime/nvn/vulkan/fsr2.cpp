@@ -39,7 +39,7 @@ static int bad;      // (failed dispatches in a row)
 
 static void message(FfxFsr2MsgType type, const wchar_t *m) { vk_fsr_message("fsr2", type == FFX_FSR2_MESSAGE_TYPE_ERROR, m); }
 
-extern "C" void rec_drain(void);  // (record.c)
+extern "C" void rec_idle(void);  // (record.c)
 extern "C" bool vk_upscale_fail_test(void);  // (exec.c)
 extern "C" unsigned vk_taa_settings_key(void);
 
@@ -51,7 +51,7 @@ bool vk_fsr2_stopped(void) {
 
 void vk_fsr2_destroy(VkDevice dev) {
     if (!have) return;
-    rec_drain();  // (the recorder idle first: it submits on its own thread, and the queue must be still for the wait)
+    rec_idle();  // (the recorder idle first: it submits on its own thread, and the queue must be still for the wait)
     vkDeviceWaitIdle(dev);
     ffxFsr2ContextDestroy(&ctx);
     have = false;

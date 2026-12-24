@@ -156,19 +156,59 @@ static int za_fps_chosen(void) {      // (0: off)
     return n < ZA_FPS_MAX ? n : ZA_FPS_MAX;
 }
 bool za_uncapped(void) { return za_fps_chosen() == ZA_FPS_MAX; }
+// (vulkan/fg_present.c) The rate of a game version that only has its own two; 0: any. Asked from the start on, when the action
+// clock hasn't run yet: 2.0.2 has the sites, unless its code was translated by an older build - then channel 0 is stepped
+// without it. (By g_rate_sites alone the window's images were made again twice at every start, and 4x became 2x meanwhile)
+static uint32_t steps_without;        // (rt_za_frame_step: channel 0's, before the action clock has run)
+int za_fps_fixed(void) {
+    extern uint8_t g_main_build_id[8];
+    static const uint8_t unknown[8], v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+    if (za_fps_chosen()) return 0;
+    if (!g_rate_sites && __atomic_load_n(&steps_without, __ATOMIC_RELAXED) < 120 && !(ENV("LARECOMP_ZA_FPS") && !atoi(ENV("LARECOMP_ZA_FPS"))) &&
+        (!memcmp(g_main_build_id, v202, 8) || !memcmp(g_main_build_id, unknown, 8)))
+        return 0;
+    return g_settings.fps60 ? 60 : 30;
+}
+#ifndef __APPLE__
+uint64_t vk_fg_period(void);          // (vulkan/fg_present.c)
+#endif
 int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and objects.c present_pace)
     int n = za_fps_chosen();
     int hz = (int)((g_display_mhz + 500) / 1000);  // (a frame a refresh is the most such a display shows)
-    return hz >= ZA_FPS_MIN && n > hz ? hz : n;
+    if (hz >= ZA_FPS_MIN && n > hz) n = hz;
+#ifndef __APPLE__
+    uint64_t p = n ? vk_fg_period() : 0;  // (with frame generation each frame takes several refreshes; rounded up here)
+    if (p && (uint64_t)n * p > 1000000000ull) n = (int)((999999999ull + p) / p);
+#endif
+    return n;
 }
 // fps_target is only the most: a PC that makes fewer frames runs the game at its normal speed all the same, each update as
 // long as the frame really took. rate_step keeps those steps even: exactly 1/fps_target s while the cap is reached, a late
 // frame caught up by the next ones coming sooner (za_pace_wait), and else the smoothed frame time. Steps that jump from
 // frame to frame left the player stuck after a roll in game code without the REAL_RATE sites (#237 #388).
 static bool za_resync;                // (za_pace_wait: its schedule starts again from now)
+static uint64_t za_waited;            // (... or that much later: a wait for a window image. vulkan/device.c acquire_image)
+void za_pace_waited(uint64_t ns) { __atomic_fetch_add(&za_waited, ns, __ATOMIC_RELAXED); }
+static uint64_t za_later(uint64_t now, uint64_t most) {
+    // (once the images shown late are gone, the waits end. Waits that go on after 100 ms of it have another reason: then no
+    // more than 1 % of the time)
+    static uint64_t last, sum;
+    uint64_t by = __atomic_exchange_n(&za_waited, 0, __ATOMIC_RELAXED);
+    if (!by) return 0;
+    if (by > most) by = most;
+    uint64_t less = (now - last) / 100;
+    sum = sum > less ? sum - less : 0, last = now;
+    if (sum + by > 100000000) return 0;
+    sum += by;
+    return by;
+}
 static bool za_below;                 // (rate_step: the cap isn't reached, so there is no schedule to catch up with)
 uint64_t za_frame_period(void) {      // (a frame at the cap; 0: fps_target off)
     uint64_t n = (uint64_t)za_fps_target();
+#ifndef __APPLE__
+    uint64_t p = n ? vk_fg_period() : 0;  // (frame generation's limit isn't always a whole number: 165 Hz at 2x is 82.5)
+    if (n && p * n > 1000000000ull) return p;
+#endif
     return n ? (1000000000ull + n - 1) / n : 0;  // (rounded up, as the game's own 16,666,667 and 33,333,334: rounded down, 15
                                                  // frames at 75 fps end just short of an animation's sixth frame)
 }
@@ -182,8 +222,9 @@ uint64_t za_vsync_period(void) {
 // without a wait until they are back on it; later than that (a load) it starts again from now
 void za_pace_wait(void) {
     static _Atomic uint64_t next;  // (the game's render thread's; with NVIDIA Reflex on, its frame thread's)
-    uint64_t now = plat_now_ns(), period = za_frame_period();
+    uint64_t now = plat_now_ns(), period = za_frame_period(), later = za_later(now, period / 4);
     bool again = __atomic_exchange_n(&za_resync, false, __ATOMIC_RELAXED);
+    if (later && next < now + period) next = (next > now ? next : now) + later;
     if (!again && next > now && next - now <= 2 * period) plat_sleep_until_ns(next);
     else if (again || next > now || now - next > (__atomic_load_n(&za_below, __ATOMIC_RELAXED) ? period / 8 : 100000000ull)) next = now;
     next += period;
@@ -315,7 +356,8 @@ uint64_t rt_za_action_clock(uint64_t ns) {
     g_rate.fps_i = (uint32_t)(fps + .5f);
     g_rate.f[0] = fps, g_rate.f[1] = s, g_rate.f[2] = fps / 30.f, g_rate.f[3] = (float)((double)ns / 1e9);
     g_rate.f[4] = .35f * s, g_rate.f[5] = .18f * s, g_rate.f[6] = .00025f * (s * s), g_rate.f[7] = fps > 60.01f ? 60.f / fps : 1.f;
-    return za_fps_target() && ns < 33000000ull ? 16666667ull : ns;
+    // (33.37 ms, frame generation on a 59.94 Hz display: rounded up as the game does, that would be its 20 fps class)
+    return !za_fps_target() ? ns : ns < 33000000ull ? 16666667ull : ns > 33333334ull && ns < 33800000ull ? 33333334ull : ns;
 }
 static __thread uint64_t t_timeline_ns;
 void rt_za_timeline_dur(uint64_t ns) { t_timeline_ns = ns; }
@@ -861,6 +903,7 @@ static uint32_t frame_step(uint32_t game_step, uint32_t channel, bool on) {
 bool g_za_step_hook;  // (rt_za_frame_step has run: this game code hands each clock channel its step through it)
 uint32_t rt_za_frame_step(uint32_t game_step, uint32_t channel) {
     g_za_step_hook = true;
+    if (channel == 0 && !g_rate_sites) __atomic_fetch_add(&steps_without, 1, __ATOMIC_RELAXED);
     if (g_rate_dur) { g_cam_dur = 0, g_ch0_smooth = false, g_ch0_restart = true; return 0; }  // (rt_za_period: the duration)
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_FRAME_STEP"); on = !e || atoi(e) != 0; }

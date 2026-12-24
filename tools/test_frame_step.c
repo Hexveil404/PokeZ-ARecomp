@@ -33,6 +33,8 @@ uint64_t renderer_shader_builds(void) { return 0; }
 static bool reflex;
 void za_pace_wait(void);
 bool vk_rfx_on(void) { return reflex; }
+static uint64_t fg_period;  // frame generation on: the least time between two frames (vulkan/fg_present.c; 0: off)
+uint64_t vk_fg_period(void) { return fg_period; }
 bool vk_rfx_new_frame(void) { return true; }
 void vk_rfx_frame_start(bool paced) { (void)paced; }
 void present_pace_early(void) { za_pace_wait(); }
@@ -86,7 +88,7 @@ static void rate_frame(double work) {
     uint64_t d = rt_za_period(16666667);
     assert(mode == (d > 33000000ull));  // (the game's 30 fps mode at 30 fps only)
     uint64_t by_class = rt_za_action_clock(d);
-    assert(by_class == (d > 33000000ull ? d : 16666667));
+    assert(by_class == (d <= 33000000ull ? 16666667 : d > 33333334 && d < 33800000 ? 33333334 : d));
     if (prev && d != prev) rate_changes++;
     prev = d;
     int fps = (int)rt_za_rate_u(1);
@@ -203,6 +205,46 @@ int main(int argc, char **argv) {
         }
         rate_start(60), assert(rt_za_period(1) == 16666667 && rt_za_rate_u(0) == 1 && !rt_za_rate_u(2) && rt_za_rate_f(1) == .5f);
         rate_start(30), assert(rt_za_period(1) == 33333334 && rt_za_rate_u(0) == 2 && !rt_za_rate_u(2) && rt_za_rate_f(1) == 1.f);
+    } else if (which == 22) {  // frame generation's limit below the chosen rate: that rate, turned on and off as it runs too
+        // (a 165 Hz display at 2x, 3x and 4x, not waited for and waited for; 119.88 Hz at 2x; 59.94 Hz at 2x, waited for:
+        // a little below 30, at normal speed and still in the game's 30 fps class, see rate_frame)
+        static const struct { int cap; double most; } c[] = {{1000, 78.72}, {1000, 82.5}, {120, 52.48}, {120, 55}, {60, 39.36}, {1000, 41.25},
+                                                              {60, 30}, {60, 59.94}, {60, 78.72}, {80, 82.5}, {30, 41.25}, {60, 29.97}};
+        for (size_t k = 0; k < sizeof c / sizeof c[0]; k++) {
+            const uint64_t most = (uint64_t)ceil(1e9 / c[k].most), own = (1000000000ull + (uint64_t)c[k].cap - 1) / (uint64_t)c[k].cap;
+            fg_period = 0, rate_start(c[k].cap);
+            for (int i = 0; i < 600; i++) rate_frame(2);
+            uint64_t t0 = now_ns;
+            world_ns = 0;
+            for (int j = 0; j < 6; j++) {
+                fg_period = j % 2 ? 0 : most;
+                for (int i = 0; i < 600; i++) rate_frame(2);
+            }
+            double speed = world_ns / (double)(now_ns - t0);
+            fg_period = most;
+            for (int i = 0; i < 600; i++) rate_frame(2);
+            rate_changes = 0, t0 = now_ns, world_ns = 0;
+            for (int i = 0; i < 6000; i++) rate_frame(2);
+            double fps = 6000 / ((double)(now_ns - t0) / 1e9), held = world_ns / (double)(now_ns - t0);
+            printf("cap %d, frame generation at most %.2f: %.2f fps, %d step changes, world %.4f, %.4f while it goes on and off\n",
+                   c[k].cap, c[k].most, fps, rate_changes, held, speed);
+            assert(fabs(fps - 1e9 / (double)(own > most ? own : most)) < 0.01 && !rate_changes);
+            assert(fabs(held - 1) < 1e-3 && fabs(speed - 1) < 2e-3);
+        }
+        fg_period = 0;
+    } else if (which == 23) {  // is it a version with only its own two rates (frame generation asks): known before the clocks run
+        static const uint8_t v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+        g_settings.fps60 = true;
+        assert(za_fps_fixed() == 0);                  // (no game chosen yet)
+        g_main_build_id[0] = 1;
+        assert(za_fps_fixed() == 60);                 // (another version)
+        memcpy(g_main_build_id, v202, 8);
+        assert(za_fps_fixed() == 0);
+        for (int i = 0; i < 200; i++) rt_za_frame_step(0, 0);
+        assert(za_fps_fixed() == 60);                 // (2.0.2 translated before it had the sites: they never run)
+        rt_za_action_clock(16666667);
+        assert(za_fps_fixed() == 0);
+        printf("a version with only its own two rates is known as one from the start\n");
     } else if (which == 10) {  // fewer frames than the cap: the frames' own time, normal speed, no jumps
         static const struct { int cap; double ms, jitter; } c[] = {{240, 6.3, .4}, {165, 7.5, 1}, {60, 20, 2}, {120, 25, 3},
                                                                    {60, 10, 4}, {240, 3, 1}, {144, 7, .3}, {40, 31, 1}, {60, 16.9, .5}, {30, 20, 3},

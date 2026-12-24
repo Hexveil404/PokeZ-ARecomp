@@ -1283,6 +1283,13 @@ static void tab_quit(float scale, bool in_game) {
     snprintf(d1, sizeof d1, "%s%s", TR("Leaves the game and goes back to the ZA Recomp start screen.",
                                        "Sai do jogo e volta para a tela inicial do ZA Recomp."), lost);
     snprintf(d2, sizeof d2, "%s%s", TR("Closes ZA Recomp.", "Fecha o ZA Recomp."), lost);
+    // (the controller's cursor: on Cancel when asked, the answer one Down away, then back to the choice)
+    static int asked;
+    static double asked_at;
+    if (ask != asked) {
+        if (ImGui::GetCurrentContext()->NavCursorVisible) opt_focus_row(ask ? 0 : asked - 1);
+        asked = ask, asked_at = ImGui::GetTime();
+    }
     opt_begin("##quit", scale);
     opt_section(TR("Quit", "Sair"));
     if (!ask) {
@@ -1291,11 +1298,15 @@ static void tab_quit(float scale, bool in_game) {
                        in_game ? d1 : TR("You're on the start screen.", "Você já está na tela inicial."))) ask = 1;
         if (opt_action(TR("Quit to Desktop", "Sair para a área de trabalho"), "", d2)) ask = 2;
     } else {
-        if (opt_action(ask == 1 ? TR("Yes, quit to Start Screen", "Sim, sair para a tela inicial")
-                                : TR("Yes, quit to Desktop", "Sim, sair para a área de trabalho"), "", ask == 1 ? d1 : d2)) {
+        const int was = ask;
+        if (opt_action(TR("Cancel", "Cancelar"), "", TR("Goes back without quitting.", "Volta sem sair."))) ask = 0;
+        // (not from the second click of a double click on the row that asked)
+        if (opt_action(was == 1 ? TR("Yes, quit to Start Screen", "Sim, sair para a tela inicial")
+                                : TR("Yes, quit to Desktop", "Sim, sair para a área de trabalho"), "", was == 1 ? d1 : d2) &&
+            ImGui::GetTime() - asked_at > 0.4) {
             settings_save();
             rs_take(&g_rs);  // (leaving the game: what's set now applies at the next Play - nothing to ask)
-            if (ask == 1) {
+            if (was == 1) {
                 rt_request_reboot(2);
                 set_open(false);
             } else {
@@ -1305,7 +1316,6 @@ static void tab_quit(float scale, bool in_game) {
             }
             ask = 0;
         }
-        if (opt_action(TR("Cancel", "Cancelar"), "", TR("Stays where you are.", "Continua onde está."))) ask = 0;
     }
     opt_end();
 }

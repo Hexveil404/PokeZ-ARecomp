@@ -82,6 +82,13 @@ bool opt_nav_step(int dir) {
     g_focus_row = to;
     return true;
 }
+// The row with the controller's cursor can go away: a question takes the place of the rows that asked it (Quit), an
+// option hides. ImGui's cursor then stays on an id nothing has, and Up / Down go nowhere: the row now at its place, or
+// the last one, takes it (opt_begin)
+static ImGuiID g_cur_id, g_cur_page;  // the focused row's id and its page's
+static int g_cur_at = -1;             // ... its index
+static bool g_cur_seen;               // ... drawn since the page began
+static int g_page_rows;               // the page's rows, counted as they are drawn
 static std::unordered_map<ImGuiID, int> g_ids;  // this page's rows so far, by id (two rows with one label)
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
@@ -94,6 +101,12 @@ void opt_begin(const char *id, float scale) {
     g_indent = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
     g_note_hover.clear(), g_note_focus.clear(), g_note_first.clear();
+    ImGuiID page = ImGui::GetID(id);
+    const ImGuiContext *cx = ImGui::GetCurrentContext();
+    if (page != g_cur_page) g_cur_page = page, g_cur_id = 0;
+    else if (g_cur_id && !g_cur_seen && cx->NavId == g_cur_id && cx->NavCursorVisible && !g_take_first && g_focus_row < 0 && g_page_rows > 0)
+        g_focus_row = g_cur_at < g_page_rows ? g_cur_at : g_page_rows - 1;
+    g_cur_seen = false, g_page_rows = 0;
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
     ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
@@ -143,7 +156,9 @@ static int row(const char *label, const std::string &value, bool changed, const 
         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
     }
     if (!off && g_row_first < 0) g_row_first = (int)g_rows.size();
-    if (ImGui::IsItemFocused()) g_row_focus = (int)g_rows.size();
+    if (ImGui::IsItemFocused()) g_row_focus = (int)g_rows.size(), g_cur_id = ImGui::GetItemID(), g_cur_at = g_page_rows;
+    if (ImGui::GetItemID() == g_cur_id) g_cur_seen = true;
+    g_page_rows++;
     g_rows.push_back(dup ? std::string(label) + " #" + std::to_string(dup + 1) : std::string(label));
     g_row_pane.push_back(g_pane);
     bool mark = g_next_mark, warn = g_next_warn;

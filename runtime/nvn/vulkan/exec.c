@@ -1027,7 +1027,7 @@ static void ring_unpin(void) {
 }
 // (per-object motion vectors, objmv_capture / objmv_replay) the same, a pin of their own: their draws are drawn again
 // later than the planar reflections' (at the temporal anti-aliasing's motion pass)
-static uint64_t mv_pin;
+static uint64_t mv_pin, mv_pin_frame;  // (the first one kept; the frame its draws are of)
 static bool mv_lost;
 static void mv_unpin(void) {
     if (!mv_pin) return;
@@ -1048,6 +1048,10 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
             return (VkSpan){c->buf, off, c->ptr + off};
         }
     }
+    // (a few frames later those draws are never drawn again. Usually the next capture sees to that, but there is none once the
+    // motion vectors were turned off: then no chunk from the pin on was ever used again, and new ones filled the memory)
+    extern uint64_t renderer_exec_frame(void);
+    if (mv_pin && renderer_exec_frame() > mv_pin_frame + 3) mv_unpin();
     uint64_t done = vk_completed_seq();
     int pick = -1;
     for (int i = 0; i < nchunks; i++)
@@ -12078,7 +12082,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     bool have_prev = e->frame[prv] + 1 == f && e->size == v0.size && mo.prev_frame + 1 == f && mo.prev_moves == xm_moves;
     e->size = v0.size, e->mask = mask;
     if (!have_prev) { mo.no_prev++; return; }
-    if (!mv_pin) mv_pin = vk_pending_seq(), mo.seq = submit_seq;  // (its copies stay until objmv_replay)
+    if (!mv_pin) mv_pin = vk_pending_seq(), mv_pin_frame = f, mo.seq = submit_seq;  // (its copies stay until objmv_replay)
     // the vertex set again around last frame's copies
     Range keep[18];
     memcpy(keep, st.ubuf[0], sizeof keep);

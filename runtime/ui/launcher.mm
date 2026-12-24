@@ -1467,6 +1467,12 @@ static bool helper_busy(PlatProc *p, bool same) {
     return false;
 }
 
+// Appear and Loading distance: game version 2.0.2 has them at once, without files (runtime/hle/distances.c)
+static bool distances_by_files(void) {
+    uint8_t id[8];
+    const char *v = read_build_id(g_root + "/exefs/main", id) ? build_version(id) : NULL;
+    return !v || strcmp(v, "2.0.2");
+}
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
 // culling tables, about a second) when the setting isn't the game's and none was made for this data and distance
 // (cache/drawdist.src). Log: cache/drawdist.log.
@@ -1526,7 +1532,7 @@ extern "C" int launcher_popin_state(void) {  // 0 nothing to do, 1 being made, 2
 }
 extern "C" void launcher_popin_kick(void) {
     char tool[1100], fa[32], fl[32];
-    if ((g_settings.appear_dist == 100 && g_settings.load_dist == 100) || g_root.empty() ||
+    if ((g_settings.appear_dist == 100 && g_settings.load_dist == 100) || g_root.empty() || !distances_by_files() ||
         helper_busy(&g_popin_proc, g_popin_making == popin_choice())) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");

@@ -233,6 +233,8 @@ void widescreen_frame_end(uint64_t frame) {
     effects_frame();
     extern void characters_frame(void);
     characters_frame();
+    extern void distances_frame(void);
+    distances_frame();
     bool saw = g_site0_frame == frame;
     if (saw) { g_outdoor_streak++; g_indoor_streak = 0; }
     else { g_indoor_streak++; g_outdoor_streak = 0; }

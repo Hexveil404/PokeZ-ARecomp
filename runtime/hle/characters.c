@@ -65,14 +65,14 @@ RT_ON_RESET(characters_reset) { g_points = g_places = g_remove = NULL; g_tried =
 }
 
 #define AT(type, a) (*(type *)(uintptr_t)(a))
-extern int g_popin_appear;  // (runtime/services/fs.c: what this session plays with)
+extern int distances_appear(void);  // (runtime/hle/distances.c: what is played with now)
 static bool logging(void) { return ENV("LARECOMP_LOG_CHARACTERS") != NULL; }
-static bool choosing(void) { return g_popin_appear > 100 && !ENV("LARECOMP_CHARACTERS_GAME"); }
+static bool choosing(void) { return distances_appear() > 100 && !ENV("LARECOMP_CHARACTERS_GAME"); }
 
 static const Limits GAME_LIMITS = {20, 17, 22, 25};
 // (measured in a street with 54 of them, 720p: 30 cost 0.8 ms a frame and 40 1.7 ms, on two cores 0.9 and 2.7 ms)
 static Limits limits_wanted(void) {
-    int n = !choosing() ? 20 : g_popin_appear >= 300 ? 40 : g_popin_appear >= 200 ? 30 : 25;
+    int d = distances_appear(), n = !choosing() ? 20 : d >= 300 ? 40 : d >= 200 ? 30 : 25;
     if (choosing() && ENV("LARECOMP_CHARACTERS")) n = atoi(ENV("LARECOMP_CHARACTERS"));
     return n == 20 ? GAME_LIMITS : (Limits){n, n - 3, n + n * 3 / 4, n + n * 3 / 4 + 5};
 }

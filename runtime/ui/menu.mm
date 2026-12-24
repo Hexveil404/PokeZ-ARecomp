@@ -26,6 +26,7 @@ extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
+extern "C" bool distances_live(void);  // runtime/hle/distances.c: the distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
 extern "C" int launcher_popin_state(void);
@@ -983,7 +984,7 @@ static void tab_display(bool in_game) {
                 else if (st == 2 && in_game && g_settings.draw_dist != g_drawdist_pct)
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
-            {   // cache/popin (runtime/ui/launcher.mm launcher_popin_kick), layered from the next start
+            {   // runtime/hle/distances.c; before 2.0.2 cache/popin (launcher_popin_kick), from the next start
                 static const int pcts[] = {100, 150, 200, 300};
                 const char *ds[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
                 int ai = 0, li = 0, wa = g_settings.appear_dist, wl = g_settings.load_dist;
@@ -995,28 +996,30 @@ static void tab_display(bool in_game) {
                                TR("How far away people and Pokémon appear, as a multiple of the original distance "
                                   "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
                                   "keep the original distance. More are shown at once too: up to 25, 30 or 40 instead of "
-                                  "20, the nearest first (game version 2.0.2 only). Made from your own game files in "
-                                  "about ten seconds. Needs a game restart.\n"
+                                  "20, the nearest first. Changes at once; turned down, whoever is there stays until you "
+                                  "walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
+                                  "in about ten seconds, and needs a game restart.\n"
                                   "CPU: medium at 2x, high at 3x. GPU: low.",
                                   "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
                                   "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
                                   "itens aleatórios ficam na distância original. Também aparecem mais ao mesmo tempo: "
-                                  "até 25, 30 ou 40 em vez de 20, os mais próximos primeiro (só na versão 2.0.2 do "
-                                  "jogo). Feito a partir dos seus arquivos do jogo em cerca de dez segundos. Precisa "
-                                  "reiniciar o jogo.\n"
+                                  "até 25, 30 ou 40 em vez de 20, os mais próximos primeiro. Muda na hora; ao diminuir, "
+                                  "quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
+                                  "20 ao mesmo tempo, feito a partir dos seus arquivos do jogo em cerca de dez "
+                                  "segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.appear_dist = pcts[ai];
                 if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 3, 0,
                                TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
                                   "of the original distances (about 70 to 250 m). Higher means less of the city popping "
-                                  "in as you walk, for a little more memory. Made from your own game files in about ten "
-                                  "seconds. Needs a game restart.\n"
+                                  "in as you walk, for a little more memory. Changes at once. Before game version 2.0.2: "
+                                  "made from your own game files in about ten seconds, and needs a game restart.\n"
                                   "CPU: low. GPU: low.",
                                   "A que distância as partes detalhadas da cidade e das zonas selvagens são "
                                   "carregadas, em múltiplos das distâncias originais (cerca de 70 a 250 m). Mais "
                                   "alto, menos partes da cidade surgem do nada enquanto você anda, em troca de um pouco "
-                                  "mais de memória. Feito a partir dos seus arquivos do jogo em cerca de dez segundos. "
-                                  "Precisa reiniciar o jogo.\n"
+                                  "mais de memória. Muda na hora. Antes da versão 2.0.2 do jogo: feito a partir dos seus "
+                                  "arquivos do jogo em cerca de dez segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: baixo. GPU: baixo.")))
                     g_settings.load_dist = pcts[li];
                 if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
@@ -1024,7 +1027,7 @@ static void tab_display(bool in_game) {
                 bool own = g_settings.appear_dist == 100 && g_settings.load_dist == 100;
                 if (!own && st == 1)
                     opt_note(TR("Preparing the distances...", "Preparando as distâncias..."));
-                else if (!own && st == 2 && in_game &&
+                else if (!own && st == 2 && in_game && !distances_live() &&
                          (g_settings.appear_dist != g_popin_appear || g_settings.load_dist != g_popin_load))
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }

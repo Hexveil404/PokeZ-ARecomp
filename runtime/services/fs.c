@@ -432,6 +432,12 @@ static void popin_layer(void) {
     LOG("[fs] appear + loading distance: %s%% (cache/popin)\n", want);
 }
 
+static void distances_layers(void) {
+    extern bool distances_live(void);
+    drawdist_layer();
+    if (!distances_live()) popin_layer();  // (runtime/hle/distances.c scales the game's own numbers instead)
+}
+
 // F1 > Content: cache/content/romfs, the item, shop and evolution tables with the Ranked Battle Mega Stones on sale for
 // Mega Shards and the trade evolutions that need no trade (tools/za/content_mod.py via zaprompts --content,
 // runtime/ui/launcher.mm launcher_content_kick). After the player's mods: a mod with the same table wins. Only for the
@@ -525,7 +531,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { maxlod_layer(); drawdist_layer(); popin_layer(); content_layer(); return; }  // (no mods folder: ours still)
+    if (!d) { maxlod_layer(); distances_layers(); content_layer(); return; }  // (no mods folder: ours still)
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -548,8 +554,7 @@ static void layer_init(void) {
         rt_mods_on++;
     }
     maxlod_layer();
-    drawdist_layer();
-    popin_layer();
+    distances_layers();
     content_layer();
 }
 

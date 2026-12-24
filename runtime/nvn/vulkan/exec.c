@@ -10537,7 +10537,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F; 11, its march's
-// packed half-size colour + depth: RGBA32F; 12, GTAO's half-size depth: R32F)
+// packed half-size colour + depth: RGBA32F; 12, GTAO's half-size depth: R32F; 13, 14, contact shadows: R8)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     static TexBackend img[16];
     TexBackend *d = &img[i];
@@ -11584,7 +11584,7 @@ static void ssgi_apply(TexBackend *tb) {
 // The sun: the lighting's constant buffer 1 ("cb4"), row 0 the direction its light travels, rows 1.. its colours. The
 // same constants light the scene, so the ray can't go another way than the light (the moon at night: its own).
 // F1 > Contact shadows, off by default. Test switches: LARECOMP_CONTACT=0 / 1, _LENGTH (metres, 0.25), _THICKNESS (metres,
-// 0.05), _FULL (metres of the ray behind something for a full shadow, 0.035), _STEPS (the most a ray takes, 16),
+// 0.05), _FULL (metres of the ray behind something for a full shadow, 0.035), _STEPS (the most a ray takes, 12),
 // _SHOT=<frame> (that frame's contact shadows alone -> build/contact.png).
 static bool contact_on(void) {  // (read once: asked on every draw)
     static int env = -2;
@@ -11664,8 +11664,8 @@ static bool mat4_inverse(const float *m, double out[4][4]) {
     return true;
 }
 
-// Before a lighting draw (outside any pass): the contact shadows for its camera and sun, into post image 13 (R8, the
-// scene's size). contact_view stays empty where there is nothing to do: off, no sun, no shadow mask from this scene.
+// Before a lighting draw (outside any pass): the contact shadows for its camera and sun, into post image 14 (R8, the
+// scene's size; 13 before the noise is taken out). contact_view stays empty where there is nothing to do: off, no sun, no shadow mask from this scene.
 static void contact_before_lighting(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     static uint64_t done;  // (the frame contact_view is of, + 1)
@@ -11714,8 +11714,8 @@ static void contact_before_lighting(Prog *pr) {
     // place 1 / w's factor and constant in the depth, and the thickness; dir the same for a metre towards the sun, and the
     // ray's length; sun the direction to it, and the ndc y sign; sz the picture and the mask in texels; prm the most
     // pixels a ray takes, its most steps, how much of it (metres) behind something is a full shadow, a metre's height at
-    // w = 1 in pixels
-    float pc[32] = {0}, to[3] = {-l[0] / len, -l[1] / len, -l[2] / len};
+    // w = 1 in pixels; noise its pattern
+    float pc[32] = {0}, to[3] = {-l[0] / len, -l[1] / len, -l[2] / len}, rays;
     static const int xyw[3] = {0, 1, 3};
     for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) pc[r * 4 + c] = (float)inv[r][xyw[c]], pc[12 + c] += to[r] * (float)inv[r][xyw[c]];
     pc[3] = m[11], pc[7] = m[15];
@@ -11725,17 +11725,19 @@ static void contact_before_lighting(Prog *pr) {
     pc[19] = flip;
     pc[20] = (float)cw, pc[21] = (float)ch, pc[22] = (float)mw, pc[23] = (float)mh;
     pc[24] = 0.07f * (float)ch;
-    pc[25] = gtao_env("LARECOMP_CONTACT_STEPS", 16);
+    pc[25] = gtao_env("LARECOMP_CONTACT_STEPS", 12);
     pc[26] = gtao_env("LARECOMP_CONTACT_FULL", 0.035f);
     double up = sqrt(inv[0][1] * inv[0][1] + inv[1][1] * inv[1][1] + inv[2][1] * inv[2][1]);  // (clip y a metre up the picture)
     pc[27] = (float)(up * 0.5 * ch);
+    ray_budget(1, 1, &rays, &pc[28]);
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
-    TexBackend *out = post_image_f(13, db->width, db->height, VK_FORMAT_R8_UNORM);
+    TexBackend *raw = post_image_f(13, db->width, db->height, VK_FORMAT_R8_UNORM), *out = post_image_f(14, db->width, db->height, VK_FORMAT_R8_UNORM);
     VkImageView in[3] = {dv, nv, mv};
     post_pc_big = pc;
     post_area_w = cw, post_area_h = ch;
-    post_pass(cb, "contact.frag", in, 3, out, NULL, false);
+    post_pass(cb, "contact.frag", in, 3, raw, NULL, false);
+    post_pass(cb, "contact_blur.frag", (VkImageView[]){post_view(raw), dv}, 2, out, NULL, false);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
     contact_view = post_view(out);

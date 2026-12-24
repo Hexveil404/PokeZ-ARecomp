@@ -1086,7 +1086,7 @@ static const char *builtin_src(const char *name, int *stage) {
     if (!strcmp(name, "contact.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
-               "layout(push_constant) uniform P { vec4 r0, r1, r2, dir, sun, sz, prm; } pc;\n"
+               "layout(push_constant) uniform P { vec4 r0, r1, r2, dir, sun, sz, prm; float noise; } pc;\n"
                "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
                "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
@@ -1094,12 +1094,12 @@ static const char *builtin_src(const char *name, int *stage) {
                "float view_w(ivec2 p) { return 1.0 / (texelFetch(t0, p, 0).r * pc.r0.w + pc.r1.w); }\n"
                "float bias;\n"
                // Is a point of the ray (clip x, y, w) behind a surface, but by no more than what is likely the thickness of what
-               // drew it? A person far in front of a wall doesn't shade it
-               "bool blocked(vec3 p) {\n"
+               // drew it? A person far in front of a wall doesn't shade it. (0 to 1: soft at both limits)
+               "float blocked(vec3 p) {\n"
                "  vec2 q = (p.xy / p.z * vec2(1.0, pc.sun.w) * 0.5 + 0.5) * pc.sz.xy;\n"
-               "  if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.sz.xy))) return false;\n"
+               "  if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.sz.xy))) return 0.0;\n"
                "  float behind = p.z - view_w(ivec2(q));\n"
-               "  return behind > bias && behind < pc.r2.w;\n"
+               "  return smoothstep(bias, bias * 2.0, behind) * (1.0 - smoothstep(0.6, 1.0, behind / pc.r2.w));\n"
                "}\n"
                "float march(ivec2 ip, float w) {\n"
                "  if (!(w > 0.0 && w < 150.0)) return 0.0;\n"  // (sky, far: a ray shorter than a few pixels)
@@ -1129,9 +1129,11 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float fade = smoothstep(1.5, 4.0, reach) * smoothstep(0.0, 0.2, nl);\n"
                "  if (fade <= 0.0) return 0.0;\n"
                "  int steps = clamp(int(reach + 0.5), 3, int(pc.prm.y));\n"
-               // the four pixels of a 2x2 block start a quarter of a step apart (their mean, in main, has four times the steps).
-               // The same pattern in every frame: nothing to crawl
-               "  float j = 0.125 + 0.25 * float((ip.x & 1) * 2 ^ (ip.y & 1) * 3);\n"
+               // a step is up to a few pixels: each pixel starts at its own part of one (interleaved gradient noise, Jimenez
+               // 2014: any 3x3 pixels have its values evenly spread, contact_blur.frag's mean). Under DLSS / FSR another
+               // pattern each frame. (Four starts by the pixel's place in a 2x2 block, and the block's mean, went with the
+               // pixels, not with the scene: at 4K from 1080p the shadows' edges were combs, never averaged out.)
+               "  float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy + pc.noise * 5.588238, vec2(0.06711056, 0.00583715))));\n"
                "  bias = px * 0.5 + w * 0.0005;\n"
                // How much of the ray is behind something, prm.z metres of it for a full shadow, the far end counting less: a
                // blade of grass takes a part of the light, a shoe all of it. (The first thing hit as a full shadow made lawns
@@ -1139,18 +1141,38 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float shade = 0.0, each = len / (float(steps) * pc.prm.z);\n"
                "  for (int i = 0; i < steps && shade < 1.0; i++) {\n"
                "    float t = (float(i) + j) / float(steps);\n"
-               "    if (blocked(c + pc.dir.xyz * (len * t))) shade += each * (1.0 - smoothstep(0.4, 1.0, t));\n"
+               "    shade += each * blocked(c + pc.dir.xyz * (len * t)) * (1.0 - smoothstep(0.4, 1.0, t));\n"
                "  }\n"
                "  return fade * min(shade, 1.0);\n"
                "}\n"
                "void main() {\n"
                "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
-               "  float w = view_w(ip), v = march(ip, w);\n"
-               // the block's mean, by the differences the GPU has at hand, where its pixels are of one surface
-               "  vec2 odd = vec2(ip & 1) - 0.5, near = step(abs(vec2(dFdxFine(w), dFdyFine(w))), vec2(0.01 * w + 0.01));\n"
-               "  v -= dFdxFine(v) * odd.x * near.x;\n"
-               "  v -= dFdyFine(v) * odd.y * near.y;\n"
-               "  o = vec4(1.0 - clamp(v, 0.0, 1.0));\n"
+               "  o = vec4(1.0 - march(ip, view_w(ip)));\n"
+               "}\n";
+    }
+    // ---- the contact shadows' noise taken out (exec.c contact_before_lighting; the same push constants): t0 contact.frag's
+    // picture, t1 the scene depth. The mean of the 3x3 pixels around, the nearer ones counting more (each is in one to four
+    // of the four gathers), of those about as far away. Most of a picture has none: one look and out
+    if (!strcmp(name, "contact_blur.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(push_constant) uniform P { vec4 r0, r1, r2, dir, sun, sz, prm; float noise; } pc;\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+               "layout(location = 0) out vec4 o;\n"
+               "vec2 at(float x, float y) { return clamp(gl_FragCoord.xy + vec2(x, y), vec2(1.0), pc.sz.xy - 1.0) / vec2(textureSize(t0, 0)); }\n"
+               "void main() {\n"
+               "  vec2 p[4] = vec2[](at(-0.5, -0.5), at(0.5, -0.5), at(-0.5, 0.5), at(0.5, 0.5));\n"
+               "  vec4 v[4], lo = vec4(1.0);\n"
+               "  for (int i = 0; i < 4; i++) { v[i] = textureGather(t0, p[i], 0); lo = min(lo, v[i]); }\n"
+               "  o = vec4(1.0);\n"
+               "  if (min(min(lo.x, lo.y), min(lo.z, lo.w)) > 0.998) return;\n"
+               "  float w = 1.0 / (texelFetch(t1, ivec2(gl_FragCoord.xy), 0).r * pc.r0.w + pc.r1.w), sum = 0.0, n = 0.0;\n"
+               "  for (int i = 0; i < 4; i++) {\n"
+               "    vec4 same = step(abs(1.0 / (textureGather(t1, p[i], 0) * pc.r0.w + pc.r1.w) - w), vec4(0.01 * w + 0.01));\n"
+               "    sum += dot(same, v[i]); n += dot(same, vec4(1.0));\n"
+               "  }\n"
+               "  o = vec4(n > 0.0 ? sum / n : texelFetch(t0, ivec2(gl_FragCoord.xy), 0).r);\n"
                "}\n";
     }
     // ---- water reflections (exec.c water_apply), with GTAO's camera (gtao_common; sz.zw = the picture's size, sz.xy the fraction of t4 / t5 it takes):

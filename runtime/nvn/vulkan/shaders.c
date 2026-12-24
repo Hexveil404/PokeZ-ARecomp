@@ -1274,6 +1274,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  for (int j = 0; j < 27; j++)\n"
                 "    for (int i = 0; i < 48; i++) {\n"
                 "      vec2 uv = (vec2(i, j) + 0.5) / vec2(48.0, 27.0);\n"
+                "      uv = (floor(uv * pc.sz.zw) + 0.5) / pc.sz.zw;\n"  // (the centre of the texel read: at its corner, far water came out too high)
                 "      float dn = depth_at(t0, uv), db = depth_at(t1, uv);\n"
                 "      if (dn > db + 1e-7) { float y = wpos(uv, dn).y; int k = int(mod(floor(y), 32.0)); sum[k] += y; cnt[k] += 1.0; }\n"
                 "    }\n"

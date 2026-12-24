@@ -11202,6 +11202,13 @@ static void ray_budget(int slices, int steps, float *rays, float *pattern) {
     *pattern = avg ? (float)(f & 63) : 0;
 }
 
+// This frame's jitter as a share of the picture's width and height; false: none
+static bool scene_jitter(float *u, float *v) {
+    if (fsr2_jit_frame != vk_frame_counter() || !fsr2_scene_w || !fsr2_scene_h || (fsr2_jx == 0 && fsr2_jy == 0)) return false;
+    *u = fsr2_jx / (float)fsr2_scene_w, *v = fsr2_jy / (float)fsr2_scene_h;
+    return true;
+}
+
 static float gtao_env(const char *name, float def) {
     const char *v = getenv(name);  // (not ENV(): its cache is per call site, and this one serves several names)
     return v ? (float)atof(v) : def;
@@ -11300,6 +11307,10 @@ static void gtao_before_lighting(Prog *pr) {
     // Lumiose's streets); LARECOMP_GTAO_INTENSITY=<0-2> sets the factor itself
     pc[21] = getenv("LARECOMP_GTAO_INTENSITY") ? gtao_env("LARECOMP_GTAO_INTENSITY", 0.85f) : 0.85f * g_settings.gtao_strength / 100.0f;
     pc[22] = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);  // (Z-A: ndc y up - screen y down)
+    // (DLSS / FSR: the scene was drawn up to a pixel off, fsr2_frame_jitter; its points are where they'd be without it)
+    float ju, jv;
+    if (scene_jitter(&ju, &jv))
+        for (int r = 0; r < 4; r++) pc[12 + r] -= 2 * ju * pc[r] + 2 * jv * pc[22] * pc[4 + r];
     pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)cw; pc[27] = (float)ch;
     pc[28] = fabsf(c[20 * 4 + 0]); pc[29] = fabsf(c[21 * 4 + 1]);  // tan(half fov) x / y
     pc[30] = gtao_env("LARECOMP_GTAO_DEBUG", 0);
@@ -11570,7 +11581,7 @@ static void water_apply_pending(void) {
     pc[23] = (float)(renderer_exec_frame() % 36000) / 60.0f;  // (the ripples' time, in seconds)
     uint32_t cw, ch;
     gtao_content(tb, &cw, &ch);
-    pc[24] = gtao.fx, pc[25] = gtao.fy;  // (the mirrored scene's images: drawn with the game's viewport, so as much of them)
+    pc[24] = (float)cw / (float)tb->width, pc[25] = (float)ch / (float)tb->height;  // (the mirrored scene fills as much of its images)
     pc[26] = (float)cw, pc[27] = (float)ch;
     pc[28] = gtao_env("LARECOMP_WATER_ABSORB", 1.0f);     // (depth: how fast the light fades per metre, x)
     pc[29] = gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f);  // (caustics' brightness, x)
@@ -12563,6 +12574,16 @@ static void planar_light_pending(void) {
     {   // (planar_depth.frag: back to the world with the clipping camera's inverse, forward with the unclipped one)
         float m[32];
         inv4(pl.vpm, m);
+        // (the scene drawn in the top-left part of its images, with a jitter: a pixel's place in the whole image -> in
+        // that part, without it)
+        const VkViewport *v = &d->s.vp;
+        float fx = fminf(1, v->width / (float)pl.w), fy = fminf(1, fabsf(v->height) / (float)pl.h), ju = 0, jv = 0;
+        scene_jitter(&ju, &jv);
+        if (fx > 0 && fy > 0)
+            for (int r = 0; r < 4; r++) {
+                float a = m[r], b = m[4 + r];
+                m[r] = a / fx, m[4 + r] = b / fy, m[12 + r] += a * (1 / fx - 1 - 2 * ju) + b * (1 - 1 / fy + 2 * jv);
+            }
         memcpy(m + 16, pl.vpm_std, sizeof pl.vpm_std);
         post_pc_big = m;
         VkImageView in[1] = {vk_image_view(&pl.img[8], VK_IMAGE_VIEW_TYPE_2D, pl.img[8].format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT)};

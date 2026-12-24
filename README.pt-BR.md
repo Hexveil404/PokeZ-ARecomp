@@ -59,6 +59,8 @@ para *The Legend of Zelda: Link's Awakening*.
 - Resolução interna de 25% até 4x (1x = 1080p), além de Dinâmica e Igual à tela
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
+- Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
+  (placas de qualquer marca, Vulkan)
 
 **Gráficos** (todos opcionais, desligados por padrão)
 - Upscaling com AMD FSR 1, anti-aliasing com SMAA ou AMD FSR 2 (temporal), nitidez
@@ -466,4 +468,6 @@ por `tools/dx12/build_dozen.sh` com as correções de `tools/dx12/dozen-za.patch
 `D3D12Core.dll` do Agility SDK do Direct3D 12 (arquivos redistribuíveis da Microsoft, sob a licença deles, nas pastas
 `dx12/` e `D3D12/`). O NVIDIA Reflex (`runtime/nvn/vulkan/reflex.c`) é adaptado de `vk_reflex.c` e
 `vk_reflex_frame.c` do [mkw-recomp](https://github.com/adriadam10/mkw-recomp) (MIT, © 2026 Adrià; o aviso está no
+arquivo). Os shaders da geração de quadros (`runtime/nvn/vulkan/framegen_glsl.h`) também são do mkw-recomp, a partir dos
+do [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk) (MIT, © 2026 Adrià, © 2026 NotRexed; o aviso está no
 arquivo).

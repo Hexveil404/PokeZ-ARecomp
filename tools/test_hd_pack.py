@@ -398,6 +398,7 @@ try:
     for args, says in ((['--only', 'ui', '--lang', 'ger'], ['ui', 'eng,ger']), (['--sample', '2'], ['part', '-']), ([], ['all', '-'])):
         assert H.main('', out, None, lambda p: (b'', b''), None, args + ['--work', work]) == 0
         assert open(os.path.join(out, '.made')).read().split()[4:] == says
+    assert H.main('', out, None, None, None, ['--sample', 'x']) == 1 and H.main('', out, None, None, None, ['--model', 'town=x']) == 1
     H.Game, H.Tools = real
 
     # (a mod's file cut off anywhere: left out, never the end of the run)

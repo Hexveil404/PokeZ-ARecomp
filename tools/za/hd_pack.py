@@ -782,11 +782,14 @@ def main(romfs, out, mods, open_game, unpack, argv):
     ap.add_argument('--work', default='cache/hdpack.work', help='a folder for the work files (in one of their own, gone when finished)')
     ap.add_argument('--progress', metavar='FILE', help='"<stage> <done> <total> <failed> <percent>"')
     ap.add_argument('--threads', type=int)
-    a = ap.parse_args(argv)
     looks = dict(LOOKS)
+    try:
+        a = ap.parse_args(argv)
+        for m in a.model:
+            if not re.fullmatch(r'(%s)=[^:]+(:\d)?' % '|'.join(looks), m): ap.error(f'--model {m}: KIND=NAME[:X]')
+    except SystemExit as e: return 1 if e.code else 0  # (argparse's own code for a wrong option is 2: "finished, some failed")
     for m in a.model:
         r = re.fullmatch(r'(\w+)=([^:]+?)(?::(\d))?', m)
-        if not r or r[1] not in looks: ap.error(f'--model {m}: KIND=NAME[:X]')
         looks[r[1]] = looks[r[1]]._replace(model=None if r[2] == 'none' else r[2], x=int(r[3] or 4))
     tell = Progress(a.progress)
     try:

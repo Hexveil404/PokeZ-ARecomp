@@ -1,10 +1,11 @@
 // Included by launcher.mm. (test) LARECOMP_LAUNCHER_SCRIPT drives the start screen the way a player does, with keys, and
 // takes pictures on the way; steps separated by ';', one after the other:
-//   page <n>          Settings on tab n (0 Video)        focus <text>   the cursor on the row whose label starts so
+//   page <n>|play     Settings on tab n (0 Video)        focus <text>   the cursor on the row whose label starts so
 //   key <name>        down up left right enter esc       wait <ms>
 //   shot <file.png>   the window                         play           what PLAY does            exit
 //   until <what>      the HD texture pack (launcher_hdpack.h): make, idle, or a percent reached while it is made
 // e.g. "page 0;wait 500;focus Make the HD;key enter;wait 300;shot build/ask.png;exit"
+#include <sstream>
 static std::string g_script_shot;  // (this frame's picture)
 static bool g_script_exit, g_script_play;
 static void script_frame(void) {
@@ -28,7 +29,8 @@ static void script_frame(void) {
     else if (cmd == "until") {
         const int now = g_hdp_now;
         if (arg == "make" ? now != HDP_MAKE : arg == "idle" ? now != HDP_IDLE : now != HDP_IDLE && !(now == HDP_MAKE && hdp_status().pct >= atoi(arg.c_str()))) return;
-    } else if (cmd == "page") g_tab = TAB_SETTINGS, menu_tabs_focus(true), g_tab_request_ext = atoi(arg.c_str());
+    } else if (s == "page play") g_tab = TAB_PLAY;
+    else if (cmd == "page") g_tab = TAB_SETTINGS, menu_tabs_focus(true), g_tab_request_ext = atoi(arg.c_str());
     else if (cmd == "focus") {
         int row = -1;
         for (int i = 0; i < opt_row_count() && row < 0; i++)

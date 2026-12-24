@@ -299,7 +299,7 @@ static void hdp_make(void) {
     };
     int r = hdp_call(av, look);
     rt_launcher_log("[hdpack] zaprompts: exit %d (cache/hdpack.log)\n", r);
-    if (r == 0 || r == 2) return;
+    if ((r == 0 || r == 2) && file_exists(HDP_DIR "/.made")) return;  // (written at the end of a finished run)
     a = b = c = 0;
     look();
     if (r < 0) throw HdpError{HDE_HELPER, "zaprompts.exe"};

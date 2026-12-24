@@ -350,8 +350,11 @@ static const char fg_synth_glsl[] =
 // a the HUD's colour and coverage), so the made frame with the same HUD is F + (1 - a) (G - S), G the made frame
 // without it. Where F = S there is no HUD and the result is G. Elsewhere k = 1 - a is measured where the scene behind
 // the HUD changed from the last game frame to this one while the HUD stayed: F' - F = k (S' - S), least squares over
-// the 3x3 neighbours that have HUD in both frames. Where the scene behind did not change there is nothing to measure
-// and nothing to move either: k = 0 keeps the frame's own pixel. The blend is done in linear light, as the game's.
+// the 3x3 neighbours that have HUD in both frames. The blend is done in linear light, as the game's.
+// (Not mkw-recomp's: it took k = 0, the frame's own pixel, where there is nothing to measure or the HUD itself moved. At the
+// faint rim of a shade, as behind the party and the button hints, too few neighbours count as HUD, and stones of the
+// ground stood still there in the moving paving. There k comes from how much the HUD changes the pixel: little, and what
+// is behind it shows.)
 static const char fg_hud_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
@@ -394,10 +397,11 @@ static const char fg_hud_glsl[] =
     "    vec4 g4 = imageLoad(dst, px);\n"
     "    vec3 fc = lin(fc4.rgb);\n"
     "    sc = lin(sc);\n"
-    "    float k = 0.0;\n"
+    "    vec3 r = abs(fc - sc) / (max(fc, sc) + 0.02);\n"
+    "    float k = 1.0 - smoothstep(0.0, 0.3, max(max(r.r, r.g), r.b));\n"
     "    if (p.a.y != 0) {\n"
     "        ivec2 lo = ivec2(0), hi = sz - 1;\n"
-    "        float num = 0.0, den = 0.0;\n"
+    "        float num = 0.0, den = 0.0, all_ = 0.0;\n"
     "        for (int y = -1; y <= 1; y++)\n"
     "            for (int x = -1; x <= 1; x++) {\n"
     "                ivec2 q = clamp(px + ivec2(x, y), lo, hi);\n"
@@ -406,10 +410,11 @@ static const char fg_hud_glsl[] =
     "                vec3 h1 = abs(f1e - s1e), h0 = abs(f0e - s0e);\n"
     "                if (max(max(h1.r, h1.g), h1.b) <= EPS || max(max(h0.r, h0.g), h0.b) <= EPS) continue;\n"  // HUD in both
     "                vec3 dF = lin(f1e) - lin(f0e), dS = lin(s1e) - lin(s0e);\n"
-    "                num += dot(dF, dS), den += dot(dS, dS);\n"
+    "                num += dot(dF, dS), den += dot(dS, dS), all_ += dot(dF, dF);\n"
     "            }\n"
-    // enough change behind the HUD to measure against (a few levels of 255 over the neighbourhood)
-    "        if (den > 9.0 * 1e-4) k = clamp(num / den, 0.0, 1.0);\n"
+    // enough change behind the HUD to measure against (a few levels of 255 over the neighbourhood), and the picture changed
+    // with it: else the HUD itself did
+    "        if (den > 9.0 * 1e-4 && (all_ < 0.04 * den || num * num > 0.5 * den * all_)) k = clamp(num / den, 0.0, 1.0);\n"
     "    }\n"
     "    vec3 o = fc + k * (lin(g4.rgb) - sc);\n"
     "    imageStore(dst, px, vec4(enc(o), g4.a));\n"

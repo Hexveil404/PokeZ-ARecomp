@@ -1647,18 +1647,25 @@ static VkResult acquire_image(void) {
     }
     // (frame generation: another thread presents, under the same lock, and a present is what sets an image free. So the
     // lock is never held for a wait)
-    uint64_t t0 = plat_now_ns();
+    uint64_t t0 = plat_now_ns(), none = 0;
     for (;;) {
         vk_rfx_lock();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
         vk_rfx_unlock();
         if ((r != VK_NOT_READY && r != VK_TIMEOUT) || rq_stopping()) break;
         if (vk_fg_lost()) { r = VK_ERROR_DEVICE_LOST; break; }
+        if (!none) none = plat_now_ns();
         rq_watch("a window image to come free", 0);
         SDL_DelayNS(250000);
         rq_watch(NULL, 0);
     }
-    uint64_t dt = plat_now_ns() - t0;
+    // No image was free: all of them still wait to be shown. The game's next frame starts later by the wait, and what it was
+    // late by isn't caught up: else it fills the queue again and waits again. Vsync at 3x went around like that for good,
+    // with 25 ms of delay. (Waited for, a present sleeps with the lock until the display takes one: that is the same wait.
+    // Without vsync it isn't one for an image: a limiter from outside sleeps there)
+    extern void za_pace_waited(uint64_t ns);  // (runtime/hle/framepace.c)
+    uint64_t now = plat_now_ns(), dt = now - t0, since = swapchain_synced ? t0 : none;
+    if (since && now - since > 2000000) za_pace_waited(now - since);
     g_blocked_ns += dt;
     __atomic_fetch_add(&g_vk_frame_waits[1], dt, __ATOMIC_RELAXED);
     return r;

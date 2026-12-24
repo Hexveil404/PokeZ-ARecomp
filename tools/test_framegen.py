@@ -2,6 +2,8 @@
 vk_fg_period), when its frames are shown (batch_start) for games at the cap, below it, uneven and after a load, and the
 camera's jumps (exec.c vk_camera_cut). No GPU, no game data.
 
+Then the wait for a window image (device.c acquire_image, framepace.c za_pace_wait): one that isn't free, and the lock.
+
 Takes the functions out of the two files, compiles them with a made-up clock and display, and simulates frames."""
 import os
 from pathlib import Path
@@ -11,6 +13,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 present = (ROOT / 'runtime/nvn/vulkan/fg_present.c').read_text(encoding='utf-8')
+pacing = (ROOT / 'runtime/hle/framepace.c').read_text(encoding='utf-8')
+device = (ROOT / 'runtime/nvn/vulkan/device.c').read_text(encoding='utf-8')
 execc = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
 
 
@@ -141,10 +145,76 @@ int main(void) {
 }
 '''
 
+images = r'''
+#include <assert.h>
+#include <stdatomic.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#define WAITING_AT(i, x) x
+#define VK_NULL_HANDLE 0
+typedef int VkResult;
+enum { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_ERROR_DEVICE_LOST };
+static struct { int dev, swapchain; } g_vk;
+static struct { uint32_t image; } cur_frame;
+static int acquire_sem[1], slot;
+uint64_t g_blocked_ns, g_vk_frame_waits[4];
+static bool swapchain_synced;
+static uint64_t now_ns = 1000000000, locked_until, image_at;
+static uint64_t plat_now_ns(void) { return now_ns; }
+static void plat_sleep_until_ns(uint64_t t) { now_ns = t; }
+static uint64_t za_frame_period(void) { return 16666667; }
+static int vk_fg_n(void) { return 3; }
+static bool vk_fg_lost(void) { return false; }
+static bool rq_stopping(void) { return false; }
+static void rq_watch(const char *w, uint32_t i) {}
+static void SDL_DelayNS(uint64_t ns) { now_ns += ns; }
+static void vk_rfx_lock(void) { if (now_ns < locked_until) now_ns = locked_until; }
+static void vk_rfx_unlock(void) {}
+static VkResult vkAcquireNextImageKHR(int d, int s, uint64_t t, int sem, int f, uint32_t *i) { return now_ns < image_at ? VK_NOT_READY : VK_SUCCESS; }
+''' + '\n'.join((
+    cut(pacing, 'static bool za_resync;', '\n// vi.c').split('uint64_t za_frame_period(void)')[0],
+    cut(pacing, 'void za_pace_wait(void) {', '\n}\n'),
+    cut(device, 'static VkResult acquire_image(void) {', '\n}\n'))) + r'''
+// a frame, with a window image that comes free after `image` ms and a lock held for `lock` ms: when the next one starts
+static double frame(double lock, double image) {
+    uint64_t start = now_ns;
+    locked_until = now_ns + (uint64_t)(lock * 1e6), image_at = now_ns + (uint64_t)(image * 1e6);
+    acquire_image(), za_pace_wait();
+    return (double)(now_ns - start) / 1e6;
+}
+static void waits(const char *what, double lock, double image, double takes, double then) {
+    for (int i = 0; i < 5; i++) frame(0, 0);
+    double a = frame(lock, image), b = frame(0, 0), c = frame(0, 0);
+    printf("%s: frames of %.1f, %.1f and %.1f ms\n", what, a, b, c);
+    assert(a > takes - .3 && a < takes + .3 && b > then - .1 && b < then + .1 && c > 16.6 && c < 16.7);
+}
+int main(void) {
+    setvbuf(stdout, NULL, _IONBF, 0);
+    // later by the wait, a quarter of a frame at most, and nothing caught up
+    waits("no image free for 25 ms", 0, 25, 25 + 16.67 / 4, 16.67);
+    waits("no image free for 10 ms", 0, 10, 16.67 * 1.25, 16.67);
+    waits("no image free for 1 ms", 0, 1, 16.67, 16.67);
+    // a present that sleeps with the lock: caught up as ever, unless it is the display that it waits for
+    waits("the lock held for 25 ms", 25, 0, 25, 2 * 16.67 - 25);
+    swapchain_synced = true;
+    now_ns += 2000000000;
+    waits("the lock held for 25 ms, vsync on", 25, 0, 25 + 16.67 / 4, 16.67);
+    // waits that never end aren't for the images still to be shown: 100 ms later in all, then 1 % of the time
+    double all = 0;
+    for (int i = 0; i < 200; i++) all += frame(8, 0) - 16.666667;
+    printf("the lock held for 8 ms of every frame, vsync on: %.1f ms later after 200\n", all);
+    assert(all > 50 && all < 100 + 2 * 16.67 + 5);
+    printf("ok\n");
+    return 0;
+}
+'''
+
 with tempfile.TemporaryDirectory() as d:
-    src = Path(d) / 'framegen.c'
-    src.write_text(harness, encoding='utf-8')
-    exe = Path(d) / ('framegen.exe' if os.name == 'nt' else 'framegen')
-    subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', str(src), '-lm', '-o', str(exe)], check=True)
-    subprocess.run([str(exe)], check=True)
-print('PASS: room for the display, frame rates, pacing and camera cuts of frame generation')
+    for name, text in (('framegen', harness), ('images', images)):
+        src = Path(d) / (name + '.c')
+        src.write_text(text, encoding='utf-8')
+        exe = Path(d) / (name + ('.exe' if os.name == 'nt' else ''))
+        subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', str(src), '-lm', '-o', str(exe)], check=True)
+        subprocess.run([str(exe)], check=True)
+print('PASS: room for the display, frame rates, pacing, camera cuts and window images of frame generation')

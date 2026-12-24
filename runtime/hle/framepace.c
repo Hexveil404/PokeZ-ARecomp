@@ -186,6 +186,21 @@ int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and ob
 // frame caught up by the next ones coming sooner (za_pace_wait), and else the smoothed frame time. Steps that jump from
 // frame to frame left the player stuck after a roll in game code without the REAL_RATE sites (#237 #388).
 static bool za_resync;                // (za_pace_wait: its schedule starts again from now)
+static uint64_t za_waited;            // (... or that much later: a wait for a window image. vulkan/device.c acquire_image)
+void za_pace_waited(uint64_t ns) { __atomic_fetch_add(&za_waited, ns, __ATOMIC_RELAXED); }
+static uint64_t za_later(uint64_t now, uint64_t most) {
+    // (once the images shown late are gone, the waits end. Waits that go on after 100 ms of it have another reason: then no
+    // more than 1 % of the time)
+    static uint64_t last, sum;
+    uint64_t by = __atomic_exchange_n(&za_waited, 0, __ATOMIC_RELAXED);
+    if (!by) return 0;
+    if (by > most) by = most;
+    uint64_t less = (now - last) / 100;
+    sum = sum > less ? sum - less : 0, last = now;
+    if (sum + by > 100000000) return 0;
+    sum += by;
+    return by;
+}
 static bool za_below;                 // (rate_step: the cap isn't reached, so there is no schedule to catch up with)
 uint64_t za_frame_period(void) {      // (a frame at the cap; 0: fps_target off)
     uint64_t n = (uint64_t)za_fps_target();
@@ -206,8 +221,9 @@ uint64_t za_vsync_period(void) {
 // without a wait until they are back on it; later than that (a load) it starts again from now
 void za_pace_wait(void) {
     static _Atomic uint64_t next;  // (the game's render thread's; with NVIDIA Reflex on, its frame thread's)
-    uint64_t now = plat_now_ns(), period = za_frame_period();
+    uint64_t now = plat_now_ns(), period = za_frame_period(), later = za_later(now, period / 4);
     bool again = __atomic_exchange_n(&za_resync, false, __ATOMIC_RELAXED);
+    if (later && next < now + period) next = (next > now ? next : now) + later;
     if (!again && next > now && next - now <= 2 * period) plat_sleep_until_ns(next);
     else if (again || next > now || now - next > (__atomic_load_n(&za_below, __ATOMIC_RELAXED) ? period / 8 : 100000000ull)) next = now;
     next += period;

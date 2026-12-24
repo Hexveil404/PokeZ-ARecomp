@@ -236,11 +236,13 @@ try:
     class Tools(H.Tools):
         """what the two programs do with their command lines, as they are given (texconv's list too), from the folder
         they run in. Both with Windows' code page: texconv reads its list in it, and the upscaler writes to no other"""
-        calls, lost, broken, none, mute = 0, (), (), False, False
+        calls, lost, broken, none, mute, gone, crash, used = 0, (), (), False, False, (), (), ()
 
         def __init__(s): s.log, s.up, s.enc, s.models, s.gpu = 'stand-in', ['up'], ['enc'], 'models', None
 
         def check(s, looks): pass
+
+        def has(s, look): return look.model not in s.gone
 
         def run(s, cmd, cwd):
             arg = lambda k: cmd[cmd.index(k) + 1]
@@ -248,7 +250,9 @@ try:
             dst = os.path.join(cwd, arg('-o'))
             if cmd[0].endswith('up'):
                 src, x = os.path.join(cwd, arg('-i')), int(arg('-s'))
+                if arg('-n') in s.crash: return
                 s.calls += os.listdir(src) != ['t.png']
+                s.used += (arg('-n'),)
                 if os.name == 'nt': dst.encode('cp1252')
                 for f in os.listdir(src):
                     with Image.open(os.path.join(src, f)) as im: a = np.asarray(im)
@@ -372,6 +376,22 @@ try:
     enc, late.encode = late.encode, lambda work, files, *a: (setattr(late, 'mute', files != ['try/in/t.dds']), enc(work, files, *a))
     stops(6, lambda: run(late, again=True))
     assert not os.path.exists(os.path.join(out, '.made'))  # (not finished: not said to be)
+
+    # (the city's model not there, or crashing: made with the upscaler's own)
+    for kw in ({}, {'gone': (H.NOMOS,)}, {'crash': (H.NOMOS,)}):
+        t = Tools()
+        t.__dict__.update(kw)
+        mk = maker(t)
+        assert mk.run(wall, again=True) == 0 and set(t.used) == {H.PLUS if kw else H.NOMOS}, (kw, t.used)
+        assert (H.NOMOS in open(os.path.join(out, '.recipe')).read()) == (not kw) and H.LOOKS['city'].model == H.NOMOS
+    # (the weights come alone: described by x4plus's file, and nobody else's is written over)
+    models = os.path.join(home, 'models')
+    os.makedirs(models)
+    t = H.Tools(home, models)
+    assert not t.has(H.LOOKS['city'])
+    for f in (H.NOMOS + '.bin', H.PLUS + '.param', H.PLUS + '.bin'):
+        with open(os.path.join(models, f), 'w') as o: o.write(f)
+    assert t.has(H.LOOKS['city']) and open(os.path.join(models, H.NOMOS + '.param')).read() == H.PLUS + '.param'
 
     # (what was asked for is written down: a part of the game is not taken for all of it)
     real, H.Game, H.Tools = (H.Game, H.Tools), lambda *a: game, lambda *a: Tools()

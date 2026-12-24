@@ -45,20 +45,28 @@ log = lambda *a: print(*a, flush=True)
 #   By that number alone no model would be used: crisp() below, which invents nothing, is nearer on every kind (2.4, 5.5,
 #   3.9, 6.6). The models are there for how it looks: lines and grain that a careful resize leaves soft.
 #   On drawn art the first looks as sharp as the second, in a tenth of the time, and leaves the lines their colour. Soil,
-#   stone and plaster only get grain from x4plus; x4plus-anime turns them into cracks and small windows into letters.
+#   stone and plaster only get grain from the x4 models; x4plus-anime turns them into cracks and small windows into
+#   letters.
+#   The city's is not the upscaler's own: 4xNomosWebPhoto_esrgan, by Philip Hofmann, CC BY 4.0
+#   (https://github.com/Phhofm/models, trained on photographs). Side by side on 16 of the city's textures it keeps
+#   gravel, wood and stone as they are, where x4plus smears gravel and weaves a pattern into plain walls. Only the
+#   atlases of the far buildings ("clod" in their names: many small pictures on one) come out cleaner with x4plus.
+#   Its file goes with the upscaler's models; without it (or where it doesn't run) the city is made with x4plus.
+NOMOS, PLUS = '4xNomosWebPhoto_esrgan_fp16', 'realesrgan-x4plus'
 Look = collections.namedtuple('Look', 'model x keep detail mips top')
 LOOKS = {
-    'city': Look('realesrgan-x4plus', 4, 2, 1.0, 'game', 1024),          # buildings, ground, props, sky
+    'city': Look(NOMOS, 4, 2, 1.0, 'game', 1024),                        # buildings, ground, props, sky
+    'far': Look(PLUS, 4, 2, 1.0, 'game', 1024),                          # the far buildings' atlases
     'character': Look('realesr-animevideov3', 2, 2, 0.0, 'game', 1024),  # people, clothing, Pokémon
     'icon': Look('realesr-animevideov3', 2, 2, 0.0, 'make', 2048),       # portraits, items, clothing pictures
     'picture': Look('realesr-animevideov3', 2, 2, 0.0, None, 2048),      # the UI's other pictures, coloured lettering
     'shape': Look(None, 1, 2, 0.0, None, 2048),                          # its one and two channel shapes and lettering
 }
 UI = ('icon', 'picture', 'shape')
-ORDER = ('icon', 'shape', 'picture', 'character', 'city')
+ORDER = ('icon', 'shape', 'picture', 'character', 'far', 'city')
 LEAST = 16  # (runtime/nvn/vulkan/textures.c hd_candidate takes none smaller)
 # (time per texel, encoding and all, and per texture, in texels of the slowest: from 250 textures timed on an RTX 4070)
-COST = {None: 0.03, 'realesrgan-x4plus': 1.0, 'realesrgan-x4plus-anime': 0.5, 'realesr-animevideov3': 0.12}
+COST = {None: 0.03, NOMOS: 1.0, PLUS: 1.0, 'realesrgan-x4plus-anime': 0.5, 'realesr-animevideov3': 0.12}
 COST_EACH = 6000
 
 # NX texture formats (high byte) -> (block width, bytes per block, DXGI format, its sRGB one)
@@ -288,6 +296,7 @@ def scan(game, nat, tell):
             if t.layers != 1 or t.depth != 1: continue
             h = nat.name(t.data, len(t.data))
             cls = kind(pack, t.fmt, d[:4] == b'SARC')
+            if cls == 'city' and 'clod' in t.name: cls = 'far'
             had = pics.get(h)
             if had:
                 if had[2]: had[2].add(lang) if lang else had[2].clear()
@@ -446,14 +455,27 @@ class Tools:
         s.models, s.gpu = models or os.path.join(folder, 'realesrgan', 'models'), gpu
         s.log = None
 
+    def has(s, look):
+        """is the look's model there? (realesr-animevideov3's own rule: a file per scale)"""
+        if look.model == NOMOS: s.param()
+        return any(all(os.path.exists(os.path.join(s.models, n + e)) for e in ('.param', '.bin'))
+                   for n in (look.model, f'{look.model}-x{look.x}'))
+
+    def param(s):
+        """NOMOS comes as its weights alone (.bin). The network is x4plus's, and so is the file that describes it: its
+        author's own says a clip at the last layer that this upscaler's ncnn doesn't know, and crashes it"""
+        a, b = (os.path.join(s.models, n + '.param') for n in (PLUS, NOMOS))
+        if os.path.exists(a) and os.path.exists(b[:-6] + '.bin') and not os.path.exists(b):
+            try: shutil.copyfile(a, b)
+            except OSError as e: log(e)
+
     def check(s, looks):
         for p in (s.up[-1], s.enc[-1]):
             if not os.path.exists(p): raise Stop(4, f'{p} is missing')
         for lk in looks:
             if not lk.model: continue
-            # (realesr-animevideov3's own rule: a file per scale. And the program refuses a folder without "models" in
-            # its path: "unknown model dir type")
-            if not any(os.path.exists(os.path.join(s.models, n + '.param')) for n in (lk.model, f'{lk.model}-x{lk.x}')):
+            # (the program refuses a folder without "models" in its path: "unknown model dir type")
+            if not s.has(lk):
                 raise Stop(4, f'no model {lk.model} in {s.models}')
             if 'models' not in s.models.replace('\\', '/'): raise Stop(4, f'{s.models}: the upscaler wants "models" in the path')
 
@@ -532,7 +554,7 @@ class Maker:
     BATCH = 16 << 20  # texels in a batch: about a minute with a slow model, ~1 GB of work files
 
     def __init__(s, game, nat, tools, out, work, looks=LOOKS, progress=None, threads=None):
-        s.game, s.nat, s.tools, s.out, s.looks = game, nat, tools, out, looks
+        s.game, s.nat, s.tools, s.out, s.looks = game, nat, tools, out, dict(looks)
         # (a folder of its own in it, and only that goes at the end: --work can be one with other things in it)
         s.parent, s.work = work, os.path.join(work, 'hd_pack.tmp')
         s.dry = collections.Counter()  # (exit code -> textures lost in a row: nothing())
@@ -601,6 +623,7 @@ class Maker:
         else: left = [j for j in todo if not s.is_done(j[0], s.looks[j[1]])]
         if old and old != s.recipe() and len(left) < len(todo):
             log('the textures already there were made with other settings and stay (--again makes them anew)')
+        if any(s.looks[c].model == NOMOS and not s.tools.has(s.looks[c]) for _, c, _ in left): s.without_nomos('is not in ' + s.tools.models)
         s.tools.check({s.looks[c] for _, c, _ in left})
         need = sum(148 + dds_size(p.w * s.looks[c].keep, p.h * s.looks[c].keep, *plan(p, s.looks[c])[:2]) for p, c, _ in left)
         for d, n in ((s.out, need), (s.work, 15 * 5 * s.BATCH)):
@@ -609,8 +632,10 @@ class Maker:
             if free < n: raise Stop(3, f'{n / 1e9:.1f} GB needed on {os.path.abspath(d)}, {free / 1e9:.1f} GB free', n, free)
         # Each tool tried on a small picture first: one that can't work here (the graphics card, the folder's name, an
         # antivirus) is said now, not after the first batch, or for every texture at the end of an hour
+        nomos = [s.looks[c] for _, c, _ in left if s.looks[c].model == NOMOS]
+        if nomos and not s.tools.works(s.work, nomos[0]): s.without_nomos('makes no pictures here')
         for look in {s.looks[c].model: s.looks[c] for _, c, _ in left if s.looks[c].model}.values():
-            if not s.tools.works(s.work, look): raise Stop(5, 'the upscaler makes no pictures: ' + str(s.tools.log))
+            if look.model != NOMOS and not s.tools.works(s.work, look): raise Stop(5, 'the upscaler makes no pictures: ' + str(s.tools.log))
         if left and not s.tools.works(s.work, dxgi=98): raise Stop(6, 'the encoder writes no files: ' + str(s.tools.log))
         if os.path.exists(os.path.join(s.out, '.made')): os.remove(os.path.join(s.out, '.made'))  # (back when finished)
         if not old or again:
@@ -633,6 +658,11 @@ class Maker:
             f.write(f'{s.game.size} {REVISION} {len(todo) - len(s.failed) - s.flat} {len(s.failed)} {s.holds}\n')
         s.tell('done', len(todo) - len(s.failed), len(todo), len(s.failed), 100)
         return 2 if s.failed else 0
+
+    def without_nomos(s, why):
+        log(f'{NOMOS} {why}: the city is made with {PLUS} instead')
+        for c, k in s.looks.items():
+            if k.model == NOMOS: s.looks[c] = k._replace(model=PLUS)
 
     def batches(s, jobs):
         """(textures up to and with this batch, batch): one kind at a time, by size"""

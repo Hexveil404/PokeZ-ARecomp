@@ -1,0 +1,326 @@
+"""The HD texture pack maker (tools/za/hd_pack.py) on synthetic textures and materials, no game data and without the
+real upscaler and encoder: what is taken and what isn't, colour under alpha 0 kept for opaque materials and filled from
+the edge for cut-outs, tiling textures without a seam, the files' formats and levels, and a run that is stopped, cut
+short, short of space or whose tools fail. Needs numpy, Pillow and a C compiler (hd_native)."""
+import os
+import shutil
+import struct
+import sys
+import tempfile
+
+import numpy as np
+from PIL import Image
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), 'za'))
+import hd_pack as H  # noqa: E402
+
+nat = H.native()
+SRGB, LINEAR = 6, 1
+
+
+# ---- the game's files, made here
+def swizzle(lin, row, rows, bh):
+    """rows of `row` bytes -> the GPU's layout: 64 x 8 byte blocks, 1 << bh of them on top of each other"""
+    gobs, high = (row + 63) // 64, 8 << bh
+    out = bytearray(gobs * 64 * high * ((rows + high - 1) // high))
+    for y in range(rows):
+        for x in range(row):
+            o = y // high * gobs * high * 64 + x // 64 * high * 64 + y % high // 8 * 512
+            o += x % 64 // 32 * 256 + y % 8 // 2 * 64 + x % 32 // 16 * 32 + y % 2 * 16 + x % 16
+            out[o] = lin[y * row + x]
+    return bytes(out)
+
+
+def bntx(name, fmt, w, h, mips, order=H.RGBA):
+    """a BNTX file with one texture; mips: each level's rows of texels (RGBA8) or blocks"""
+    bw, bpb = H.FMT[fmt >> 8][:2]
+    data, bh = b'', 0
+    while bh < 4 and (8 << bh) < (h + bw - 1) // bw: bh += 1
+    for i, m in enumerate(mips):
+        wb, hb, b = (max(w >> i, 1) + bw - 1) // bw, (max(h >> i, 1) + bw - 1) // bw, bh
+        while b > 0 and (8 << (b - 1)) >= hb: b -= 1
+        data += swizzle(m, wb * bpb, hb, b)
+    d = bytearray(0x400)
+    d[:4] = b'BNTX'
+    struct.pack_into('<IQ', d, 0x24, 1, 0x40)
+    struct.pack_into('<Q', d, 0x40, 0x80)
+    d[0x80:0x84] = b'BRTI'
+    struct.pack_into('<H', d, 0x80 + 0x16, len(mips))
+    struct.pack_into('<I', d, 0x80 + 0x1C, fmt)
+    struct.pack_into('<5I', d, 0x80 + 0x24, w, h, 1, 1, bh)
+    struct.pack_into('<I', d, 0x80 + 0x50, len(data))
+    d[0x80 + 0x58:0x80 + 0x5C] = order
+    struct.pack_into('<Q', d, 0x80 + 0x60, 0x200)
+    struct.pack_into('<Q', d, 0x80 + 0x70, 0x300)
+    struct.pack_into('<Q', d, 0x300, 0x400)
+    n = name.encode()
+    struct.pack_into('<H', d, 0x200, len(n))
+    d[0x202:0x202 + len(n)] = n
+    return bytes(d) + data
+
+
+class FB:  # (a flatbuffer: tables, strings and vectors of tables, each after what points at it)
+    def __init__(s): s.b, s.later = bytearray(4), []
+
+    def table(s, fields):
+        while len(s.b) % 4: s.b.append(0)
+        vt, n = len(s.b), len(fields)
+        s.b += struct.pack('<HH', 4 + 2 * n, 4 + 4 * n) + b'\0' * (2 * n)
+        while len(s.b) % 4: s.b.append(0)
+        t = len(s.b)
+        s.b += struct.pack('<i', t - vt) + b'\0' * (4 * n)
+        for i, f in enumerate(fields):
+            if f is None: continue
+            struct.pack_into('<H', s.b, vt + 4 + 2 * i, 4 + 4 * i)
+            if isinstance(f, int): struct.pack_into('<I', s.b, t + 4 + 4 * i, f)
+            else: s.later.append((t + 4 + 4 * i, f))
+        return t
+
+    def file(s, fields):
+        struct.pack_into('<I', s.b, 0, s.table(fields))
+        while s.later:
+            pos, f = s.later.pop(0)
+            while len(s.b) % 4: s.b.append(0)
+            at = len(s.b)
+            struct.pack_into('<I', s.b, pos, at - pos)
+            if isinstance(f, str): s.b += struct.pack('<I', len(f)) + f.encode() + b'\0'
+            else:
+                s.b += struct.pack('<I', len(f)) + b'\0' * (4 * len(f))
+                for k, x in enumerate(f):
+                    t = s.table(x)
+                    struct.pack_into('<I', s.b, at + 4 + 4 * k, t - (at + 4 + 4 * k))
+        return bytes(s.b)
+
+
+def trmtr(*mats):
+    """(blend, alpha test, [(slot, texture, wrap u, wrap v)]) -> a material file"""
+    out = []
+    for blend, test, texs in mats:
+        shader = ['Standard', [['EnableAlphaTest', 'True' if test else 'False']]]
+        out.append(['mat', [shader], [[slot, name + '.bntx', i] for i, (slot, name, _, _) in enumerate(texs)],
+                    [[None] * 9 + [u, v] for _, _, u, v in texs]] + [None] * 11 + [blend])
+    return FB().file([None, out])
+
+
+rng = np.random.default_rng(5)
+
+
+def noise(w, h, a=255):
+    p = np.zeros((h, w, 4), np.uint8)
+    p[..., :3] = np.asarray(Image.fromarray(rng.integers(40, 216, (h // 4, w // 4, 3), np.uint8)).resize((w, h), Image.BICUBIC))
+    p[..., 3] = a
+    return p
+
+
+def rgba8(name, p, low=SRGB, order=H.RGBA): return bntx(name, 0x0b00 | low, p.shape[1], p.shape[0], [p.tobytes()], order)
+
+
+def blocks(fam, w, h, mips):  # (each block of one level: its first bytes at random)
+    n = H.FMT[fam][1]
+    return [rng.integers(0, 256, ((max(w >> i, 1) + 3) // 4 * ((max(h >> i, 1) + 3) // 4), n), np.uint8).tobytes() for i in range(mips)]
+
+
+def solid_bc1(w, h, mips):  # (opaque: the first colour above the second)
+    return [b''.join(struct.pack('<HHI', 0x8000 | int(rng.integers(0x7000)), int(rng.integers(0x7000)), int(rng.integers(1 << 32)))
+                     for _ in range((max(w >> i, 1) + 3) // 4 * ((max(h >> i, 1) + 3) // 4))) for i in range(mips)]
+
+
+# ---- decoding: the layout the runtime's own reader undoes, and what is stored comes out
+p = noise(48, 32)
+t = next(H.trinity.bntx_textures(rgba8('x', p)))
+assert (H.decode(t.fmt, 48, 32, H.levels(nat, t)[0]) == p).all() and bytes(t.order) == H.RGBA
+raw = solid_bc1(64, 64, 7)
+t = next(H.trinity.bntx_textures(bntx('x', 0x1a06, 64, 64, raw)))
+assert H.levels(nat, t) == raw
+
+# ---- resizing: each channel alone, so what is under alpha 0 stays
+p = noise(32, 32, 0)
+assert (H.resize(p, 64, 64)[..., :3] == H.resize(p[..., :3], 64, 64)).all()
+
+
+# ---- a texture's way through: what the model gets, and what comes back
+def job(p, cls, use, x=2, change=None):
+    t = next(H.trinity.bntx_textures(rgba8('x', p)))
+    pic = H.Pic(1, 'x', t.fmt, t.w, t.h, 1, H.RGBA, '', 0, 0)
+    j = H.Job(pic, cls, use, t, nat)
+    f = os.path.join(tmp, 'model.png')
+    big = H.resize(j.rgb, j.rgb.shape[1] * x, j.rgb.shape[0] * x)
+    Image.fromarray(change(big) if change else big).save(f)
+    return j, j.finish(H.LOOKS[cls]._replace(x=x), f)
+
+
+def use(cut, wrap=0):
+    u = H.Use()
+    u.slots, u.wrap = {'BaseColorMap'}, [{wrap}, {wrap}]
+    u.cut, u.opaque = cut, not cut
+    return u
+
+
+tmp = tempfile.mkdtemp()
+try:
+    # (the lift: 96% alpha 0, drawn by an opaque material: its colour is seen everywhere)
+    p = noise(64, 64)
+    p[:, 4:, 3] = 0
+    j, out = job(p, 'city', use(False))
+    assert (j.rgb == p[..., :3]).all()
+    assert np.abs(H.resize(out[..., :3], 64, 64, Image.BOX).astype(int) - p[..., :3]).mean() < 4 and out[:, 40:, 3].max() == 0
+    # (a cut-out: black outside, and none of it in the enlarged edge)
+    p = np.zeros((64, 64, 4), np.uint8)
+    p[16:48, 16:48] = (200, 120, 60, 255)
+    j, out = job(p, 'city', use(True))
+    assert np.abs(j.rgb.astype(int) - (200, 120, 60)).max() <= 1
+    seen = out[out[..., 3] > 0][:, :3].astype(int)
+    assert np.abs(seen - (200, 120, 60)).max() <= 3, np.abs(seen - (200, 120, 60)).max()
+    # (in the UI everything is blended; a smooth texture's grain and broad colour stay the game's)
+    assert np.abs(job(p, 'icon', None)[0].rgb.astype(int) - (200, 120, 60)).max() <= 1
+    p = noise(64, 64)
+    out = job(p, 'city', use(False), change=lambda b: np.clip(b.astype(int) + 12, 0, 255).astype(np.uint8))[1]
+    assert np.abs(out[16:-16, 16:-16, :3].astype(float).mean((0, 1)) - H.resize(p, 128, 128)[16:-16, 16:-16, :3].mean((0, 1))).max() < 2
+    # (4x and 2x models give the same size; another size, or a picture of something else, is refused)
+    assert job(p, 'city', use(False), x=4)[1].shape == (128, 128, 4)
+    for bad in (lambda b: b[:-2], lambda b: np.zeros_like(b)):
+        try: job(p, 'city', use(False), change=bad)
+        except ValueError: pass
+        else: raise AssertionError('a wrong picture was taken')
+
+    # ---- tiling: the model sees the other side; one whose edges don't meet, or that is clamped, is left alone
+    yy, xx = np.mgrid[:64, :64] * (2 * np.pi / 64)
+    p = np.dstack([128 + 90 * np.sin(xx * 2 + 1), 128 + 90 * np.cos(yy), 128 + 60 * np.sin(xx + yy), 0 * xx + 255]).astype(np.uint8)
+    j, out = job(p, 'city', use(False, 1))
+    assert j.pads == ['wrap', 'wrap'] and j.rgb.shape == (96, 96, 3) and out.shape == (128, 128, 4)
+    assert (j.rgb[:H.PAD, H.PAD:-H.PAD] == p[-H.PAD:, :, :3]).all()
+    two, inside = np.tile(out[..., :3].astype(int), (2, 2, 1)), np.abs(np.diff(out[..., :3].astype(int), axis=0)).max()
+    assert np.abs(two[128] - two[127]).max() <= inside + 1 and np.abs(two[:, 128] - two[:, 127]).max() <= inside + 1
+    assert job(p, 'city', use(False, 0))[0].pads == [None, None] and job(p, 'city', use(False, 6))[0].pads == ['symmetric'] * 2
+    p[:, :, 0] = np.arange(64) * 4
+    assert job(p, 'city', use(False, 1))[0].pads == ['wrap', None]
+
+    # ---- shapes: a step stays a step (steeper than bicubic), a gradient a gradient, never past the levels around
+    a = np.zeros((32, 32), np.uint8)
+    a[:, 16:] = 200
+    c, soft = H.crisp(a, 2), H.resize(a, 64, 64, Image.BILINEAR)
+    assert c.max() == 200 and ((c > 20) & (c < 180)).sum() < ((soft > 20) & (soft < 180)).sum()
+    a = np.tile(np.arange(32, dtype=np.uint8) * 8, (32, 1))
+    assert np.abs(H.crisp(a, 2).astype(int) - H.resize(a, 64, 64, Image.BICUBIC)).max() <= 4
+
+    # ---- what is taken
+    uses = {}
+    H.materials(trmtr(('Opaque', False, [('BaseColorMap', 'wall', 1, 6), ('NormalMap', 'wall_nrm', 1, 1), ('BaseColorMap', 'odd', 1, 1)]),
+                      ('Opaque', True, [('BaseColorMap', 'leaf', 7, 0), ('MaskMap', 'odd', 1, 1)]),
+                      ('Blend', False, [('EmissionColorMap', 'glass_emv', 1, 1), ('LightMap', 'table_alb', 1, 1)])), uses)
+    assert uses['wall'].opaque and not uses['wall'].cut and uses['wall'].wrap == [{1}, {6}]
+    assert uses['leaf'].cut and not uses['leaf'].opaque and uses['glass_emv'].cut
+
+    def why(name, cls='city', fmt=0x2006, w=256, h=256, order=H.RGBA):
+        return H.choose(H.Pic(1, name, fmt, w, h, 1, order, '', 0, 0), cls, uses.get(name))
+    assert why('wall') is None and why('leaf') is None and why('glass_emv') is None
+    assert why('wall_nrm') and why('table_alb') and why('odd') and why('wall', fmt=0x2001)
+    assert why('free_alb') is None and why('free_alb', fmt=0x2001) and why('free') and why('free_nrm')
+    assert why('wall', order=b'\2\3\0\4') and why('wall', w=2048) and why('wall', h=8) and why('wall', fmt=0x1f01)
+    assert why('ui_noise_n', 'picture', 0x2001) is None and why('cutin', 'picture', 0x1c01, 2048, 1024) is None
+    assert why('s', 'shape', 0x1d01, order=H.GREY_R) is None and why('s', 'shape', 0x1e01, order=H.GREY_RA) is None
+    assert why('s', 'shape', 0x1e01, order=H.RGBA) and why('s', None, 0x1d01)
+    assert H.kind('arc/uitexiconitem.trpak', 0x2001, False) == 'icon' and H.kind('arc/ui_menu.arc.trpak', 0x1d01, True) == 'shape'
+    assert H.kind('arc/ik_pokemonpm0152.trpak', 0x2006, False) == 'character' and H.kind('arc/fieldt1.trpak', 0x2006, False) == 'city'
+
+    # ---- whole runs, with stand-ins for the two tools
+    class Game:
+        size, names = 1234, ['arc/fieldt1.trpak', 'arc/uitexicon.trpak', 'arc/ui_menu.arc.trpak']
+
+        def __init__(s, files): s.list = files
+
+        def files(s, only=None):
+            for i, (pack, d) in enumerate(s.list):
+                if only is None or (pack, i) in only: yield (pack, i), s.names[pack], d
+
+    class Tools(H.Tools):
+        calls, lost, broken, none = 0, (), (), False
+
+        def __init__(s): s.log = 'stand-in'
+
+        def check(s, looks): pass
+
+        def enlarge(s, look, src, dst):
+            s.calls += 1
+            for f in os.listdir(src):
+                with Image.open(os.path.join(src, f)) as im: a = np.asarray(im)
+                if s.none or a.shape[1] in s.lost: continue
+                Image.fromarray(H.resize(a, a.shape[1] * look.x, a.shape[0] * look.x)).save(os.path.join(dst, f))
+
+        def encode(s, files, dxgi, all_levels, dst):
+            for i, f in enumerate(files):
+                w, h, src, _ = H.dds_info(f)
+                assert src in (28, 29)
+                n = max(w, h).bit_length() if all_levels else 1
+                d = H.dds_header(w, h, dxgi, n, 0) + b'\7' * H.dds_size(w, h, dxgi, n)
+                with open(os.path.join(dst, os.path.basename(f)), 'wb') as o: o.write(d[:-1] if i in s.broken else d)
+
+    bc1, grey = solid_bc1(64, 64, 7), blocks(0x1d, 32, 32, 1)
+    game = Game([(0, trmtr(('Opaque', False, [('BaseColorMap', 'wall', 1, 1), ('BaseColorMap', 'flat', 1, 1), ('NormalMap', 'n', 1, 1)]))),
+                 (0, bntx('wall', 0x1a06, 64, 64, bc1)), (0, rgba8('flat', np.full((32, 32, 4), 90, np.uint8))),
+                 (0, bntx('n', 0x2001, 64, 64, blocks(0x20, 64, 64, 1))), (1, rgba8('icon1', noise(64, 32), LINEAR)),
+                 (1, rgba8('icon2', noise(32, 32), LINEAR)), (2, bntx('shape', 0x1d01, 32, 32, grey, H.WHITE_R))])
+    # (a SARC's textures are the UI's: here a BNTX stands in for it)
+    kind = H.kind
+    H.kind = lambda pack, fmt, sarc: kind(pack, fmt, sarc or 'ui_menu' in pack)
+    out, work, prog = (os.path.join(tmp, n) for n in ('pack', 'work', 'progress'))
+
+    def maker(tools): return H.Maker(game, nat, tools, out, work, progress=H.Progress(prog), threads=2)
+
+    def run(tools, again=False):
+        mk = maker(tools)
+        todo = mk.select()
+        assert sorted(j[0].name for j in todo) == ['flat', 'icon1', 'icon2', 'shape', 'wall']
+        return mk.run(todo, again), mk
+    rc, mk = run(Tools())
+    assert open(prog).read().split() == ['done', '5', '5', '0', '100']
+    name = {j[0].name: mk.file(j[0]) for j in mk.select()}
+    assert rc == 0 and mk.made == 4 and mk.flat == 1 and not mk.failed and not os.path.exists(work)
+    assert {n: H.dds_info(f) for n, f in name.items()} == {
+        'wall': (128, 128, 72, 8), 'icon1': (128, 64, 98, 8), 'icon2': (64, 64, 98, 7), 'shape': (64, 64, 80, 1), 'flat': None}
+    d = open(name['wall'], 'rb').read()
+    assert d.endswith(b''.join(bc1))  # (the game's own levels, as they are, under the new one)
+    assert not [f for f in os.listdir(out) if not f.endswith('.dds') and f not in ('.recipe', '.made')]
+
+    # (stopped half way: what is whole stays, what was cut or half written is made again)
+    os.remove(name['icon1'])
+    with open(name['shape'], 'r+b') as f: f.truncate(200)
+    open(name['icon2'] + '.part', 'wb').close()
+    before = os.stat(name['wall']).st_mtime_ns
+    rc, mk = run(Tools())
+    assert rc == 0 and mk.made == 2 and H.dds_info(name['icon1']) and H.dds_info(name['shape'])
+    assert os.stat(name['wall']).st_mtime_ns == before and not os.path.exists(name['icon2'] + '.part')
+
+    # (one picture the upscaler never makes, one file the encoder cuts: named, counted, and the rest is there)
+    for f in name.values():
+        if os.path.exists(f): os.remove(f)
+    bad = Tools()
+    bad.lost = (64,)  # (icon1's width)
+    mk = maker(bad)
+    todo = [j for j in mk.select() if j[0].name in ('icon1', 'icon2', 'shape')]
+    assert mk.run(todo) == 2 and len(mk.failed) == 1 and mk.made == 2 and bad.calls == 3
+    assert open(prog).read().split() == ['done', '2', '3', '1', '100']
+    bad = Tools()
+    bad.broken = (0,)
+    rc, mk = run(bad, again=True)
+    assert rc == 2 and mk.failed and all('no whole file' in w for _, w in mk.failed)
+    rc, mk = run(Tools())
+    assert rc == 0 and all(H.dds_info(f) for n, f in name.items() if n != 'flat')
+
+    def stops(code, f):
+        try: f()
+        except H.Stop as e: assert e.args[0] == code, e.args
+        else: raise AssertionError('went on')
+    # (an upscaler that makes nothing at all, no room, a full disk, a missing tool: the run ends, with its own code)
+    none = Tools()
+    none.none = True
+    stops(5, lambda: run(none, again=True))
+    usage = shutil.disk_usage
+    shutil.disk_usage = lambda d: usage(d)._replace(free=1 << 20)
+    stops(3, lambda: run(Tools(), again=True))
+    shutil.disk_usage = usage
+    stops(3, lambda: maker(Tools()).fail(todo[0][0], OSError(28, 'no space')))
+    stops(4, lambda: H.Tools(tmp).check(H.LOOKS.values()))
+finally:
+    shutil.rmtree(tmp, ignore_errors=True)
+print('PASS: HD pack - selection, colour under alpha 0, cut-out edges, tiling, shapes, formats and levels, stopped and failed runs')

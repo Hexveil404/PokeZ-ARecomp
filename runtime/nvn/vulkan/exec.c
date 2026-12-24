@@ -8292,6 +8292,9 @@ static void draw(CmdRec *r, bool indexed) {
 }
 static uint64_t prof_tp_;
 static bool fsr2_copy(Prog *pr);
+// (a window not 16:9: the frame with a draw that fills it whole, and the frame whose world was drawn into the window -
+// play, not a title or a load)
+static uint64_t wide_frame = ~0ull, scene_frame = ~0ull;
 static bool water_is_surface(Prog *pr);
 static void water_before(void);
 static void draw_(CmdRec *r, bool indexed) {
@@ -8422,7 +8425,11 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     mv_note_draw(pr);
-    if (taa_kind() != TAA_GAME && fsr2_copy(pr)) return;  // (FSR 2 resolved the frame in place of the game's copy)
+    if (taa_kind() != TAA_GAME && fsr2_copy(pr)) {  // (FSR 2 resolved the frame in place of the game's copy)
+        extern uint64_t renderer_exec_frame(void);
+        wide_frame = scene_frame = renderer_exec_frame();
+        return;
+    }
     if (g_debug_frame) debug_draw(pr, r, indexed);
     if (ct_on()) ct_draw(pr, "draw");
     alias_draw_check();
@@ -8707,7 +8714,6 @@ static void draw_(CmdRec *r, bool indexed) {
         bool partial = pane && widescreen_ui_bounds_partial(b_lo, b_hi), za_pane = pane && !g_game_is_la;
         bool fullscreen_fill = pr->fi->ntex == 0 && fullscreen_quad && !partial;
         if (fullscreen_quad && !reads_scene && pr->fi->ntex == 1 && (tex_sc[1][0][0] != 1 || tex_sc[1][0][1] != 1)) reads_scene = true;
-        static uint64_t wide_frame = ~0ull;
         extern uint64_t renderer_exec_frame(void);  // (the frame being translated)
         uint64_t fr = renderer_exec_frame();
         if (reads_scene) wide_frame = fr;
@@ -8730,7 +8736,6 @@ static void draw_(CmdRec *r, bool indexed) {
             NvnTexture *t = hook_pass ? ftex[0] : shader_texture_object(1, &pr->fi->tex[0]);
             if (t && t->backend && renderer_is_gpu_owned(t)) fade_fill = true, whole_frame = fr;
         }
-        static uint64_t scene_frame = ~0ull;  // (a frame whose world was drawn into the window: play, not a title / load)
         if (reads_scene) scene_frame = fr;
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr);
         if (!composite) wide_frame = ~0ull;

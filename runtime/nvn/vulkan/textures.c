@@ -494,6 +494,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         ai.flags = 0;
         r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
     }
+    if (r != VK_SUCCESS && b->shadow_k > 1) {  // (F1 > Shadow resolution raised with the video memory full: the game's own size)
+        LOG("[vk] no memory for a shadow map of %ux%u (%d): drawn at the game's size\n", ci.extent.width, ci.extent.height, r);
+        b->shadow_k = 1;
+        create_image(t, b);
+        return;
+    }
     if (r != VK_SUCCESS) {
         // (the Vulkan side too: a driver can refuse a format / usage / tiling combination with "out of device memory",
         // issue #45 - a GTX 1060 failing a 1920x1080 image with plenty of memory free)

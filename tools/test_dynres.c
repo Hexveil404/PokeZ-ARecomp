@@ -232,3 +232,4 @@ int main(int argc, char **argv) {
 #include <stdbool.h>
 bool g_za_frame_hook;
 bool am_handheld(void) { return false; }
+int g_present_crop[4];  // (runtime/nvn/objects.c)

@@ -237,6 +237,8 @@ void widescreen_frame_end(uint64_t frame) {
     distances_frame();
     extern void detail_frame(void);  // runtime/hle/detail.c
     detail_frame();
+    extern void am_mode_frame(void);  // runtime/services/am.c
+    am_mode_frame();
     bool saw = g_site0_frame == frame;
     if (saw) { g_outdoor_streak++; g_indoor_streak = 0; }
     else { g_indoor_streak++; g_outdoor_streak = 0; }

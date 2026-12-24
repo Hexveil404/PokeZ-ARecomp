@@ -14,12 +14,16 @@ static KEvent *msg_event;
 static uint32_t msg_queue[16];
 static int msg_count;
 
+static bool tell_operation, tell_performance;  // (the game asked to be told of a change of the mode)
+static int g_handheld = -1;  // the mode the game was told (-1: not asked yet)
 static bool preselected_popped;
 RT_ON_RESET(am_reset) {  // (reboot: the message queue starts over with FocusStateChanged)
     msg_event = NULL;
     msg_event_r = msg_event_w = 0;
     msg_count = 0;
     preselected_popped = false;
+    tell_operation = tell_performance = false;
+    g_handheld = -1;
 }
 
 static void am_init_once(void) {
@@ -41,15 +45,31 @@ static uint32_t new_event(void) {
 
 // The mode the game is told: docked (1080p, performance boost) or handheld (720p, normal). Handheld draws far fewer pixels, which is what
 // a Steam Deck's GPU can carry (docked: ~140 ms of GPU per frame in the city at 1920x1080, 1600 MHz).
-bool am_handheld(void) {   // (also the render scale's: runtime/nvn/output_scale.c)
-    static int v = -1;
+static bool wanted_handheld(void) {
     extern int settings_on_steam_deck(void);
-    if (v < 0) {
-        const char *e = getenv("LARECOMP_OPERATION_MODE");
-        v = e ? !strcmp(e, "handheld") : g_settings.opmode == 2 || (g_settings.opmode == 0 && settings_on_steam_deck());
-        LOG("[am] game mode: %s (%s)\n", v ? "handheld" : "docked", e ? "LARECOMP_OPERATION_MODE" : g_settings.opmode ? "chosen" : "auto");
+    const char *e = ENV("LARECOMP_OPERATION_MODE");
+    return e ? !strcmp(e, "handheld") : g_settings.opmode == 2 || (g_settings.opmode == 0 && settings_on_steam_deck());
+}
+static void say_mode(void) {
+    LOG("[am] game mode: %s (%s)\n", g_handheld ? "handheld" : "docked", ENV("LARECOMP_OPERATION_MODE") ? "LARECOMP_OPERATION_MODE" : g_settings.opmode ? "chosen" : "auto");
+}
+bool am_handheld(void) {   // (also the render scale's: runtime/nvn/output_scale.c)
+    if (g_handheld < 0) g_handheld = wanted_handheld(), say_mode();
+    return g_handheld;
+}
+// Each frame (runtime/hle/widescreen.c, the present): F1 > Console mode changed in play - the messages the console sends
+// when it is put into its dock or taken out, as far as the game asked for them; it asks for the mode again then
+void am_mode_frame(void) {
+    if (g_handheld < 0 || !msg_event || !tell_performance || wanted_handheld() == (bool)g_handheld) return;
+    pthread_mutex_lock(&g_klock);
+    if (msg_count < 14) {
+        g_handheld = !g_handheld;
+        if (tell_operation) msg_queue[msg_count++] = 30;  // OperationModeChanged
+        msg_queue[msg_count++] = 31;  // PerformanceModeChanged
+        kernel_signal(msg_event);
+        say_mode();
     }
-    return v;
+    pthread_mutex_unlock(&g_klock);
 }
 
 static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
@@ -96,6 +116,8 @@ static void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
         resp->copy_handles[resp->ncopy++] = r;
         break;
     }
+    case 11: tell_operation = IN(uint8_t, 0) != 0; break;    // SetOperationModeChangedNotification
+    case 12: tell_performance = IN(uint8_t, 0) != 0; break;  // SetPerformanceModeChangedNotification
     case 40: OUT(uint64_t, 0) = 1; resp_size(resp, 8); break;  // CreateManagedDisplayLayer
     case 69: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;
     default: UNHANDLED("ISelfController");

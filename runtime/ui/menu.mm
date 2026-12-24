@@ -133,7 +133,7 @@ static void set_open(bool open);
 struct RestartSnap {
     int gpu_compat[GPU_COMPAT_N];
     char gpu_name[256];
-    int video_rec, opmode, language, draw_dist, appear_dist, load_dist;
+    int video_rec, language, draw_dist, appear_dist, load_dist;
     bool dx12, full_detail;
 };
 static RestartSnap g_rs;      // (taken when F1 opens in game, and on Apply)
@@ -144,7 +144,7 @@ static void rs_take(RestartSnap *r) {
     memset(r, 0, sizeof *r);
     memcpy(r->gpu_compat, g_settings.gpu_compat, sizeof r->gpu_compat);
     memcpy(r->gpu_name, g_settings.gpu_name, sizeof r->gpu_name);
-    r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode;
+    r->video_rec = g_settings.video_rec;
     r->language = g_settings.language, r->dx12 = g_settings.dx12;
     if (!detail_live()) r->full_detail = g_settings.full_detail;  // (else it acts at once: nothing pending)
     if (distances_live()) return;  // (these act at once: nothing pending, nothing to put back)
@@ -154,7 +154,7 @@ static void rs_take(RestartSnap *r) {
 static void rs_put(const RestartSnap *r) {
     memcpy(g_settings.gpu_compat, r->gpu_compat, sizeof r->gpu_compat);
     memcpy(g_settings.gpu_name, r->gpu_name, sizeof r->gpu_name);
-    g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode;
+    g_settings.video_rec = r->video_rec;
     g_settings.language = r->language, g_settings.dx12 = r->dx12;
     if (!detail_live()) g_settings.full_detail = r->full_detail;
     if (distances_live()) return;
@@ -1222,7 +1222,7 @@ static void tab_display(bool in_game) {
                 g_settings.game_drs = dr == 1;
         }
     }
-    {   // the mode the game is told it runs in (runtime/services/am.c): read when the game starts
+    {   // the mode the game is told it runs in (runtime/services/am.c am_mode_frame): told at once
         extern bool g_za_frame_hook;
         if (g_za_frame_hook) {
             int hh = g_settings.opmode;
@@ -1233,12 +1233,12 @@ static void tab_display(bool in_game) {
                               "effects, as on the Switch's own screen, and 1x to 4x in Internal resolution count from "
                               "720p instead of 1080p. That is much easier on the GPU (a Steam Deck: about 25 FPS "
                               "instead of 12). Auto picks Handheld on a Steam Deck and Docked elsewhere. "
-                              "Needs a game restart.",
+                              "Changes at once.",
                               "Em qual modo do Switch o jogo acha que está. Na base: efeitos completos. Portátil: "
                               "efeitos mais leves, como na tela do próprio Switch, e 1x a 4x na Resolução interna "
                               "contam a partir de 720p, não 1080p. É bem mais leve para a GPU (num Steam Deck: cerca "
                               "de 25 FPS em vez de 12). Auto escolhe Portátil no Steam Deck e Na "
-                              "base nos outros. Precisa reiniciar o jogo.")))
+                              "base nos outros. Muda na hora.")))
                 g_settings.opmode = hh;
         }
     }

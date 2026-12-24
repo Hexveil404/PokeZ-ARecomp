@@ -62,7 +62,8 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
-  card, Vulkan)
+  card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
+  to `lasrecomp.exe`
 
 **Graphics** (all optional, off by default)
 - Upscaling with AMD FSR 1, anti-aliasing with SMAA or AMD FSR 2 (temporal), sharpening
@@ -518,4 +519,5 @@ included; NVIDIA, DLSS, DLAA and Reflex are trademarks of NVIDIA Corporation. NV
 `vk_reflex.c` and `vk_reflex_frame.c` (MIT, © 2026 Adrià; the notice is in the file). Frame generation's shaders
 (`runtime/nvn/vulkan/framegen_glsl.h`) are mkw-recomp's too, after
 [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk)'s (MIT, © 2026 Adrià, © 2026 NotRexed; the notice is in the
-file).
+file). DLSS Frame Generation (`dlaa.c` as well) follows mkw-recomp's `vk_temporal.c`; `nvngx_dlssg.dll` is NVIDIA's (same
+license as `nvngx_dlss.dll`) and isn't included either.

@@ -950,23 +950,23 @@ static void tab_display(bool in_game) {
         const char *modes[] = {TR("Off", "Desligada"), "2x", "3x", "4x"};
         const int st = vk_fg_state();
         const char *text =
-            st == FG_DX12 ? TR("Shows made frames between the game's own, for smoother motion. Needs Graphics API set to Vulkan.",
-                               "Mostra quadros gerados entre os do jogo, para um movimento mais suave. Precisa da API gráfica em Vulkan.")
-            : st == FG_DISPLAY ? TR("Shows made frames between the game's own, for smoother motion. Needs a display of 60 Hz or more.",
-                                    "Mostra quadros gerados entre os do jogo, para um movimento mais suave. Precisa de uma tela de 60 Hz ou mais.")
-            : st == FG_GPU ? TR("Shows made frames between the game's own, for smoother motion. This graphics card or its driver lacks what it needs.",
-                                "Mostra quadros gerados entre os do jogo, para um movimento mais suave. Esta placa de vídeo ou o driver dela não "
+            st == FG_DX12 ? TR("Shows generated frames between the game's own, so motion looks smoother. Needs Graphics API set to Vulkan.",
+                               "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Precisa da API gráfica em Vulkan.")
+            : st == FG_DISPLAY ? TR("Shows generated frames between the game's own, so motion looks smoother. Needs a display of 60 Hz or more.",
+                                    "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Precisa de uma tela de 60 Hz ou mais.")
+            : st == FG_GPU ? TR("Shows generated frames between the game's own, so motion looks smoother. This graphics card or its driver lacks what it needs.",
+                                "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Esta placa de vídeo ou o driver dela não "
                                 "tem o que é preciso.")
-            : TR("Makes motion look smoother by showing made frames between the game's own: at 60 fps, 2x shows 120. It doesn't "
-                 "make the game react faster, and it looks best when the game itself reaches about 60 fps. Each of the game's "
-                 "frames is shown a little later (about 8 ms at 2x and 60 fps); on NVIDIA cards Reflex comes on with it to make "
-                 "up for that. The frame rate is limited to what your display can show: at 2x, half its refresh rate. Edges "
-                 "around moving things can shimmer. Applies at once.\nCPU: low. GPU: low to medium.",
-                 "Deixa o movimento mais suave mostrando quadros gerados entre os do jogo: a 60 fps, 2x mostra 120. O jogo não "
-                 "responde mais rápido, e o resultado é melhor quando o próprio jogo chega a uns 60 fps. Cada quadro do jogo "
-                 "aparece um pouco mais tarde (uns 8 ms em 2x a 60 fps); em placas NVIDIA o Reflex liga junto para compensar. A "
-                 "taxa de quadros é limitada ao que a sua tela consegue mostrar: em 2x, metade da taxa de atualização. As bordas "
-                 "de coisas em movimento podem tremer. Vale na hora.\nCPU: baixo. GPU: baixo a médio.");
+            : TR("Shows generated frames between the game's own, so motion looks smoother: at 60 FPS, 2x shows 120. Best when "
+                 "the game itself reaches about 60 FPS. The game doesn't react faster, and each frame is shown slightly later "
+                 "(about 8 ms at 2x and 60 FPS). On NVIDIA cards, NVIDIA Reflex turns on with it to make up for that. The "
+                 "game's own frame rate is limited to what fits your display: at 2x, half its refresh rate. Edges of moving "
+                 "things can shimmer.\nCPU: low. GPU: low to medium.",
+                 "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave: a 60 FPS, 2x mostra 120. Fica "
+                 "melhor quando o próprio jogo chega a uns 60 FPS. O jogo não responde mais rápido, e cada quadro aparece um "
+                 "pouco mais tarde (uns 8 ms em 2x a 60 FPS). Em placas NVIDIA, o NVIDIA Reflex liga junto para compensar. A "
+                 "taxa de quadros do próprio jogo é limitada ao que cabe na sua tela: em 2x, metade da taxa de atualização. "
+                 "As bordas de coisas em movimento podem tremer.\nCPU: baixo. GPU: baixo a médio.");
         int m = st == FG_READY && g_settings.frame_generation >= 2 ? g_settings.frame_generation - 1 : 0;
         if (st != FG_READY) opt_disable_next();
         if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, 4, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;

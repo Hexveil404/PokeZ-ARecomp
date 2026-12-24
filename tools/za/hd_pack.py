@@ -13,8 +13,8 @@
 # another name and renamed when whole, so a run can be stopped at any moment and the next one goes on from there: a
 # file that is there and of the right size is done. The work folder never holds more than a batch and goes at the end.
 # Progress (--progress FILE, one line, replaced whole): "<stage> <done> <total> <failed> <percent>", the stage scan,
-# make, done or error. Exit code: 0 everything made, 2 finished but some textures failed (the log names them), 3 not
-# enough free space, 4 a tool is missing, 5 the upscaler doesn't run here, 1 anything else.
+# make, done or error (then <done> is the exit code). Exit code: 0 everything made, 2 finished but some textures failed
+# (the log names them), 3 not enough free space, 4 a tool is missing, 5 the upscaler doesn't run here, 1 anything else.
 import argparse, collections, concurrent.futures, ctypes, errno, io, json, os, re, shutil, struct, subprocess, sys, time
 import numpy as np
 from PIL import Image, ImageFilter
@@ -675,8 +675,8 @@ def main(romfs, out, mods, open_game, unpack, argv):
         return mk.run(todo, a.again)
     except Stop as e:
         log('error:', e.args[1])
-        tell('error', e.args[0], 0)
+        tell('error', e.args[0], 0, 0, 0)
         return e.args[0]
     except Exception:  # (a bug or a broken game file: the log has it, and whoever reads the progress isn't left waiting)
-        tell('error', 1, 0)
+        tell('error', 1, 0, 0, 0)
         raise

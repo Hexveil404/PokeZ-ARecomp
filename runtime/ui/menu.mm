@@ -1045,10 +1045,14 @@ static void tab_display(bool in_game) {
     {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
         const char *ao[] = {TR("Off", "Desligado"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
-                   TR("Soft shadows where things meet: the base of walls and lamp posts, under bushes and characters, in "
-                      "corners (GTAO). Higher: smoother, at more GPU time (about 1-2 ms at 1.5x). Changes at once.",
-                      "Sombras suaves onde as coisas se encontram: a base de paredes e postes, sob arbustos e personagens, "
-                      "nos cantos (GTAO). Maior: mais suave, por mais tempo da GPU (cerca de 1-2 ms em 1.5x). Muda na hora."));
+                   TR("Adds soft shadows where things meet: at the base of walls and lamp posts, under bushes and "
+                      "characters, and in corners (GTAO). Shiny things there no longer mirror a sky they can't see. "
+                      "Higher settings look smoother.\n"
+                      "CPU: none. GPU: low to medium, most at 4K without an upscaler.",
+                      "Adiciona sombras suaves onde as coisas se encontram: na base de paredes e postes, sob "
+                      "arbustos e personagens e nos cantos (GTAO). Coisas brilhantes ali não refletem mais um céu que não "
+                      "veem. Opções mais altas ficam mais lisas.\n"
+                      "CPU: nenhum. GPU: baixo a médio, mais em 4K sem upscaler."));
         static const int pct[] = {25, 50, 75, 100};
         const char *ps[] = {"25%", "50%", "75%", "100%"};
         int pi = 3;

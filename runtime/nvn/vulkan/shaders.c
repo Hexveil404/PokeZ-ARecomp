@@ -671,7 +671,9 @@ static const char *builtin_src(const char *name, int *stage) {
     // reads, the same as SSGI's (exec.c gtao_before_lighting, LARECOMP_GTAO_HALF). The point and its normal still read
     // the full-size depth (and t1, the G-buffer's normals, when cam.w > 0).
     // gtao_p.frag: the same with the smaller copies beside it for the far taps (gtao_pyr.frag's image in t2)
-    if (!strcmp(name, "gtao.frag") || !strcmp(name, "gtao_h.frag") || !strcmp(name, "gtao_p.frag")) {  // t0 = the scene depth; out .r = visibility (1 = open)
+    // out .r: visibility (1 = open), .gba: the mean of the open directions (world space, * 0.5 + 0.5), for the
+    // reflections' occlusion in the lighting (exec.c lit_twin)
+    if (!strcmp(name, "gtao.frag") || !strcmp(name, "gtao_h.frag") || !strcmp(name, "gtao_p.frag")) {  // t0 = the scene depth
         *stage = STAGE_FRAGMENT;
         int half = name[5] == 'p' ? 2 : name[5] == 'h';
         static char *srcs[3];
@@ -739,6 +741,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  float n0 = ign(gl_FragCoord.xy + pc.prm.w * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.prm.w * 3.1);\n"
                 "  int SLICES = int(pc.prj.w), STEPS = int(fract(pc.prj.w) * 100.0 + 0.5);\n"
                 "  float vis = 0.0;\n"
+                "  vec3 bent = N * 1e-3;\n"
                 "  for (int s = 0; s < SLICES; s++) {\n"
                 "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
                 "    vec2 dir = vec2(cos(phi), sin(phi));\n"
@@ -777,10 +780,12 @@ static const char *builtin_src(const char *name, int *stage) {
                 "    float a0 = (cosN + 2.0 * h0 * sinN - cos(2.0 * h0 - n)) * 0.25;\n"
                 "    float a1 = (cosN + 2.0 * h1 * sinN - cos(2.0 * h1 - n)) * 0.25;\n"
                 "    vis += projNLen * (a0 + a1);\n"
+                "    float hm = 0.5 * (h0 + h1);\n"
+                "    bent += (V * cos(hm) + orthoDir * sin(hm)) * projNLen * max(a0 + a1, 0.0);\n"
                 "  }\n"
                 "  vis = clamp(vis / float(SLICES), 0.0, 1.0);\n"
                 "  vis = pow(vis, 1.6);\n"  // (XeGTAO's final power, softened: the game's lighting is soft already)
-                "  o = vec4(vis, 0.0, 0.0, 1.0);\n"
+                "  o = vec4(vis, normalize(bent) * 0.5 + 0.5);\n"
                 "}\n";
             const char *defs = half == 2 ? "#define GTAO_HALF 2\nlayout(set = 0, binding = 2) uniform sampler2D t2;\n"
                              : half      ? "#define GTAO_HALF 1\nlayout(set = 0, binding = 2) uniform sampler2D t2;\n"
@@ -822,7 +827,7 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src;
     }
-    if (!strcmp(name, "gtao_blur.frag")) {  // t0 = raw AO, t1 = the scene depth: a 5x5 depth-aware average
+    if (!strcmp(name, "gtao_blur.frag")) {  // t0 = raw AO (and its open direction), t1 = the scene depth: a 5x5 depth-aware average
         *stage = STAGE_FRAGMENT;
         static char *src;
         if (!src) {
@@ -832,16 +837,17 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
                 "  if (abs(c4.w) < 1e-7) { o = vec4(1.0); return; }\n"
                 "  float cd = length(c4.xyz / c4.w - pc.cam.xyz);\n"
-                "  float sum = 0.0, wsum = 0.0;\n"
+                "  vec4 sum = vec4(0.0);\n"
+                "  float wsum = 0.0;\n"
                 "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
                 "    vec2 u = half_uv(gl_FragCoord.xy - 0.5 + vec2(x, y));\n"
                 "    vec4 p4 = wpos4(u, depth_at(t1, u));\n"
                 "    float sd = abs(p4.w) < 1e-7 ? 1e9 : length(p4.xyz / p4.w - pc.cam.xyz);\n"
                 "    float w = exp(-abs(sd - cd) / (0.03 * cd + 0.01)) * (1.0 / (1.0 + float(x * x + y * y) * 0.25));\n"
-                "    sum += texelFetch(t0, clamp(ivec2(gl_FragCoord.xy) + ivec2(x, y), ivec2(0), ivec2(pc.sz.xy) - 1), 0).r * w;\n"
+                "    sum += texelFetch(t0, clamp(ivec2(gl_FragCoord.xy) + ivec2(x, y), ivec2(0), ivec2(pc.sz.xy) - 1), 0) * w;\n"
                 "    wsum += w;\n"
                 "  }\n"
-                "  o = vec4(sum / max(wsum, 1e-6), 0.0, 0.0, 1.0);\n"
+                "  o = sum / max(wsum, 1e-6);\n"
                 "}\n";
             size_t n = strlen(gtao_common) + strlen(body) + 1;
             src = malloc(n);

@@ -13,9 +13,13 @@
 # another name and renamed when whole, so a run can be stopped at any moment and the next one goes on from there: a
 # file that is there and of the right size is done. The work folder never holds more than a batch and goes at the end.
 # Progress (--progress FILE, one line, replaced whole): "<stage> <done> <total> <failed> <percent>", the stage scan,
-# make, done or error (then <done> is the exit code). Exit code: 0 everything made, 2 finished but some textures failed
-# (the log names them), 3 not enough free space, 4 a tool is missing, 5 the upscaler doesn't run here, 1 anything else.
-import argparse, collections, concurrent.futures, ctypes, errno, io, json, os, re, shutil, struct, subprocess, sys, time
+# make, done or error (then <done> is the exit code, and with 3 <total> and <failed> are the MB needed and free).
+# DIR/.made is there once a run finished: "<size of data.trpfs> <REVISION> <made> <failed> <what was asked for: all, ui,
+# world, or part (--sample, --name)> <languages|->"; DIR/.recipe marks the folder as this program's. Exit code: 0
+# everything made, 2 finished but some textures failed (the log names them), 3 not enough free space, 4 a tool is
+# missing, 5 the upscaler doesn't work here, 6 the encoder doesn't, 7 DIR holds textures that were not made here, 1
+# anything else.
+import argparse, collections, concurrent.futures, contextlib, ctypes, errno, io, json, os, re, shutil, struct, subprocess, sys, threading, time
 import numpy as np
 from PIL import Image, ImageFilter
 
@@ -53,7 +57,9 @@ LOOKS = {
 UI = ('icon', 'picture', 'shape')
 ORDER = ('icon', 'shape', 'picture', 'character', 'city')
 LEAST = 16  # (runtime/nvn/vulkan/textures.c hd_candidate takes none smaller)
-COST = {None: 0.02, 'realesrgan-x4plus': 1.0, 'realesrgan-x4plus-anime': 0.5, 'realesr-animevideov3': 0.1}  # (time per texel)
+# (time per texel, encoding and all, and per texture, in texels of the slowest: from 250 textures timed on an RTX 4070)
+COST = {None: 0.03, 'realesrgan-x4plus': 1.0, 'realesrgan-x4plus-anime': 0.5, 'realesr-animevideov3': 0.12}
+COST_EACH = 6000
 
 # NX texture formats (high byte) -> (block width, bytes per block, DXGI format, its sRGB one)
 FMT = {0x1a: (4, 8, 71, 72), 0x1c: (4, 16, 77, 78), 0x20: (4, 16, 98, 99), 0x0b: (1, 4, 28, 29), 0x1d: (4, 8, 80, 80),
@@ -194,8 +200,16 @@ def materials(d, uses):
         for k in (0, 1): u.wrap[k].add(wrap[k])
 
 
-def textures_in(d):
-    """(nth, Tex) of a BNTX file, or of the BNTX files in a SARC archive (the UI's)"""
+def textures_in(d, where=None):
+    """[(nth, Tex)] of a BNTX file, or of the BNTX files in a SARC archive (the UI's). A damaged one (a mod's, cut off
+    in a download) ended the whole run: it has none, and is named"""
+    try: return list(_textures_in(d))
+    except Exception as e:  # (whatever reading it stumbles over: struct, index, memory...)
+        log(f'left out, damaged ({type(e).__name__}): {where}')
+        return []
+
+
+def _textures_in(d):
     files = [d] if d[:4] == b'BNTX' else [f for _, f in trinity.sarc_files(d) if f[:4] == b'BNTX'] if d[:4] == b'SARC' else []
     n = 0
     for f in files:
@@ -221,7 +235,9 @@ class Game:
             for nm in names:
                 p = os.path.join(root, nm)
                 if only is not None and (-1, p) not in only: continue
-                with open(p, 'rb') as f: d = f.read()
+                try:
+                    with open(p, 'rb') as f: d = f.read()
+                except OSError as e: log(f'left out: {e}'); continue
                 if d[:4] in (b'BNTX', b'SARC'): yield (-1, p), p.replace('\\', '/'), d
 
 
@@ -268,7 +284,7 @@ def scan(game, nat, tell):
             continue
         lang = LANG.search(pack)
         lang = lang and (lang[1] or lang[2])
-        for n, t in textures_in(d):
+        for n, t in textures_in(d, pack or where):
             if t.layers != 1 or t.depth != 1: continue
             h = nat.name(t.data, len(t.data))
             cls = kind(pack, t.fmt, d[:4] == b'SARC')
@@ -441,20 +457,46 @@ class Tools:
                 raise Stop(4, f'no model {lk.model} in {s.models}')
             if 'models' not in s.models.replace('\\', '/'): raise Stop(4, f'{s.models}: the upscaler wants "models" in the path')
 
-    def run(s, cmd):
-        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+    def run(s, cmd, cwd):
+        r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
                            creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         s.log = f'exit code {r.returncode}: ' + ' | '.join(r.stdout.decode('utf-8', 'replace').split('\n')[-6:])
         return r.returncode
 
-    def enlarge(s, look, src, dst):  # (its exit code says little: 0 for a picture it couldn't read. The files count)
-        s.run(s.up + ['-i', src, '-o', dst, '-n', look.model, '-s', str(look.x), '-m', s.models, '-f', 'png'] +
-              (['-g', str(s.gpu)] if s.gpu is not None else []))
+    # Both run in the work folder and get names from there, for the players whose folders have an accent or are Japanese:
+    # texconv reads its list in Windows' code page, not UTF-8, and found no file under C:\Users\José. The upscaler takes
+    # any folder, but to write to it has to be in that code page (it crashed): the folder's short name then
+    def enlarge(s, look, work, src, dst):  # (its exit code says little: 0 for a picture it couldn't read. The files count)
+        s.run([os.path.abspath(s.up[0]), *s.up[1:], '-i', src, '-o', short_name(os.path.join(work, dst)), '-n', look.model, '-s', str(look.x),
+               '-m', os.path.abspath(s.models), '-f', 'png'] + (['-g', str(s.gpu)] if s.gpu is not None else []), work)
 
-    def encode(s, files, dxgi, all_levels, dst):
-        lst = os.path.join(dst, 'files.txt')
-        with open(lst, 'w', encoding='utf-8') as f: f.write('\n'.join(os.path.abspath(p) for p in files) + '\n')
-        s.run(s.enc + ['-nologo', '-y', '-m', '0' if all_levels else '1', '-f', DXGI_NAME[dxgi], '-dx10', '-o', dst, '-flist', lst])
+    def encode(s, work, files, dxgi, all_levels, dst):
+        """files, and dst: names in work"""
+        with open(os.path.join(work, 'files.txt'), 'w', encoding='ascii') as f: f.write('\n'.join(files) + '\n')
+        s.run([os.path.abspath(s.enc[0]), *s.enc[1:], '-nologo', '-y', '-m', '0' if all_levels else '1', '-f', DXGI_NAME[dxgi], '-dx10',
+               '-o', dst, '-flist', 'files.txt'], work)
+
+    def works(s, work, look=None, dxgi=None):
+        """one small picture through the upscaler (look) or the encoder (dxgi): does it come out?"""
+        shutil.rmtree(os.path.join(work, 'try'), ignore_errors=True)
+        os.makedirs(os.path.join(work, 'try', 'in')), os.makedirs(os.path.join(work, 'try', 'out'))
+        ramp = np.add.outer(np.arange(64), np.arange(64)).astype(np.uint8)
+        if look:
+            Image.fromarray(np.dstack([ramp] * 3)).save(os.path.join(work, 'try', 'in', 't.png'))
+            s.enlarge(look, work, 'try/in', 'try/out')
+            return os.path.exists(os.path.join(work, 'try', 'out', 't.png'))
+        with open(os.path.join(work, 'try', 'in', 't.dds'), 'wb') as f:
+            f.write(dds_header(64, 64, 28, 1, 256) + np.dstack([ramp] * 4).tobytes())
+        s.encode(work, ['try/in/t.dds'], dxgi, False, 'try/out')
+        return dds_info(os.path.join(work, 'try', 'out', 't.dds')) == (64, 64, dxgi, 1)
+
+
+def short_name(path):
+    """a folder's 8.3 name when its own isn't plain ASCII (not every drive has those: then its own)"""
+    path = os.path.abspath(path)
+    if os.name != 'nt' or path.isascii(): return path
+    b = ctypes.create_unicode_buffer(1024)
+    return b.value if 0 < ctypes.windll.kernel32.GetShortPathNameW(path, b, 1024) < 1024 else path
 
 
 class Progress:
@@ -470,14 +512,34 @@ class Progress:
 
 
 # ------------------------------------------------------------------ the run
+class Room:
+    """so many texels at a time, whatever the threads: six pictures of 2048 x 2048 at once would be 6 GB"""
+    def __init__(s, most): s.most, s.used, s.free = most, 0, threading.Condition()
+
+    @contextlib.contextmanager
+    def of(s, n):
+        with s.free:
+            s.free.wait_for(lambda: not s.used or s.used + n <= s.most)  # (a larger one: alone)
+            s.used += n
+        try: yield
+        finally:
+            with s.free:
+                s.used -= n
+                s.free.notify_all()
+
+
 class Maker:
     BATCH = 16 << 20  # texels in a batch: about a minute with a slow model, ~1 GB of work files
 
     def __init__(s, game, nat, tools, out, work, looks=LOOKS, progress=None, threads=None):
-        s.game, s.nat, s.tools, s.out, s.work, s.looks = game, nat, tools, out, work, looks
+        s.game, s.nat, s.tools, s.out, s.looks = game, nat, tools, out, looks
+        # (a folder of its own in it, and only that goes at the end: --work can be one with other things in it)
+        s.parent, s.work = work, os.path.join(work, 'hd_pack.tmp')
+        s.dry = collections.Counter()  # (exit code -> textures lost in a row: nothing())
+        s.room = Room(4 << 20)  # (finish() takes 250 MB for each million texels: about 1 GB)
         s.tell = progress or Progress(None)
         s.pool = concurrent.futures.ThreadPoolExecutor(threads or max(1, min(6, (os.cpu_count() or 2) // 2)))
-        s.failed, s.flat, s.made = [], 0, 0
+        s.failed, s.flat, s.made, s.holds = [], 0, 0, 'part -'
         s.clock, s.at = collections.Counter(), time.time()
 
     def recipe(s): return json.dumps([REVISION, s.looks], sort_keys=True)
@@ -516,10 +578,23 @@ class Maker:
         return [j for c in ORDER for j in sorted(got[c], key=lambda j: str(j[0].where))]
 
     def run(s, todo, again=False):
-        for d in (s.out, s.work): os.makedirs(d, exist_ok=True)
-        for f in os.listdir(s.out):  # (a file being written when an earlier run was stopped)
-            if f.endswith('.part'): os.remove(os.path.join(s.out, f))
         rec, old = os.path.join(s.out, '.recipe'), None
+        there = os.listdir(s.out) if os.path.isdir(s.out) else []
+        if '.recipe' not in there and any(f.lower().endswith(('.dds', '.png')) for f in there):
+            raise Stop(7, f'{os.path.abspath(s.out)} has textures that were not made here: choose another folder, or move them')
+        ours = not os.path.isdir(s.parent)
+        shutil.rmtree(s.work, ignore_errors=True)
+        for d in (s.out, s.work): os.makedirs(d, exist_ok=True)
+        try: return s.make(todo, again, rec, old, there)
+        finally:
+            shutil.rmtree(s.work, ignore_errors=True)
+            if ours:
+                try: os.rmdir(s.parent)
+                except OSError: pass  # (something else is in it by now)
+
+    def make(s, todo, again, rec, old, there):
+        for f in there:  # (a file being written when an earlier run was stopped)
+            if re.fullmatch(r'[0-9a-f]{16}\.dds\.part', f): os.remove(os.path.join(s.out, f))
         if os.path.exists(rec):
             with open(rec, encoding='utf-8') as f: old = f.read()
         if again: left = list(todo)
@@ -531,24 +606,31 @@ class Maker:
         for d, n in ((s.out, need), (s.work, 15 * 5 * s.BATCH)):
             free = shutil.disk_usage(d).free
             if os.stat(s.out).st_dev == os.stat(s.work).st_dev: n = need + 15 * 5 * s.BATCH
-            if free < n: raise Stop(3, f'{n / 1e9:.1f} GB needed on {os.path.abspath(d)}, {free / 1e9:.1f} GB free')
+            if free < n: raise Stop(3, f'{n / 1e9:.1f} GB needed on {os.path.abspath(d)}, {free / 1e9:.1f} GB free', n, free)
+        # Each tool tried on a small picture first: one that can't work here (the graphics card, the folder's name, an
+        # antivirus) is said now, not after the first batch, or for every texture at the end of an hour
+        for look in {s.looks[c].model: s.looks[c] for _, c, _ in left if s.looks[c].model}.values():
+            if not s.tools.works(s.work, look): raise Stop(5, 'the upscaler makes no pictures: ' + str(s.tools.log))
+        if left and not s.tools.works(s.work, dxgi=98): raise Stop(6, 'the encoder writes no files: ' + str(s.tools.log))
+        if os.path.exists(os.path.join(s.out, '.made')): os.remove(os.path.join(s.out, '.made'))  # (back when finished)
         if not old or again:
             with open(rec, 'w', encoding='utf-8') as f: f.write(s.recipe())
         log(f'{len(todo)} textures in the pack, {len(todo) - len(left)} there already, {need / 1e9:.2f} GB to write')
-        cost = lambda j: j[0].w * j[0].h * COST.get(s.looks[j[1]].model, 1.0) + 20000
-        spent, total, before = 0, sum(map(cost, left)) or 1, len(todo) - len(left)
-        s.tell('make', before, len(todo))
+        cost = lambda j: j[0].w * j[0].h * COST.get(s.looks[j[1]].model, 1.0) + COST_EACH
+        # (the percent is of the whole pack's work, so a run that goes on starts where the last one was)
+        total, before = sum(map(cost, todo)) or 1, len(todo) - len(left)
+        spent = total - sum(map(cost, left))
+        s.tell('make', before, len(todo), 0, 100 * spent // total)
         for i, batch in s.batches(left):
             s.batch(batch)
             spent += sum(map(cost, batch))
             s.lap('writing')
             s.tell('make', before + i, len(todo), len(s.failed), 100 * spent // total)
             log(f'{before + i}/{len(todo)} ({batch[0][1]}), {len(s.failed)} failed, {s.flat} of one colour left out')
-        shutil.rmtree(s.work, ignore_errors=True)
         log('time:', ', '.join(f'{k} {v:.0f} s' for k, v in s.clock.items()))
         for pic, why in s.failed: log(f'failed: {pic.hash:016x} {pic.name}: {why}')
         with open(os.path.join(s.out, '.made'), 'w') as f:
-            f.write(f'{s.game.size} {REVISION} {len(todo) - len(s.failed) - s.flat} {len(s.failed)}\n')
+            f.write(f'{s.game.size} {REVISION} {len(todo) - len(s.failed) - s.flat} {len(s.failed)} {s.holds}\n')
         s.tell('done', len(todo) - len(s.failed), len(todo), len(s.failed), 100)
         return 2 if s.failed else 0
 
@@ -568,8 +650,14 @@ class Maker:
         s.at = now
 
     def fail(s, pic, why):
-        if getattr(why, 'errno', None) == errno.ENOSPC: raise Stop(3, 'the disk is full')  # (so would the rest be)
+        if getattr(why, 'errno', None) == errno.ENOSPC: raise Stop(3, 'the disk is full', 0, 0)  # (so would the rest be)
         s.failed.append((pic, str(why) or type(why).__name__))
+
+    def nothing(s, code, n, **kw):
+        """n textures went into a tool and none came out, twice: is it them, or does the tool not work (any more)?"""
+        s.dry[code] += n
+        if s.dry[code] < 50 and s.tools.works(s.work, **kw): return
+        raise Stop(code, ('the upscaler makes no pictures: ' if code == 5 else 'the encoder writes no files: ') + str(s.tools.log))
 
     def each(s, f, items):
         """f(item) on the pool -> [(item, result)], the ones that raised counted as failed"""
@@ -589,7 +677,7 @@ class Maker:
         want = {(j[0].where, j[0].nth): j for j in batch}
         texs = []
         for where, _, d in s.game.files({j[0].where for j in batch}):
-            for n, t in textures_in(d):
+            for n, t in textures_in(d, where):
                 if (where, n) in want: texs.append(want.pop((where, n)) + (t,))
         for j in want.values(): s.fail(j[0], 'not found again in the game files')
         jobs = [r for _, r in s.each(lambda j: Job(j[0], j[1], j[2], j[3], s.nat), texs)]
@@ -601,9 +689,10 @@ class Maker:
         if look.model and jobs:
             s.each(lambda j: Image.fromarray(j.rgb).save(png(j, src), compress_level=1), jobs)
             for go in range(3):  # (what is missing is asked for again: a driver reset or a crash ends a run half way)
-                s.tools.enlarge(look, src, up)
+                s.tools.enlarge(look, s.work, 'in', 'up')
                 left = [j for j in jobs if not os.path.exists(png(j, up))]
-                if len(left) == len(jobs) and go: raise Stop(5, 'the upscaler makes no pictures: ' + str(s.tools.log))
+                if len(left) < len(jobs): s.dry[5] = 0
+                elif go: why = str(s.tools.log); s.nothing(5, len(jobs), look=look); s.tools.log = why; break
                 if not left: break
                 for f in os.listdir(src):
                     if os.path.exists(os.path.join(up, f)): os.remove(os.path.join(src, f))
@@ -612,7 +701,7 @@ class Maker:
         s.lap('enlarging')
 
         def texels(j):
-            a = j.finish(look, png(j, up) if look.model else None)
+            with s.room.of(j.pic.w * j.pic.h): a = j.finish(look, png(j, up) if look.model else None)
             srgb = j.pic.fmt & 0xFF == 6
             with open(os.path.join(raw, name[id(j)] + '.dds'), 'wb') as f:
                 f.write(dds_header(a.shape[1], a.shape[0], 29 if srgb else 28, 1, a.shape[1] * 4))
@@ -622,7 +711,10 @@ class Maker:
         for j, (dxgi, n, below) in s.each(texels, jobs): groups[dxgi, below == 'made' and n > 1].append((j, n, below))
         s.lap('finishing')
         for (dxgi, all_levels), g in groups.items():
-            s.tools.encode([os.path.join(raw, name[id(j)] + '.dds') for j, _, _ in g], dxgi, all_levels, enc)
+            for go in range(2):
+                s.tools.encode(s.work, [f'raw/{name[id(j)]}.dds' for j, _, _ in g], dxgi, all_levels, 'enc')
+                if any(os.path.exists(os.path.join(enc, name[id(j)] + '.dds')) for j, _, _ in g): s.dry[6] = 0; break
+            else: why = str(s.tools.log); s.nothing(6, len(g), dxgi=dxgi); s.tools.log = why
             s.lap('encoding')
             for j, n, below in g:
                 try: s.keep(j, os.path.join(enc, name[id(j)] + '.dds'), dxgi, n, below, look)
@@ -657,7 +749,7 @@ def main(romfs, out, mods, open_game, unpack, argv):
     ap.add_argument('--model', action='append', default=[], metavar='KIND=NAME[:X]',
                     help='another model for ' + ', '.join(LOOKS) + ' ("none": no model), which enlarges X times (default 4)')
     ap.add_argument('--gpu', type=int)
-    ap.add_argument('--work', default='cache/hdpack.work', help='work files (gone when finished)')
+    ap.add_argument('--work', default='cache/hdpack.work', help='a folder for the work files (in one of their own, gone when finished)')
     ap.add_argument('--progress', metavar='FILE', help='"<stage> <done> <total> <failed> <percent>"')
     ap.add_argument('--threads', type=int)
     a = ap.parse_args(argv)
@@ -670,12 +762,14 @@ def main(romfs, out, mods, open_game, unpack, argv):
     try:
         game = Game(*open_game(romfs), unpack, mods)
         mk = Maker(game, native(), Tools(a.tools, a.models, a.gpu), out, a.work, looks, tell, a.threads)
-        todo = mk.select(a.only, set(a.lang.split(',')) | {'eng'} if a.lang else None, a.name, a.sample)
+        lang = set(a.lang.split(',')) | {'eng'} if a.lang else None
+        todo = mk.select(a.only, lang, a.name, a.sample)
+        mk.holds = f"{'part' if a.name or a.sample else a.only or 'all'} {','.join(sorted(lang)) if lang else '-'}"
         if a.count: return 0
         return mk.run(todo, a.again)
     except Stop as e:
         log('error:', e.args[1])
-        tell('error', e.args[0], 0, 0, 0)
+        tell('error', e.args[0], *(int(-(-n // 1e6)) for n in e.args[2:4] or (0, 0)), 0)
         return e.args[0]
     except Exception:  # (a bug or a broken game file: the log has it, and whoever reads the progress isn't left waiting)
         tell('error', 1, 0, 0, 0)

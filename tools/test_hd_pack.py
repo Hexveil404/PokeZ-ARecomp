@@ -234,26 +234,37 @@ try:
                 if only is None or (pack, i) in only: yield (pack, i), s.names[pack], d
 
     class Tools(H.Tools):
-        calls, lost, broken, none = 0, (), (), False
+        """what the two programs do with their command lines, as they are given (texconv's list too), from the folder
+        they run in. Both with Windows' code page: texconv reads its list in it, and the upscaler writes to no other"""
+        calls, lost, broken, none, mute = 0, (), (), False, False
 
-        def __init__(s): s.log = 'stand-in'
+        def __init__(s): s.log, s.up, s.enc, s.models, s.gpu = 'stand-in', ['up'], ['enc'], 'models', None
 
         def check(s, looks): pass
 
-        def enlarge(s, look, src, dst):
-            s.calls += 1
-            for f in os.listdir(src):
-                with Image.open(os.path.join(src, f)) as im: a = np.asarray(im)
-                if s.none or a.shape[1] in s.lost: continue
-                Image.fromarray(H.resize(a, a.shape[1] * look.x, a.shape[0] * look.x)).save(os.path.join(dst, f))
-
-        def encode(s, files, dxgi, all_levels, dst):
+        def run(s, cmd, cwd):
+            arg = lambda k: cmd[cmd.index(k) + 1]
+            assert os.path.isabs(cmd[0])
+            dst = os.path.join(cwd, arg('-o'))
+            if cmd[0].endswith('up'):
+                src, x = os.path.join(cwd, arg('-i')), int(arg('-s'))
+                s.calls += os.listdir(src) != ['t.png']
+                if os.name == 'nt': dst.encode('cp1252')
+                for f in os.listdir(src):
+                    with Image.open(os.path.join(src, f)) as im: a = np.asarray(im)
+                    if s.none or (a.shape[1] in s.lost and f != 't.png'): continue
+                    Image.fromarray(H.resize(a, a.shape[1] * x, a.shape[0] * x)).save(os.path.join(dst, f))
+                return
+            with open(os.path.join(cwd, arg('-flist')), 'rb') as f: files = f.read().decode('cp1252').split()
+            dxgi = {v: k for k, v in H.DXGI_NAME.items()}[arg('-f')]
             for i, f in enumerate(files):
+                f = os.path.join(cwd, f)
+                if s.mute or not os.path.exists(f): continue
                 w, h, src, _ = H.dds_info(f)
                 assert src in (28, 29)
-                n = max(w, h).bit_length() if all_levels else 1
+                n = max(w, h).bit_length() if arg('-m') == '0' else 1
                 d = H.dds_header(w, h, dxgi, n, 0) + b'\7' * H.dds_size(w, h, dxgi, n)
-                with open(os.path.join(dst, os.path.basename(f)), 'wb') as o: o.write(d[:-1] if i in s.broken else d)
+                with open(os.path.join(dst, os.path.basename(f)), 'wb') as o: o.write(d[:-1] if i in s.broken and len(files) > 1 else d)
 
     bc1, grey = solid_bc1(64, 64, 7), blocks(0x1d, 32, 32, 1)
     game = Game([(0, trmtr(('Opaque', False, [('BaseColorMap', 'wall', 1, 1), ('BaseColorMap', 'flat', 1, 1), ('NormalMap', 'n', 1, 1)]))),
@@ -263,7 +274,11 @@ try:
     # (a SARC's textures are the UI's: here a BNTX stands in for it)
     kind = H.kind
     H.kind = lambda pack, fmt, sarc: kind(pack, fmt, sarc or 'ui_menu' in pack)
-    out, work, prog = (os.path.join(tmp, n) for n in ('pack', 'work', 'progress'))
+    # (a player's folder with an accent, and one in Japanese where the drive has short names for it)
+    home = os.path.join(tmp, 'José あ')
+    os.makedirs(home)
+    if os.name == 'nt' and not H.short_name(home).isascii(): home = os.path.join(tmp, 'José'); os.makedirs(home)
+    out, work, prog = (os.path.join(home, n) for n in ('pack', 'work', 'progress'))
 
     def maker(tools): return H.Maker(game, nat, tools, out, work, progress=H.Progress(prog), threads=2)
 
@@ -274,6 +289,7 @@ try:
         return mk.run(todo, again), mk
     rc, mk = run(Tools())
     assert open(prog).read().split() == ['done', '5', '5', '0', '100']
+    assert open(os.path.join(out, '.made')).read().split() == ['1234', H.REVISION, '4', '0', 'part', '-']
     name = {j[0].name: mk.file(j[0]) for j in mk.select()}
     assert rc == 0 and mk.made == 4 and mk.flat == 1 and not mk.failed and not os.path.exists(work)
     assert {n: H.dds_info(f) for n, f in name.items()} == {
@@ -287,7 +303,12 @@ try:
     with open(name['shape'], 'r+b') as f: f.truncate(200)
     open(name['icon2'] + '.part', 'wb').close()
     before = os.stat(name['wall']).st_mtime_ns
+    told, tell = [], H.Progress.__call__
+    H.Progress.__call__ = lambda s, *a, **k: (told.append(a), tell(s, *a, **k))
     rc, mk = run(Tools())
+    H.Progress.__call__ = tell
+    first = next(a for a in told if a[0] == 'make')  # (the percent goes on where it was: two are there)
+    assert first[1:4] == (2, 5, 0) and 30 < first[4] < 70, first
     assert rc == 0 and mk.made == 2 and H.dds_info(name['icon1']) and H.dds_info(name['shape'])
     assert os.stat(name['wall']).st_mtime_ns == before and not os.path.exists(name['icon2'] + '.part')
 
@@ -306,12 +327,31 @@ try:
     assert rc == 2 and mk.failed and all('no whole file' in w for _, w in mk.failed)
     rc, mk = run(Tools())
     assert rc == 0 and all(H.dds_info(f) for n, f in name.items() if n != 'flat')
+    # (one the upscaler never makes, alone in its batch: it is that texture's fault, the tool works)
+    wall = [j for j in mk.select() if j[0].name == 'wall']
+    bad = Tools()
+    bad.lost = range(1, 999)
+    mk = maker(bad)
+    assert mk.run(wall, again=True) == 2 and len(mk.failed) == 1 and H.dds_info(name['wall'])
+
+    # (--work with something else in it: only what is ours goes)
+    os.makedirs(work)
+    open(os.path.join(work, 'mine.txt'), 'wb').close()
+    assert run(Tools(), again=True)[0] == 0 and os.listdir(work) == ['mine.txt']
 
     def stops(code, f):
         try: f()
         except H.Stop as e: assert e.args[0] == code, e.args
         else: raise AssertionError('went on')
     # (an upscaler that makes nothing at all, no room, a full disk, a missing tool: the run ends, with its own code)
+    # (a folder of textures without our mark is somebody else's pack)
+    os.rename(out, out + '2')
+    os.makedirs(out)
+    open(os.path.join(out, '0123456789abcdef.dds'), 'wb').close()
+    stops(7, lambda: run(Tools()))
+    assert os.listdir(out) == ['0123456789abcdef.dds']
+    shutil.rmtree(out)
+    os.rename(out + '2', out)
     none = Tools()
     none.none = True
     stops(5, lambda: run(none, again=True))
@@ -321,6 +361,44 @@ try:
     shutil.disk_usage = usage
     stops(3, lambda: maker(Tools()).fail(todo[0][0], OSError(28, 'no space')))
     stops(4, lambda: H.Tools(tmp).check(H.LOOKS.values()))
+    mute = Tools()
+    mute.mute = True
+    stops(6, lambda: run(mute, again=True))
+    assert mute.calls == 0  # (known from the first try, before any texture)
+    # (the encoder stops working after the first try: not one failed texture after the other to the end)
+    late = Tools()
+    works = late.works
+    late.works = lambda *a, **k: works(*a, **k) if not late.mute else False
+    enc, late.encode = late.encode, lambda work, files, *a: (setattr(late, 'mute', files != ['try/in/t.dds']), enc(work, files, *a))
+    stops(6, lambda: run(late, again=True))
+    assert not os.path.exists(os.path.join(out, '.made'))  # (not finished: not said to be)
+
+    # (what was asked for is written down: a part of the game is not taken for all of it)
+    real, H.Game, H.Tools = (H.Game, H.Tools), lambda *a: game, lambda *a: Tools()
+    for args, says in ((['--only', 'ui', '--lang', 'ger'], ['ui', 'eng,ger']), (['--sample', '2'], ['part', '-']), ([], ['all', '-'])):
+        assert H.main('', out, None, lambda p: (b'', b''), None, args + ['--work', work]) == 0
+        assert open(os.path.join(out, '.made')).read().split()[4:] == says
+    H.Game, H.Tools = real
+
+    # (a mod's file cut off anywhere: left out, never the end of the run)
+    whole = bntx('cut', 0x0b06, 64, 64, [noise(64, 64).tobytes()])
+    log, H.log = H.log, lambda *a: None
+    for n in range(0, len(whole), 37):
+        for _, t in H.textures_in(whole[:n], 'mods/x.bntx'):
+            nat.name(t.data, len(t.data))
+            try: H.Job(H.Pic(0, 'cut', t.fmt, t.w, t.h, t.mips, bytes(t.order), '', (0, 0), 0), 'icon', None, t, nat)
+            except (ValueError, IndexError, H.struct.error): pass
+    H.log = log
+
+    # (large pictures wait for each other)
+    room, most, now, lock = H.Room(4 << 20), [0], [0], H.threading.Lock()
+    def big(n):
+        with room.of(n):
+            with lock: now[0] += n; most[0] = max(most[0], now[0])
+            H.time.sleep(0.01)
+            with lock: now[0] -= n
+    with H.concurrent.futures.ThreadPoolExecutor(6) as pool: list(pool.map(big, [4 << 20, 1 << 20, 9 << 20] * 4))
+    assert most[0] == 9 << 20, most
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
 print('PASS: HD pack - selection, colour under alpha 0, cut-out edges, tiling, shapes, formats and levels, stopped and failed runs')

@@ -646,25 +646,52 @@ static const char *builtin_src(const char *name, int *stage) {
         // where the half-size texel ip lies in the picture: at the centre of the full-size texel whose depth it goes by.
         // (Its own centre is the corner between four of those: rounding chose one of them, row by row, and a point given
         // the depth of the row above it was under flat ground, which then lit it - all of the ground at 4K, stripes below)
-        "vec2 half_uv(vec2 ip) { return (ip * 2.0 + 0.5) / pc.sz.zw; }\n";
+        "vec2 half_uv(vec2 ip) { return (ip * 2.0 + 0.5) / pc.sz.zw; }\n"
+        // The marches' taps far from the pixel read smaller copies of the half-size images: 1/2, 1/4 and 1/8 of their
+        // size (levels 1 to 3), one above the other to the right of the half-size one in the same image. Taps close
+        // together on screen then share texels, where the half-size image alone made nearly each one a cache miss.
+        // Level k's texel ip stands for the half-size texel pyr_from(ip, k), in the middle of the 2^k x 2^k it covers.
+        "ivec2 pyr_size(int k) { return (ivec2(pc.sz.xy) + (1 << k) - 1) >> k; }\n"
+        "ivec2 pyr_place(int k) {\n"
+        "  return k == 0 ? ivec2(0) : ivec2(int(pc.sz.x), k == 1 ? 0 : k == 2 ? pyr_size(1).y : pyr_size(1).y + pyr_size(2).y);\n"
+        "}\n"
+        "ivec2 pyr_from(ivec2 ip, int k) { return min((ip << k) + ((1 << k) >> 1), ivec2(pc.sz.xy) - 1); }\n"
+        // (which level and texel of it an image's texel p is, for the passes that make them; false: none)
+        "bool pyr_which(ivec2 p, out ivec2 ip, out int k) {\n"
+        "  for (k = 0; k < 4; k++) {\n"
+        "    ip = p - pyr_place(k);\n"
+        "    if (all(greaterThanEqual(ip, ivec2(0))) && all(lessThan(ip, pyr_size(k)))) return true;\n"
+        "  }\n"
+        "  return false;\n"
+        "}\n"
+        // (the level for a tap px half-size texels away: its texels stay about a tenth of that, as XeGTAO's)
+        "int pyr_level(float px) { return clamp(int(floor(log2(max(px, 1.0)) - 3.3 + 0.5)), 0, 3); }\n"
+        "ivec2 pyr_texel(vec2 u, int k) { return clamp(ivec2(u * pc.sz.xy) >> k, ivec2(0), pyr_size(k) - 1); }\n";
     // gtao_h.frag: the march's taps from gtao_down.frag's half-size depth (t2) - a 4x smaller image for the scattered
     // reads, the same as SSGI's (exec.c gtao_before_lighting, LARECOMP_GTAO_HALF). The point and its normal still read
     // the full-size depth (and t1, the G-buffer's normals, when cam.w > 0).
-    if (!strcmp(name, "gtao.frag") || !strcmp(name, "gtao_h.frag")) {  // t0 = the scene depth; out .r = visibility (1 = open)
+    // gtao_p.frag: the same with the smaller copies beside it for the far taps (gtao_pyr.frag's image in t2)
+    if (!strcmp(name, "gtao.frag") || !strcmp(name, "gtao_h.frag") || !strcmp(name, "gtao_p.frag")) {  // t0 = the scene depth; out .r = visibility (1 = open)
         *stage = STAGE_FRAGMENT;
-        bool half = name[5] == 'h';
-        static char *srcs[2];
+        int half = name[5] == 'p' ? 2 : name[5] == 'h';
+        static char *srcs[3];
         char *src = srcs[half];
         if (!src) {
             static const char body[] =
                 "vec3 pos_at(vec2 uv) { return wpos(uv, depth_at(t0, uv)); }\n"
-                "#ifdef GTAO_HALF\n"
-                "vec3 pos_far(vec2 u) {\n"
+                "#if GTAO_HALF == 2\n"
+                "vec3 pos_far(vec2 u, int k) {\n"
+                "  if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, vec2(1.0)))) k = 0;\n"  // (past the edge: the edge's own texel)
+                "  ivec2 ip = pyr_texel(u, k);\n"
+                "  return wpos(half_uv(vec2(pyr_from(ip, k))), texelFetch(t2, pyr_place(k) + ip, 0).r);\n"
+                "}\n"
+                "#elif GTAO_HALF == 1\n"
+                "vec3 pos_far(vec2 u, int k) {\n"
                 "  ivec2 ip = clamp(ivec2(u * pc.sz.xy), ivec2(0), ivec2(pc.sz.xy) - 1);\n"
                 "  return wpos(half_uv(vec2(ip)), texelFetch(t2, ip, 0).r);\n"
                 "}\n"
                 "#else\n"
-                "vec3 pos_far(vec2 u) { return pos_at(u); }\n"
+                "vec3 pos_far(vec2 u, int k) { return pos_at(u); }\n"
                 "#endif\n"
                 "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
                 "float facos(float x) { float r = -0.156583 * abs(x) + HALF_PI; r *= sqrt(1.0 - abs(x)); return x >= 0.0 ? r : PI - r; }\n"
@@ -728,12 +755,13 @@ static const char *builtin_src(const char *name, int *stage) {
                 "    float cosN = clamp(dot(projN, V) / max(projNLen, 1e-6), 0.0, 1.0);\n"
                 "    float n = signN * facos(cosN);\n"
                 "    float low0 = cos(n + HALF_PI), low1 = cos(n - HALF_PI);\n"
-                "    float hc0 = low0, hc1 = low1;\n"
+                "    float hc0 = low0, hc1 = low1, reach = length(dir * rUV * pc.sz.xy);\n"
                 "    for (int j = 0; j < STEPS; j++) {\n"
                 "      float t = (float(j) + fract(n1 + float(j) * 0.618034)) / float(STEPS);\n"
                 "      t = t * t;\n"
                 "      vec2 off = dir * (rUV * t + 1.0 / pc.sz.xy);\n"
-                "      vec3 d0 = pos_far(uv + off) - P, d1 = pos_far(uv - off) - P;\n"
+                "      int k = pyr_level(reach * t + 1.0);\n"
+                "      vec3 d0 = pos_far(uv + off, k) - P, d1 = pos_far(uv - off, k) - P;\n"
                 // (XeGTAO's thin occluder compensation: a sample far in front of the point - a grass blade, a railing -
                 // counts as farther away along the view axis, so it occludes less: thin things aren't solid walls)
                 "      float l0 = length(d0 + V * dot(d0, V) * 2.0), l1 = length(d1 + V * dot(d1, V) * 2.0);\n"
@@ -754,7 +782,9 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vis = pow(vis, 1.6);\n"  // (XeGTAO's final power, softened: the game's lighting is soft already)
                 "  o = vec4(vis, 0.0, 0.0, 1.0);\n"
                 "}\n";
-            const char *defs = half ? "#define GTAO_HALF 1\nlayout(set = 0, binding = 2) uniform sampler2D t2;\n" : "";
+            const char *defs = half == 2 ? "#define GTAO_HALF 2\nlayout(set = 0, binding = 2) uniform sampler2D t2;\n"
+                             : half      ? "#define GTAO_HALF 1\nlayout(set = 0, binding = 2) uniform sampler2D t2;\n"
+                                         : "#define GTAO_HALF 0\n";
             size_t n = strlen(gtao_common) + strlen(defs) + strlen(body) + 1;
             src = malloc(n);
             snprintf(src, n, "%s%s%s", gtao_common, defs, body);
@@ -769,6 +799,22 @@ static const char *builtin_src(const char *name, int *stage) {
             static const char body[] =
                 "void main() {\n"
                 "  o = vec4(texelFetch(t0, clamp(ivec2(gl_FragCoord.xy) * 2, ivec2(0), ivec2(pc.sz.zw) - 1), 0).r);\n"
+                "}\n";
+            size_t n = strlen(gtao_common) + strlen(body) + 1;
+            src = malloc(n);
+            snprintf(src, n, "%s%s", gtao_common, body);
+        }
+        return src;
+    }
+    if (!strcmp(name, "gtao_pyr.frag")) {  // gtao_down.frag's image with its 1/2, 1/4 and 1/8 copies beside it (gtao_common)
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        if (!src) {
+            static const char body[] =
+                "void main() {\n"
+                "  ivec2 ip; int k;\n"
+                "  if (!pyr_which(ivec2(gl_FragCoord.xy), ip, k)) { o = vec4(0.0); return; }\n"
+                "  o = vec4(texelFetch(t0, clamp(pyr_from(ip, k) * 2, ivec2(0), ivec2(pc.sz.zw) - 1), 0).r);\n"
                 "}\n";
             size_t n = strlen(gtao_common) + strlen(body) + 1;
             src = malloc(n);
@@ -846,10 +892,11 @@ static const char *builtin_src(const char *name, int *stage) {
     // ssgi_h.frag: the march's taps from half-size images - t2 gtao_down.frag's depth for each, t3 ssgi_down.frag's lit
     // colour for those that light the point - instead of the full-size depth and lit image (exec.c ssgi_apply,
     // LARECOMP_SSGI_HALF). The point itself and its normal still read the full-size depth.
-    if (!strcmp(name, "ssgi.frag") || !strcmp(name, "ssgi_h.frag")) {
+    // ssgi_p.frag: the same with the smaller copies beside them for the far taps (gtao_pyr.frag's, ssgi_pyr.frag's image)
+    if (!strcmp(name, "ssgi.frag") || !strcmp(name, "ssgi_h.frag") || !strcmp(name, "ssgi_p.frag")) {
         *stage = STAGE_FRAGMENT;
-        bool half = name[5] == 'h';
-        static char *srcs[2];
+        int half = name[5] == 'p' ? 2 : name[5] == 'h';
+        static char *srcs[3];
         char *src = srcs[half];
         if (!src) {
             static const char body[] =
@@ -883,6 +930,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  for (int s = 0; s < SLICES; s++) {\n"
                 "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
                 "    vec2 dir = vec2(cos(phi), sin(phi));\n"
+                "    float reach = length(dir * rUV * pc.sz.xy);\n"
                 "    for (int side = -1; side <= 1; side += 2) {\n"
                 "      float hs = 0.0;\n"  // (the horizon so far: the sine of its elevation above the surface)
                 "      for (int j = 0; j < STEPS; j++) {\n"
@@ -890,7 +938,14 @@ static const char *builtin_src(const char *name, int *stage) {
                 "        t = t * t;\n"
                 "        vec2 su = uv + float(side) * dir * (rUV * t + 2.0 / pc.sz.xy);\n"
                 "        if (any(lessThan(su, vec2(0.0))) || any(greaterThan(su, vec2(1.0)))) break;\n"
-                "#ifdef SSGI_HALF\n"
+                "#if SSGI_HALF == 2\n"
+                "        int k = pyr_level(reach * t + 2.0);\n"
+                "        ivec2 ip = pyr_texel(su, k);\n"
+                "        vec2 qu = half_uv(vec2(pyr_from(ip, k)));\n"
+                "        ip += pyr_place(k);\n"
+                "        float sd = texelFetch(t2, ip, 0).r;\n"
+                "        vec4 Q4 = wpos4(qu, sd);\n"
+                "#elif SSGI_HALF == 1\n"
                 "        ivec2 ip = clamp(ivec2(su * pc.sz.xy), ivec2(0), ivec2(pc.sz.xy) - 1);\n"
                 "        float sd = texelFetch(t2, ip, 0).r;\n"
                 "        vec4 Q4 = wpos4(half_uv(vec2(ip)), sd);\n"
@@ -906,7 +961,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "        if (e <= hs) continue;\n"
                 "        float band = sqrt(max(1.0 - hs * hs, 0.0)) - sqrt(max(1.0 - e * e, 0.0));\n"
                 "        float fall = 1.0 - l / radius;\n"
-                "#ifdef SSGI_HALF\n"
+                "#if SSGI_HALF > 0\n"
                 "        sum += texelFetch(t3, ip, 0).rgb * band * fall;\n"
                 "#else\n"
                 "        sum += textureLod(t1, min(su * pc.sz.zw, pc.sz.zw - 0.5) / vec2(textureSize(t1, 0)), 0.0).rgb * band * fall;\n"
@@ -917,10 +972,10 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  }\n"
                 "  o = vec4(sum / float(2 * SLICES), 1.0);\n"
                 "}\n";
-            static const char half_defs[] = "#define SSGI_HALF 1\nlayout(set = 0, binding = 2) uniform sampler2D t2;\nlayout(set = 0, binding = 3) uniform sampler2D t3;\n";
-            size_t n = strlen(gtao_common) + strlen(half_defs) + strlen(body) + 1;
+            static const char tex[] = "layout(set = 0, binding = 2) uniform sampler2D t2;\nlayout(set = 0, binding = 3) uniform sampler2D t3;\n";
+            size_t n = strlen(gtao_common) + strlen(tex) + strlen(body) + 32;
             src = malloc(n);
-            snprintf(src, n, "%s%s%s", gtao_common, half ? half_defs : "", body);
+            snprintf(src, n, "%s#define SSGI_HALF %d\n%s%s", gtao_common, half, half ? tex : "", body);
             srcs[half] = src;
         }
         return src;
@@ -933,6 +988,28 @@ static const char *builtin_src(const char *name, int *stage) {
                 "void main() {\n"
                 "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
                 "  o = vec4(textureLod(t1, min(vec2(ip) * 2.0 + 1.0, pc.sz.zw - 0.5) / vec2(textureSize(t1, 0)), 0.0).rgb, 1.0);\n"  // (bilinear at the 2x2's corner: their mean)
+                "}\n";
+            size_t n = strlen(gtao_common) + strlen(body) + 1;
+            src = malloc(n);
+            snprintf(src, n, "%s%s", gtao_common, body);
+        }
+        return src;
+    }
+    if (!strcmp(name, "ssgi_pyr.frag")) {  // ssgi_down.frag's image with its 1/2, 1/4 and 1/8 copies beside it (gtao_common)
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        if (!src) {
+            // (each texel the mean of the picture under it, from up to 4x4 bilinear reads spread over it)
+            static const char body[] =
+                "void main() {\n"
+                "  ivec2 ip; int k;\n"
+                "  if (!pyr_which(ivec2(gl_FragCoord.xy), ip, k)) { o = vec4(0.0); return; }\n"
+                "  int n = min(1 << k, 4);\n"
+                "  float cell = float(2 << k), step = cell / float(n);\n"
+                "  vec3 c = vec3(0.0);\n"
+                "  for (int y = 0; y < n; y++) for (int x = 0; x < n; x++)\n"
+                "    c += textureLod(t1, min(vec2(ip) * cell + (vec2(x, y) + 0.5) * step, pc.sz.zw - 0.5) / vec2(textureSize(t1, 0)), 0.0).rgb;\n"
+                "  o = vec4(c / float(n * n), 1.0);\n"
                 "}\n";
             size_t n = strlen(gtao_common) + strlen(body) + 1;
             src = malloc(n);

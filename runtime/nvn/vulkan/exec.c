@@ -11269,6 +11269,16 @@ static bool scene_jitter(float *u, float *v) {
     return true;
 }
 
+// The marches' far taps from smaller copies beside the half-size images (shaders.c gtao_common, pyr_*). The images and
+// the part drawn for iw x ih and hw x hh of it. LARECOMP_AO_PYRAMID=0: the half size for every tap
+static bool pyr_on(void) {
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_AO_PYRAMID") || atoi(ENV("LARECOMP_AO_PYRAMID")) != 0;
+    return on;
+}
+static TexBackend *pyr_image(int slot, uint32_t iw, uint32_t ih, VkFormat f) { return post_image_f(slot, iw + (iw + 1) / 2, ih + 4, f); }
+static void pyr_area(uint32_t hw, uint32_t hh) { post_area_w = hw + (hw + 1) / 2, post_area_h = hh + 3; }
+
 static float gtao_env(const char *name, float def) {
     const char *v = getenv(name);  // (not ENV(): its cache is per call site, and this one serves several names)
     return v ? (float)atof(v) : def;
@@ -11315,6 +11325,7 @@ static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i) {
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return true;
     if (!(gtao_on() || ssgi_on() || water_on() || taa_kind() != TAA_GAME) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+
     static uint64_t known[64]; static bool verdict[64]; static int nk;
     uint64_t fs = st.program->stages[1].code_addr;
     for (int i = 0; i < nk; i++) if (known[i] == fs) return verdict[i];
@@ -11423,11 +11434,14 @@ static void gtao_before_lighting(Prog *pr) {
     // the full size. LARECOMP_GTAO_HALF=0: full-size taps
     if (g_gtao_half < 0) g_gtao_half = !ENV("LARECOMP_GTAO_HALF") || atoi(ENV("LARECOMP_GTAO_HALF")) != 0;
     if (g_gtao_half) {
-        TexBackend *hd = post_image_f(12, iw, ih, VK_FORMAT_R32_SFLOAT);
-        post_pass(cb, "gtao_down.frag", in, 1, hd, NULL, false);
+        bool pyr = pyr_on();
+        TexBackend *hd = pyr_image(12, iw, ih, VK_FORMAT_R32_SFLOAT);
+        if (pyr) pyr_area(aw, ah);
+        post_pass(cb, pyr ? "gtao_pyr.frag" : "gtao_down.frag", in, 1, hd, NULL, false);
+        post_area_w = aw, post_area_h = ah;
         gtao.half_depth = true;  // (this frame's: SSGI's taps read it too)
         in[2] = post_view(hd);
-        post_pass(cb, "gtao_h.frag", in, 3, raw, NULL, false);
+        post_pass(cb, pyr ? "gtao_p.frag" : "gtao_h.frag", in, 3, raw, NULL, false);
     } else post_pass(cb, "gtao.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), dv};
     post_pass(cb, "gtao_blur.frag", bin, 2, filt, NULL, false);
@@ -11511,11 +11525,14 @@ static void ssgi_apply(TexBackend *tb) {
     // soft and filtered after: the same look. LARECOMP_SSGI_HALF=0: full size
     if (g_ssgi_half < 0) g_ssgi_half = !ENV("LARECOMP_SSGI_HALF") || atoi(ENV("LARECOMP_SSGI_HALF")) != 0;
     if (g_ssgi_half) {
-        TexBackend *hd = post_image_f(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = post_image_f(11, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
-        if (!gtao.half_depth) post_pass(cb, "gtao_down.frag", in, 1, hd, NULL, false);
-        post_pass(cb, "ssgi_down.frag", in, 2, hc, NULL, false);
+        bool pyr = pyr_on();
+        TexBackend *hd = pyr_image(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = pyr_image(11, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
+        if (pyr) pyr_area(hw, hh);
+        if (!gtao.half_depth) post_pass(cb, pyr ? "gtao_pyr.frag" : "gtao_down.frag", in, 1, hd, NULL, false);
+        post_pass(cb, pyr ? "ssgi_pyr.frag" : "ssgi_down.frag", in, 2, hc, NULL, false);
+        post_area_w = hw, post_area_h = hh;
         in[2] = post_view(hd), in[3] = post_view(hc);
-        post_pass(cb, "ssgi_h.frag", in, 4, raw, NULL, false);
+        post_pass(cb, pyr ? "ssgi_p.frag" : "ssgi_h.frag", in, 4, raw, NULL, false);
     } else post_pass(cb, "ssgi.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), gtao.depth};
     post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);

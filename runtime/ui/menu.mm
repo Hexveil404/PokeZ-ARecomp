@@ -26,7 +26,7 @@ extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
-extern "C" bool distances_live(void);  // runtime/hle/distances.c: the distances act at once
+extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
 extern "C" int launcher_popin_state(void);
@@ -958,7 +958,7 @@ static void tab_display(bool in_game) {
                 else if (st == 2 && in_game && !g_maxlod_on)
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
-            {   // #190: cache/drawdist (runtime/ui/launcher.mm launcher_drawdist_kick), layered from the next start
+            {   // #190: runtime/hle/distances.c; before 2.0.2 cache/drawdist (launcher_drawdist_kick), from the next start
                 static const int pcts[] = {100, 150, 200, 300};
                 int di = 0;
                 for (int i = 1; i < 4; i++) if (g_settings.draw_dist == pcts[i]) di = i;
@@ -967,21 +967,23 @@ static void tab_display(bool in_game) {
                 if (opt_choice(TR("Draw distance", "Distância de visão"), &di, dd, 4, 0,
                                TR("How far away objects, people and Pokémon are drawn and keep their detail, as a "
                                   "multiple of the original distances. Originally people lose detail from 8 m on, and "
-                                  "objects disappear past 65 or 130 m. Higher means less popping in as you walk. Made "
-                                  "from your own game files in a few seconds. Needs a game restart.\n"
+                                  "objects disappear past 65 or 130 m. Higher means less popping in as you walk. Changes "
+                                  "at once. Before game version 2.0.2: made from your own game files in a few seconds, "
+                                  "and needs a game restart.\n"
                                   "CPU: none. GPU: low.",
                                   "A que distância objetos, pessoas e Pokémon são desenhados e mantêm o detalhe, em "
                                   "múltiplos das distâncias originais. No original, as pessoas perdem detalhe a "
                                   "partir de 8 m e os objetos somem depois de 65 ou 130 m. Mais alto, menos coisas "
-                                  "surgem do nada enquanto você anda. Feito a partir dos seus arquivos do jogo em "
-                                  "alguns segundos. Precisa reiniciar o jogo.\n"
+                                  "surgem do nada enquanto você anda. Muda na hora. Antes da versão 2.0.2 do jogo: feito "
+                                  "a partir dos seus arquivos do jogo em alguns segundos, e precisa reiniciar o "
+                                  "jogo.\n"
                                   "CPU: nenhum. GPU: baixo.")))
                     g_settings.draw_dist = pcts[di];
                 if (g_settings.draw_dist != was) launcher_drawdist_kick();
                 int st = launcher_drawdist_state();
                 if (g_settings.draw_dist != 100 && st == 1)
                     opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
-                else if (st == 2 && in_game && g_settings.draw_dist != g_drawdist_pct)
+                else if (st == 2 && in_game && !distances_live() && g_settings.draw_dist != g_drawdist_pct)
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
             {   // runtime/hle/distances.c; before 2.0.2 cache/popin (launcher_popin_kick), from the next start

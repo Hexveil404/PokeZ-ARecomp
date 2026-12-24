@@ -434,8 +434,9 @@ static void popin_layer(void) {
 
 static void distances_layers(void) {
     extern bool distances_live(void);
+    if (distances_live()) return;  // (runtime/hle/distances.c scales the game's own numbers instead)
     drawdist_layer();
-    if (!distances_live()) popin_layer();  // (runtime/hle/distances.c scales the game's own numbers instead)
+    popin_layer();
 }
 
 // F1 > Content: cache/content/romfs, the item, shop and evolution tables with the Ranked Battle Mega Stones on sale for

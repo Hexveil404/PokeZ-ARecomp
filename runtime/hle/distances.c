@@ -1,11 +1,12 @@
-// Pokémon Z-A 2.0.2, F1 > Appear and Loading distance, at once. The files made for them (tools/za/pop_in.py),
-// which other game versions still use, hold the world's scenes with larger numbers; here the game's own
+// Pokémon Z-A 2.0.2, F1 > Appear, Loading and Draw distance, at once. The files made for them (tools/za/pop_in.py and
+// draw_dist.py), which other game versions still use, hold the world's scenes with larger numbers; here the game's own
 // numbers are scaled where it uses them, by the same rules, and stay what they are: every step up and down is exact.
 // Appear: a spawner (people, Pokémon, traffic, objects, item balls) acts while a flag says that the player is inside its
 // trigger, a cylinder or a sphere; the physics sets it on entering and clears it on leaving. With another distance the
 // flag is what the larger one says, before each of its updates. Outside it does nothing, it never takes anybody away:
 // turned down, whoever is there stays until the part of the world they belong to is unloaded, as when walking off.
 // Loading: a group of the world's grid is loaded nearer than one distance and unloaded past another, read each time.
+// Draw: see below.
 // Log: LARECOMP_LOG_DISTANCES=1 (each spawner and group once, with its own numbers and the factor).
 #include "../hle.h"
 #include "../game_addresses.h"
@@ -23,13 +24,15 @@ enum { SP_PEOPLE = 0x3d7dbe0, SP_POKEMON = 0x3d7f9d8, SP_TRAFFIC = 0x3d7e598, SP
 enum { S_NAME = 0x150, S_CENTRE = 0x280, S_FIND = 0x298, S_INSIDE = 0x2c8, SHAPE_RADIUS = 0x1e0, SHAPE_HEIGHT = 0x1e4 };
 // A group: its scene (whose file name is at +0xe0), the distances it is loaded and unloaded at
 enum { G_SCENE = 0x60, SCENE_FILE = 0xe0, G_LOAD = 0x240, G_UNLOAD = 0x244 };
+enum { LEVELS_A = 0x1090470, LEVELS_B = 0x109017c, CULLING = 0x1090d3c, NO_LEVELS = 0x3ed1928, NO_CULLING = 0x3ed1938 };
 #define AT(type, a) (*(type *)(uintptr_t)(a))
 
-static GuestFn g_spawner, g_group;  // (their bodies: codehooks_entry)
+static GuestFn g_spawner, g_group, g_levels_a, g_levels_b, g_culling;  // (their bodies: codehooks_entry)
 static bool g_tried, g_live;
-extern int g_popin_appear, g_popin_load;  // (runtime/services/fs.c: what this session's files hold)
+extern int g_popin_appear, g_popin_load, g_drawdist_pct;  // (runtime/services/fs.c: what this session's files hold)
 static float appear_factor(void) { return (float)g_settings.appear_dist / g_popin_appear; }
 static float load_factor(void) { return (float)g_settings.load_dist / g_popin_load; }
+static float draw_factor(void) { return (float)g_settings.draw_dist / g_drawdist_pct; }
 static bool logging(void) { return ENV("LARECOMP_LOG_DISTANCES") != NULL; }
 extern void guest_call(Cpu *, uint64_t);
 
@@ -65,7 +68,7 @@ static Known g_known[8192];
 static _Atomic uint32_t g_now;  // (frames)
 enum { LONG_AGO = 1800, ASK_AGAIN = 30 };
 RT_ON_RESET(distances_reset) {
-    g_spawner = g_group = NULL, g_tried = g_live = false;
+    g_spawner = g_group = g_levels_a = g_levels_b = g_culling = NULL, g_tried = g_live = false;
     memset(g_known, 0, sizeof g_known);
 }
 
@@ -199,15 +202,40 @@ static void group_update(Cpu *c) {
     *load = was[0], *unload = was[1];
 }
 
-static const struct { uint32_t at, code[5]; } g_fn[2] = {
+// ---- Draw ----
+// How far away models keep their detail and are drawn at all. The game asks for both, model by model (0x108c9d0), in
+// the tables of the world's scene parts: three distances at which a simpler model follows (two lookups: with and without
+// the model's own group), and one past which it isn't drawn. The answers are places in those tables; ours are a copy with
+// the distances times the factor. Models no table names keep the game's distance.
+// The answer (n distances of `all`) for one from a table; no_answer: where the game keeps the one for unnamed models
+static void scaled(Cpu *c, float *copy, int n, int all, uint64_t no_answer) {
+    uint64_t from = c->x[0];
+    float f = draw_factor();
+    if (f == 1 || !from || from == AT(uint64_t, g_modules[0].base + no_answer)) return;
+    if (n < all && AT(float, from + 4 * n) != 0) return;  // (the menus' scene, the only one with a second number: as it is)
+    for (int i = 0; i < all; i++) {
+        float d = AT(float, from + 4 * i);
+        copy[i] = i < n && d > 0 && d < 100000 ? d * f : d;
+    }
+    c->x[0] = (uintptr_t)copy;
+}
+static _Thread_local float t_levels[3], t_culling[2];  // (the caller is done with one before it asks for the next)
+static void levels_a(Cpu *c) { g_levels_a(c); scaled(c, t_levels, 3, 3, NO_LEVELS); }
+static void levels_b(Cpu *c) { g_levels_b(c); scaled(c, t_levels, 3, 3, NO_LEVELS); }
+static void culling(Cpu *c) { g_culling(c); scaled(c, t_culling, 1, 2, NO_CULLING); }
+
+static const struct { uint32_t at, code[5]; } g_fn[5] = {
     {SPAWNER_UPDATE, {0xd10103ff, 0xa9017bfd, 0xf90013f5, 0xa9034ff4, 0x910043fd}},
-    {GROUP_UPDATE, {0xd10703ff, 0x6d1523e9, 0xa9167bfd, 0xa9176ffc, 0xa91867fa}}};
+    {GROUP_UPDATE, {0xd10703ff, 0x6d1523e9, 0xa9167bfd, 0xa9176ffc, 0xa91867fa}},
+    {LEVELS_A, {0xa9bf7bfd, 0x910003fd, 0xf9401800, 0x94000009, 0xb0017208}},
+    {LEVELS_B, {0xa9bf7bfd, 0x910003fd, 0xf9401800, 0x9400000a, 0xb0017208}},
+    {CULLING, {0xa9bf7bfd, 0x910003fd, 0xf9403800, 0x9400000a, 0xb0017208}}};
 // This game is known, its code as expected: the files made for the distances stay out (runtime/services/fs.c)
 bool distances_live(void) {
     extern bool effects_supported(void);
     if (g_live) return true;
     if (!effects_supported() || ENV("LARECOMP_DISTANCES_FILES")) return false;
-    for (int i = 0; i < 2; i++)
+    for (int i = 0; i < 5; i++)
         if (memcmp((const void *)(uintptr_t)(g_modules[0].base + g_fn[i].at), g_fn[i].code, sizeof g_fn[i].code)) return false;
     return true;
 }
@@ -217,12 +245,13 @@ int distances_appear(void) { return g_live ? g_settings.appear_dist : g_popin_ap
 // Each frame (runtime/hle/widescreen.c, the present): hooked the first time it is needed, until the next boot
 void distances_frame(void) {
     atomic_fetch_add_explicit(&g_now, 1, memory_order_relaxed);
-    if (g_tried || (appear_factor() == 1 && load_factor() == 1 && !logging()) || !distances_live()) return;
+    if (g_tried || (appear_factor() == 1 && load_factor() == 1 && draw_factor() == 1 && !logging()) || !distances_live()) return;
     g_tried = true;
-    GuestFn to[2] = {spawner_update, group_update}, *body[2] = {&g_spawner, &g_group};
+    GuestFn to[5] = {spawner_update, group_update, levels_a, levels_b, culling},
+            *body[5] = {&g_spawner, &g_group, &g_levels_a, &g_levels_b, &g_culling};
     extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
     bool ok = true;
-    for (int i = 0; i < 2; i++) ok = ok && codehooks_entry_body(g_modules[0].base + g_fn[i].at, to[i], body[i]);
+    for (int i = 0; i < 5; i++) ok = ok && codehooks_entry_body(g_modules[0].base + g_fn[i].at, to[i], body[i]);
     g_live = ok;
-    LOG("[distances] appear and loading distance: %s\n", ok ? "at once" : "not hooked");
+    LOG("[distances] appear, loading and draw distance: %s\n", ok ? "at once" : "not hooked");
 }

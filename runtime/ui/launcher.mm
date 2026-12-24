@@ -2624,7 +2624,7 @@ static bool aspect_prompt(float s) {
         ImGui::SetItemDefaultFocus();
         if (ImGui::Button(TR("Authentic 16:9", "16:9 original"), ImVec2(bw, 44 * s))) pick = ASPECT_ORIGINAL;
         ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Unlocked (fill the screen)", "Livre (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_UNLOCKED;
+        if (ImGui::Button(TR("Auto (fill the screen)", "Automática (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_AUTO;
         if (pick >= 0) {
             g_settings.aspect = pick;
             g_settings.aspect_asked = true;
@@ -3941,7 +3941,7 @@ extern "C" void launcher_run(const char *root) {
                     if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
                         g_settings.video_rec = VREC_DONE, settings_save();
                     bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
-                    // (no aspect ratio question: "Unlocked", the default, fills an ultrawide screen and F1 > Aspect ratio
+                    // (no aspect ratio question: "Auto", the default, fills an ultrawide screen and F1 > Aspect ratio
                     // changes it; LARECOMP_TIP_TEST=aspect still shows it)
                     if (pressed) {  // first PLAY ever: this PC's video settings, how to reach our menu
                         if (offer_video) ImGui::OpenPopup("##videorec");

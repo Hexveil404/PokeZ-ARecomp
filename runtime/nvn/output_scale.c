@@ -448,6 +448,15 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     static double forced = -1, wide_test = -1;
     if (forced < 0) forced = getenv("LARECOMP_SCALE") ? atof(getenv("LARECOMP_SCALE")) : 0;
     if (wide_test < 0) wide_test = getenv("LARECOMP_WIDE_TEST") ? atof(getenv("LARECOMP_WIDE_TEST")) : 0;
+    // F1 > Aspect ratio's fixed shapes: the largest such box in the window, bars around it (a window within 2% of the shape
+    // is filled: 21:9 monitors are 2.37 to 2.4)
+    static const double fixed[] = {[ASPECT_4_3] = 4.0 / 3, [ASPECT_16_10] = 1.6, [ASPECT_21_9] = 64.0 / 27};
+    double ox = 0, oy = 0, a = reshape_allowed && g_settings.aspect >= ASPECT_4_3 && g_settings.aspect <= ASPECT_21_9 ? fixed[g_settings.aspect] : 0;
+    if (a > 0 && fabs(dw / dh / a - 1) > 0.02) {
+        double w = fmin(dw, dh * a), hh = w / a;
+        ox = (dw - w) / 2, oy = (dh - hh) / 2, dw = w, dh = hh;
+        fit = fmin(dw / 1920.0, dh / 1080.0);
+    }
     double shape = wide_test > 0 ? wide_test : (dw / dh) / (16.0 / 9.0);
     bool reshape = reshape_allowed && fabs(shape - 1.0) > 0.005;
     if (!reshape) shape = 1.0;
@@ -500,5 +509,6 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     }
     o->vx = (dw - o->vw) / 2; o->vy = (dh - o->vh) / 2;
     o->lines = o->vh > 0 ? base_h * o->sy / o->vh : 1;
+    o->vx += ox, o->vy += oy;
     if (boxed) o->vx += bx, o->vy += by;
 }

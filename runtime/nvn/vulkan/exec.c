@@ -8758,6 +8758,14 @@ static void draw_(CmdRec *r, bool indexed) {
             bool plain = za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
             bool at_r = (big && b_hi[0] >= 0.99f) || (plain && fabsf(b_hi[0] - 1) < 0.002f);
+            // (the same up and down in a window taller than 16:9; y up)
+            float s = fmaxf(b_lo[1], -1), t = fminf(b_hi[1], 1), high = b_hi[1] - b_lo[1];
+            bool taller = pass_sx < pass_sy;
+            bool tall = taller && big && high >= 1.95f;  // (the minimap's map is 2.7 or 9.4 high, but not that wide)
+            bool flat = taller && za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && t - s >= 0.3f;
+            bool at_b = (tall && b_lo[1] <= -0.99f) || (flat && fabsf(b_lo[1] + 1) < 0.002f);
+            bool at_t = (tall && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
+            if (taller) at_l = at_r = false;
             if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)
                 if (big || (at_l && at_r)) whole_frame = fr;
@@ -8766,14 +8774,22 @@ static void draw_(CmdRec *r, bool indexed) {
                 float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? (float)pw : vx + (b + 1) * 0.5f * vw;
                 float nw = 2 * (R - L) / (b - a), nx = L - (a + 1) * 0.5f * nw;
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
-            } else if (!g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect == ASPECT_UNLOCKED &&
+            } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
+                if (tall || (at_t && at_b)) whole_frame = fr;
+                float vy = vp[1] * vp_sy + vp_oy, vh = vp[3] * vp_sy;
+                float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? (float)ph : vy + (1 - s) * 0.5f * vh;
+                float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
+                vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
+            } else if (!g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL &&
                        scene_frame == fr && whole_frame != fr) {
                 // F1 > HUD width: over the world (not a frame laid out whole), a piece on the left / right side
-                // (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it), never
+                // (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it; a taller window: up and down), never
                 // stretched: the minimap, the party, the battle panels reach the corners (and markers over the world there).
-                extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2]);
-                vp_ox += widescreen_ui_hud_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, za_pane, b_lo,
-                                                b_hi) * vp_ox * (float)g_settings.hud_width / 100.0f;
+                extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis);
+                float side = widescreen_ui_hud_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, za_pane, b_lo,
+                                                    b_hi, taller) * (float)g_settings.hud_width / 100.0f;
+                if (taller) vp_oy -= side * vp_oy;
+                else vp_ox += side * vp_ox;
             }
         }
     }

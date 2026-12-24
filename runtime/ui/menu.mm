@@ -20,6 +20,7 @@
 #include "pad_nav.h"
 extern "C" void launcher_maxlod_kick(void);  // runtime/ui/launcher.mm: F1 > Full-detail models (#190)
 extern "C" int launcher_maxlod_state(void);
+extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
 extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
@@ -573,24 +574,43 @@ static void tab_display(bool in_game) {
             g_settings.dx12 = a == 1;
     }
 #endif
-    const char *aspects[] = {TR("Unlocked", "Livre"), TR("Original 16:9", "16:9 original")};
-    // (Pokémon Z-A: wider than 16:9 only, with its view hook - runtime/hle/widescreen.c; a taller window keeps bars)
-    opt_choice(TR("Aspect ratio", "Proporção"), &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
-               TR("Unlocked: the view fills the window, so wider (or taller) windows show more of the world - up to "
-                  "ultrawide. Original 16:9: the game's own framing, with bars.",
-                  "Livre: a imagem ocupa a janela toda, então janelas mais largas (ou mais altas) mostram mais do mundo "
-                  "- até ultrawide. 16:9 original: o enquadramento do próprio jogo, com barras."));
-    if (!la && g_settings.aspect != ASPECT_UNLOCKED) opt_disable_next();
+    {
+        const char *aspects[] = {TR("Auto", "Automática"), "4:3", "16:10", "16:9", "21:9"};
+        static const int order[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
+        int pick = 0;
+        for (int i = 0; i < 5; i++) if (order[i] == g_settings.aspect) pick = i;
+        // (Pokémon Z-A: with its camera hook - runtime/hle/widescreen.c -, else always 16:9)
+        if (opt_choice(TR("Aspect ratio", "Proporção"), &pick, aspects, 5, 0,
+                       TR("Auto: the picture has the shape of your screen or window, without bars. A wider one shows more on "
+                          "the sides, a taller one more above and below. The others: that shape, with black bars around it "
+                          "where the screen has another one. 16:9 is the game's own.",
+                          "Automática: a imagem tem a forma da sua tela ou janela, sem barras. Uma mais larga mostra mais dos "
+                          "lados, uma mais alta mostra mais em cima e embaixo. As outras: essa forma, com barras pretas em "
+                          "volta quando a tela tem outra. 16:9 é a do próprio jogo.")))
+            g_settings.aspect = order[pick];
+    }
+    if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
     if (!la)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
         opt_int(TR("HUD width", "Largura do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
-                TR("In a window wider than 16:9: how far the HUD's corners move out towards the window's sides. 16:9: "
-                   "the HUD as the game lays it out, in the middle. 100%: at the window's edges. Menus stay in the middle. "
-                   "Markers over characters and places near the sides (name tags, quest markers) move with the HUD.",
-                   "Numa janela mais larga que 16:9: quanto os cantos do HUD se afastam para os lados da janela. 16:9: "
-                   "o HUD como o jogo o dispõe, no meio. 100%: nas bordas da janela. Os menus ficam no meio. "
-                   "Marcadores sobre personagens e lugares perto das laterais (nomes, marcadores de missão) se movem "
-                   "com o HUD."),
+                TR("When the picture isn't 16:9: how far the minimap, the party and the other corners of the HUD move out "
+                   "to the picture's edges. 16:9: they stay where the game puts them, in the middle. 100%: all the way "
+                   "out. Menus stay in the middle.",
+                   "Quando a imagem não é 16:9: quanto o minimapa, a equipe e os outros cantos do HUD se afastam até as "
+                   "bordas da imagem. 16:9: ficam onde o jogo os coloca, no meio. 100%: até a borda. Os menus ficam no "
+                   "meio."),
                 "16:9");
+    if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
+        ImGui::BeginDisabled(widescreen_no_camera());
+        opt_int(TR("Field of view", "Campo de visão"), &g_settings.fov, 60, 110, 2, FOV_GAME, "%d°",
+                TR("How wide the camera sees, from side to side on a 16:9 screen. The game uses 66°. Higher shows more "
+                   "of the world and makes everything smaller. Close-ups and talks widen along with it.\nCPU: low. "
+                   "GPU: low.",
+                   "A largura da visão da câmera, de um lado ao outro numa tela 16:9. O jogo usa 66°. Mais alto mostra "
+                   "mais do mundo e deixa tudo menor. Closes e conversas abrem junto.\nCPU: baixo. GPU: baixo."));
+        ImGui::EndDisabled();
+        if (widescreen_no_camera())
+            opt_note(TR("Not available with this version of the game.", "Não disponível com esta versão do jogo."));
+    }
     bool fs = g_settings.fullscreen;
     if (opt_toggle(TR("Fullscreen", "Tela cheia"), &fs, false,
                    TR("Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.", "Ocupa a tela toda. Também: F11, Alt+Enter ou Cmd+Ctrl+F."))) {

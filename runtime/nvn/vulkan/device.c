@@ -2897,6 +2897,8 @@ int ui_run(void) {
                 looked = SDL_GetTicksNS();
                 const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
                 uint32_t mhz = dm && dm->refresh_rate > 1 ? (uint32_t)(dm->refresh_rate * 1000 + 0.5f) : 0;
+                const char *hz = ENV("LARECOMP_DISPLAY_HZ");  // (test: a hidden window may count as on another display)
+                if (hz) mhz = (uint32_t)atoi(hz) * 1000;
                 g_display_mhz = swapchain_synced ? mhz : 0;
                 g_display_any_mhz = mhz;
             }

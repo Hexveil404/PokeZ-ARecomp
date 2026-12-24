@@ -165,8 +165,8 @@ static void rs_apply(void) {
     g_rs_applied = true;
     settings_save();
     LOG("[menu] options for the next start applied (a restart is needed)\n");
-    menu_notice(TR("Saved: restart the game for these changes to take effect.",
-                   "Salvo: reinicie o jogo para essas mudanças valerem."), 6);
+    menu_notice(TR("Saved. Restart the game to use these changes.",
+                   "Salvo. Reinicie o jogo para usar essas mudanças."), 6);
 }
 static void rs_discard(void) { rs_put(&g_rs); settings_save(); }
 extern "C" void menu_test_open(void) {
@@ -576,14 +576,16 @@ static void dlss_model_choice(void) {
     static const int presets[] = {0, 6, 11, 13, 12};
     int m = 2;
     for (int i = 0; i < 5; i++) if (g_settings.dlss_model == presets[i]) m = i;
-    const char *ms[] = {TR("Auto (chosen by DLSS)", "Automático (escolhido pelo DLSS)"), "F (DLSS 3)", "K (DLSS 4)", "M (DLSS 4.5)", "L (DLSS 4.5)"};
+    const char *ms[] = {TR("Auto (chosen by DLSS)", "Auto (escolhido pelo DLSS)"), "F (DLSS 3)", "K (DLSS 4)", "M (DLSS 4.5)", "L (DLSS 4.5)"};
     if (opt_choice(TR("DLSS model", "Modelo do DLSS"), &m, ms, 5, 2,
-                   TR("NVIDIA's name for each model (preset). Auto: the one DLSS picks for the mode - in current versions K "
-                      "for Quality, Balanced and DLAA, M for Performance, L for Ultra Performance. M and L are the "
-                      "newest and take the most GPU time, above all on RTX 20 and 30 cards. F is the lightest.",
-                      "O nome da NVIDIA para cada modelo (preset). Automático: o que o DLSS escolhe para o modo - nas "
-                      "versões atuais K para Qualidade, Equilibrado e DLAA, M para Desempenho, L para Ultra desempenho. "
-                      "M e L são os mais novos e usam mais tempo de GPU, principalmente nas RTX 20 e 30. F é o mais leve.")))
+                   TR("Which of NVIDIA's AI models DLSS and DLAA use. F is the oldest and lightest, M and L are the "
+                      "newest and heaviest, above all on RTX 20 and 30 cards. Auto lets DLSS choose, currently K for "
+                      "Quality, Balanced and DLAA, M for Performance and L for Ultra Performance.\n"
+                      "CPU: none. GPU: medium with F, high with K, M and L.",
+                      "Qual dos modelos de IA da NVIDIA o DLSS e o DLAA usam. F é o mais antigo e leve, M e L são os "
+                      "mais novos e pesados, principalmente nas placas RTX 20 e 30. Auto deixa o DLSS escolher, hoje "
+                      "K para Qualidade, Equilibrado e DLAA, M para Desempenho e L para Ultra desempenho.\n"
+                      "CPU: nenhum. GPU: médio com F, alto com K, M e L.")))
         g_settings.dlss_model = presets[m];
 }
 #endif
@@ -627,8 +629,8 @@ static void file_note(const char *what, int i, unsigned err) {
     // (nvngx_dlss.dll is NVIDIA's, not shipped: README.md; the others are in the release, tools/za/dist.sh)
     const char *from = i == DLL_DLSS ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
                                           "É um arquivo da NVIDIA e não vem com o ZA Recomp.")
-                                     : TR("It comes with ZA Recomp: unzip the download again.",
-                                          "Ele vem com o ZA Recomp: extraia o download de novo.");
+                                     : TR("It comes with ZA Recomp. Unzip the download again.",
+                                          "Ele vem com o ZA Recomp. Extraia o download de novo.");
     if (err == DLL_MISSING)
         snprintf(text, sizeof text, TR("%s %s is missing. Put it in %s. %s", "%s Falta o %s. Coloque-o em %s. %s"), what, name,
                  dir, from);
@@ -643,16 +645,17 @@ static void dlss_note(bool aa) {
     unsigned code;
     bool old;
     const int why = vk_dlaa_why(&code, &old);
-    const char *what = aa ? TR("DLAA isn't running (the game's smoothing is used).", "O DLAA não está ativo (vale a suavização do jogo).")
-                          : TR("DLSS isn't running (bilinear scaling is used).", "O DLSS não está ativo (vale a ampliação bilinear).");
+    const char *what = aa ? TR("DLAA isn't running (the game's own smoothing is used).",
+                               "O DLAA não está ativo (a suavização do jogo é usada).")
+                          : TR("DLSS isn't running (Bilinear is used).", "O DLSS não está ativo (o Bilinear é usado).");
     char text[600];
     const char *say = NULL;
     if (why == DLAA_WHY_DX12 || (!vk_dlaa_wanted() && g_settings.dx12))
         // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
-        say = TR("It works only with Graphics API = Vulkan: DirectX 12 is on.", "Só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.");
+        say = TR("It needs Graphics API set to Vulkan.", "Ele precisa da API gráfica em Vulkan.");
     else if (why == DLAA_WHY_CARD || why == DLAA_WHY_NO_DRIVER)
-        say = TR("Not supported here: it needs an NVIDIA RTX card and NVIDIA's driver.",
-                 "Sem suporte aqui: precisa de uma placa NVIDIA RTX e do driver da NVIDIA.");
+        say = TR("It needs an NVIDIA RTX card and NVIDIA's driver.",
+                 "Ele precisa de uma placa NVIDIA RTX e do driver da NVIDIA.");
     else if (dll_error(DLL_DLSS)) {
         file_note(what, DLL_DLSS, dll_error(DLL_DLSS));
         return;
@@ -663,14 +666,15 @@ static void dlss_note(bool aa) {
         problem_note(text);
         return;
     } else if (!vk_dlaa_wanted())
-        say = TR("It starts with the next start of the game.", "Começa no próximo início do jogo.");
+        say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
     else if (why == DLAA_WHY_MODEL)
-        say = TR("nvngx_dlss.dll is there now: restart the game to use it.", "O nvngx_dlss.dll já está lá: reinicie o jogo para usá-lo.");
+        say = TR("nvngx_dlss.dll is there now. Restart the game to use it.",
+                 "O nvngx_dlss.dll já está lá. Reinicie o jogo para usá-lo.");
     else if (old)
-        say = TR("NVIDIA's driver is too old for it: update the driver.", "O driver da NVIDIA é antigo demais: atualize o driver.");
+        say = TR("NVIDIA's driver is too old. Update it.", "O driver da NVIDIA é antigo demais. Atualize-o.");
     else if (code) {
-        snprintf(text, sizeof text, TR("%s NVIDIA's DLSS refused to start (error %08x): update the driver.",
-                                       "%s O DLSS da NVIDIA não quis iniciar (erro %08x): atualize o driver."), what, code);
+        snprintf(text, sizeof text, TR("%s NVIDIA's DLSS didn't start (error %08x). Update the driver.",
+                                       "%s O DLSS da NVIDIA não iniciou (erro %08x). Atualize o driver."), what, code);
         problem_note(text);
         return;
     } else
@@ -685,11 +689,12 @@ static void fsr3_note(void) {
     unsigned err;
     bool stopped;
     const int state = vk_fsr3_state(&err, &stopped);
-    const char *what = TR("FSR 3.1 isn't running (FSR 2 is used).", "O FSR 3.1 não está ativo (vale o FSR 2).");
+    const char *what = TR("FSR 3.1 isn't running (FSR 2 is used).", "O FSR 3.1 não está ativo (o FSR 2 é usado).");
     char text[600];
     if (stopped)
-        snprintf(text, sizeof text, "%s %s", what, TR("It stopped after errors. Changing its settings starts it again.",
-                                                      "Parou após erros. Mudar as configurações o inicia de novo."));
+        snprintf(text, sizeof text, "%s %s", what, TR("It stopped after errors. Change its settings to start it again.",
+                                                      "Parou após erros. Mude as configurações dele para iniciar de "
+                                                      "novo."));
     else if (state > 0 && !err)
         return;
     else if (state > 0)
@@ -710,7 +715,7 @@ static void fsr3_note(void) {
 // Graphics API = DirectX 12: its files (vulkan/device.c ui_window_init takes them at the start)
 static void dx12_note(void) {
     const int state = vk_dx12_state();
-    const char *off = TR("DirectX 12 isn't running (Vulkan is used).", "O DirectX 12 não está ativo (vale o Vulkan).");
+    const char *off = TR("DirectX 12 isn't running (Vulkan is used).", "O DirectX 12 não está ativo (o Vulkan é usado).");
     for (int i = DLL_DZN; i <= DLL_D3D12CORE; i++)
         if (dll_error(i)) {
             file_note(state != 1 && i == DLL_DZN ? off : TR("DirectX 12 may not work.", "O DirectX 12 pode não funcionar."), i,
@@ -720,14 +725,15 @@ static void dx12_note(void) {
     if (state == 1) return;
     char icd[1100], text[1800];
     if (!rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd))
-        snprintf(text, sizeof text, TR("%s dx12\\dzn_icd.x86_64.json is missing from %s. It comes with ZA Recomp: unzip the "
-                                       "download again.",
-                                       "%s Falta o dx12\\dzn_icd.x86_64.json em %s. Ele vem com o ZA Recomp: extraia o download "
-                                       "de novo."), off, dll_folder());
+        snprintf(text, sizeof text, TR("%s dx12\\dzn_icd.x86_64.json is missing from %s. It comes with ZA Recomp. Unzip "
+                                       "the download again.",
+                                       "%s Falta o dx12\\dzn_icd.x86_64.json em %s. Ele vem com o ZA Recomp. Extraia "
+                                       "o download de novo."), off, dll_folder());
     else
         snprintf(text, sizeof text, "%s %s", off,
-                 state < 0 ? TR("Its files are there now: restart the game to use it.", "Os arquivos já estão lá: reinicie o jogo para usá-lo.")
-                           : TR("It starts with the next start of the game.", "Começa no próximo início do jogo."));
+                 state < 0 ? TR("Its files are there now. Restart the game to use it.",
+                                "Os arquivos já estão lá. Reinicie o jogo para usá-lo.")
+                           : TR("It needs a game restart.", "Precisa reiniciar o jogo."));
     problem_note(text);
 }
 #endif
@@ -743,12 +749,12 @@ static void tab_display(bool in_game) {
         int n = 1 + vk_gpu_names(gpus + 1, 8), g = 0;
         for (int i = 1; i < n && !g; i++) if (!strcmp(gpus[i], g_settings.gpu_name)) g = i;  // (the first: as pick_device)
         if (n > 2 && opt_choice(TR("Graphics card", "Placa de vídeo"), &g, gpus, n, 0,
-                                TR("The graphics card the game runs on. Auto: a dedicated one before the one built "
-                                   "into the processor. On a laptop with two, pick the other one if the game crashes "
-                                   "on its choice. Applies from the next start.",
-                                   "A placa de vídeo em que o jogo roda. Auto: uma dedicada antes da integrada ao "
-                                   "processador. Num notebook com duas, escolha a outra se o jogo travar na escolha "
-                                   "dele. Vale a partir do próximo início.")))
+                                TR("Which graphics card (GPU) the game runs on. Auto picks a dedicated card over the "
+                                   "one built into the CPU. Change it if the game crashes or uses the wrong card, for "
+                                   "example on a laptop with two. Needs a game restart.",
+                                   "Em qual placa de vídeo (GPU) o jogo roda. Auto escolhe uma placa dedicada em vez "
+                                   "da integrada à CPU. Mude se o jogo travar ou usar a placa errada, por exemplo "
+                                   "num notebook com duas. Precisa reiniciar o jogo.")))
         {
             snprintf(g_settings.gpu_name, sizeof g_settings.gpu_name, "%s", g ? gpus[g] : "");
             g_settings.video_rec = VREC_ASK;  // (the next start offers the video settings recommended for that GPU)
@@ -760,40 +766,44 @@ static void tab_display(bool in_game) {
         const char *apis[2] = {"Vulkan", "DirectX 12"};
         int a = g_settings.dx12 ? 1 : 0;
         if (opt_choice(TR("Graphics API", "API gráfica"), &a, apis, 2, 0,
-                       TR("Vulkan: your graphics card's own Vulkan driver (the default). DirectX 12: the same renderer "
-                          "on your card's DirectX 12 driver - try it if the game crashes on Vulkan (some AMD cards). "
-                          "Applies from the next start; if DirectX 12 fails to start, the next start uses Vulkan.",
-                          "Vulkan: o driver Vulkan da sua placa de vídeo (o padrão). DirectX 12: o mesmo renderizador no "
-                          "driver DirectX 12 da placa - experimente se o jogo travar no Vulkan (algumas placas AMD). "
-                          "Vale a partir do próximo início; se o DirectX 12 não iniciar, o próximo início usa Vulkan.")))
+                       TR("Which driver of your graphics card draws the game. Vulkan is the normal choice. Try DirectX "
+                          "12 if the game crashes on Vulkan, as it does on some AMD cards. On NVIDIA cards, or if "
+                          "DirectX 12 can't start, the game goes back to Vulkan by itself. Needs a game restart.",
+                          "Qual driver da placa de vídeo desenha o jogo. Vulkan é a escolha normal. Experimente "
+                          "DirectX 12 se o jogo travar no Vulkan, como acontece em algumas placas AMD. Em placas "
+                          "NVIDIA, ou se o DirectX 12 não iniciar, o jogo volta sozinho para o Vulkan. Precisa "
+                          "reiniciar o jogo.")))
             g_settings.dx12 = a == 1;
         if (g_settings.dx12) dx12_note();
     }
 #endif
     {
-        const char *aspects[] = {TR("Auto", "Automática"), "4:3", "16:10", "16:9", "21:9"};
+        const char *aspects[] = {TR("Auto", "Auto"), "4:3", "16:10", "16:9", "21:9"};
         static const int order[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
         int pick = 0;
         for (int i = 0; i < 5; i++) if (order[i] == g_settings.aspect) pick = i;
         // (Pokémon Z-A: with its camera hook - runtime/hle/widescreen.c -, else always 16:9)
         if (opt_choice(TR("Aspect ratio", "Proporção"), &pick, aspects, 5, 0,
-                       TR("Auto: the picture has the shape of your screen or window, without bars. A wider one shows more on "
-                          "the sides, a taller one more above and below. The others: that shape, with black bars around it "
-                          "where the screen has another one. 16:9 is the game's own.",
-                          "Automática: a imagem tem a forma da sua tela ou janela, sem barras. Uma mais larga mostra mais dos "
-                          "lados, uma mais alta mostra mais em cima e embaixo. As outras: essa forma, com barras pretas em "
-                          "volta quando a tela tem outra. 16:9 é a do próprio jogo.")))
+                       TR("The shape of the picture. Auto fills your display or window without black bars: a wider one "
+                          "shows more at the sides, a taller one more above and below. The other choices keep their own "
+                          "shape and add black bars where it doesn't fit. 16:9 is the original game's shape.",
+                          "O formato da imagem. Auto preenche a tela ou janela sem barras pretas: uma mais larga "
+                          "mostra mais dos lados, uma mais alta mostra mais em cima e embaixo. As outras opções "
+                          "mantêm o próprio formato, com barras pretas onde sobra espaço. 16:9 é o formato do jogo "
+                          "original.")))
             g_settings.aspect = order[pick];
     }
     if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
     if (!la)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
         opt_int(TR("HUD width", "Largura do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
-                TR("When the picture isn't 16:9: how far the minimap, the party and the other corners of the HUD move out "
-                   "to the picture's edges. 16:9: they stay where the game puts them, in the middle. 100%: all the way "
-                   "out. Menus stay in the middle.",
-                   "Quando a imagem não é 16:9: quanto o minimapa, a equipe e os outros cantos do HUD se afastam até as "
-                   "bordas da imagem. 16:9: ficam onde o jogo os coloca, no meio. 100%: até a borda. Os menus ficam no "
-                   "meio."),
+                TR("How far the minimap, your party and the other corners of the HUD move out to the edges when the "
+                   "picture isn't 16:9. 16:9 leaves them where the original game has them, 100% moves them all the way "
+                   "out. Menus always stay in the middle.\n"
+                   "CPU: none. GPU: none.",
+                   "O quanto o minimapa, a equipe e os outros cantos do HUD vão até as bordas quando a imagem não é "
+                   "16:9. 16:9 deixa tudo onde o jogo original coloca, 100% leva até a borda. Os menus ficam sempre "
+                   "no meio.\n"
+                   "CPU: nenhum. GPU: nenhum."),
                 "16:9");
     if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
         ImGui::BeginDisabled(widescreen_no_camera());
@@ -809,12 +819,14 @@ static void tab_display(bool in_game) {
     }
     bool fs = g_settings.fullscreen;
     if (opt_toggle(TR("Fullscreen", "Tela cheia"), &fs, false,
-                   TR("Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.", "Ocupa a tela toda. Também: F11, Alt+Enter ou Cmd+Ctrl+F."))) {
+                   TR("Fills the whole display. You can also press F11, Alt+Enter or, on a Mac, Cmd+Ctrl+F.",
+                      "Ocupa a tela toda. Você também pode apertar F11, Alt+Enter ou, no Mac, Cmd+Ctrl+F."))) {
         g_settings.fullscreen = fs;
         g_want_fullscreen_apply.store(true);
     }
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
-               TR("Shows the frame rate in the top right corner.", "Mostra a taxa de quadros no canto superior direito."));
+               TR("Shows the frames per second (FPS) in the top right corner.",
+                  "Mostra os quadros por segundo (FPS) no canto superior direito."));
     {   // Pokémon Z-A's frame rate (runtime/hle/framepace.c za_fps_target): applies from the next frame. fps60 goes along
         // for the game versions that only have 30 and 60 (1.0.0, 2.0.0), as do the two rows after it, shown in those only.
         // Shown on the start screen too (saved for the next start); in game only with the frame hook (a supported game
@@ -822,8 +834,8 @@ static void tab_display(bool in_game) {
         extern bool g_za_frame_hook, g_za_any_rate, g_fps60_fell_back;
         if (!in_game || g_za_frame_hook) {  // (g_game_is_la stays 1 until the boot: no help on the start screen)
             static const int fps[] = {30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240, 1000};
-            const char *rates[] = {TR("30 fps (Switch)", "30 fps (Switch)"), "40 fps", "45 fps", "50 fps", "60 fps", "72 fps", "75 fps",
-                                   "90 fps", "100 fps", "120 fps", "144 fps", "165 fps", "240 fps", TR("Uncapped", "Sem limite")};
+            const char *rates[] = {TR("30 FPS (Switch)", "30 FPS (Switch)"), "40 FPS", "45 FPS", "50 FPS", "60 FPS", "72 FPS", "75 FPS",
+                                   "90 FPS", "100 FPS", "120 FPS", "144 FPS", "165 FPS", "240 FPS", TR("Uncapped", "Sem limite")};
             const int nfps = (int)(sizeof fps / sizeof fps[0]);
             bool two = in_game && !g_za_any_rate;
             int now = g_settings.fps_target && !two ? g_settings.fps_target : g_settings.fps60 ? 60 : 30, fr = 0;
@@ -832,64 +844,70 @@ static void tab_display(bool in_game) {
             const char *rates_two[] = {rates[0], rates[4]};
             if (two) fr = g_settings.fps60;
             if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
-                           TR("The most frames a second. It is only a limit: with fewer frames the game still runs at its normal "
-                              "speed, down to 30 fps. Below that it slows down, as on the Switch. Uncapped: as many as this PC makes. With Frame pacing "
-                              "on Smooth, never more than the display's refresh rate. Game versions before 2.0.2 have 30 and "
-                              "60 only.",
-                              "O máximo de quadros por segundo. É só um limite: com menos quadros o jogo continua na velocidade "
-                              "normal, até 30 fps. Abaixo disso ele fica mais lento, como no Switch. Sem limite: quantos este PC fizer. Com "
-                              "Ritmo dos quadros em Suave, nunca mais que a taxa de atualização da tela. As versões do jogo "
-                              "anteriores à 2.0.2 só têm 30 e 60."))) {
+                           TR("The most frames per second (FPS) the game may draw. Higher looks smoother and makes the "
+                              "CPU and GPU work harder. With fewer FPS the game keeps its normal speed down to 30 and "
+                              "slows down below that, as on the Switch. With Frame pacing on Smooth, the limit is your "
+                              "display's refresh rate. Before game version 2.0.2 there are only 30 and 60.",
+                              "O máximo de quadros por segundo (FPS) que o jogo pode desenhar. Mais alto fica mais "
+                              "fluido e exige mais da CPU e da GPU. Com menos FPS o jogo mantém a velocidade normal "
+                              "até 30 e fica mais lento abaixo disso, como no Switch. Com Ritmo dos quadros em "
+                              "Suave, o limite é a taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
+                              "só têm 30 e 60."))) {
                 int n = two ? fps_two[fr] : fps[fr];
                 g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
             }
             if (two && g_settings.fps60 && g_fps60_fell_back)
-                opt_note(TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+                opt_note(TR("Running at 30 FPS: this PC didn't keep 60 FPS.", "Rodando a 30 FPS: este PC não segurou 60 FPS."));
             if (two) {
                 bool fall = !g_settings.fps60_lock;
                 ImGui::BeginDisabled(!g_settings.fps60);
-                if (opt_toggle(TR("Drop to 30 fps when needed", "Cair para 30 fps quando preciso"), &fall, false,
-                               TR("With 60 fps: when this PC doesn't keep 60 for a few seconds, the game goes back to 30 fps by "
-                                  "itself instead of running in slow motion (choose 60 fps again to retry). Off: it stays at "
-                                  "60 - smoother when the PC keeps up, slow motion whenever it doesn't.",
-                                  "Com 60 fps: quando este PC não segura 60 por alguns segundos, o jogo volta para 30 fps sozinho "
-                                  "em vez de rodar em câmera lenta (escolha 60 fps de novo para tentar outra vez). Desligado: "
-                                  "fica em 60 - mais fluido quando o PC acompanha, câmera lenta quando não acompanha.")))
+                if (opt_toggle(TR("Drop to 30 FPS when needed", "Cair para 30 FPS quando preciso"), &fall, false,
+                               TR("Switches from 60 to 30 FPS by itself when this PC stays below 50 FPS for a few "
+                                  "seconds. To try 60 again, choose it again in Frame rate. Off: the limit stays at 60, "
+                                  "which looks smoother but less even when the PC can't keep up.",
+                                  "Passa sozinho de 60 para 30 FPS quando este PC fica abaixo de 50 FPS por alguns "
+                                  "segundos. Para tentar 60 outra vez, escolha de novo em Taxa de quadros. "
+                                  "Desligado: o limite continua em 60, mais fluido, mas menos regular quando o PC "
+                                  "não acompanha.")))
                     g_settings.fps60_lock = !fall;
                 ImGui::EndDisabled();
                 opt_toggle(TR("Constant game speed", "Velocidade constante"), &g_settings.frame_dt, true,
-                           TR("The world runs at the same speed from 30 to 60 fps: the game's step comes from the time that "
-                              "really passed, so 50 fps plays at full speed, not in slow motion. Below 30 fps it slows down, "
-                              "as on the Switch (bigger steps make dash moves miss). Off: the game's own step - below the "
-                              "chosen rate everything moves in slow motion. Applies from the next frame.",
-                              "O mundo roda na mesma velocidade de 30 a 60 fps: o passo do jogo vem do tempo que realmente "
-                              "passou, então 50 fps joga em velocidade normal, não em câmera lenta. Abaixo de 30 fps fica "
-                              "mais lento, como no Switch (passos maiores fazem golpes de investida errarem). Desligado: o "
-                              "passo do próprio jogo - abaixo da taxa escolhida tudo fica em câmera lenta. Vale a partir do "
-                              "próximo quadro."));
+                           TR("Keeps the game at its normal speed from 30 to 60 FPS, even when this PC can't reach the "
+                              "chosen frame rate. Below 30 FPS it slows down, as on the Switch. Off: everything moves "
+                              "in slow motion whenever the FPS fall below the chosen rate. Leave it on.\n"
+                              "CPU: none. GPU: none.",
+                              "Mantém o jogo na velocidade normal de 30 a 60 FPS, mesmo quando este PC não alcança a "
+                              "taxa de quadros escolhida. Abaixo de 30 FPS ele fica mais lento, como no Switch. "
+                              "Desligado: tudo fica em câmera lenta quando o FPS cai abaixo da taxa escolhida. Deixe "
+                              "ligado.\n"
+                              "CPU: nenhum. GPU: nenhum."));
             }
             opt_toggle(TR("Smooth distant animation", "Animação suave à distância"), &g_settings.smooth_anim, true,
-                       TR("Characters and Pokémon away from the camera animate every frame, as those close by do, instead of "
-                          "in visible steps. Costs a little CPU in crowded places. Off: the game's own. Game version 2.0.2 only.",
-                          "Personagens e Pokémon longe da câmera animam a cada quadro, como os que estão perto, em vez de "
-                          "em passos visíveis. Custa um pouco de CPU em lugares cheios. Desligado: o do próprio jogo. "
-                          "Apenas na versão 2.0.2 do jogo."));
+                       TR("Characters and Pokémon far from the camera move smoothly instead of in visible steps. Turn "
+                          "it off if the FPS drop in crowded places because of a weak CPU. Game version 2.0.2 only.\n"
+                          "CPU: low.",
+                          "Personagens e Pokémon longe da câmera se movem de forma fluida, e não aos saltos. "
+                          "Desligue se o FPS cair em lugares cheios por causa de uma CPU fraca. Só na versão 2.0.2 "
+                          "do jogo.\n"
+                          "CPU: baixo."));
             {   // #190: cache/maxlod (runtime/ui/launcher.mm launcher_maxlod_kick), layered from the next start
                 bool was = g_settings.full_detail;
                 opt_toggle(TR("Full-detail models", "Modelos sempre detalhados"), &g_settings.full_detail, false,
-                           TR("Characters, Pokémon and buildings keep their full detail at any distance, instead of the "
-                              "simpler versions the game swaps in far away (less visible popping as you walk). Costs some "
-                              "GPU time in crowded places. Made from your own game files the first time (about 2 "
-                              "minutes, in the background); applies from the next start.",
-                              "Personagens, Pokémon e construções ficam com todo o detalhe a qualquer distância, em vez "
-                              "das versões mais simples que o jogo troca de longe (menos troca visível enquanto anda). "
-                              "Custa um pouco de GPU em lugares cheios. Feito a partir dos seus próprios arquivos do jogo "
-                              "na primeira vez (cerca de 2 minutos, em segundo plano); vale a partir da próxima abertura."));
+                           TR("Characters, Pokémon and buildings always use their most detailed models. Normally the "
+                              "game swaps in simpler ones far away, and you can see them change as you walk. The first "
+                              "time, they are made from your own game files (about 2 minutes, in the background). Needs "
+                              "a game restart.\n"
+                              "CPU: none. GPU: low.",
+                              "Personagens, Pokémon e prédios usam sempre os modelos mais detalhados. Normalmente o "
+                              "jogo troca por versões mais simples de longe, e dá para ver a troca enquanto você "
+                              "anda. Na primeira vez, são feitos a partir dos seus arquivos do jogo (cerca de 2 "
+                              "minutos, em segundo plano). Precisa reiniciar o jogo.\n"
+                              "CPU: nenhum. GPU: baixo."));
                 if (g_settings.full_detail && !was) launcher_maxlod_kick();
                 int st = g_settings.full_detail ? launcher_maxlod_state() : 0;
                 if (st == 1) opt_note(TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
                 else if (st == 2 && in_game && !g_maxlod_on)
-                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+                    opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
             {   // #190: cache/drawdist (runtime/ui/launcher.mm launcher_drawdist_kick), layered from the next start
                 static const int pcts[] = {100, 150, 200, 300};
@@ -898,22 +916,24 @@ static void tab_display(bool in_game) {
                 const char *dd[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
                 int was = g_settings.draw_dist;
                 if (opt_choice(TR("Draw distance", "Distância de visão"), &di, dd, 4, 0,
-                               TR("How far away objects, people and Pokémon are drawn and keep their detail: the game's "
-                                  "own distances (people's simpler versions from 8 m, objects hidden past 65 or 130 m) "
-                                  "times this. Less popping in as you walk; costs GPU time in busy places. Made from your "
-                                  "own game files (a few seconds, in the background); applies from the next start.",
-                                  "A que distância objetos, pessoas e Pokémon são desenhados e mantêm o detalhe: as "
-                                  "distâncias do próprio jogo (versões simples das pessoas a partir de 8 m, objetos "
-                                  "escondidos depois de 65 ou 130 m) vezes este valor. Menos coisas surgindo enquanto "
-                                  "anda; custa GPU em lugares cheios. Feito a partir dos seus arquivos do jogo (alguns "
-                                  "segundos, em segundo plano); vale a partir da próxima abertura.")))
+                               TR("How far away objects, people and Pokémon are drawn and keep their detail, as a "
+                                  "multiple of the original distances. Originally people lose detail from 8 m on, and "
+                                  "objects disappear past 65 or 130 m. Higher means less popping in as you walk. Made "
+                                  "from your own game files in a few seconds. Needs a game restart.\n"
+                                  "CPU: none. GPU: low.",
+                                  "A que distância objetos, pessoas e Pokémon são desenhados e mantêm o detalhe, em "
+                                  "múltiplos das distâncias originais. No original, as pessoas perdem detalhe a "
+                                  "partir de 8 m e os objetos somem depois de 65 ou 130 m. Mais alto, menos coisas "
+                                  "surgem do nada enquanto você anda. Feito a partir dos seus arquivos do jogo em "
+                                  "alguns segundos. Precisa reiniciar o jogo.\n"
+                                  "CPU: nenhum. GPU: baixo.")))
                     g_settings.draw_dist = pcts[di];
                 if (g_settings.draw_dist != was) launcher_drawdist_kick();
                 int st = launcher_drawdist_state();
                 if (g_settings.draw_dist != 100 && st == 1)
                     opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
                 else if (st == 2 && in_game && g_settings.draw_dist != g_drawdist_pct)
-                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+                    opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
             {   // cache/popin (runtime/ui/launcher.mm launcher_popin_kick), layered from the next start
                 static const int pcts[] = {100, 150, 200, 300};
@@ -924,24 +944,29 @@ static void tab_display(bool in_game) {
                     if (wl == pcts[i]) li = i;
                 }
                 if (opt_choice(TR("Appear distance", "Distância de surgimento"), &ai, ds, 4, 0,
-                               TR("How far away people and Pokémon appear: about 50 m in the game, times this. Item balls "
-                                  "and field objects go up to 1.5x. Trainers and random items keep the game's distance.\n"
-                                  "CPU: medium at 2x, high at 3x. GPU: low.\n"
-                                  "Made from your game files in about ten seconds; applies from the next start.",
-                                  "A que distância pessoas e Pokémon surgem: cerca de 50 m no jogo, vezes este valor. "
-                                  "Itens e objetos de campo vão até 1.5x. Treinadores e itens aleatórios ficam com a do "
-                                  "jogo.\nCPU: médio em 2x, alto em 3x. GPU: baixo.\n"
-                                  "Feito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir da "
-                                  "próxima abertura.")))
+                               TR("How far away people and Pokémon appear, as a multiple of the original distance "
+                                  "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
+                                  "keep the original distance. Made from your own game files in about ten seconds. "
+                                  "Needs a game restart.\n"
+                                  "CPU: medium at 2x, high at 3x. GPU: low.",
+                                  "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
+                                  "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
+                                  "itens aleatórios ficam na distância original. Feito a partir dos seus arquivos do "
+                                  "jogo em cerca de dez segundos. Precisa reiniciar o jogo.\n"
+                                  "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.appear_dist = pcts[ai];
                 if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 3, 0,
-                               TR("How far away detailed parts of the city and the wild zones load: about 70 to 250 m in "
-                                  "the game, times this.\nCPU: low. GPU: low to medium. Memory: medium.\n"
-                                  "Made from your game files in about ten seconds; applies from the next start.",
-                                  "A que distância partes detalhadas da cidade e das zonas selvagens são carregadas: cerca "
-                                  "de 70 a 250 m no jogo, vezes este valor.\nCPU: baixo. GPU: baixo a médio. Memória: "
-                                  "médio.\nFeito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir "
-                                  "da próxima abertura.")))
+                               TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
+                                  "of the original distances (about 70 to 250 m). Higher means less of the city popping "
+                                  "in as you walk, for a little more memory. Made from your own game files in about ten "
+                                  "seconds. Needs a game restart.\n"
+                                  "CPU: none. GPU: none.",
+                                  "A que distância as partes detalhadas da cidade e das zonas selvagens são "
+                                  "carregadas, em múltiplos das distâncias originais (cerca de 70 a 250 m). Mais "
+                                  "alto, menos partes da cidade surgem do nada enquanto você anda, por um pouco mais "
+                                  "de memória. Feito a partir dos seus arquivos do jogo em cerca de dez segundos. "
+                                  "Precisa reiniciar o jogo.\n"
+                                  "CPU: nenhum. GPU: nenhum.")))
                     g_settings.load_dist = pcts[li];
                 if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
                 int st = launcher_popin_state();
@@ -950,7 +975,7 @@ static void tab_display(bool in_game) {
                     opt_note(TR("Preparing the distances...", "Preparando as distâncias..."));
                 else if (!own && st == 2 && in_game &&
                          (g_settings.appear_dist != g_popin_appear || g_settings.load_dist != g_popin_load))
-                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+                    opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
         }
     }
@@ -958,22 +983,27 @@ static void tab_display(bool in_game) {
         int tf = g_settings.aniso16 ? 1 : 0;
         const char *tfs[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
         if (opt_choice(TR("Texture filtering", "Filtragem de texturas"), &tf, tfs, 2, 0,
-                       TR("High: 16x anisotropic and trilinear filtering - the ground and walls stay sharp at a distance and "
-                          "at grazing angles, with no visible bands where their detail steps down. Game's: as on the Switch.",
-                          "Alta: filtragem anisotrópica 16x e trilinear - o chão e as paredes ficam nítidos de longe e em "
-                          "ângulos rasos, sem faixas visíveis onde o detalhe diminui. Do jogo: como no Switch.")))
+                       TR("How sharp the ground and walls look far away and at low angles. High: sharp, with no visible "
+                          "bands where the detail changes (16x anisotropic and trilinear filtering). Game's: blurrier, "
+                          "as on the Switch.",
+                          "O quão nítidos o chão e as paredes ficam de longe e em ângulos baixos. Alta: nítidos, sem "
+                          "faixas visíveis onde o detalhe muda (filtragem anisotrópica 16x e trilinear). Do jogo: "
+                          "mais borrados, como no Switch.")))
             g_settings.aniso16 = tf == 1;
     }
 #ifndef __APPLE__
     {   // HDR output (runtime/nvn/vulkan/device.c create_swapchain, exec.c vk_hdr_encode): applies at once
         bool avail = vk_hdr_state() > 0;
         opt_toggle(TR("HDR", "HDR"), &g_settings.hdr, false,
-                   avail ? TR("For HDR displays: the game's bright highlights - sky, sun, lights, neon - get brighter than "
-                              "white, up to the peak brightness below. The HUD and menus stay at the UI brightness.",
-                              "Para telas HDR: os pontos mais claros do jogo - céu, sol, luzes, neon - ficam mais claros que o "
-                              "branco, até o brilho máximo abaixo. O HUD e os menus ficam no brilho da interface.")
-                         : TR("Needs an HDR display with HDR turned on in Windows (Settings > System > Display > Use HDR).",
-                              "Precisa de uma tela HDR com o HDR ligado no Windows (Configurações > Sistema > Tela > Usar HDR)."));
+                   avail ? TR("Makes the sky, the sun, lights and neon brighter than normal white on an HDR display, up "
+                              "to the HDR peak brightness below. The HUD and menus stay at the HDR UI brightness.",
+                              "Deixa o céu, o sol, as luzes e o neon mais claros que o branco normal numa tela HDR, "
+                              "até o Brilho máximo do HDR abaixo. O HUD e os menus ficam no Brilho da interface no "
+                              "HDR.")
+                         : TR("Makes the sky, the sun, lights and neon brighter than normal white. Needs an HDR display "
+                              "with HDR turned on in Windows (Settings > System > Display > Use HDR).",
+                              "Deixa o céu, o sol, as luzes e o neon mais claros que o branco normal. Precisa de uma "
+                              "tela HDR com o HDR ligado no Windows (Configurações > Sistema > Tela > Usar HDR)."));
         {
             static const int peaks[] = {400, 600, 800, 1000, 1500}, papers[] = {100, 150, 200, 250, 300};
             static const char *const peak_names[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"};
@@ -985,15 +1015,23 @@ static void tab_display(bool in_game) {
             }
             if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
-                           TR("The brightest highlights. Set it to your display's peak (its HDR rating: DisplayHDR 600 = 600 "
-                              "nits) or a little below.",
-                              "Os pontos mais claros. Use o pico da sua tela (a classificação HDR: DisplayHDR 600 = 600 nits) "
-                              "ou um pouco menos.")))
+                           TR("How bright the brightest spots get. Set it to your display's peak brightness or a little "
+                              "below. The display's HDR rating tells you: DisplayHDR 600 means 600 nits.\n"
+                              "CPU: none. GPU: none.",
+                              "O quão claros ficam os pontos mais claros. Use o brilho máximo da sua tela ou um "
+                              "pouco menos. A classificação HDR da tela diz qual é: DisplayHDR 600 significa 600 "
+                              "nits.\n"
+                              "CPU: nenhum. GPU: nenhum.")))
                 g_settings.hdr_peak = peaks[pk];
             if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
-                           TR("White in the HUD and menus, and the rest of the picture below its highlights (\"paper white\").",
-                              "O branco do HUD e dos menus, e o resto da imagem abaixo dos pontos mais claros (\"branco de papel\").")))
+                           TR("How bright white is in the HUD, in menus and in the normal parts of the picture (\"paper "
+                              "white\"). Raise it if the game looks too dark, lower it if menus are too bright.\n"
+                              "CPU: none. GPU: none.",
+                              "O quão claro é o branco no HUD, nos menus e nas partes normais da imagem (\"branco de "
+                              "papel\"). Aumente se o jogo parecer escuro, diminua se os menus estiverem claros "
+                              "demais.\n"
+                              "CPU: nenhum. GPU: nenhum.")))
                 g_settings.hdr_paper = papers[pw];
         }
     }
@@ -1003,34 +1041,38 @@ static void tab_display(bool in_game) {
         int fp = g_settings.present_fifo ? 1 : 0;
         const char *fps_[] = {TR("Standard", "Padrão"), TR("Smooth", "Suave")};
         if (opt_choice(TR("Frame pacing", "Ritmo dos quadros"), &fp, fps_, 2, 0,
-                       TR("Smooth: every frame waits for its own refresh of the display (FIFO). Try it if the game "
-                          "sometimes stutters for a few seconds while the counter still shows 60 fps. Standard: the "
-                          "newest frame is shown at each refresh (mailbox) - keeps the game at full speed when Windows "
-                          "is slow to show the window (screen recording, a busy desktop).",
-                          "Suave: cada quadro espera a sua própria atualização da tela (FIFO). Experimente se o jogo às "
-                          "vezes engasga por alguns segundos enquanto o contador ainda mostra 60 fps. Padrão: o quadro mais "
-                          "novo aparece a cada atualização (mailbox) - mantém o jogo na velocidade total quando o Windows "
-                          "demora para mostrar a janela (gravação de tela, área de trabalho ocupada).")))
+                       TR("How finished frames reach your display. Standard shows the newest frame at each refresh and "
+                          "keeps the game at full speed while Windows is busy, for example with screen recording. "
+                          "Smooth shows every frame in turn. Try Smooth if the game sometimes stutters for a few "
+                          "seconds while the counter still shows 60 FPS.",
+                          "Como os quadros prontos chegam à tela. Padrão mostra o quadro mais novo a cada "
+                          "atualização e mantém o jogo na velocidade total enquanto o Windows está ocupado, por "
+                          "exemplo gravando a tela. Suave mostra todos os quadros, um de cada vez. Experimente Suave "
+                          "se o jogo às vezes engasgar por alguns segundos com o contador ainda em 60 FPS.")))
             g_settings.present_fifo = fp == 1;
     }
     if (!menu_la_rows()) {  // NVIDIA Reflex (runtime/nvn/vulkan/reflex.c): applies at once
         const char *modes[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("On + Boost", "Ligado + Boost")};
         const int st = vk_rfx_state();
         const char *text =
-            st == RFX_NOT_NVIDIA ? TR("Shortens the delay between pressing a button and seeing the result. Needs an NVIDIA graphics card.",
-                                      "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de uma placa de vídeo NVIDIA.")
+            st == RFX_NOT_NVIDIA ? TR("Shortens the delay between pressing a button and seeing the result. Needs an "
+                                      "NVIDIA card.",
+                                      "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de uma placa "
+                                      "NVIDIA.")
             : st == RFX_DX12 ? TR("Shortens the delay between pressing a button and seeing the result. Needs Graphics API set to Vulkan.",
                                   "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
             : st == RFX_OLD_DRIVER ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer NVIDIA driver.",
                                         "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver NVIDIA mais novo.")
-            : TR("Shortens the delay between pressing a button and seeing the result: the game waits before it reads the "
-                 "controller, not after. Helps most with a frame rate limit, or when the graphics card is what limits the "
-                 "frame rate. On + Boost: also keeps the graphics card at a high clock speed, which can help when the processor "
-                 "is the limit; uses more power. Performance cost: CPU none, GPU very low. Applies at once.",
-                 "Reduz o atraso entre apertar um botão e ver o resultado: o jogo espera antes de ler o controle, não depois. "
-                 "Ajuda mais com um limite de quadros, ou quando a placa de vídeo é o que limita a taxa de quadros. Ligado + "
-                 "Boost: também mantém a placa de vídeo em velocidade alta, o que pode ajudar quando o processador é o limite; "
-                 "gasta mais energia. Custo de desempenho: CPU nenhum, GPU muito baixo. Vale na hora.");
+            : TR("Shortens the delay between pressing a button and seeing the result. In a test at 60 FPS it fell from "
+                 "33 ms to between 15 and 20 ms. It helps most with a frame rate limit or when the GPU is the limit, "
+                 "and it doesn't raise the FPS. On + Boost also keeps the GPU clock high, which can help when the CPU "
+                 "is the limit but uses more power.\n"
+                 "CPU: none. GPU: low.",
+                 "Reduz o atraso entre apertar um botão e ver o resultado. Num teste a 60 FPS, ele caiu de 33 ms "
+                 "para algo entre 15 e 20 ms. Ajuda mais com um limite de quadros ou quando a GPU é o limite, e não "
+                 "aumenta o FPS. Ligado + Boost também mantém o clock da GPU alto, o que pode ajudar quando a CPU é "
+                 "o limite, mas gasta mais energia.\n"
+                 "CPU: nenhum. GPU: baixo.");
         int m = st == RFX_READY ? g_settings.reflex : 0;
         if (st != RFX_READY) opt_disable_next();
         if (opt_choice("NVIDIA Reflex", &m, modes, 3, 0, text)) g_settings.reflex = m;
@@ -1040,12 +1082,16 @@ static void tab_display(bool in_game) {
         extern bool g_za_frame_hook;
         if (g_za_frame_hook) {
             int dr = g_settings.game_drs ? 1 : 0;
-            const char *drs[] = {TR("Off (full)", "Desligada (cheia)"), TR("Game's", "Do jogo")};
-            if (opt_choice(TR("Dynamic resolution", "Resolução dinâmica"), &dr, drs, 2, 0,
-                           TR("Off: the game always renders at its full resolution - sharp. Game's: as on the Switch, it "
-                              "lowers the resolution (to about 55%) whenever it thinks the GPU is busy.",
-                              "Desligada: o jogo sempre renderiza na resolução cheia - nítido. Do jogo: como no Switch, ele "
-                              "baixa a resolução (para uns 55%) quando acha que a GPU está ocupada.")))
+            const char *drs[] = {TR("Off", "Desligada"), TR("On", "Ligada")};
+            if (opt_choice(TR("Game's dynamic resolution", "Resolução dinâmica do jogo"), &dr, drs, 2, 0,
+                           TR("Lets the game lower its own resolution when it thinks the GPU is busy, as on the Switch. "
+                              "On a PC it does so almost all the time, down to about 55%, and the picture gets blurry. "
+                              "Off: always the full resolution. To adapt the picture to your GPU, set Internal "
+                              "resolution to Dynamic instead.",
+                              "Deixa o jogo baixar a própria resolução quando acha que a GPU está ocupada, como no "
+                              "Switch. Num PC ele faz isso quase o tempo todo, até uns 55%, e a imagem fica borrada. "
+                              "Desligada: sempre a resolução cheia. Para adaptar a imagem à sua GPU, ponha a "
+                              "Resolução interna em Dinâmica.")))
                 g_settings.game_drs = dr == 1;
         }
     }
@@ -1055,13 +1101,15 @@ static void tab_display(bool in_game) {
             int hh = g_settings.opmode;
             const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
                                    TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
-            if (opt_choice(TR("Game mode", "Modo do jogo"), &hh, modes, 3, 0,
-                           TR("The mode the game believes it runs in, from the next start. Handheld: the game draws 720p and lighter "
-                              "effects, like on the Switch's own screen - far less for the GPU (a Steam Deck: ~25 fps instead of ~12). "
-                              "Docked: 1080p. Auto picks handheld on a Steam Deck.",
-                              "O modo em que o jogo acha que está, a partir do próximo início. Portátil: o jogo desenha em 720p "
-                              "com efeitos mais leves, como na tela do Switch - bem menos trabalho para a GPU (no Steam Deck: "
-                              "~25 fps em vez de ~12). Na base: 1080p. Auto escolhe portátil no Steam Deck.")))
+            if (opt_choice(TR("Console mode", "Modo do console"), &hh, modes, 3, 0,
+                           TR("Which Switch mode the game thinks it is in. Docked: 1080p. Handheld: 720p with lighter "
+                              "effects, as on the Switch's own screen, which is much easier on the GPU (a Steam Deck: "
+                              "about 25 FPS instead of 12). Auto picks Handheld on a Steam Deck and Docked elsewhere. "
+                              "Needs a game restart.",
+                              "Em qual modo do Switch o jogo acha que está. Na base: 1080p. Portátil: 720p com "
+                              "efeitos mais leves, como na tela do próprio Switch, bem mais leve para a GPU (num "
+                              "Steam Deck: cerca de 25 FPS em vez de 12). Auto escolhe Portátil no Steam Deck e Na "
+                              "base nos outros. Precisa reiniciar o jogo.")))
                 g_settings.opmode = hh;
         }
     }
@@ -1073,15 +1121,23 @@ static void tab_display(bool in_game) {
 #endif
         const char *tex[] = {TR("Original", "Originais"), "HD"};
         char d[700];
-        int n = snprintf(d, sizeof d, "%s", TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a "
-                         "texture - sharper, more GPU memory. Packs made as mods (mods/<name>/romfs) are always used, whatever is "
-                         "chosen here.",
-                         "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a textura - "
-                         "mais nítido, usa mais memória da GPU. Pacotes feitos como mods (mods/<nome>/romfs) são sempre usados, "
-                         "seja qual for a escolha aqui."));
+        int n = snprintf(d, sizeof d, "%s", TR("Which textures the game uses. Original: the game's own. HD: sharper "
+                                               "ones from the HD pack in the textures/hd folder, wherever the pack has "
+                                               "one. Packs installed as mods (mods/<name>/romfs) are always used, "
+                                               "whatever you choose here.\n"
+                                               "GPU: low. Video memory: depends on the pack, about 250 MB more in a "
+                                               "test.",
+                                               "Quais texturas o jogo usa. Originais: as do próprio jogo. HD: "
+                                               "texturas mais nítidas do pacote HD na pasta textures/hd, onde o "
+                                               "pacote tiver uma. Pacotes instalados como mods (mods/<nome>/romfs) "
+                                               "são sempre usados, seja qual for a escolha aqui.\n"
+                                               "GPU: baixo. Memória de vídeo: depende do pacote, cerca de 250 MB a "
+                                               "mais num teste."));
         if (hd_count == 0)
-            snprintf(d + n, sizeof d - n, "\n\n%s", TR("None is installed: textures/hd is empty, so HD looks the same as Original.",
-                                                      "Nenhum está instalado: textures/hd está vazia, então HD fica igual a Originais."));
+            snprintf(d + n, sizeof d - n, "\n\n%s", TR("No HD pack is installed (textures/hd is empty), so HD looks the "
+                                                       "same as Original.",
+                                                       "Nenhum pacote HD está instalado (textures/hd está vazia), "
+                                                       "então HD fica igual a Originais."));
         else if (hd_count > 0) snprintf(d + n, sizeof d - n, TR("\n\nInstalled: %d textures.", "\n\nInstaladas: %d texturas."), hd_count);
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1, d))
             g_settings.tex_hd = tx == 1;
@@ -1093,14 +1149,14 @@ static void tab_display(bool in_game) {
         for (int i = 0; i < 5; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
         if (!g_settings.tex_hd || !hd_count) opt_disable_next();
         if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 5, 2,
-                       TR("How much RAM keeps the HD pack's images once read from the disk. The game loads the same "
-                          "textures again and again (menus, battles, areas): kept ones show in HD at once, the others "
-                          "are read in the background and show in HD a few frames later. More: fewer reads, more RAM. "
-                          "Off: every one read from the disk again.",
-                          "Quanta RAM guarda as imagens do pacote HD depois de lidas do disco. O jogo carrega as mesmas "
-                          "texturas de novo e de novo (menus, batalhas, áreas): as guardadas aparecem em HD na hora, as "
-                          "outras são lidas em segundo plano e aparecem em HD alguns quadros depois. Mais: menos leituras, "
-                          "mais RAM. Desligada: cada uma lida do disco de novo.")))
+                       TR("How much RAM keeps HD textures that were already read from the disk. The game loads the same "
+                          "ones again and again in menus, battles and areas: kept ones show in HD right away, the "
+                          "others a few frames later. Raise it if you have RAM to spare. Off: every texture is read "
+                          "from the disk again.",
+                          "Quanta RAM guarda as texturas HD que já foram lidas do disco. O jogo carrega as mesmas de "
+                          "novo e de novo em menus, batalhas e áreas: as guardadas aparecem em HD na hora, as outras "
+                          "alguns quadros depois. Aumente se tiver RAM sobrando. Desligada: cada textura é lida do "
+                          "disco de novo.")))
             g_settings.tex_hd_cache_mb = mb[ci];
     }
 
@@ -1109,7 +1165,7 @@ static void tab_display(bool in_game) {
     // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
     // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
     const char *res[] = {"25%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"), "1x",
-                         TR("1.5x (experimental)", "1.5x (experimental)"), "2x", "3x", "4x"};
+                         TR("1.5x", "1.5x"), "2x", "3x", "4x"};
     static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
     enum { RES_MATCH_AT = 3 };
     enum { NRES = sizeof res_mode / sizeof res_mode[0] };
@@ -1122,20 +1178,24 @@ static void tab_display(bool in_game) {
         float sx, sy;
         renderer_get_scale(&sx, &sy);
         char d[700];
-        int n = snprintf(d, sizeof d, TR("How sharp the 3D image is. Match display: your screen's own resolution. Dynamic: "
-                                         "as sharp as your GPU keeps at full speed. 1x-4x: the Switch's 1080p times that%s. "
-                                         "75%% / 50%% / 25%%: a share of the display, for slower machines. Only 1x-4x are "
-                                         "exact: at the other sizes (1.5x, Match display, Dynamic, the shares) some objects "
-                                         "can vanish for a moment - being fixed.\n\nRendering at %.0f x %.0f.",
-                                         "O quão nítida é a imagem 3D. Igual à tela: a resolução da sua própria tela. "
-                                         "Dinâmica: o mais nítido que a sua GPU aguenta a toda velocidade. 1x-4x: o 1080p do "
-                                         "Switch vezes isso%s. 75%% / 50%% / 25%%: uma parte da tela, para máquinas mais "
-                                         "fracas. Só 1x-4x são exatas: nos outros tamanhos (1.5x, Igual à tela, Dinâmica, "
-                                         "as partes) alguns objetos podem sumir por um instante - sendo corrigido.\n\n"
-                                         "Renderizando em %.0f x %.0f."),
+        int n = snprintf(d, sizeof d, TR("The size the 3D world is drawn at: higher is sharper. Match display: your "
+                                         "display's resolution. Dynamic: as sharp as your GPU can draw at the chosen "
+                                         "frame rate (60 FPS on Uncapped). 1x to 4x: multiples of the Switch's 1080p%s. "
+                                         "25%% to 75%%: a part of your display's resolution, for slower PCs.\n"
+                                         "CPU: none. GPU: high. Video memory: 1.8 GB in total at 1080p, 3 GB at 4K.\n\n"
+                                         "Drawing at %.0f x %.0f now.",
+                                         "O tamanho em que o mundo 3D é desenhado: mais alto é mais nítido. Igual à "
+                                         "tela: a resolução da sua tela. Dinâmica: o mais nítido que a sua GPU "
+                                         "consegue na taxa de quadros escolhida (60 FPS em Sem limite). 1x a 4x: "
+                                         "múltiplos do 1080p do Switch%s. 25%% a 75%%: uma parte da resolução da "
+                                         "tela, para PCs mais fracos.\n"
+                                         "CPU: nenhum. GPU: alto. Memória de vídeo: 1,8 GB no total em 1080p, 3 GB "
+                                         "em 4K.\n\n"
+                                         "Desenhando em %.0f x %.0f agora."),
                          g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", 1920.0 * sx, 1080.0 * sy);
         if (g_settings.res_mode == RES_DYNAMIC)
-            snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
+            snprintf(d + n, sizeof d - n, TR(" Dynamic is at %.0f%% of your display.",
+                                             " A Dinâmica está em %.0f%% da sua tela."),
                      output_scale_dynamic_factor() * 100);
 #ifndef __APPLE__
         if (vk_taa_upscaling()) {  // (Output resolution and the upscaler's own share decide: output_scale.c)
@@ -1145,12 +1205,13 @@ static void tab_display(bool in_game) {
             int z = 0;
             opt_disable_next();
             opt_choice(TR("Internal resolution", "Resolução interna"), &z, by, 1, 0,
-                       TR("DLSS or FSR sets this while it rebuilds the picture: the world is drawn at the size above and "
-                          "comes out at the Output resolution below. Change that, or how much of it is drawn (DLSS mode, FSR "
-                          "render resolution). Your own choice here is kept for when they are off.",
-                          "O DLSS ou o FSR define isto enquanto reconstrói a imagem: o mundo é desenhado no tamanho acima e "
-                          "sai na Resolução de saída abaixo. Mude aquela, ou quanto dela é desenhado (Modo do DLSS, Resolução "
-                          "de render do FSR). A sua escolha aqui fica guardada para quando eles estiverem desligados."));
+                       TR("The size the 3D world is drawn at. DLSS or FSR sets it while it rebuilds the picture at the "
+                          "Output resolution below. To change it, use Output resolution, DLSS mode or FSR render "
+                          "resolution. Your own choice here comes back when DLSS and FSR are off.",
+                          "O tamanho em que o mundo 3D é desenhado. O DLSS ou o FSR define isto enquanto reconstrói "
+                          "a imagem na Resolução de saída abaixo. Para mudar, use Resolução de saída, Modo do DLSS "
+                          "ou Resolução de render do FSR. A sua escolha aqui volta quando o DLSS e o FSR estiverem "
+                          "desligados."));
         } else
 #endif
         if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
@@ -1159,45 +1220,45 @@ static void tab_display(bool in_game) {
     {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 on Windows)
 #ifdef __APPLE__
         const char *ups[] = {TR("Bilinear", "Bilinear"), "MetalFX"};
-        const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. MetalFX: Apple's "
-                            "upscaler, sharper. Bilinear: plain and soft.",
-                            "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. MetalFX: o "
-                            "upscaler da Apple, mais nítido. Bilinear: simples e suave.");
+        const char *ud = TR("How the picture is enlarged when it is drawn smaller than your display. MetalFX: Apple's "
+                            "upscaler, sharper. Bilinear: simple and blurrier.",
+                            "Como a imagem é ampliada quando é desenhada menor que a sua tela. MetalFX: o upscaler "
+                            "da Apple, mais nítido. Bilinear: simples e mais borrado.");
         const int n_ups = 2;
 #else
         // (NVIDIA DLSS: the 3D scene drawn at a share of the internal resolution - DLSS mode below - and rebuilt at the
         // whole of it by DLSS from several frames, in place of the temporal anti-aliasing: exec.c vk_taa_render_share)
         const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "NVIDIA DLSS"};
         const int n_ups = 3;
-        const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
-                            "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft. NVIDIA DLSS: the "
-                            "world is drawn smaller (DLSS mode below) and NVIDIA's DLSS rebuilds it at the Output "
-                            "resolution from several frames - faster, and it smooths edges too, in "
-                            "place of Temporal anti-aliasing. The HUD stays sharp. NVIDIA RTX GPUs, with "
+        const char *ud = TR("How the picture is enlarged when it is drawn smaller than your display. Bilinear: simple "
+                            "and blurry. AMD FSR 1: sharper. NVIDIA DLSS: rebuilds a smaller picture (see DLSS mode) "
+                            "from several frames, for more FPS and smooth edges in place of Temporal anti-aliasing. The "
+                            "HUD stays sharp. It needs an NVIDIA RTX card, "
 #ifdef _WIN32
-                            "nvngx_dlss.dll next to lasrecomp.exe; "
+                            "nvngx_dlss.dll next to lasrecomp.exe "
 #else
-                            "NVIDIA's driver and libnvidia-ngx-dlss.so.* in the data folder; "
+                            "NVIDIA's driver, libnvidia-ngx-dlss.so.* in the data folder "
 #endif
-                            "the first time, it applies from the next start.",
-                            "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. AMD FSR 1: "
-                            "ampliação que respeita as bordas, com nitidez - mais nítido. Bilinear: simples e suave. "
-                            "NVIDIA DLSS: o mundo é desenhado menor (Modo do DLSS abaixo) e o DLSS da NVIDIA o "
-                            "reconstrói na Resolução de saída a partir de vários quadros - mais rápido, e "
-                            "também suaviza as bordas, no lugar do Anti-aliasing temporal. O HUD fica nítido. GPUs NVIDIA "
+                            "and, the first time, a game restart.",
+                            "Como a imagem é ampliada quando é desenhada menor que a sua tela. Bilinear: simples e "
+                            "borrado. AMD FSR 1: mais nítido. NVIDIA DLSS: reconstrói uma imagem menor (veja Modo do "
+                            "DLSS) a partir de vários quadros, com mais FPS e bordas suaves no lugar do Anti-aliasing "
+                            "temporal. O HUD fica nítido. Precisa de uma placa NVIDIA RTX, "
 #ifdef _WIN32
-                            "RTX, com o nvngx_dlss.dll ao lado do lasrecomp.exe; "
+                            "do nvngx_dlss.dll ao lado do lasrecomp.exe "
 #else
-                            "RTX, com o driver da NVIDIA e o libnvidia-ngx-dlss.so.* na pasta de dados; "
+                            "do driver da NVIDIA, do libnvidia-ngx-dlss.so.* na pasta de dados "
 #endif
-                            "na primeira vez, vale a partir do próximo início.");
+                            "e, na primeira vez, de reiniciar o jogo.");
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : g_settings.upscaler == UPSCALE_DLSS ? 2 : 1;
         char udm[1400];
         if (g_settings.res_mode == RES_MATCH && g_settings.upscaler != UPSCALE_DLSS) {  // (renders at the window's size: nothing to scale up)
             snprintf(udm, sizeof udm, "%s\n\n%s", ud,
-                     TR("Not used at Match display: the game already renders at your display's resolution.",
-                        "Não é usado em Igual à tela: o jogo já renderiza na resolução da sua tela."));
+                     TR("Does nothing now: with Internal resolution on Match display, the picture already has your "
+                        "display's size.",
+                        "Não faz nada agora: com a Resolução interna em Igual à tela, a imagem já tem o tamanho da "
+                        "sua tela."));
             ud = udm;
 #ifdef __APPLE__
             opt_disable_next();
@@ -1208,16 +1269,16 @@ static void tab_display(bool in_game) {
 #ifndef __APPLE__
         if (g_settings.upscaler == UPSCALE_DLSS) {
             if (vk_dlaa_stopped() || vk_taa_up_stopped())
-                opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
-                            "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+                opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
+                            "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
             else if (!vk_dlaa_available())
 #ifdef _WIN32
                 dlss_note(false);
 #else
-                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                               "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                          : TR("DLSS starts with the next start of the game.",
-                                               "O DLSS começa no próximo início do jogo."));
+                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: it needs an NVIDIA RTX card and " DLSS_FILE ".",
+                                               "O DLSS não está disponível: ele precisa de uma placa NVIDIA RTX e do " DLSS_FILE ".")
+                                          : TR("DLSS needs a game restart.",
+                                               "Reinicie o jogo para usar o DLSS."));
 #endif
         }
 #endif
@@ -1233,15 +1294,16 @@ static void tab_display(bool in_game) {
             const bool fsr_up = g_settings.taa >= TAA_FSR2 && g_settings.taa != TAA_DLAA && g_settings.taa_render < 100;
             if (g_settings.upscaler != UPSCALE_DLSS && !fsr_up) opt_disable_next();
             if (opt_choice(TR("Output resolution", "Resolução de saída"), &oi, on, NOUT, 0,
-                           TR("The resolution DLSS or FSR rebuilds the picture at. Match display: your screen's own, so a 4K "
-                              "screen gets a 4K picture however small the world is drawn. Lower: faster and softer. Higher "
-                              "than your screen: smoother, but slower and with much more GPU memory. Used only with DLSS, or "
-                              "with FSR below 100%; without them the Internal resolution above is what you see.",
-                              "A resolução em que o DLSS ou o FSR reconstrói a imagem. Igual à tela: a da sua própria tela, "
-                              "então uma tela 4K recebe uma imagem 4K por menor que o mundo seja desenhado. Menor: mais "
-                              "rápido e mais suave. Maior que a tela: mais liso, mas mais lento e com muito mais memória da "
-                              "GPU. Só é usada com o DLSS, ou com o FSR abaixo de 100%; sem eles, o que você vê é a "
-                              "Resolução interna acima."), false))
+                           TR("The size of the finished picture that DLSS or FSR makes. Match display suits most PCs: a "
+                              "4K display gets a 4K picture however small the world is drawn. Lower is faster and "
+                              "blurrier. Higher than your display is smoother but much heavier. Only used with DLSS, or "
+                              "with FSR below 100%. Otherwise Internal resolution decides.\n"
+                              "CPU: none. GPU: high. Video memory: 1.8 GB in total at 1080p, 3 GB at 4K.",
+                              "O tamanho da imagem final que o DLSS ou o FSR faz. Igual à tela serve para a maioria "
+                              "dos PCs: uma tela 4K recebe uma imagem 4K por menor que o mundo seja desenhado. Menor "
+                              "é mais rápido e mais borrado. Maior que a tela é mais liso, mas bem mais pesado. Só é "
+                              "usada com o DLSS, ou com o FSR abaixo de 100%. Senão, vale a Resolução interna.\n"
+                              "CPU: nenhum. GPU: alto. Memória de vídeo: 1,8 GB no total em 1080p, 3 GB em 4K."), false))
                 g_settings.out_mode = out_mode[oi];
         }
         {
@@ -1259,12 +1321,14 @@ static void tab_display(bool in_game) {
                                 share_label(lb[3], sizeof lb[3], TR("Ultra Performance (33%)", "Ultra desempenho (33%)"), 33)};
             if (g_settings.upscaler != UPSCALE_DLSS) opt_disable_next();
             if (opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
-                           TR("How much of the Output resolution the world is drawn at before DLSS rebuilds it: lower "
-                              "is faster and softer. For DLAA (no upscaling) pick Temporal anti-aliasing NVIDIA DLAA "
-                              "with another upscaler.",
-                              "Em quanto da Resolução de saída o mundo é desenhado antes de o DLSS reconstruí-lo: mais "
-                              "baixo é mais rápido e mais suave. Para o DLAA (sem ampliação) escolha o Anti-aliasing "
-                              "temporal NVIDIA DLAA com outro upscaler.")))
+                           TR("How small the world is drawn before DLSS rebuilds it at the Output resolution. Quality "
+                              "is the sharpest, Ultra Performance the fastest and blurriest. For DLAA (NVIDIA's edge "
+                              "smoothing without upscaling), pick another Upscaler and set Temporal anti-aliasing to "
+                              "NVIDIA DLAA.",
+                              "O quão pequeno o mundo é desenhado antes de o DLSS reconstruí-lo na Resolução de "
+                              "saída. Qualidade é o mais nítido, Ultra desempenho o mais rápido e borrado. Para o "
+                              "DLAA (a suavização de bordas da NVIDIA, sem ampliar), escolha outro Upscaler e ponha "
+                              "o Anti-aliasing temporal em NVIDIA DLAA.")))
                 if (r != r0) g_settings.dlss_render = pcts[r];
             // (the model: DLAA's too, F1 > Temporal anti-aliasing)
             if (g_settings.upscaler != UPSCALE_DLSS && g_settings.taa != TAA_DLAA) opt_disable_next();
@@ -1274,30 +1338,32 @@ static void tab_display(bool in_game) {
     }
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
-               TR("Smooths jagged edges of the game image before it is scaled to the window. SMAA: finds the edges and "
-                  "blends only along them, so textures stay sharp. Most useful at a lower internal resolution.",
-                  "Suaviza as bordas serrilhadas da imagem antes de ela ser ampliada para a janela. SMAA: acha as bordas "
-                  "e mistura só ao longo delas, então as texturas continuam nítidas. Ajuda mais numa resolução interna menor."));
+               TR("Smooths jagged edges in the finished picture. SMAA only touches the edges, so textures stay sharp. "
+                  "It helps most at a low Internal resolution. You don't need it with DLSS, DLAA or FSR 2 and newer.",
+                  "Suaviza as bordas serrilhadas da imagem pronta. O SMAA só mexe nas bordas, então as texturas "
+                  "continuam nítidas. Ajuda mais numa Resolução interna baixa. Não é necessário com DLSS, DLAA ou "
+                  "FSR 2 e mais novos."));
     {   // shadow map size (vulkan/textures.c tex_shadow_scale: taken at start) and filter width (vulkan/exec.c texture_info)
         const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
         int si = g_settings.shadow_res - 1;
         if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
-                       TR("The size of the map the sun's shadows are drawn from (the game's: 1024 x 1024). Higher: smoother "
-                          "shadow edges, without the stair steps, at a little GPU time and more GPU memory (4x: about 240 MB, "
-                          "2x: 60 MB). From the next start.",
-                          "O tamanho do mapa de onde saem as sombras do sol (o do jogo: 1024 x 1024). Maior: bordas das "
-                          "sombras mais lisas, sem os degraus, por um pouco de tempo da GPU e mais memória da GPU (4x: uns "
-                          "240 MB, 2x: 60 MB). A partir do próximo início.")))
+                       TR("How detailed the sun's shadows are. Higher makes their edges smoother, without stair steps. "
+                          "Needs a game restart.\n"
+                          "CPU: none. GPU: medium. Video memory: 60 MB at 2x, 140 MB at 3x, 240 MB at 4x.",
+                          "O quão detalhadas são as sombras do sol. Mais alto deixa as bordas mais lisas, sem "
+                          "degraus. Precisa reiniciar o jogo.\n"
+                          "CPU: nenhum. GPU: médio. Memória de vídeo: 60 MB em 2x, 140 MB em 3x, 240 MB em 4x.")))
             g_settings.shadow_res = si + 1;
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
-        const char *shd = TR("How soft the edges of the sun's shadows are: the game's own blur, or 2-4 times narrower - "
-                             "sharper shadows. At most the shadow resolution (its blur is measured in the map's texels). "
-                             "Changes at once.",
-                             "O quanto as bordas das sombras do sol são suaves: o desfoque do próprio jogo, ou 2-4 vezes "
-                             "mais estreito - sombras mais nítidas. No máximo a resolução das sombras (o desfoque é medido "
-                             "nos texels do mapa). Muda na hora.");
+        const char *shd = TR("How sharp the edges of the sun's shadows are. Game's: soft, as on the Switch. 2x to 4x: "
+                             "sharper with each step. It can't go above Shadow resolution, so raise that first.\n"
+                             "CPU: none. GPU: none.",
+                             "O quão nítidas são as bordas das sombras do sol. Do jogo: suaves, como no Switch. 2x a "
+                             "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
+                             "aquela primeiro.\n"
+                             "CPU: nenhum. GPU: nenhum.");
         if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
@@ -1306,104 +1372,116 @@ static void tab_display(bool in_game) {
     {   // (runtime/nvn/vulkan/exec.c post_process)
         const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
-                   TR("Sharpens the image in the window (AMD FSR 1's contrast-adaptive sharpening), at any internal "
-                      "resolution. Auto: only after the upscaler's own upscale, as before. Off: never. Low / Medium / High: "
-                      "always, stronger each step.",
-                      "Deixa a imagem na janela mais nítida (a nitidez adaptativa do AMD FSR 1), em qualquer resolução "
-                      "interna. Auto: só depois da ampliação do upscaler, como antes. Desligada: nunca. Baixa / Média / "
-                      "Alta: sempre, mais forte a cada passo."));
+                   TR("Makes the finished picture crisper (AMD's sharpening from FSR 1). Auto: only when the AMD FSR 1 "
+                      "upscaler enlarges the picture. Low, Medium and High: always, stronger with each step. Off: "
+                      "never. Try Low if the picture looks a little blurry.",
+                      "Deixa a imagem pronta mais nítida (a nitidez do AMD FSR 1). Auto: só quando o upscaler AMD "
+                      "FSR 1 amplia a imagem. Baixa, Média e Alta: sempre, mais forte a cada passo. Desligada: "
+                      "nunca. Experimente Baixa se a imagem parecer um pouco borrada."));
     }
 #endif
     {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
-        const char *ao[] = {TR("Off", "Desligado"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        const char *ao[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
-                   TR("Soft shadows where things meet: the base of walls and lamp posts, under bushes and characters, in "
-                      "corners (GTAO). Higher: smoother, at more GPU time (about 1-2 ms at 1.5x). Changes at once.",
-                      "Sombras suaves onde as coisas se encontram: a base de paredes e postes, sob arbustos e personagens, "
-                      "nos cantos (GTAO). Maior: mais suave, por mais tempo da GPU (cerca de 1-2 ms em 1.5x). Muda na hora."));
+                   TR("Adds soft shadows where things meet: at the base of walls and lamp posts, under bushes and "
+                      "characters, and in corners (GTAO). Higher settings look smoother.\n"
+                      "CPU: none. GPU: low to medium, most at 4K without an upscaler.",
+                      "Adiciona sombras suaves onde as coisas se encontram: na base de paredes e postes, sob "
+                      "arbustos e personagens e nos cantos (GTAO). Opções mais altas ficam mais lisas.\n"
+                      "CPU: nenhum. GPU: baixo a médio, mais em 4K sem upscaler."));
         static const int pct[] = {25, 50, 75, 100};
         const char *ps[] = {"25%", "50%", "75%", "100%"};
         int pi = 3;
         for (int i = 0; i < 4; i++) if (pct[i] == g_settings.gtao_strength) pi = i;
         if (g_settings.gtao == 0) opt_disable_next();
         if (opt_choice(TR("Ambient occlusion strength", "Intensidade da oclusão ambiente"), &pi, ps, 4, 3,
-                       TR("How dark those soft shadows get: 100% the default, lower for a subtler look. The same GPU time "
-                          "at any strength. Changes at once.",
-                          "O quão escuras essas sombras suaves ficam: 100% o padrão, menos para um visual mais sutil. O "
-                          "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
+                       TR("How dark the soft shadows of Ambient occlusion get. 100% is the default, lower is more "
+                          "subtle.\n"
+                          "CPU: none. GPU: none.",
+                          "O quão escuras ficam as sombras suaves da Oclusão ambiente. 100% é o padrão, menos é mais "
+                          "sutil.\n"
+                          "CPU: nenhum. GPU: nenhum.")))
             g_settings.gtao_strength = pct[pi];
     }
     if (!la) {  // the game's own effects (runtime/hle/effects.c)
         bool can = !in_game || effects_supported();
         if (!can) opt_disable_next();
         opt_toggle(TR("Depth of field", "Profundidade de campo"), &g_settings.dof, true,
-                   TR("The blur in front of and behind what the camera looks at, as when talking to someone. Off: "
-                      "everything is sharp.\nNo effect on speed.",
-                      "O desfoque na frente e atrás do que a câmera mostra, como ao falar com alguém. Desligado: tudo "
-                      "fica nítido.\nNão muda a velocidade."));
+                   TR("Blurs what is in front of and behind the point the camera focuses on, for example when you talk "
+                      "to someone. Off: everything stays sharp. Game version 2.0.2 only.",
+                      "Desfoca o que está na frente e atrás do ponto em que a câmera foca, por exemplo quando você "
+                      "fala com alguém. Desligado: tudo fica nítido. Só na versão 2.0.2 do jogo."));
         if (!can) opt_disable_next();
-        opt_toggle(TR("Bloom", "Brilho (bloom)"), &g_settings.bloom, true,
-                   TR("The glow around bright lights and the sky.\nNo effect on speed.",
-                      "O brilho em volta de luzes fortes e do céu.\nNão muda a velocidade."));
+        opt_toggle(TR("Bloom", "Bloom"), &g_settings.bloom, true,
+                   TR("The glow around bright lights and the sky. Turn it off for a plainer picture. This doesn't raise "
+                      "the FPS. Game version 2.0.2 only.\n"
+                      "CPU: none. GPU: none.",
+                      "O brilho em volta de luzes fortes e do céu. Desligue para uma imagem mais limpa. Isso não "
+                      "aumenta o FPS. Só na versão 2.0.2 do jogo.\n"
+                      "CPU: nenhum. GPU: nenhum."));
     }
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
-                   TR("Light bouncing off what is on screen (screen-space global illumination): sunlit ground and walls "
-                      "light up shaded corners, characters and walls nearby in their own colour. Strongest in shade and "
-                      "near colourful walls. Higher: smoother, at more GPU time (about 0.5 ms). Changes at once.",
-                      "Luz refletida pelo que está na tela (iluminação global em espaço de tela): chão e paredes ao sol "
-                      "iluminam cantos na sombra, personagens e paredes próximas com a sua cor. Mais forte na sombra e "
-                      "perto de paredes coloridas. Maior: mais suave, por mais tempo da GPU (cerca de 0,5 ms). Muda na hora."));
+                   TR("Adds light that bounces off sunlit ground and walls onto shaded corners, characters and walls "
+                      "nearby, in its own color. You see it most in the shade and near colorful walls. Only things on "
+                      "screen reflect light. Higher settings look smoother.\n"
+                      "CPU: none. GPU: low, but high at 4K without an upscaler.",
+                      "Adiciona a luz que o chão e as paredes ao sol refletem em cantos na sombra, personagens e "
+                      "paredes próximas, com a própria cor. Aparece mais na sombra e perto de paredes coloridas. Só "
+                      "o que está na tela reflete luz. Opções mais altas ficam mais lisas.\n"
+                      "CPU: nenhum. GPU: baixo, mas alto em 4K sem upscaler."));
         static const int gp[] = {50, 100, 150, 200, 300};
         const char *gps[] = {"50%", "100%", "150%", "200%", "300%"};
         int gpi = 1;
         for (int i = 0; i < 5; i++) if (gp[i] == g_settings.ssgi_strength) gpi = i;
         if (g_settings.ssgi == 0) opt_disable_next();
         if (opt_choice(TR("Indirect light strength", "Intensidade da luz indireta"), &gpi, gps, 5, 1,
-                       TR("How much light bounces: 100% one physical bounce, more for a brighter, more colourful look. "
-                          "The same GPU time at any strength. Changes at once.",
-                          "Quanta luz é refletida: 100% um reflexo físico, mais para um visual mais claro e colorido. O "
-                          "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
+                       TR("How strong the light from Indirect light is. 100% is realistic, higher is brighter and more "
+                          "colorful.\n"
+                          "CPU: none. GPU: none.",
+                          "O quão forte é a luz da Luz indireta. 100% é realista, mais alto é mais claro e "
+                          "colorido.\n"
+                          "CPU: nenhum. GPU: nenhum.")))
             g_settings.ssgi_strength = gp[gpi];
     }
     opt_toggle(TR("Water reflections", "Reflexos na água"), &g_settings.water_ssr, false,  // (vulkan/exec.c water_apply)
                TR("Fountains, ponds and the sea mirror the buildings, characters and sky around them, with gentle "
-                  "moving ripples; where the picture has nothing to mirror, the game's own sky reflection. Most visible "
-                  "at low angles. Changes at once.",
-                  "Fontes, lagos e o mar refletem os prédios, personagens e o céu ao redor, com ondulações suaves; onde "
-                  "a imagem não tem o que refletir, o reflexo do céu do próprio jogo. Mais visível em ângulos baixos. "
-                  "Muda na hora."));
+                  "moving ripples. You see it most when looking across the water at a low angle. Where the picture has "
+                  "nothing to mirror, the game's own sky reflection shows.",
+                  "Fontes, lagos e o mar refletem os prédios, os personagens e o céu ao redor, com ondulações "
+                  "suaves. Aparece mais quando você olha a água de um ângulo baixo. Onde a imagem não tem o que "
+                  "refletir, aparece o reflexo do céu do próprio jogo."));
     {   // (vulkan/exec.c water_mode)
         const char *wms[3] = {TR("Screen search", "Busca na tela"), TR("Mirrored picture", "Imagem espelhada"),
                               TR("Mirrored scene", "Cena espelhada")};
         if (!g_settings.water_ssr) opt_disable_next();
         opt_choice(TR("Reflection method", "Método de reflexo"), &g_settings.water_mode, wms, 3, 0,
-                   TR("Screen search: follows each ray through the picture. Mirrored picture: flips the picture in the "
-                      "water, sharper and steadier, showing only what is on screen. Mirrored scene: draws the scene "
-                      "again from below the water, so it also shows the undersides of bridges and the backs of things; "
-                      "costs the most, and lamps light it less. Changes at once.",
-                      "Busca na tela: segue cada raio pela imagem. Imagem espelhada: inverte a imagem na água, mais "
-                      "nítida e estável, mostrando só o que está na tela. Cena espelhada: desenha a cena de novo por "
-                      "baixo da água, mostrando também a parte de baixo das pontes e o lado de trás das coisas; é a "
-                      "mais pesada, e os postes a iluminam menos. Muda na hora."));
+                   TR("How Water reflections are made. Screen search: the normal choice. Mirrored picture: sharper and "
+                      "steadier, but it only shows what is on screen. Mirrored scene: also shows the undersides of "
+                      "bridges and the backs of things, but lamps light it less. It is the heaviest, because it draws "
+                      "the scene twice while water is in view.",
+                      "Como os Reflexos na água são feitos. Busca na tela: a escolha normal. Imagem espelhada: mais "
+                      "nítida e estável, mas só mostra o que está na tela. Cena espelhada: mostra também a parte de "
+                      "baixo das pontes e o lado de trás das coisas, mas os postes a iluminam menos. É a mais "
+                      "pesada, porque desenha a cena duas vezes enquanto há água à vista."));
     }
     // (the same pass as the reflections: vulkan/exec.c water_apply_pending, shaders.c water_ssr.frag)
     opt_toggle(TR("Water depth", "Profundidade da água"), &g_settings.water_depth, false,
-               TR("Deeper water looks darker and bluer, from how deep it really is at each point: clear at the edges, "
-                  "murkier in the middle of a pool or river. Changes at once.",
-                  "Água mais funda fica mais escura e azulada, conforme a profundidade real em cada ponto: clara nas "
-                  "bordas, mais turva no meio de uma fonte ou rio. Muda na hora."));
+               TR("Deep water looks darker and bluer, while shallow water at the edges stays clear. Try it if pools and "
+                  "rivers look flat.",
+                  "A água funda fica mais escura e azulada, e a água rasa das bordas continua clara. Experimente se "
+                  "fontes e rios parecerem sem profundidade."));
     opt_toggle(TR("Water caustics", "Cáusticas na água"), &g_settings.water_caustics, false,
-               TR("Moving patterns of light on the floor under the water, as sunlight is bent by the ripples. Brightest "
-                  "in shallow, well-lit water. Changes at once.",
-                  "Padrões de luz em movimento no fundo, sob a água, como a luz do sol desviada pelas ondulações. Mais "
-                  "fortes em água rasa e bem iluminada. Muda na hora."));
+               TR("Shows moving patterns of sunlight on the floor under the water, as the ripples bend the light. They "
+                  "are brightest in shallow, well-lit water.",
+                  "Mostra desenhos de luz do sol em movimento no fundo da água, conforme as ondulações desviam a "
+                  "luz. São mais fortes em água rasa e bem iluminada."));
     opt_toggle(TR("Vivid water", "Água vívida"), &g_settings.water_vivid, false,
-               TR("A stylized look: water a little more turquoise and slightly glowing, so it stays bright and easy to "
-                  "read in dark places. Off: the game's own colours. Changes at once.",
-                  "Um visual estilizado: a água um pouco mais turquesa e levemente brilhante, para continuar clara e "
-                  "fácil de ver em lugares escuros. Desligado: as cores do próprio jogo. Muda na hora."));
+               TR("Makes water a little more turquoise and slightly glowing, so it stays easy to see in dark places. "
+                  "This is a stylized look. Off: the game's own colors.",
+                  "Deixa a água um pouco mais turquesa e levemente brilhante, para continuar fácil de ver em lugares "
+                  "escuros. É um visual estilizado. Desligado: as cores do próprio jogo."));
 #ifndef __APPLE__
     if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
         int t = g_settings.taa;
@@ -1422,41 +1500,42 @@ static void tab_display(bool in_game) {
             const char *by[] = {"NVIDIA DLSS"};
             opt_disable_next();
             opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &z, by, 1, 0,
-                       TR("DLSS already does the temporal anti-aliasing while it is the Upscaler, so there is nothing to "
-                          "choose here. Pick another Upscaler to use the game's, AMD FSR or NVIDIA DLAA; your earlier choice "
-                          "is kept.",
-                          "O DLSS já faz o anti-aliasing temporal enquanto é o Upscaler, então não há o que escolher aqui. "
-                          "Escolha outro Upscaler para usar o do jogo, o AMD FSR ou o NVIDIA DLAA; sua escolha anterior fica "
-                          "guardada."));
+                       TR("Smooths edges by combining several frames. DLSS already does this while it is the Upscaler, "
+                          "so there is nothing to choose here. To use the game's own, AMD FSR or NVIDIA DLAA, pick "
+                          "another Upscaler. Your earlier choice is kept.",
+                          "Suaviza as bordas combinando vários quadros. O DLSS já faz isso enquanto é o Upscaler, "
+                          "então não há o que escolher aqui. Para usar o do jogo, o AMD FSR ou o NVIDIA DLAA, "
+                          "escolha outro Upscaler. A sua escolha anterior fica guardada."));
         } else if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, n_taa, 0,
-                       TR("AMD FSR or NVIDIA DLAA in place of the game's own edge smoothing: they combine several frames, "
-                          "so fences, railings, leaves and thin lines stay smooth and stop flickering as you move. Uses a "
-                          "little GPU time. FSR 3.1 leaves less of a trail behind moving things than FSR 2 (FSR 2 if its DLL is "
-                          "missing). FSR 4.1.2: Radeon RX 7000/9000 on Linux, with a user-supplied "
-                          "libamd_fidelityfx_upscaler_vk.so next to lasrecomp (FSR 2/3 if it is missing). With any on, "
-                          "Anti-aliasing (SMAA) above isn't needed. DLAA: NVIDIA RTX GPUs, "
+                       TR("Smooths edges over several frames, so fences, leaves and thin lines stop flickering as you "
+                          "move. Game's: the original, simpler smoothing. AMD FSR 3.1 leaves fewer trails behind moving "
+                          "things than FSR 2. "
 #ifdef _WIN32
-                          "with nvngx_dlss.dll next to lasrecomp.exe; it applies from the next start.",
+                          "NVIDIA DLAA needs an RTX card, nvngx_dlss.dll next to lasrecomp.exe and, the first time, a "
+                          "game restart. "
 #else
-                          "with NVIDIA's driver and libnvidia-ngx-dlss.so.* in the data folder; it applies from the next start.",
+                          "FSR 4.1.2 needs a Radeon RX 7000 or 9000 and your own libamd_fidelityfx_upscaler_vk.so next "
+                          "to lasrecomp. NVIDIA DLAA needs an RTX card, libnvidia-ngx-dlss.so.* in the data folder and, "
+                          "the first time, a game restart. "
 #endif
-                          "AMD FSR ou NVIDIA DLAA no lugar da suavização de bordas do próprio jogo: eles combinam vários "
-                          "quadros, então grades, corrimões, folhas e linhas finas ficam lisos e param de tremular quando "
-                          "você anda. Usa um pouco da GPU. O FSR 3.1 deixa menos rastro atrás do que se move que o FSR 2 (FSR 2 se a "
-                          "DLL dele faltar). FSR 4.1.2: Radeon RX 7000/9000 no Linux, com um "
-                          "libamd_fidelityfx_upscaler_vk.so fornecido pelo usuário ao lado do lasrecomp (FSR 2/3 se faltar). "
-                          "Com um deles ligado, o Anti-aliasing (SMAA) acima não é "
-                          "necessário. DLAA: GPUs NVIDIA RTX, "
+                          "With FSR or DLAA on, Anti-aliasing above isn't needed.",
+                          "Suaviza as bordas combinando vários quadros, então grades, folhas e linhas finas param de "
+                          "tremular quando você anda. Do jogo: a suavização original, mais simples. O AMD FSR 3.1 deixa "
+                          "menos rastros atrás de coisas em movimento do que o FSR 2. "
 #ifdef _WIN32
-                          "com o nvngx_dlss.dll ao lado do lasrecomp.exe; vale a partir do próximo início.")))
+                          "O NVIDIA DLAA precisa de uma placa RTX, do nvngx_dlss.dll ao lado do lasrecomp.exe e, na "
+                          "primeira vez, de reiniciar o jogo. "
 #else
-                          "com o driver da NVIDIA e o libnvidia-ngx-dlss.so.* na pasta de dados; vale a partir do próximo início.")))
+                          "O FSR 4.1.2 precisa de uma Radeon RX 7000 ou 9000 e do seu próprio "
+                          "libamd_fidelityfx_upscaler_vk.so ao lado do lasrecomp. O NVIDIA DLAA precisa de uma placa "
+                          "RTX, do libnvidia-ngx-dlss.so.* na pasta de dados e, na primeira vez, de reiniciar o jogo. "
 #endif
+                          "Com FSR ou DLAA ligado, o Anti-aliasing acima não é necessário.")))
             g_settings.taa = t;
         if (by_dlss) {
         } else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
-            opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
-                        "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+            opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
+                        "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
 #ifdef _WIN32
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
             dlss_note(true);
@@ -1466,18 +1545,18 @@ static void tab_display(bool in_game) {
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
             // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
             opt_note(vk_dlaa_wanted() && g_settings.dx12
-                         ? TR("DLAA works only with Graphics API = Vulkan: DirectX 12 is on.",
-                              "O DLAA só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.")
-                     : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                             "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                        : TR("DLAA starts with the next start of the game.",
-                                             "O DLAA começa no próximo início do jogo."));
+                         ? TR("DLAA needs Graphics API set to Vulkan.",
+                              "O DLAA precisa da API gráfica em Vulkan.")
+                     : vk_dlaa_wanted() ? TR("DLAA isn't available: it needs an NVIDIA RTX card and " DLSS_FILE ".",
+                                             "O DLAA não está disponível: ele precisa de uma placa NVIDIA RTX e do " DLSS_FILE ".")
+                                        : TR("DLAA needs a game restart.",
+                                             "Reinicie o jogo para usar o DLAA."));
         else if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
-            opt_note(TR("FSR 4.1.2 isn't available: its libamd_fidelityfx_upscaler_vk.so and fsr4-assets folder "
-                        "must be next to lasrecomp, and the GPU needs cooperative matrix and shader float8.",
-                        "O FSR 4.1.2 não está disponível: o libamd_fidelityfx_upscaler_vk.so e a pasta "
-                        "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa de cooperative matrix "
-                        "e shader float8."));
+            opt_note(TR("FSR 4.1.2 isn't available. libamd_fidelityfx_upscaler_vk.so and the fsr4-assets folder must be "
+                        "next to lasrecomp, and the GPU must support cooperative matrix and shader float8.",
+                        "O FSR 4.1.2 não está disponível. O libamd_fidelityfx_upscaler_vk.so e a pasta fsr4-assets "
+                        "precisam estar ao lado do lasrecomp, e a GPU precisa ter suporte a cooperative matrix e "
+                        "shader float8."));
 #endif
         const bool fsr = !by_dlss && (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4);
         {   // (exec.c vk_taa_render_share: applies at once)
@@ -1495,14 +1574,13 @@ static void tab_display(bool in_game) {
                                 share_label(lb[3], sizeof lb[3], TR("50% (Performance)", "50% (Desempenho)"), 50)};
             if (!fsr) opt_disable_next();
             if (opt_choice(TR("FSR render resolution", "Resolução de render do FSR"), &r, rs, 4, 0,
-                           TR("Below 100% the world is drawn at that share of the Output resolution above and FSR "
-                              "rebuilds it from several frames: fewer pixels for the GPU (67%: under half, 50%: a "
-                              "quarter), softer the lower it goes. The HUD and text stay sharp. 100%: smoothing only, at "
-                              "the Internal resolution.",
-                              "Abaixo de 100% o mundo é desenhado nessa parte da Resolução de saída acima e o FSR o "
-                              "reconstrói a partir de vários quadros: menos pixels para a GPU (67%: menos da metade, "
-                              "50%: um quarto), mais suave quanto mais baixo. O HUD e os textos ficam nítidos. 100%: só "
-                              "suavização, na Resolução interna.")))
+                           TR("How small the world is drawn before AMD FSR rebuilds it at the Output resolution. Lower "
+                              "is faster and blurrier: 67% draws under half of the pixels, 50% a quarter. The HUD and "
+                              "text stay sharp. 100%: FSR only smooths edges, at the Internal resolution.",
+                              "O quão pequeno o mundo é desenhado antes de o AMD FSR reconstruí-lo na Resolução de "
+                              "saída. Mais baixo é mais rápido e mais borrado: 67% desenha menos da metade dos "
+                              "pixels, 50% um quarto. O HUD e os textos ficam nítidos. 100%: o FSR só suaviza as "
+                              "bordas, na Resolução interna.")))
                 if (r != r0) g_settings.taa_render = pcts[r];
         }
     }
@@ -1521,44 +1599,57 @@ static void tab_display(bool in_game) {
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
         static const char *const does[GPU_COMPAT_N][2] = {
-            {"The layout of the 3D models is set as they are drawn, so fewer shaders have to be built. Auto keeps it off on Intel's "
-             "old Windows driver, which fails with it, and on AMD GPUs as a precaution: On may give more fps there.",
-             "O formato dos modelos 3D é definido na hora de desenhar, então menos shaders precisam ser montados. Auto o deixa "
-             "desligado no driver antigo da Intel no Windows, que falha com isso, e em GPUs AMD por precaução: Ligado pode dar "
-             "mais fps nelas."},
-            {"The CPU prepares the next frame while the GPU still draws this one: more fps. Auto keeps it off where the "
-             "system can't tell which memory the game has written, and on AMD GPUs as a precaution: On may give more fps there.",
-             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha este: mais fps. Auto a deixa desligada onde "
-             "o sistema não sabe dizer que memória o jogo escreveu, e em GPUs AMD por precaução: Ligado pode dar mais fps nelas."},
-            {"The game's shaders are rewritten without jumps where they can be. Without it some drivers draw dots over clothes and "
-             "hair. On for every GPU.",
-             "Os shaders do jogo são reescritos sem saltos onde dá. Sem isso alguns drivers desenham pontos sobre roupas e cabelos. "
-             "Ligado em todas as GPUs."},
-            {"The animated shapes of characters are kept in the GPU's own memory: faster. Auto keeps it off on AMD GPUs as a "
-             "precaution: On may give more fps there. Does nothing where the driver can't use the game's memory directly.",
-             "As formas animadas dos personagens ficam na memória da própria GPU: mais rápido. Auto o deixa desligado em GPUs AMD "
-             "por precaução: Ligado pode dar mais fps nelas. Não faz nada onde o driver não usa a memória do jogo diretamente."},
-            {"A shader that reads past the end of its data gets zeros instead of crashing the driver. Off on AMD GPUs, whose driver "
-             "crashes with this on.",
-             "Um shader que lê além do fim dos seus dados recebe zeros em vez de travar o driver. Desligado em GPUs AMD, cujo driver "
-             "trava com isso ligado."},
-            {"Textures are sent to the GPU as the game loads them, not when they are first seen: fewer hitches. On for every GPU.",
-             "As texturas vão para a GPU quando o jogo as carrega, e não quando aparecem: menos engasgos. Ligado em todas as GPUs."},
-            {"Every shader used before is built while the game starts: a longer start, fewer hitches. Off on AMD GPUs with Vulkan, "
-             "where it led to crashes in battles. On keeps them all ready with less than 24 GB of RAM too.",
-             "Todo shader já usado é montado enquanto o jogo inicia: início mais longo, menos engasgos. Desligado em GPUs AMD com "
-             "Vulkan, onde levou a travamentos em batalhas. Ligado os mantém prontos também com menos de 24 GB de RAM."},
-            {"Finds out which of the game's memory outside the part the GPU sees directly has changed, instead of comparing all of "
-             "it: less CPU time. On for every GPU.",
-             "Descobre o que mudou na memória do jogo fora da parte que a GPU vê diretamente, em vez de comparar tudo: menos "
-             "trabalho para a CPU. Ligado em todas as GPUs."}};
+            {"Draws 3D models with fewer shaders to build, which raises the FPS. Auto turns it off on AMD cards as a "
+             "precaution, where On may raise the FPS, and on Intel's old Windows driver, which draws a black picture "
+             "with it.",
+             "Desenha os modelos 3D com menos shaders para montar, o que aumenta o FPS. Auto desliga em placas AMD "
+             "por precaução, onde Ligado pode aumentar o FPS, e no driver antigo da Intel no Windows, que mostra a "
+             "tela preta com isso."},
+            {"The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
+             "turns it off on AMD cards as a precaution, where On may raise the FPS, and on systems that can't track "
+             "changes in the game's memory.",
+             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha o atual, o que aumenta o FPS. Auto desliga "
+             "em placas AMD por precaução, onde Ligado pode aumentar o FPS, e em sistemas que não conseguem "
+             "acompanhar as mudanças na memória do jogo."},
+            {"Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
+             "Auto turns it on for every GPU.",
+             "Reescreve os shaders do jogo de uma forma mais simples. Sem isso, alguns drivers desenham pontos sobre "
+             "roupas e cabelos. Auto liga em todas as GPUs."},
+            {"Keeps the animated shapes of characters in video memory, which raises the FPS. Auto turns it off on AMD "
+             "cards as a precaution, where On may raise the FPS. It does nothing with drivers that can't use the game's "
+             "memory directly.",
+             "Guarda as formas animadas dos personagens na memória de vídeo, o que aumenta o FPS. Auto desliga em "
+             "placas AMD por precaução, onde Ligado pode aumentar o FPS. Não faz nada com drivers que não usam a "
+             "memória do jogo diretamente."},
+            {"Keeps the graphics driver from crashing when a shader reads past the end of its data. Auto turns it off "
+             "on AMD cards, whose driver crashes with it on.\n"
+             "CPU: none. GPU: none.",
+             "Evita que o driver de vídeo trave quando um shader lê além do fim dos seus dados. Auto desliga em "
+             "placas AMD, cujo driver trava com isso ligado.\n"
+             "CPU: nenhum. GPU: nenhum."},
+            {"Sends textures to the GPU while the game loads them, not when they first appear, so there is less "
+             "stutter. Auto turns it on for every GPU.\n"
+             "Video memory: about 350 MB more.",
+             "Envia as texturas para a GPU enquanto o jogo as carrega, e não quando aparecem pela primeira vez, então "
+             "há menos engasgos. Auto liga em todas as GPUs.\n"
+             "Memória de vídeo: cerca de 350 MB a mais."},
+            {"Builds every shader you have used before while the game starts. The start takes longer, but you get less "
+             "stutter in play. Auto turns it off on AMD cards with Vulkan, where it led to crashes in battles. On also "
+             "keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
+             "Monta todos os shaders já usados enquanto o jogo inicia. O início demora mais, mas há menos engasgos "
+             "durante o jogo. Auto desliga em placas AMD com Vulkan, onde levou a travamentos em batalhas. Ligado "
+             "também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
+            {"Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
+             "time. Auto turns it on for every GPU.",
+             "Verifica só as partes da memória do jogo que mudaram, em vez de comparar tudo, o que poupa a CPU. Auto "
+             "liga em todas as GPUs."}};
         for (int i = 0; i < GPU_COMPAT_N; i++) {
             char d[900];
             snprintf(d, sizeof d, "%s\n\n%s", TR(does[i][0], does[i][1]),
-                     TR("Leave these on Auto, unless the game crashes with a graphics driver error: then turn them off one at a "
-                        "time. From the next start.",
-                        "Deixe em Auto, a não ser que o jogo trave com erro do driver de vídeo: aí desligue um de cada vez. A "
-                        "partir do próximo início."));
+                     TR("Leave this on Auto unless the game crashes with a graphics driver error. Then turn the options "
+                        "here off one at a time. Needs a game restart.",
+                        "Deixe em Auto, a não ser que o jogo trave com um erro do driver de vídeo. Nesse caso, "
+                        "desligue as opções daqui uma de cada vez. Precisa reiniciar o jogo."));
             const int a = in_game ? g_gpu_compat_auto[i] : -1;  // (what Auto came to on this GPU, this session)
             aoo[0] = a < 0 ? "Auto" : a ? TR("Auto (on)", "Auto (ligado)") : TR("Auto (off)", "Auto (desligado)");
             opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO, d);
@@ -1640,14 +1731,15 @@ static void tab_audio(void) {
     opt_section(TR("Sound", "Som"));
     float pct = roundf(g_settings.volume * 100);
     if (opt_slider(TR("Volume", "Volume"), &pct, 0, 200, 5, 100, "%g%%",
-                   TR("The game's volume. 100% is the game's own level; above it, louder.",
-                      "O volume do jogo. 100% é o nível do próprio jogo; acima disso, mais alto.")))
+                   TR("How loud the game is. 100% is the game's own level. You can go up to 200%.",
+                      "O volume do jogo. 100% é o nível do próprio jogo. Dá para ir até 200%.")))
         g_settings.volume = pct / 100.0f;
     opt_toggle(TR("Room reverb", "Eco dos ambientes"), &g_settings.reverb, true,
-               TR("The game's echo in caves, buildings and big rooms.", "O eco do jogo em cavernas, prédios e salas grandes."));
+               TR("The echo you hear in caves, buildings and big rooms.",
+                  "O eco que você ouve em cavernas, prédios e salas grandes."));
     opt_toggle(TR("Movie audio", "Som dos vídeos"), &g_settings.movie_audio, true,
-               TR("Sound in the game's movies. Applies the next time a movie starts.",
-                  "O som dos vídeos do jogo. Vale a partir do próximo vídeo."));
+               TR("The sound of the game's videos. A change counts from the next video on.",
+                  "O som dos vídeos do jogo. Uma mudança vale a partir do próximo vídeo."));
     opt_end();
 }
 
@@ -1676,7 +1768,7 @@ static void tab_quit(float scale, bool in_game) {
     if (!ask) {
         if (!in_game) opt_disable_next();  // (already on it)
         if (opt_action(TR("Quit to Start Screen", "Sair para a tela inicial"), "",
-                       in_game ? d1 : TR("You're on the start screen.", "Você já está na tela inicial."))) ask = 1;
+                       in_game ? d1 : TR("You are already on the start screen.", "Você já está na tela inicial."))) ask = 1;
         if (opt_action(TR("Quit to Desktop", "Sair para a área de trabalho"), "", d2)) ask = 2;
     } else {
         const int was = ask;
@@ -1725,33 +1817,35 @@ static void tab_online(void) {
     opt_section(TR("Play with a friend over the internet (test)", "Jogar com um amigo pela internet (teste)"));
     opt_disable_next();  // (a notice: this feature is a test - it may change or go away in a later version)
     opt_action(TR("Test feature", "Recurso em teste"), TR("may change or be removed", "pode mudar ou ser removido"),
-               TR("Online play is a test in this version: link trades and private battles with a friend, game to game, "
-                  "with no server. It may not connect on every network, and it may change or be removed in a later "
-                  "version. Your save is not sent anywhere.",
-                  "O jogo online é um teste nesta versão: trocas e batalhas privadas com um amigo, de jogo para jogo, "
-                  "sem servidor. Pode não conectar em todas as redes, e pode mudar ou ser removido numa versão futura. "
-                  "O seu save não é enviado para lugar nenhum."), false);
+               TR("Trades and private battles with a friend over the internet, straight from game to game without a "
+                  "server. This is still a test: it may not connect on every network, and it may change or be removed "
+                  "in a later version. Your save is not sent anywhere.",
+                  "Trocas e batalhas privadas com um amigo pela internet, direto de jogo para jogo, sem servidor. "
+                  "Ainda é um teste: pode não conectar em todas as redes, e pode mudar ou ser removido numa versão "
+                  "futura. O seu save não é enviado para lugar nenhum."), false);
     bool just_copied = copied_at && SDL_GetTicks() - copied_at < 2500;
     if (!have) opt_disable_next();
-    if (opt_action(TR("Your code", "Seu código"), have ? (just_copied ? TR("Copied!", "Copiado!") : code)
+    if (opt_action(TR("Your code", "Seu código"), have ? (just_copied ? TR("Copied", "Copiado") : code)
                                                        : TR("Finding your address...", "Descobrindo seu endereço..."),
-                   TR("Copy it (A / click) and send it to your friend. Share it only with who you'll play with: it "
-                      "carries your internet address. It's valid while the game stays open.",
-                      "Copie (A / clique) e mande para o seu amigo. Compartilhe só com quem vai jogar com você: ele "
-                      "leva o seu endereço de internet. Vale enquanto o jogo estiver aberto."), false)) {
+                   TR("The code your friend needs to connect to you. Press A or click to copy it, then send it. It "
+                      "contains your internet address, so share it only with people you play with. It works while the "
+                      "game stays open.",
+                      "O código que o seu amigo precisa para se conectar a você. Aperte A ou clique para copiar e "
+                      "mande para ele. Ele contém o seu endereço de internet, então compartilhe só com quem vai "
+                      "jogar com você. Vale enquanto o jogo estiver aberto."), false)) {
         SDL_SetClipboardText(code);
         copied_at = SDL_GetTicks();
     }
     if (opt_action(TR("Paste friend's code", "Colar código do amigo"), note[0] ? note : "",
-                   TR("Copy your friend's code, then choose this: it's read from the clipboard. Both of you paste "
-                      "the other's code - that is what lets the two connections through.",
-                      "Copie o código do seu amigo e escolha esta opção: ele é lido da área de transferência. Os dois "
-                      "colam o código um do outro - é isso que deixa as duas conexões passarem."), false)) {
+                   TR("Connects you to your friend. Copy the code they sent you, then choose this to paste it. It only "
+                      "works after both of you have pasted each other's code.",
+                      "Conecta você ao seu amigo. Copie o código que ele mandou e escolha esta opção para colar. Só "
+                      "funciona depois que os dois colarem o código um do outro."), false)) {
         char *clip = SDL_GetClipboardText();
         int r = clip ? net_online_connect(clip) : 0;
         if (r > 0) pasted_at = SDL_GetTicks();
         snprintf(note, sizeof note, "%s", r > 0 ? TR("Connecting...", "Conectando...")
-                                          : r < 0 ? TR("That's your own code", "Esse é o seu próprio código")
+                                          : r < 0 ? TR("That is your own code", "Esse é o seu próprio código")
                                                   : TR("No code in the clipboard", "Nenhum código copiado"));
         SDL_free(clip);
     }
@@ -1765,41 +1859,49 @@ static void tab_online(void) {
     if (live) snprintf(st, sizeof st, TR("Connected (%d)", "Conectado (%d)"), live);
     else if (failed) snprintf(st, sizeof st, "%s", TR("Didn't connect", "Não conectou"));
     else snprintf(st, sizeof st, "%s", pasted_at ? TR("Waiting for your friend", "Esperando o seu amigo") : "-");
-    const char *vpn_en = "Radmin VPN, ZeroTier or Hamachi: install the same one, join the same network, and Link Play > "
-                         "Nearby Players finds your friend as if you were at the same place - no codes needed.";
-    const char *vpn_pt = "Radmin VPN, ZeroTier ou Hamachi: instalem o mesmo, entrem na mesma rede, e o Link Play > Nearby "
-                         "Players acha o seu amigo como se vocês estivessem no mesmo lugar - sem precisar de código.";
+    const char *vpn_en = "Radmin VPN, ZeroTier or Hamachi work: both install the same one and join the same network. "
+                         "Link Play > Nearby Players then finds your friend as if you were in the same place, with no "
+                         "codes.";
+    const char *vpn_pt = "Radmin VPN, ZeroTier ou Hamachi servem: os dois instalam o mesmo e entram na mesma rede. O "
+                         "Link Play > Nearby Players então acha o seu amigo como se vocês estivessem no mesmo lugar, "
+                         "sem códigos.";
     char why[640];
     if (live)
-        snprintf(why, sizeof why, "%s", TR("Connected. Now open Link Play > Nearby Players (Link Trade or Private Battles) in the "
-                                           "game, both of you with the same link code / room.",
-                                           "Conectado. Agora abram Link Play > Nearby Players (Link Trade ou Private Battles) no "
-                                           "jogo, os dois com o mesmo código de troca / sala."));
+        snprintf(why, sizeof why, "%s", TR("Connected. Now both of you open Link Play > Nearby Players in the game "
+                                           "(Link Trade or Private Battles) and use the same link code or room.",
+                                           "Conectado. Agora os dois abrem Link Play > Nearby Players no jogo (Link "
+                                           "Trade ou Private Battles) e usam o mesmo código de troca ou sala."));
     else if (failed && nat == 2)
-        snprintf(why, sizeof why, TR("Your internet connection gives each destination a different port (a \"symmetric\" NAT, "
-                                     "common on mobile data), so your friend can't reach the address in your code. Try "
-                                     "another connection (home Wi-Fi instead of mobile data), or a virtual network: %s",
-                                     "A sua conexão usa uma porta diferente para cada destino (NAT \"simétrico\", comum em "
-                                     "dados móveis), então o seu amigo não consegue chegar no endereço do seu código. Tente "
-                                     "outra conexão (Wi-Fi de casa em vez de dados móveis) ou uma rede virtual: %s"),
+        snprintf(why, sizeof why, TR("Your internet connection uses a different port for each destination (a "
+                                     "\"symmetric\" NAT, common on mobile data), so your friend can't reach the address "
+                                     "in your code. Try another connection, such as home Wi-Fi, or a virtual network. %s",
+                                     "A sua conexão usa uma porta diferente para cada destino (NAT \"simétrico\", "
+                                     "comum em dados móveis), então o seu amigo não consegue chegar ao endereço do "
+                                     "seu código. Tente outra conexão, como o Wi-Fi de casa, ou uma rede virtual. %s"),
                  TR(vpn_en, vpn_pt));
     else if (failed && net_inet_time_synced())  // (network time: the PCs' clocks don't matter)
-        snprintf(why, sizeof why, TR("Check that both of you pasted the other's code (new codes after a game restart). If it still doesn't "
-                                     "connect, one of your networks blocks direct connections - use a virtual network: %s",
-                                     "Confiram se os dois colaram o código um do outro (o código muda quando o jogo reinicia). Se ainda não "
-                                     "conectar, a rede de um de vocês bloqueia conexões diretas - usem uma rede virtual: %s"),
+        snprintf(why, sizeof why, TR("Check that both of you pasted each other's code. The codes change when the game "
+                                     "restarts. If it still doesn't connect, one of your networks blocks direct "
+                                     "connections, and you need a virtual network. %s",
+                                     "Confiram se os dois colaram o código um do outro. Os códigos mudam quando o "
+                                     "jogo reinicia. Se ainda não conectar, a rede de um de vocês bloqueia conexões "
+                                     "diretas, e vocês precisam de uma rede virtual. %s"),
                  TR(vpn_en, vpn_pt));
     else if (failed)
-        snprintf(why, sizeof why, TR("Check that both of you pasted the other's code (new codes after a game restart) and that both PCs show the "
-                                     "right time, to the second (Windows: Sync now). If it still doesn't connect, one of your networks blocks direct connections - use a virtual "
-                                     "network: %s",
-                                     "Confiram se os dois colaram o código um do outro (o código muda quando o jogo reinicia) e se os dois PCs "
-                                     "estão com a hora certa, nos segundos (Windows: Sincronizar agora). Se ainda não conectar, a rede de um de vocês bloqueia conexões diretas - usem uma rede "
-                                     "virtual: %s"),
+        snprintf(why, sizeof why, TR("Check that both of you pasted each other's code (the codes change when the game "
+                                     "restarts) and that both PCs show the right time, to the second (Windows: Sync "
+                                     "now). If it still doesn't connect, one of your networks blocks direct "
+                                     "connections, and you need a virtual network. %s",
+                                     "Confiram se os dois colaram o código um do outro (os códigos mudam quando o "
+                                     "jogo reinicia) e se os dois PCs estão com a hora certa, até nos segundos "
+                                     "(Windows: Sincronizar agora). Se ainda não conectar, a rede de um de vocês "
+                                     "bloqueia conexões diretas, e vocês precisam de uma rede virtual. %s"),
                  TR(vpn_en, vpn_pt));
     else
-        snprintf(why, sizeof why, "%s", TR("Once both codes are pasted, this says Connected, usually within a minute.",
-                                           "Com os dois códigos colados, aqui aparece Conectado, normalmente em até um minuto."));
+        snprintf(why, sizeof why, "%s", TR("Shows whether you are connected. Once both codes are pasted, this changes "
+                                           "to Connected, usually within a minute.",
+                                           "Mostra se você está conectado. Com os dois códigos colados, aqui aparece "
+                                           "Conectado, normalmente em até um minuto."));
     opt_disable_next();
     opt_action(TR("Status", "Situação"), st, why, false);
     (void)peers;
@@ -1809,16 +1911,21 @@ static void tab_online(void) {
         opt_disable_next();
         bool off = false;
         opt_toggle(TR("Get via Internet", "Receber pela internet"), &off, false,
-                   TR("Not available for this version of the game yet. The game sees no internet connection (as before).",
-                      "Ainda não disponível nesta versão do jogo. O jogo não vê conexão com a internet (como antes)."));
+                   TR("Lets you receive Mystery Gifts without Nintendo's servers. Not available for this version of the "
+                      "game yet.",
+                      "Permite receber Presentes Misteriosos sem os servidores da Nintendo. Ainda não disponível "
+                      "nesta versão do jogo."));
     } else {
         opt_toggle(TR("Get via Internet", "Receber pela internet"), &g_settings.mystery_gift, false,
-                   TR("Link Play > Mystery Gift > Get via Internet lists every gift in Project Pokémon's EventsGallery, past "
-                      "and present, downloaded to this PC (cache/mystery_gift); nothing goes to Nintendo. Off: the game sees "
-                      "no internet connection (as before).",
-                      "Modo Conexão > Presente Misterioso > Receber pela internet lista todos os presentes do EventsGallery "
-                      "do Project Pokémon, antigos e atuais, baixados neste PC (cache/mystery_gift); nada vai para a "
-                      "Nintendo. Desligado: o jogo não vê conexão com a internet (como antes)."));
+                   TR("Lets you receive Mystery Gifts, past and present, without Nintendo's servers. In the game, open "
+                      "Link Play > Mystery Gift > Get via Internet. The gifts come from Project Pokémon's EventsGallery "
+                      "and are saved on this PC (cache/mystery_gift). Nothing is sent to Nintendo. Off: the game sees "
+                      "no internet connection.",
+                      "Permite receber Presentes Misteriosos, antigos e atuais, sem os servidores da Nintendo. No "
+                      "jogo, abra Link Play > Mystery Gift > Get via Internet (Presente Misterioso > Receber pela "
+                      "internet). Os presentes vêm do EventsGallery do Project Pokémon e ficam salvos neste PC "
+                      "(cache/mystery_gift). Nada é enviado para a Nintendo. Desligado: o jogo não vê conexão com a "
+                      "internet."));
     }
     opt_end();
 }
@@ -1830,33 +1937,30 @@ static void tab_content(bool in_game) {
     bool stones = g_settings.content_stones, trade = g_settings.content_trade;
     opt_section(TR("Online-only content", "Conteúdo só online"));
     opt_toggle(TR("Ranked Mega Stones in the shop", "Megapedras das ranqueadas na loja"), &g_settings.content_stones, false,
-               TR("Greninjite, Delphoxite, Chesnaughtite, Baxcalibrite, Sceptilite, Swampertite and Blazikenite are only "
-                  "given as Ranked Battle rewards, which need Nintendo's servers. On: Quasartico Inc.'s Mega Shard "
-                  "exchange sells them from the day it opens, 360 Mega Shards each. Made from your own game files; "
-                  "applies from the next start.",
-                  "Greninjite, Delphoxite, Chesnaughtite, Baxcalibrite, Sceptilite, Swampertite e Blazikenite só são "
-                  "dadas como recompensa das Batalhas Ranqueadas, que precisam dos servidores da Nintendo. Ligado: a "
-                  "troca de Megafragmentos da Quasartico Inc. vende todas desde que abre, por 360 Megafragmentos cada. "
-                  "Feito a partir dos seus arquivos do jogo; vale a partir da próxima abertura."));
+               TR("Sells seven Mega Stones in Quasartico Inc.'s Mega Shard exchange, for 360 Mega Shards each: "
+                  "Greninjite, Delphoxite, Chesnaughtite, Baxcalibrite, Sceptilite, Swampertite and Blazikenite. "
+                  "Normally they are only Ranked Battle rewards, which need Nintendo's servers. Made from your own game "
+                  "files. Needs a game restart.",
+                  "Vende sete Megapedras na troca de Megafragmentos da Quasartico Inc., por 360 Megafragmentos cada: "
+                  "Greninjite, Delphoxite, Chesnaughtite, Baxcalibrite, Sceptilite, Swampertite e Blazikenite. "
+                  "Normalmente elas são só recompensas das Batalhas Ranqueadas, que precisam dos servidores da "
+                  "Nintendo. Feito a partir dos seus arquivos do jogo. Precisa reiniciar o jogo."));
     opt_toggle(TR("Trade evolutions without trading", "Evoluções por troca sem trocar"), &g_settings.content_trade, false,
-               TR("Pokémon that evolve when traded (Kadabra, Haunter, Machoke, Phantump, Pumpkaboo...) also evolve at "
-                  "level 40; those that evolve when traded holding an item (Onix and Scyther with a Metal Coat, "
-                  "Slowpoke with a King's Rock...) can evolve while holding it: the evolve icon appears, day or night. "
-                  "Inkay, which needs the console held upside down, evolves at level 30 as it is. "
-                  "After the \"No More Trade Evolutions\" mod's rules. Trading still works. Made from your own game "
-                  "files; applies from the next start.",
-                  "Pokémon que evoluem por troca (Kadabra, Haunter, Machoke, Phantump, Pumpkaboo...) também evoluem no "
-                  "nível 40; os que evoluem por troca segurando um item (Onix e Scyther com Revestimento Metálico, "
-                  "Slowpoke com Pedra do Rei...) podem evoluir segurando o item: o ícone de evolução aparece, de dia ou "
-                  "de noite. Inkay, que precisa do console de cabeça para baixo, evolui no nível 30 normalmente. "
-                  "Segue as regras do mod \"No More Trade Evolutions\". A troca continua funcionando. Feito "
-                  "a partir dos seus arquivos do jogo; vale a partir da próxima abertura."));
+               TR("Lets Pokémon that evolve by trading evolve without a trade. Kadabra, Haunter, Machoke and others do "
+                  "so at level 40. Those that need an item, such as Onix with a Metal Coat, do so while holding it. "
+                  "Inkay, which needs the console upside down, does so at level 30. Trading still works. Follows the "
+                  "\"No More Trade Evolutions\" mod. Made from your own game files. Needs a game restart.",
+                  "Permite que Pokémon que evoluem por troca evoluam sem trocar. Kadabra, Haunter, Machoke e outros "
+                  "evoluem no nível 40. Os que precisam de um item, como Onix com Revestimento Metálico, evoluem "
+                  "segurando o item. Inkay, que precisa do console de cabeça para baixo, evolui no nível 30. A troca "
+                  "continua funcionando. Segue o mod \"No More Trade Evolutions\". Feito a partir dos seus arquivos "
+                  "do jogo. Precisa reiniciar o jogo."));
     if (stones != g_settings.content_stones || trade != g_settings.content_trade) settings_save(), launcher_content_kick();
     int st = launcher_content_state();
     if ((g_settings.content_stones || g_settings.content_trade) && st == 1)
         opt_note(TR("Preparing...", "Preparando..."));
     else if ((g_settings.content_stones || g_settings.content_trade) && st == 2 && in_game && !g_content_on)
-        opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+        opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
     opt_end();
 }
 
@@ -1870,16 +1974,18 @@ static void tab_game(void) {
         names[0] = autol;
         for (int i = 1; i < N_LANGUAGES; i++) names[i] = g_language_names[i];
         opt_choice(TR("Game language", "Idioma do jogo"), &g_settings.language, names, N_LANGUAGES, LANG_AUTO,
-                   TR("The game's text language, as its own system setting. Applies when the game restarts: Quit > "
-                      "Start Screen, then Play. (A translation mod, like a PT-BR one, goes in Mods on the start screen.)",
-                      "O idioma dos textos do jogo, como a configuração do próprio sistema. Vale quando o jogo reinicia: "
-                      "Sair > Tela inicial, depois Jogar. (Um mod de tradução, como o PT-BR, vai em Mods na tela inicial.)"));
+                   TR("The language of the game's text. To apply a change, choose Quit > Quit to Start Screen, then "
+                      "Play. Translation mods, such as one for Brazilian Portuguese, go in Mods on the start screen.",
+                      "O idioma dos textos do jogo. Para aplicar uma mudança, escolha Sair > Sair para a tela "
+                      "inicial e depois Jogar. Mods de tradução, como o PT-BR, vão em Mods na tela inicial."));
     }
     if (bugrec_active()) {  // (recording for a bug report, runtime/bugrec.c: F8's mark for controller players)
         opt_section(TR("Bug report", "Relatar um bug"));
         if (opt_button(TR("Mark the bug now", "Marcar o bug agora"),
-                       TR("The replay stops here (F8 does the same). Then close the game: the zip is in the bug-reports folder.",
-                          "A reprodução para aqui (F8 faz o mesmo). Depois feche o jogo: o zip fica na pasta bug-reports.")))
+                       TR("Marks this moment in the recording (F8 does the same). Then close the game: the zip is in "
+                          "the bug-reports folder.",
+                          "Marca este momento na gravação (F8 faz o mesmo). Depois feche o jogo: o zip fica na pasta "
+                          "bug-reports.")))
             bugrec_mark();
     }
     opt_section(TR("This menu", "Este menu"));
@@ -2205,10 +2311,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal(TR("Apply changes?###restart_ask", "Aplicar mudanças?###restart_ask"), NULL,
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::TextUnformatted(TR("You changed options that only take effect after restarting the game.\n"
-                                      "Apply them? They'll be used from the next start.",
-                                      "Você mudou opções que só valem depois de reiniciar o jogo.\n"
-                                      "Aplicar? Elas serão usadas a partir da próxima abertura."));
+            ImGui::TextUnformatted(TR("You changed options that need a game restart.\n"
+                                      "Apply them? They count from the next start.",
+                                      "Você mudou opções que precisam reiniciar o jogo.\n"
+                                      "Aplicar? Elas valem a partir do próximo início."));
             ImGui::Spacing();
             int pick = 0;
             if (ImGui::Button(TR("Apply", "Aplicar"))) pick = 1;
@@ -2326,8 +2432,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             if (done && foot_focused && foot_from >= 0 && ImGui::GetCurrentContext()->NavCursorVisible) foot_back = true;
         } else if (g_rs_applied) {
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(gold, "%s", TR("Changes saved: restart the game for them to take effect (Quit > Start screen, then Play).",
-                                              "Mudanças salvas: reinicie o jogo para elas valerem (Sair > Tela inicial, depois Jogar)."));
+            ImGui::TextColored(gold, "%s", TR("Changes saved. Restart the game to use them (Quit > Quit to Start "
+                                              "Screen, then Play).",
+                                              "Mudanças salvas. Reinicie o jogo para usá-las (Sair > Sair para a "
+                                              "tela inicial, depois Jogar)."));
         }
         foot_take = false;
     }

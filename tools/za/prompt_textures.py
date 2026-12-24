@@ -46,6 +46,7 @@ ap.add_argument('--drawdist', metavar='DIR', help='DIR/romfs: the scene parts wi
 ap.add_argument('--factor', type=float, default=2, help='with --drawdist: the distances times this')
 ap.add_argument('--content', metavar='DIR', help='DIR/romfs: the tables F1 > Content changes (content_mod.py)')
 ap.add_argument('--content-what', default='stones,tradeevo', help='with --content: stones, tradeevo or both')
+ap.add_argument('--hdpack', metavar='DIR', help='the HD texture pack into DIR (hd_pack.py, which has more options; then make nothing else)')
 ap.add_argument('--verify', metavar='FILE', help="data.trpfs checked pack by pack against the known good copies "
                                                   '(verify_files.py): the result into FILE (then make nothing else)')
 ap.add_argument('--shader-code', metavar='FILE', help="the code of the shaders --shader-need names, from the game's packs, "
@@ -54,7 +55,8 @@ ap.add_argument('--shader-need', metavar='FILE', help='with --shader-code: the s
 ap.add_argument('--xbox-attack-layout', action='store_true', help='prepare the optional battle layout during setup')
 ap.add_argument('--xbox-attack-layout-only', action='store_true', help='prepare only the battle layout (release smoke test)')
 ap.add_argument('--xbox-attack-layout-version', action='store_true', help='check the frozen helper includes battle layout support')
-args = ap.parse_args()
+args, more = ap.parse_known_args()
+if more and not args.hdpack: ap.error('unrecognized arguments: ' + ' '.join(more))
 if args.xbox_attack_layout_version:
     from xbox_attack_layout import FORMAT_VERSION
     print('XboxAttackLayout schema', FORMAT_VERSION)
@@ -286,6 +288,12 @@ if args.drawdist:
     if not files: sys.exit(1)
     with open(os.path.join(new, '.made'), 'w') as f: f.write('%d %d\n' % (len(trpfs), round(args.factor * 100)))
     sys.exit(0)  # (DIR.new: taken in by the game at its next start, runtime/services/fs.c cache_take_new - #266)
+
+# The HD texture pack (F1 > Textures): tools/za/hd_pack.py, from the player's own game files, straight into DIR. Each
+# file is whole or not there, so the game may be playing with the pack meanwhile, and a stopped run goes on later.
+if args.hdpack:
+    import hd_pack
+    sys.exit(hd_pack.main(args.romfs[0], args.hdpack, args.mods, open_game, unpack, more))
 
 # F1 > Content (runtime/ui/launcher.mm launcher_content_kick): tools/za/content_mod.py, the ranked Mega Stones in the
 # Mega Shard exchange and the trade evolutions without a trade, into DIR.new (.made: data.trpfs's size and what was

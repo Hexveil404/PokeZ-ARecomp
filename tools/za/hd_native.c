@@ -1,5 +1,6 @@
-// Helpers for tools/za/hd_pack.py (built by it: gcc -O2 -shared -o hd_native.dll hd_native.c): the runtime's texture
-// hashes and the Tegra block-linear -> linear deswizzle, at C speed.
+// Helpers for tools/za/hd_pack.py: the runtime's texture hashes and the Tegra block-linear -> linear deswizzle, at C
+// speed. tools/za/dist.sh builds it into the release's zaprompts; from the sources hd_pack.py does, into build/hd/ (gcc
+// -O2 -shared).
 #include <stdint.h>
 #include <string.h>
 

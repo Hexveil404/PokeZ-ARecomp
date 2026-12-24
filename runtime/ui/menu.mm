@@ -2276,6 +2276,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (g_ov_cache < 0) g_ov_cache = !getenv("LARECOMP_OVERLAY_CACHE") || atoi(getenv("LARECOMP_OVERLAY_CACHE")) != 0;
     char key[sizeof g_ov_key];
     key[0] = 0;
+    g_ov_drawn = true;
     if (g_ov_cache) {
         fps_note(now, io.DeltaTime);
         char rk[64];
@@ -2288,7 +2289,6 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %s | %s", tw, th, g_settings.show_fps ? fps_text(ft, sizeof ft) : "", rk);
         }
         ImDrawData *dd = ImGui::GetDrawData();
-        g_ov_drawn = true;
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
             g_text_busy = false;  // (the menu is closed)
 #ifdef __APPLE__

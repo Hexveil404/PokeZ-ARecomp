@@ -11342,7 +11342,11 @@ static int g_gtao_half = -1;  // (LARECOMP_GTAO_HALF, below; -1 not read yet)
 static void gtao_before_lighting(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
-    if (!(gtao_on() || ssgi_on() || water_on()) || gtao.frame == frame + 1 || frame < (uint64_t)gtao_env("LARECOMP_GTAO_FROM", 0)) return;  // (_FROM: on from that frame - A/B tests)
+    if (!(gtao_on() || ssgi_on() || water_on())) {  // (the last of them turned off in play: gtao_mark would go on with the last AO)
+        gtao.ao = VK_NULL_HANDLE;
+        return;
+    }
+    if (gtao.frame == frame + 1 || frame < (uint64_t)gtao_env("LARECOMP_GTAO_FROM", 0)) return;  // (_FROM: on from that frame - A/B tests)
     gtao.frame = frame + 1;
     NvnTexEntry *de = gtao_tex_entry(pr->fi, 1);
     const Range *cam = &st.ubuf[1][2];

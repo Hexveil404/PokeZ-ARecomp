@@ -8616,6 +8616,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (ps == 2) { SKIP(SK_PIPE_FAILED); return; }
         if (ps != 1 && !rec_wait_pipes() && !wait_built(&pp->state, r, indexed, true)) { SKIP(SK_PIPE_BUILDING); return; }
     }
+    Prog *const own_pr = pr;  // (the game's own, for planar_light: the contact shadows are the main view's, by its pixels)
+    Pipe *const own_pp = pp;
     if (lighting && contact_view) {  // (contact shadows: the lighting that reads them, once it is built - the game's own until then)
         Pipe *cp = contact_pipe(pp);
         if (cp) pp = cp, pr = cp->k.prog;
@@ -9109,7 +9111,7 @@ static void draw_(CmdRec *r, bool indexed) {
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
     }
     if (lighting && nruns == 1 && planar_on())  // (and the lighting, onto the mirrored G-buffer)
-        planar_light(pr, pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
+        planar_light(own_pr, own_pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
     if (rd.n && rd_enabled()) {
         bool ind = g_ind_gpu && ind_ok;
         rd.vs = st.program->stages[0].code_addr, rd.fs = st.program->stages[1].code_addr, rd.ind_pa = ind ? g_ind_pa : 0;

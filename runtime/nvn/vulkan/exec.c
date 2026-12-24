@@ -677,6 +677,7 @@ static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     gp_cs[gp_n] = 0;
     gp_n++;
 }
+void vk_gpuprof_mark(VkCommandBuffer cb, const char *what) { gp_mark(cb, "%s", what); }  // (device.c)
 // (the compute sweep, below with the compute programs: #315)
 static int csw_state, csw_variant, csw_samples;  // (csw_samples: the variant's profiled frames so far)
 static bool gp_sweep;
@@ -11177,6 +11178,19 @@ static void gtao_content(const TexBackend *tb, uint32_t *w, uint32_t *h) {
     *w = rw < 1 ? 1 : (uint32_t)rw, *h = rh < 1 ? 1 : (uint32_t)rh;
 }
 
+// GTAO's and SSGI's rays: slices a pixel and steps along each (prj.w: slices + steps / 100), and which noise pattern
+// turns them (prm.w). While DLSS or FSR resolves the scene - an average of its last frames -, half the slices, turned
+// on another pattern each frame: the same rays over two frames, at half the cost. Otherwise all of them, always on the
+// same pattern (one that changes, with nothing averaging it, flickered). LARECOMP_GTAO_TEMPORAL=0: always so
+static void ray_budget(int slices, int steps, float *rays, float *pattern) {
+    static int on = -1;
+    if (on < 0) on = !getenv("LARECOMP_GTAO_TEMPORAL") || atoi(getenv("LARECOMP_GTAO_TEMPORAL")) != 0;
+    uint64_t f = vk_frame_counter();
+    bool avg = on && fsr2_hist_frame != ~0ull && fsr2_hist_frame + 2 > f;
+    *rays = (float)(avg ? (slices + 1) / 2 : slices) + steps / 100.0f;
+    *pattern = avg ? (float)(f & 63) : 0;
+}
+
 static float gtao_env(const char *name, float def) {
     const char *v = getenv(name);  // (not ENV(): its cache is per call site, and this one serves several names)
     return v ? (float)atof(v) : def;
@@ -11275,11 +11289,10 @@ static void gtao_before_lighting(Prog *pr) {
     // Lumiose's streets); LARECOMP_GTAO_INTENSITY=<0-2> sets the factor itself
     pc[21] = getenv("LARECOMP_GTAO_INTENSITY") ? gtao_env("LARECOMP_GTAO_INTENSITY", 0.85f) : 0.85f * g_settings.gtao_strength / 100.0f;
     pc[22] = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);  // (Z-A: ndc y up - screen y down)
-    pc[23] = 0;  // (one noise pattern: with no temporal accumulation, a pattern changing per frame flickered)
     pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)cw; pc[27] = (float)ch;
     pc[28] = fabsf(c[20 * 4 + 0]); pc[29] = fabsf(c[21 * 4 + 1]);  // tan(half fov) x / y
     pc[30] = gtao_env("LARECOMP_GTAO_DEBUG", 0);
-    pc[31] = (float)(gtao_level() + 1);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
+    ray_budget(gtao_level() + 1, (gtao_level() + 1) * 2, &pc[31], &pc[23]);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
     if (pc[28] <= 0 || pc[29] <= 0) return;
     gtao.depth = dv;
     if (ssgi_on()) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
@@ -11400,7 +11413,7 @@ static void ssgi_apply(TexBackend *tb) {
     pc[21] = getenv("LARECOMP_SSGI_STRENGTH") ? gtao_env("LARECOMP_SSGI_STRENGTH", 1.0f) : g_settings.ssgi_strength / 100.0f;
     pc[24] = (float)hw, pc[25] = (float)hh;
     pc[30] = gtao_env("LARECOMP_SSGI_DEBUG", 0);
-    pc[31] = (float)(ssgi_level() + 1);
+    ray_budget(ssgi_level() + 1, (ssgi_level() + 1) * 3, &pc[31], &pc[23]);  // (slices: 2 / 3 / 4, three times as many steps)
     static const VkComponentMapping id = {0};
     VkImageView lit = vk_image_view(tb, VK_IMAGE_VIEW_TYPE_2D, tb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!lit) return;
@@ -11767,6 +11780,9 @@ void planar_level_probe(VkImageView dnow, VkImageView dpre, const float *pc) {
         if (v[1] >= 4) pl.y = v[0], pl_lv.have = true, pl_lv.seen = renderer_exec_frame();  // (enough water samples)
         pl_lv.seq[s] = 0;
     }
+    // (a level is still for much longer than this, and its 2592 reads, one after another, took 0.2 ms of each frame)
+    static int turn;
+    if (turn++ & 7) return;
     static TexBackend img;
     if (!img.image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R32G32B32A32_SFLOAT,

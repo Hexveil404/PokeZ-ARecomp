@@ -706,7 +706,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  float falloffRange = 0.615 * radius, falloffFrom = radius * (1.0 - 0.615);\n"
                 "  float falloffMul = -1.0 / falloffRange, falloffAdd = falloffFrom / falloffRange + 1.0;\n"
                 "  float n0 = ign(gl_FragCoord.xy + pc.prm.w * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.prm.w * 3.1);\n"
-                "  int SLICES = int(pc.prj.w), STEPS = SLICES * 2;\n"  // (quality: 2 / 3 / 4 slices)
+                "  int SLICES = int(pc.prj.w), STEPS = int(fract(pc.prj.w) * 100.0 + 0.5);\n"
                 "  float vis = 0.0;\n"
                 "  for (int s = 0; s < SLICES; s++) {\n"
                 "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
@@ -871,8 +871,8 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec2 rUV = 0.5 * radius / (dist * pc.prj.xy);\n"
                 "  if (rUV.x * pc.sz.x < 2.0) { o = vec4(0.0); return; }\n"
                 "  rUV = min(rUV, vec2(0.25));\n"  // (close up: at most a quarter of the screen)
-                "  float n0 = ign(gl_FragCoord.xy), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0);\n"
-                "  int SLICES = int(pc.prj.w), STEPS = SLICES * 3;\n"
+                "  float n0 = ign(gl_FragCoord.xy + pc.prm.w * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.prm.w * 3.1);\n"
+                "  int SLICES = int(pc.prj.w), STEPS = int(fract(pc.prj.w) * 100.0 + 0.5);\n"
                 "  vec3 sum = vec3(0.0);\n"
                 "  for (int s = 0; s < SLICES; s++) {\n"
                 "    float phi = (float(s) + n0) * PI / float(SLICES);\n"

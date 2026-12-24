@@ -2,13 +2,18 @@
 // It shows 20 at most, however many there are (54 in one street at 3x). Each frame it gives every character points,
 // orders them and takes them from the top (0xaf150; the points: 0xb11b0, called for the ones whose models are kept and
 // for the ones shown, twice each, with other weights for the last few places). Past 25 m its points don't know how far
-// somebody is, only how far from the middle of the picture: somebody far down the street can take the place of
-// somebody nearer at the picture's edge, and turning the camera can swap them. Here, for the ones past that distance only: whoever is in view has the points of
-// the picture's middle, less the farther away, and whoever is shown already keeps the place until another has a clear
-// lead. The game's other points (near the player, near the camera, in view, its own priorities, another area) stay.
-// And more of them: 20 shown, 22 (25 with a group's others) with their models kept become LIMITS' numbers. They are plain
-// numbers of the object that chooses, read again each frame; the lists they fill grow by themselves, and the step that
-// thins out the animations by how many are shown stops counting at 25. The game's own come back with the option.
+// somebody is, only how far from the middle of the picture: somebody far down the street can take the place of somebody
+// nearer at the picture's edge, and turning the camera can swap them. Here, for the ones past that distance only:
+// whoever is in view has the points of the picture's middle, less the farther away, and whoever is shown already keeps
+// the place until another has a clear lead. The game's other points (near the player, near the camera, in view, its own
+// priorities, another area) stay.
+// More of them, too: 20 shown, 22 (25 with a group's others) with their models kept become limits_wanted's numbers.
+// They are plain numbers of the object that chooses, read again each frame; the lists they fill grow by themselves, and
+// the step that thins out the animations by how many are shown stops counting at 25. The game's own come back with the
+// option. The models kept matter for the ones in view: that list prefers everybody within 30 m, behind the camera too.
+// And sooner: whoever was taken away isn't shown again for a second, so turning back to somebody showed an empty place
+// for up to 1.4 s. Whoever only had no place, is gone (not still fading out) and has the model there comes back as soon
+// as they are in view. Whoever another part of the game took away waits as before.
 // Log: LARECOMP_LOG_CHARACTERS=1 (a line a second, and one for each character shown or taken away; 2: every 20 frames
 // all of them in the order of their points too).
 #include "../hle.h"
@@ -16,20 +21,28 @@
 #include "../platform.h"
 #include "../settings.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
 enum { CHARA_POINTS = 0xb11b0, CHARA_IN_VIEW = 0xb1c98 };
+// Giving a group its places or not (what is shown next to: its characters, all in order, the group's first one), taking a
+// character away, and where that returns to when done by the former at once; else it sends the character an event
+enum { GROUP_PLACES = 0x2ffeb0, CHARA_REMOVE = 0x358ef0, NO_PLACE = 0x300744 };
 // The object of the characters (one, made with the game): how many are shown at most, the object that chooses
 enum { CHARACTERS = 0x610b780, CS_SHOWN = 0xf8, CS_CHOOSER = 0xd8 };
 // The object that chooses: the player's place, the camera's direction and place on the ground, its place, its view
 // (CHARA_IN_VIEW's), a camera is known, how many models are kept
-enum { CH_PLAYER = 0x320, CH_LOOK = 0x340, CH_EYE_GROUND = 0x350, CH_VIEW = 0x3c0, CH_CAMERA = 0x3b8, CH_KEPT = 0x260 };
+enum { CH_PLAYER = 0x320, CH_LOOK = 0x340, CH_EYE_GROUND = 0x350, CH_VIEW = 0x3c0, CH_CAMERA = 0x3b8, CH_KEPT_LIST = 0x258, CH_KEPT = 0x260 };
 // ... how many keep their models (from the top, and never more than), how many are shown by the first weights
 enum { CH_KEEP = 0x240, CH_FIRST = 0x244, CH_KEEP_MOST = 0x310 };
-// A character: its model (several can have the same), shown now (2), to be shown (2; 4: not), what it is (a kind: 9 has
-// no place among the others)
-enum { C_MODEL = 0x2010, C_STATE = 0x2218, C_WANTED = 0x2219, WANTED = 2, C_BODY = 0x2038, BODY_KIND = 0x4d };
+// A character: its model (several can have the same), shown now (2; 3: fading out, 4: gone), to be shown (2; 4: not),
+// what it is (a kind: 9 has no place among the others)
+enum { C_MODEL = 0x2010, C_STATE = 0x2218, C_WANTED = 0x2219, WANTED = 2, GONE = 4, C_BODY = 0x2038, BODY_KIND = 0x4d };
+// ... the seconds since it was taken away, counted while C_AWAY is set: it isn't shown again in the first one
+enum { C_SINCE = 0x2210, C_AWAY = 0x2214 };
+// ... what it is doing (1: coming, 2: going)
+enum { C_DOING = 0x221a, GOING = 2 };
 
 typedef struct { float from, to, at_from, at_to; uint8_t on, pad[3]; } Weight;  // (points by a value between two)
 typedef struct { Weight player, first, second, third, camera, view, angle; uint32_t mode; } Weights;
@@ -41,11 +54,15 @@ _Static_assert(sizeof(Weights) == 0x90 && sizeof(Place) == 32 && sizeof(Entry) =
 #define FAR_PART 0.2f // (what is left there of the points of the picture's middle)
 #define KEEP 0.06f    // (the lead of whoever is shown already, a part of the same points: about 13 m)
 
-static GuestFn g_points;  // (its body: codehooks_entry)
+static GuestFn g_points, g_places, g_remove;  // (their bodies: codehooks_entry)
+static _Atomic uint64_t g_asked[256], g_no_place[256];  // (who has no place and is to go, who went for that; one pushed
+                                                       // out by another waits the second)
 static bool g_tried;
 typedef struct { int shown, first, keep, keep_most; } Limits;
 static Limits g_limits;  // (what is set now; shown 0: not looked at yet, -1: other numbers than 2.0.2's, left alone)
-RT_ON_RESET(characters_reset) { g_points = NULL; g_tried = false; g_limits.shown = 0; }
+RT_ON_RESET(characters_reset) { g_points = g_places = g_remove = NULL; g_tried = false; g_limits.shown = 0;
+    for (int i = 0; i < 256; i++) g_asked[i] = g_no_place[i] = 0;
+}
 
 #define AT(type, a) (*(type *)(uintptr_t)(a))
 extern int g_popin_appear;  // (runtime/services/fs.c: what this session plays with)
@@ -57,7 +74,7 @@ static const Limits GAME_LIMITS = {20, 17, 22, 25};
 static Limits limits_wanted(void) {
     int n = !choosing() ? 20 : g_popin_appear >= 300 ? 40 : g_popin_appear >= 200 ? 30 : 25;
     if (choosing() && ENV("LARECOMP_CHARACTERS")) n = atoi(ENV("LARECOMP_CHARACTERS"));
-    return n == 20 ? GAME_LIMITS : (Limits){n, n - 3, n + 2, n + 5};
+    return n == 20 ? GAME_LIMITS : (Limits){n, n - 3, n + n * 3 / 4, n + n * 3 / 4 + 5};
 }
 static void set_limits(uint64_t ch) {
     uint64_t cs = g_modules[0].base + CHARACTERS;
@@ -113,10 +130,16 @@ static int by_points(const void *a, const void *b) {  // (the game's order: the 
     return x->group > y->group ? -1 : x->group < y->group;
 }
 
+static bool model_kept(uint64_t ch, uint64_t w) {
+    const uint64_t *list = AT(const uint64_t *, ch + CH_KEPT_LIST);
+    for (uint64_t i = 0, n = AT(uint64_t, ch + CH_KEPT), m = AT(uint64_t, w + C_MODEL); i < n; i++) if (list[i] == m) return true;
+    return false;
+}
+
 // What was shown a frame ago against now: who was taken away or brought back, where
 static void log_characters(Cpu *c, uint64_t ch, const uint64_t *who, size_t n, const Place *place) {
     enum { SEEN = 1024 };
-    static struct { uint64_t who; bool shown; } was[SEEN];
+    static struct { uint64_t who; bool shown; uint16_t unseen, by[4]; } was[SEEN];  // (in view, not shown yet: frames, by reason)
     static size_t nwas;
     static uint64_t second;
     static unsigned frames, gone_view, gone, back;
@@ -126,16 +149,26 @@ static void log_characters(Cpu *c, uint64_t ch, const uint64_t *who, size_t n, c
         uint64_t body = who[i] ? AT(uint64_t, who[i] + C_BODY) : 0;
         if (!body || AT(uint8_t, body + BODY_KIND) == 9) continue;
         bool w = AT(uint8_t, who[i] + C_WANTED) == WANTED, had = false, known = false;
-        for (size_t k = 0; k < nwas && !known; k++) if (was[k].who == who[i]) known = true, had = was[k].shown;
+        __typeof__(was[0]) me = {.who = who[i], .shown = w};
+        for (size_t k = 0; k < nwas && !known; k++) if (was[k].who == who[i]) known = true, had = was[k].shown, me = was[k], me.shown = w;
         float d = player_distance(ch, place[i].pos);
         bool v = AT(uint8_t, ch + CH_CAMERA) && in_view(c, ch, &place[i]);
         there++, wanted += w, shown += AT(uint8_t, who[i] + C_STATE) == WANTED, view += v, near += d < 25;
         if (known && had != w) {
             if (w) back++; else gone++, gone_view += v;
-            LOG("[characters] %s %llx: %.0f m, %.0f degrees, %s\n", w ? "shown" : "taken away", (unsigned long long)who[i], d,
-                angle_to(ch, place[i].pos), v ? "in view" : "not in view");
+            LOG("[characters] %s %llx: %.0f m, %.0f degrees, %s%s\n", w ? "shown" : "taken away", (unsigned long long)who[i], d,
+                angle_to(ch, place[i].pos), v ? "in view" : "not in view", w || model_kept(ch, who[i]) ? "" : ", model not kept");
         }
-        if (m < SEEN) now[m].who = who[i], now[m++].shown = w;
+        bool there_now = AT(uint8_t, who[i] + C_STATE) == WANTED;
+        if (v && !there_now) {
+            bool wait = AT(uint8_t, who[i] + C_AWAY) && AT(float, who[i] + C_SINCE) <= 1;
+            me.unseen++, me.by[w ? 3 : wait ? 0 : !model_kept(ch, who[i]) ? 1 : 2]++;
+        } else if (me.unseen) {
+            LOG("[characters] %s %llx: %.0f m, after %u frames in view (%u the second's wait, %u model not kept, %u no place, %u being "
+                "shown)\n", there_now ? "seen" : "never seen", (unsigned long long)who[i], d, me.unseen, me.by[0], me.by[1], me.by[2], me.by[3]);
+            me.unseen = 0, memset(me.by, 0, sizeof me.by);
+        }
+        if (m < SEEN) now[m++] = me;
     }
     memcpy(was, now, m * sizeof *was), nwas = m, frames++;
     uint64_t t = plat_now_ns() / 1000000000ull;
@@ -166,6 +199,44 @@ static void log_order(Cpu *c, uint64_t ch, const uint64_t *who, const Place *pla
     }
 }
 
+// Who was taken away for want of a place, and not by another part of the game (a talk, a battle, ...)
+static int slot(uint64_t w) { return (w >> 4) * 0x9e3779b97f4a7c15ull >> 56; }
+static void mark(_Atomic uint64_t *t, uint64_t w, bool on) {
+    uint64_t me = w;
+    if (on) t[slot(w)] = w; else atomic_compare_exchange_strong(&t[slot(w)], &me, 0);
+}
+static void group_places(Cpu *c) {
+    uint64_t all = c->x[1], first = AT(uint64_t, all + 16);
+    g_places(c);
+    const uint64_t *who = AT(const uint64_t *, AT(uint64_t, all)), *who_end = AT(const uint64_t *, AT(uint64_t, all) + 8);
+    const Entry *e = AT(const Entry *, AT(uint64_t, all + 8)), *end = AT(const Entry *, AT(uint64_t, all + 8) + 8);
+    for (const Entry *p = e + first; p < end && p->group == e[first].group; p++) {
+        uint64_t w = p->index < (size_t)(who_end - who) ? who[p->index] : 0;
+        if (w) mark(g_asked, w, AT(uint8_t, w + C_WANTED) == GONE && AT(uint8_t, w + C_STATE) != GONE && AT(uint8_t, w + C_DOING) != GOING);
+    }
+}
+static void character_remove(Cpu *c) {
+    uint64_t w = c->x[0], from = c->x[30] - g_modules[0].base;
+    bool ours = from == NO_PLACE || g_asked[slot(w)] == w;
+    mark(g_no_place, w, ours);
+    if (logging()) LOG("[characters] %llx: goes, %s (%llx)\n", (unsigned long long)w, ours ? "no place" : "another part of the game",
+                       (unsigned long long)from);
+    g_remove(c);
+}
+
+// Whoever had no place and is in view again doesn't wait out the second, once really gone (not still fading out) and
+// with the model there
+static void back_in_view(Cpu *c, uint64_t ch, const uint64_t *who, size_t n, const Place *place) {
+    uint64_t args[9];
+    memcpy(args, c->x, sizeof args);
+    for (size_t i = 0; i < n; i++) {
+        if (!who[i] || !AT(uint8_t, who[i] + C_AWAY) || AT(uint8_t, who[i] + C_STATE) != GONE || g_no_place[slot(who[i])] != who[i]) continue;
+        float *since = &AT(float, who[i] + C_SINCE);
+        if (*since <= 1 && model_kept(ch, who[i]) && in_view(c, ch, &place[i])) *since = 1.01f;
+    }
+    memcpy(c->x, args, sizeof args);
+}
+
 static void characters_points(Cpu *c) {  // (the object, characters, their places, entries out, weights, who has a place, ...)
     uint64_t ch = c->x[0], out = c->x[3];
     const uint64_t *who = AT(const uint64_t *, c->x[1]);
@@ -186,6 +257,7 @@ static void characters_points(Cpu *c) {  // (the object, characters, their place
         if (order) log_order(c, ch, who, place, AT(const Entry *, out), AT(const Entry *, out + 8));
         return;
     }
+    if (c->x[4] == ch && !c->x[5]) back_in_view(c, ch, who, n, place);
     Weight angle = w.angle;
     float near = w.player.to, middle = angle.at_from;
     w.angle.on = 0;
@@ -220,5 +292,12 @@ void characters_frame(void) {
     uint64_t at = g_modules[0].base + CHARA_POINTS;
     extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
     bool ok = !memcmp((const void *)(uintptr_t)at, code, sizeof code) && codehooks_entry_body(at, characters_points, &g_points);
+    static const uint32_t places[6] = {0xd10443ff, 0x6d0a23e9, 0xa90b7bfd, 0xa90c6ffc, 0xa90d67fa, 0xa90e5ff8},
+                          remove[6] = {0xd10183ff, 0xa9027bfd, 0xa9035ff8, 0xa90457f6, 0xa9054ff4, 0x910083fd};
+    uint64_t give = g_modules[0].base + GROUP_PLACES, away = g_modules[0].base + CHARA_REMOVE;
+    bool sooner = ok && !memcmp((const void *)(uintptr_t)give, places, sizeof places) &&
+                  !memcmp((const void *)(uintptr_t)away, remove, sizeof remove) &&
+                  codehooks_entry_body(away, character_remove, &g_remove) && codehooks_entry_body(give, group_places, &g_places);
+    if (ok && !sooner) LOG("[characters] everybody taken away waits a second (the game's code not recognised)\n");
     LOG("[characters] who is shown past 25 m: %s\n", !ok ? "the game's choice (its code not recognised)" : choosing() ? "by distance" : "the game's choice");
 }

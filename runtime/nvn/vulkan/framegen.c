@@ -49,7 +49,7 @@ static struct {
     // by turns the last picture's and the new one's: the picture with its HUD, without, its luma levels
     TexBackend pic[2], scene[2], luma[2][3];
     int cur;
-    TexBackend flow[6], gen[FG_MAX - 1], made[FG_MAX - 1];  // the vectors; the made frames without HUD, with it
+    TexBackend flow[6], gen[FG_MAX - 1], bare[FG_MAX - 1];  // the vectors; the made frames; them without the HUD (HDR)
     TexBackend depth;              // (vk_fg_motion)
     VkQueryPool qp;
     uint32_t q_i;
@@ -58,6 +58,7 @@ static struct {
 
 static struct {                    // the game's last picture (F.pic and so on [F.cur ^ 1], once vk_fg_make has turned them)
     bool have, scene, luma;        // scene: there was one without its HUD; luma: its levels are made
+    bool bare;                     // F.bare holds the frames made from it
     uint64_t frame;
     float sx, sy;
 } last;
@@ -355,7 +356,7 @@ static void gpu_time_end(VkCommandBuffer cb) {
 double vk_fg_gpu_ms(void) { return F.gpu_ms; }
 
 TexBackend *vk_fg_scene_of(const TexBackend *shown) {
-    for (int k = 0; k < FG_MAX - 1; k++) if (shown == &F.made[k]) return &F.gen[k];
+    for (int k = 0; k < FG_MAX - 1; k++) if (shown == &F.gen[k]) return last.bare ? &F.bare[k] : NULL;
     return NULL;
 }
 
@@ -380,20 +381,26 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     vk_full_barrier(cb);
     gpu_time_begin(cb);
     int count = 0;
+    last.bare = false;
     if (usable || vk_fg_dlss(n)) {
         FgJob j = {frame, usable ? ls : NULL, scene ? scene : b, test == 3 && scene ? b : NULL, b->width, b->height, n - 1, {0}};
         bool ok = true;
         for (int k = 0; k < n - 1; k++) {
-            ok = ok && image(&F.gen[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h) && (!scene || image(&F.made[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h));
+            ok = ok && image(&F.gen[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h);
             j.out[k] = &F.gen[k];
         }
         if (ok && engine(cb, &j)) {
             for (int k = 0; k < n - 1; k++) {
                 made[k] = &F.gen[k];
                 if (scene && !(test == 3 && !other && now_is == FG_ENGINE_DLSS)) {
+                    // (into the same picture: only the HUD's pixels are written, a few percent of 8 million at 4K)
                     const int pc[4] = {0, 1, (int)j.w, (int)j.h};
-                    pass(cb, P_HUD, (TexBackend *[5]){b, scene, lp, ls, &F.gen[k]}, &F.made[k], pc);
-                    made[k] = &F.made[k];
+                    if (g_vk.hdr) {
+                        vk_gpuprof_mark(cb, "frame generation: the made picture kept without the HUD");
+                        last.bare = keep(cb, &F.gen[k], &F.bare[k]) && (!k || last.bare);
+                        vk_full_barrier(cb);
+                    }
+                    pass(cb, P_HUD, (TexBackend *[5]){b, scene, lp, ls}, &F.gen[k], pc);
                 }
                 // (vk_present_draw: the part of the image that is drawn, as the game's)
                 made[k]->scalable = b->scalable, made[k]->sx = b->sx, made[k]->sy = b->sy, made[k]->ax = b->ax, made[k]->ay = b->ay;

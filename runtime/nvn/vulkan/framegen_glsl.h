@@ -297,8 +297,7 @@ static const char fg_hud_glsl[] =
     "layout(binding = 1) uniform sampler2D sCur;\n"  // ... without the HUD
     "layout(binding = 2) uniform sampler2D fPrev;\n"  // the last game frame's picture
     "layout(binding = 3) uniform sampler2D sPrev;\n"  // ... without the HUD
-    "layout(binding = 4) uniform sampler2D gen;\n"  // the made frame without the HUD (the image written below)
-    "layout(binding = 5, rgba8) uniform writeonly image2D dst;\n"
+    "layout(binding = 5, rgba8) uniform image2D dst;\n"  // the made frame without the HUD: only the HUD's pixels are written
     "layout(push_constant) uniform P {\n"
     "    ivec4 a;\n"  // x: 0 sRGB-encoded bytes, 1 PQ (HDR10), 2 linear (scRGB); y: the last frame's pictures are valid;
     // zw: size
@@ -324,16 +323,15 @@ static const char fg_hud_glsl[] =
     "    ivec2 px = ivec2(gl_GlobalInvocationID.xy);\n"
     "    ivec2 sz = p.a.zw;\n"
     "    if (px.x >= sz.x || px.y >= sz.y) return;\n"
-    "    vec4 g4 = texelFetch(gen, px, 0);\n"
     "    vec4 fc4 = texelFetch(fCur, px, 0);\n"
-    "    vec3 fc = lin(fc4.rgb), sc = lin(texelFetch(sCur, px, 0).rgb);\n"
+    "    vec3 sc = texelFetch(sCur, px, 0).rgb;\n"
     // HUD here: the picture differs from the one without it by more than a quantisation step (in the encoded values)
     "    const float EPS = 1.5 / 255.0;\n"
-    "    vec3 dc = abs(fc4.rgb - texelFetch(sCur, px, 0).rgb);\n"
-    "    if (max(max(dc.r, dc.g), dc.b) <= EPS) {\n"
-    "        imageStore(dst, px, g4);\n"
-    "        return;\n"
-    "    }\n"
+    "    vec3 dc = abs(fc4.rgb - sc);\n"
+    "    if (max(max(dc.r, dc.g), dc.b) <= EPS) return;\n"
+    "    vec4 g4 = imageLoad(dst, px);\n"
+    "    vec3 fc = lin(fc4.rgb);\n"
+    "    sc = lin(sc);\n"
     "    float k = 0.0;\n"
     "    if (p.a.y != 0) {\n"
     "        ivec2 lo = ivec2(0), hi = sz - 1;\n"

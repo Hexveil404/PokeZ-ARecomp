@@ -1288,6 +1288,7 @@ static void tab_quit(float scale, bool in_game) {
     static double asked_at;
     if (ask != asked) {
         if (ImGui::GetCurrentContext()->NavCursorVisible) opt_focus_row(ask ? 0 : asked - 1);
+        else opt_lost_row(ask ? 0 : asked - 1);
         asked = ask, asked_at = ImGui::GetTime();
     }
     opt_begin("##quit", scale);

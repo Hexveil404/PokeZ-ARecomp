@@ -75,6 +75,7 @@ void opt_split_end(void);
 void opt_focus_first(bool on);
 // this frame's page: the row with this index (in drawing order, opt_row_count) takes the controller's cursor
 void opt_focus_row(int i);
+void opt_lost_row(int i);  // (the row Down goes to when the focused one was replaced)
 // Up (-1) / Down (+1) with the cursor on an option row (the frame before): the row before / after it in the same pane
 // takes the cursor this frame (Down on the last row: it stays). False: not on a row, or Up from the top row - the
 // caller leaves that move to ImGui. Call before the page's opt_begin and before opt_frame_reset.

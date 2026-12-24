@@ -89,6 +89,9 @@ static ImGuiID g_cur_id, g_cur_page;  // the focused row's id and its page's
 static int g_cur_at = -1;             // ... its index
 static bool g_cur_seen;               // ... drawn since the page began
 static int g_page_rows;               // the page's rows, counted as they are drawn
+static int g_cur_pane, g_pane_end[4]; // ... the pane it is in, and each pane's last row
+// Which row that is, for a page that replaces its rows (the mouse asked: no cursor to move yet, Down brings it back)
+void opt_lost_row(int row) { g_cur_at = row; }
 static std::unordered_map<ImGuiID, int> g_ids;  // this page's rows so far, by id (two rows with one label)
 static bool g_held;  // the last row's left / right has been held a while (steppers go faster)
 void opt_indent(int step) { g_indent = g_indent + step < 0 ? 0 : g_indent + step; }
@@ -104,9 +107,12 @@ void opt_begin(const char *id, float scale) {
     ImGuiID page = ImGui::GetID(id);
     const ImGuiContext *cx = ImGui::GetCurrentContext();
     if (page != g_cur_page) g_cur_page = page, g_cur_id = 0;
-    else if (g_cur_id && !g_cur_seen && cx->NavId == g_cur_id && cx->NavCursorVisible && !g_take_first && g_focus_row < 0 && g_page_rows > 0)
-        g_focus_row = g_cur_at < g_page_rows ? g_cur_at : g_page_rows - 1;
+    else if (g_cur_id && !g_cur_seen && cx->NavId == g_cur_id && cx->NavCursorVisible && !g_take_first && g_focus_row < 0 && g_page_rows > 0) {
+        int end = g_pane_end[g_cur_pane] >= 0 ? g_pane_end[g_cur_pane] : g_page_rows - 1;  // (not into the pane beside it)
+        g_focus_row = g_cur_at < end ? g_cur_at : end;
+    }
     g_cur_seen = false, g_page_rows = 0;
+    for (int &e : g_pane_end) e = -1;
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
     ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
@@ -156,9 +162,9 @@ static int row(const char *label, const std::string &value, bool changed, const 
         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
     }
     if (!off && g_row_first < 0) g_row_first = (int)g_rows.size();
-    if (ImGui::IsItemFocused()) g_row_focus = (int)g_rows.size(), g_cur_id = ImGui::GetItemID(), g_cur_at = g_page_rows;
+    if (ImGui::IsItemFocused()) g_row_focus = (int)g_rows.size(), g_cur_id = ImGui::GetItemID(), g_cur_at = g_page_rows, g_cur_pane = g_pane & 3;
     if (ImGui::GetItemID() == g_cur_id) g_cur_seen = true;
-    g_page_rows++;
+    g_pane_end[g_pane & 3] = g_page_rows++;
     g_rows.push_back(dup ? std::string(label) + " #" + std::to_string(dup + 1) : std::string(label));
     g_row_pane.push_back(g_pane);
     bool mark = g_next_mark, warn = g_next_warn;

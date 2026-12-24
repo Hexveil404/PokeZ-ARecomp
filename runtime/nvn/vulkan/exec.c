@@ -12981,6 +12981,7 @@ static void hdr_snapshot(NvnTexture *t) {
     }
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
+    gp_mark(cb, "the picture kept from before the HUD %ux%u", b->width, b->height);
     vk_full_barrier(cb);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .extent = {b->width, b->height, 1}};

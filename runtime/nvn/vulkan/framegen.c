@@ -167,7 +167,14 @@ static bool keep(VkCommandBuffer cb, TexBackend *from, TexBackend *to) {  // to:
 }
 
 // One pass over out's pixels; in: up to five pictures (0: not read)
+void vk_gpuprof_mark(VkCommandBuffer cb, const char *what);  // (exec.c, LARECOMP_GPUPROF_AT)
 static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[5], TexBackend *out, const void *pc) {
+    static const char *const what[P_N] = {[P_LUMA] = "frame generation: luma", [P_COARSE] = "frame generation: coarse search",
+                                          [P_FINE] = "frame generation: search", [P_FULL] = "frame generation: fine search",
+                                          [P_MEDIAN] = "frame generation: median", [P_SPREAD] = "frame generation: spread",
+                                          [P_SYNTH] = "frame generation: the made picture", [P_HUD] = "frame generation: the HUD over it",
+                                          [P_DEPTH] = "frame generation: depth"};
+    vk_gpuprof_mark(cb, what[p]);
     VkDescriptorSet set = vk_alloc_set(F.dsl);
     VkSampler lin = vk_default_sampler(true);
     VkDescriptorImageInfo ii[6];

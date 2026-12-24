@@ -651,10 +651,11 @@ void backend_texture_destroyed(NvnTexture *t) {
 
 // Reboot (device.c backend_reset; GPU idle): every game texture and its views go. A backend whose texture no longer
 // exists (or names another backend) is released on its own, its texture not touched.
-static void hd_prompts_reset(void);
+static void hd_prompts_reset(void), hd_pack_reset(void);
 void vk_textures_reset(void) {
     int n = g_nlive, stale = 0;
     hd_prompts_reset();
+    hd_pack_reset();
     extern void vk_alias_reset(void);
     extern bool nvn_texture_exists(NvnTexture *t);
     vk_alias_reset();
@@ -710,6 +711,10 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
     snprintf(s->fold[me], sizeof s->fold[me], "%s", dir);
     char (*sub)[400] = malloc(64 * sizeof *sub);  // (heap: the render thread's stack is small)
     int nsub = 0;
+    // textures/hd/made, the pack made on this PC (tools/za/hd_pack.py), comes after the player's own: for a texture in
+    // two folders the first one found is used, and by name it stood before most (textures/hd/MyPack)
+    const bool made = depth == 0 && s == &hd_sets[1];
+    bool last = false;
     for (struct dirent *de; (de = readdir(d));) {
         unsigned long long h;
         char ext[8] = "";
@@ -718,6 +723,7 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
             (*e)[s->n++] = (HdEnt){h, me};
             continue;
         }
+        if (made && !strcasecmp(de->d_name, "made")) { last = true; continue; }
         if (!sub || de->d_name[0] == '.' || depth >= 4 || nsub == 64) continue;
         char p[400];
         struct stat st;
@@ -727,6 +733,8 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
     closedir(d);
     for (int i = 0; i < nsub; i++) hd_scan_dir(s, sub[i], depth + 1, e, cap);
     free(sub);
+    char p[400];
+    if (last && snprintf(p, sizeof p, "%s/made", dir) < (int)sizeof p) hd_scan_dir(s, p, depth + 1, e, cap);
 }
 
 static void hd_scan(HdSet *s, const char *dir) {
@@ -792,6 +800,14 @@ static void hd_prompts_reset(void) {
     memset(s, 0, sizeof *s);
     hd_prompts_ready = false;
     hd_prompts_set[0] = 0;
+}
+// Reboot: textures/hd is looked through again at the first texture - the start screen can make or remove a pack
+// (runtime/ui/launcher_hdpack.h). The reader's queue has its own copies of the folders' names
+static void hd_pack_reset(void) {
+    HdSet *s = &hd_sets[1];
+    free(s->h), free(s->f), free(s->fold);
+    memset(s, 0, sizeof *s);
+    hd_on = -1;
 }
 static bool hd_prompt_listed(uint64_t h) { return hd_sets[0].n && bsearch(&h, hd_sets[0].h, hd_sets[0].n, sizeof h, hd_cmp); }
 

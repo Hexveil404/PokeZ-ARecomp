@@ -803,7 +803,9 @@ static void hd_prompts_reset(void) {
 }
 // Reboot: textures/hd is looked through again at the first texture - the start screen can make or remove a pack
 // (runtime/ui/launcher_hdpack.h). The reader's queue has its own copies of the folders' names
+static void hdc_reset(void);
 static void hd_pack_reset(void) {
+    hdc_reset();
     HdSet *s = &hd_sets[1];
     free(s->h), free(s->f), free(s->fold);
     memset(s, 0, sizeof *s);
@@ -986,7 +988,8 @@ typedef struct { uint64_t h; int state; HdData d; uint64_t last_use, req_ns; } H
 static HdCacheEnt *hdc;
 static uint32_t hdc_cap, hdc_used;
 static uint64_t hdc_bytes;  // the images held (READY)
-typedef struct { uint64_t h; char folder[400]; } HdReq;
+static uint32_t hdc_gen;    // (one more at each hdc_reset: an image asked for before it is let go when read)
+typedef struct { uint64_t h; uint32_t gen; char folder[400]; } HdReq;
 #define HDQ_CAP 1024
 static HdReq hdq[HDQ_CAP];
 static uint32_t hdq_head, hdq_n;
@@ -1026,6 +1029,19 @@ static HdCacheEnt *hdc_get(uint64_t h, bool add) {  // (hdc_lock held)
     }
     return NULL;
 }
+// Reboot (the uploading thread is idle): the images are those of the pack as it was, and the table was made for its size.
+// Kept, a small pack's was too small for the 8900 textures of a whole one made since: past 768 all were read at the
+// upload, with a stutter each, until ZA Recomp was started again
+static void hdc_reset(void) {
+    pthread_mutex_lock(&hdc_lock);
+    for (uint32_t i = 0; hdc && i < hdc_cap; i++)
+        if (hdc[i].state == HDC_READY) free(hdc[i].d.buf);
+    free(hdc);
+    hdc = NULL, hdc_cap = hdc_used = 0, hdc_bytes = 0;
+    hdq_head = hdq_n = 0, hdc_gen++;
+    hd_wait_n = 0;
+    pthread_mutex_unlock(&hdc_lock);
+}
 static void *hd_worker(void *arg) {
     (void)arg;
     for (;;) {
@@ -1037,7 +1053,7 @@ static void *hd_worker(void *arg) {
         HdData d;
         bool ok = hd_read(r.h, r.folder, &d);
         pthread_mutex_lock(&hdc_lock);
-        HdCacheEnt *e = hdc_get(r.h, false);
+        HdCacheEnt *e = r.gen == hdc_gen ? hdc_get(r.h, false) : NULL;
         if (e && e->state == HDC_QUEUED) {
             e->state = ok ? HDC_READY : HDC_FAILED;
             if (ok) {
@@ -1059,7 +1075,7 @@ static void hd_queue_read(HdCacheEnt *e, uint64_t h) {  // (hdc_lock held; the q
     }
     if (hdq_n == HDQ_CAP) return;
     HdReq *r = &hdq[(hdq_head + hdq_n) % HDQ_CAP];
-    r->h = h;
+    r->h = h, r->gen = hdc_gen;
     snprintf(r->folder, sizeof r->folder, "%s", hd_folder(&hd_sets[1], h));
     hdq_n++;
     e->state = HDC_QUEUED, e->req_ns = plat_now_ns();

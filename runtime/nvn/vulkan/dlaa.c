@@ -723,8 +723,11 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
     p_setp(p, "DLSSG.PrevClipToClip", p2c);
     p_setf(p, "DLSSG.JitterOffsetX", f->jx);
     p_setf(p, "DLSSG.JitterOffsetY", f->jy);
-    p_setf(p, "DLSSG.MvecScaleX", 1.0f / (float)f->rw);
-    p_setf(p, "DLSSG.MvecScaleY", 1.0f / (float)f->rh);
+    // (the vectors are in the depth's pixels, and NGX wants pixels. Streamline's guide asks for 1 / width, which Streamline
+    // turns into this: handed to NGX as it is, DLSS saw a motion of nothing and bent the picture by guesswork. Against the
+    // game's real frame in between, a camera turn at 1080p: an average error of 11.6 with it, 5 to 7 with this)
+    p_setf(p, "DLSSG.MvecScaleX", 1);
+    p_setf(p, "DLSSG.MvecScaleY", 1);
     p_setf(p, "DLSSG.CameraPinholeOffsetX", 0);
     p_setf(p, "DLSSG.CameraPinholeOffsetY", 0);
     for (int i = 0; i < 3; i++) {

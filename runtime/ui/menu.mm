@@ -1023,12 +1023,12 @@ static void tab_display(bool in_game) {
             g_settings.shadow_sharp = sh + 1;
     }
     opt_toggle(TR("Contact shadows", "Sombras de contato"), &g_settings.contact_shadows, false,  // (vulkan/exec.c contact_before_lighting)
-               TR("Small sun shadows where things touch or nearly do, which the shadow maps are too coarse to show: under "
-                  "feet, benches and railings, between leaves, under hair and clothes. Only the sun's or moon's own light is "
-                  "shaded. Little GPU time (about 0.1 ms at 1080p, 0.4 ms at 4K on an RTX 4070). Changes at once.",
-                  "Pequenas sombras do sol onde as coisas se tocam ou quase, que os mapas de sombras são grosseiros demais "
-                  "para mostrar: sob pés, bancos e grades, entre folhas, sob cabelos e roupas. Só a luz direta do sol ou da "
-                  "lua é sombreada. Pouco tempo da GPU (cerca de 0,1 ms em 1080p, 0,4 ms em 4K numa RTX 4070). Muda na hora."));
+               TR("Adds small sun shadows where things touch or nearly do: under feet, benches and railings, between "
+                  "leaves, and under hair and clothes. The game's own shadows are too coarse to show these.\n"
+                  "CPU: none. GPU: very low.",
+                  "Adiciona pequenas sombras do sol onde as coisas se tocam ou quase: sob pés, bancos e grades, entre "
+                  "folhas e sob cabelos e roupas. As sombras do próprio jogo são grosseiras demais para mostrar isso.\n"
+                  "CPU: nenhum. GPU: muito baixo."));
 #ifndef __APPLE__
     {   // (runtime/nvn/vulkan/exec.c post_process)
         const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};

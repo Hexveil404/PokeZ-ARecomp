@@ -3192,12 +3192,12 @@ static void shader_code_kick(void) {
 // failed on Windows ("being used by another process"): the old files couldn't be deleted nor written, and the
 // player's new package never took. Every helper that reads the game files is stopped before they're removed.
 static void stop_game_file_helpers(void) {
-    hdp_stop_wait();
     PlatProc *ps[] = {&g_verify_proc, &g_maxlod_proc, &g_drawdist_proc, &g_content_proc, &g_party_icons_proc,
                       &g_prompts_proc, &g_shader_code_proc};
     int n = 0;
     for (PlatProc *p : ps)
         if (*p) plat_proc_kill(*p), *p = 0, n++;
+    hdp_stop_wait();  // (the HD texture pack's, on its own thread)
     if (n) {
         rt_launcher_log("[launcher] %d helper(s) reading the game files stopped before they're removed\n", n);
         SDL_Delay(500);  // (their handles closed before the files are deleted)

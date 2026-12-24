@@ -431,6 +431,14 @@ static std::string hdp_doing(bool brief) {
     return b;
 }
 
+// 2.4 or 2,4
+static std::string hdp_num(double v, int digits = 1) {
+    char b[32];
+    snprintf(b, sizeof b, "%.*f", digits, v);
+    if (char *dot = settings_ui_portuguese() ? strchr(b, '.') : NULL) *dot = ',';
+    return b;
+}
+
 // How the last run ended, in the player's words ("" fine)
 static std::string hdp_trouble(const HdpStatus &s) {
     char b[500] = "";
@@ -455,8 +463,8 @@ static std::string hdp_trouble(const HdpStatus &s) {
                                     "Falta o arquivo %s. Um antivírus pode ter removido ele. Tente de novo: ele é baixado outra vez."), f);
         break;
     case HDE_SPACE:
-        if (s.need_mb) snprintf(b, sizeof b, UI_TR("Not enough space on this drive: %.1f GB are needed and %.1f GB are free.",
-                                                   "Falta espaço neste disco: são necessários %.1f GB e há %.1f GB livres."), s.need_mb / 1e3, s.free_mb / 1e3);
+        if (s.need_mb) snprintf(b, sizeof b, UI_TR("Not enough space on this drive: %s GB are needed and %s GB are free.",
+                                                   "Falta espaço neste disco: são necessários %s GB e há %s GB livres."), hdp_num(s.need_mb / 1e3).c_str(), hdp_num(s.free_mb / 1e3).c_str());
         else snprintf(b, sizeof b, "%s", UI_TR("The drive is full. Free some space and go on from here.", "O disco está cheio. Libere espaço e continue daqui."));
         break;
     case HDE_GPU:
@@ -534,12 +542,12 @@ static void hdp_question(float s) {
     ImGui::Spacing();
     if (!bytes) ImGui::BulletText("%s", UI_TR("Download: nothing, what is needed is here already", "Download: nada, o necessário já está aqui"));
     else ImGui::BulletText(UI_TR("Download: %lld MB, only once", "Download: %lld MB, só uma vez"), (bytes + 500000) / 1000000);
-    ImGui::BulletText(UI_TR("Disk space: %.1f GB, and %.1f GB more while it is made (%.0f GB free)", "Espaço em disco: %.1f GB, e mais %.1f GB enquanto é feito (%.0f GB livres)"),
-                      left, need - left, floor(free_gb));
-    if (have_gb > 0.01) ImGui::BulletText(UI_TR("Already made: %.1f GB. It goes on from there", "Já feito: %.1f GB. Continua daí"), have_gb);
+    ImGui::BulletText(UI_TR("Disk space: %s GB, and %s GB more while it is made (%s GB free)", "Espaço em disco: %s GB, e mais %s GB enquanto é feito (%s GB livres)"),
+                      hdp_num(left).c_str(), hdp_num(need - left).c_str(), hdp_num(floor(free_gb), 0).c_str());
+    if (have_gb > 0.01) ImGui::BulletText(UI_TR("Already made: %s GB. It goes on from there", "Já feito: %s GB. Continua daí"), hdp_num(have_gb).c_str());
     ImGui::BulletText(UI_TR("Time: %s with a fast graphics card, which is fully used meanwhile", "Tempo: %s com uma placa de vídeo rápida, que fica toda ocupada"), hdp_time(w));
     ImGui::Spacing();
-    if (!room) ImGui::TextColored(ImVec4(0.94f, 0.43f, 0.35f, 1), UI_TR("Not enough space on this drive: %.1f GB are needed.", "Falta espaço neste disco: são necessários %.1f GB."), need);
+    if (!room) ImGui::TextColored(ImVec4(0.94f, 0.43f, 0.35f, 1), UI_TR("Not enough space on this drive: %s GB are needed.", "Falta espaço neste disco: são necessários %s GB."), hdp_num(need).c_str());
     ImGui::PushFont(g_font_small);
     ImGui::TextDisabled("%s%s%s",
                         UI_TR("Two free programs do the work, downloaded from their makers' pages on GitHub and checked before they are used: "

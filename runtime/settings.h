@@ -58,6 +58,7 @@ typedef struct {
     int taa_render;      // with it: the scene's share of the resolution in percent, 50-100 (F1: 67 / 59 / 50, FSR upscales it; 100: anti-aliasing only)
     int dlss_render;     // Upscaler NVIDIA DLSS: the scene's share of the internal resolution in percent, 33-99 (F1 DLSS mode:
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
+    int dlss_model;      // with it: 0 NVIDIA's transformer model (preset K), 1 the older, lighter one (preset F; ini: best / fast)
     int gpu_compat[GPU_COMPAT_N];  // GPU_AUTO / GPU_ON / GPU_OFF per GPU_* feature (Compatibility)
     char gpu_name[256];  // Graphics card: the Vulkan device to run on, by name ("": Auto; vulkan/device.c pick_device)
     bool dx12;           // Graphics API (Windows): DirectX 12 through the shipped Dozen (Mesa's Vulkan on Direct3D 12,

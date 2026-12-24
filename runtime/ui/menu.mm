@@ -904,6 +904,12 @@ static void tab_display(bool in_game) {
                               "baixo é mais rápido e mais suave. Para o DLAA (sem ampliação) escolha o Anti-aliasing "
                               "temporal NVIDIA DLAA com outro upscaler. Não com a Resolução dinâmica.")))
                 if (r != r0) g_settings.dlss_render = pcts[r];
+            const char *ms[] = {TR("Best", "Melhor"), TR("Fast", "Rápido")};
+            opt_choice(TR("DLSS model", "Modelo do DLSS"), &g_settings.dlss_model, ms, 2, 0,
+                       TR("Best: NVIDIA's newer model, sharper in motion. Fast: the older one, for less than half the GPU "
+                          "time - at 4K or on an RTX 20 / 30 card that can be a lot of frames.",
+                          "Melhor: o modelo mais novo da NVIDIA, mais nítido em movimento. Rápido: o mais antigo, por menos "
+                          "da metade do tempo de GPU - em 4K ou numa RTX 20 / 30 isso pode render muitos quadros."));
             ImGui::EndDisabled();
             if (vk_dlaa_stopped() || vk_taa_up_stopped())
                 ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",

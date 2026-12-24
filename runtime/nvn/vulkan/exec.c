@@ -3708,7 +3708,7 @@ static bool fsr2_up_broken;  // (fsr2_copy: the picture and its depth weren't dr
 static int fsr2_uneven;      // (so many frames in a row)
 // What the upscalers' work depends on: after errors one is off until this changes (dlaa.c, fsr3.cpp, fsr4.cpp, fsr2_up_broken)
 unsigned vk_taa_settings_key(void) {
-    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.res_mode};
+    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode};
     unsigned k = 2166136261u;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
     return k;

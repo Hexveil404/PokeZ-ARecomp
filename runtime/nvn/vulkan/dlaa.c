@@ -99,6 +99,7 @@ static struct {
     NgxHandle *feat[3];
     uint32_t fw[3], fh[3], fow[3], foh[3];  // (drawn, shown)
     uint64_t at[3];    // (the frame of the last evaluation)
+    unsigned model[3]; // (the preset it was made with)
     int bad[3];        // (failures in a row)
     unsigned key;      // (the settings they came with: vk_taa_settings_key)
     uint64_t used[3];  // (the submission number the feature's last evaluation went into)
@@ -405,6 +406,12 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     bool reset = f->reset;
     (void)dev;
     reap();
+    // the model: LARECOMP_DLAA_PRESET=<n> (NVSDK_NGX_DLSS_Hint_Render_Preset: 0 the DLL's default, 6 F, 10 J, 11 K
+    // transformer...), as a hint for every quality value; unset: K, or F when upscaling with F1 > DLSS model Fast - at 4K
+    // Performance 1.0 ms instead of 2.5 on an RTX 4070 (an older DLSS ignores what it doesn't know)
+    const char *pe = getenv("LARECOMP_DLAA_PRESET");
+    unsigned pr = pe ? (unsigned)atoi(pe) : g_settings.dlss_model && f->w < f->ow ? 6u : 11u;
+    if (N.feat[sl] && N.model[sl] != pr) retire(sl);
     if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h || N.fow[sl] != f->ow || N.foh[sl] != f->oh)) retire(sl);  // (another size: a new feature)
     if (!N.feat[sl]) {
         p_setu(p, "CreationNodeMask", 1);
@@ -415,11 +422,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         p_setu(p, "OutHeight", f->oh);
         p_seti(p, "DLSS.Feature.Create.Flags", NGX_FLAG_MV_LOWRES | NGX_FLAG_DEPTH_INVERTED);
         p_seti(p, "DLSS.Enable.Output.Subrects", 0);
-        // the model: LARECOMP_DLAA_PRESET=<n> (NVSDK_NGX_DLSS_Hint_Render_Preset: 0 the DLL's default, 6 F, 10 J, 11 K
-        // transformer...), as a hint for every quality value; unset: K (an older DLSS ignores what it doesn't know)
         {
-            const char *e = getenv("LARECOMP_DLAA_PRESET");
-            unsigned pr = e ? (unsigned)atoi(e) : 11u;
             static const char *const q[] = {"DLAA", "Quality", "Balanced", "Performance", "UltraPerformance", "UltraQuality"};
             char k[64];
             for (int i = 0; i < 6; i++) snprintf(k, sizeof k, "DLSS.Hint.Render.Preset.%s", q[i]), p_setu(p, k, pr);
@@ -444,10 +447,10 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
             }
             LOG("[dlaa] this DLSS has no DLAA quality value: Max Quality at the scene's size\n");
         }
-        N.fw[sl] = f->w, N.fh[sl] = f->h, N.fow[sl] = f->ow, N.foh[sl] = f->oh;
+        N.model[sl] = pr, N.fw[sl] = f->w, N.fh[sl] = f->h, N.fow[sl] = f->ow, N.foh[sl] = f->oh;
         reset = true;
         if (sl) LOG("[dlaa] DLSS feature %d (clothing screen's character) created at %ux%u\n", sl, f->w, f->h);
-        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (%s)\n", f->w, f->h, f->ow, f->oh,
+        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (preset %c, %s)\n", f->w, f->h, f->ow, f->oh, pr ? 'A' + (int)pr - 1 : '-',
                  mode == NGX_PERFQ_DLAA ? "DLAA" : mode == NGX_PERFQ_MAXQUALITY ? "DLSS Quality"
                  : mode == NGX_PERFQ_BALANCED ? "DLSS Balanced" : mode == NGX_PERFQ_MAXPERF ? "DLSS Performance"
                  : "DLSS Ultra Performance");

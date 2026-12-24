@@ -127,7 +127,7 @@ static uint64_t stat_snap_bytes, stat_snap_copies;  // storage copies made (snap
 // watch then), =0 turns it off.
 static int pages_cpu_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);  // (the page tables below)
 static const char *heap_tracking_reason(void);  // (why the heap has no page write tracking, for the log)
-static bool overlap_on(void) {
+static bool overlap_decide(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("LARECOMP_GPU_OVERLAP"), *w = getenv("LARECOMP_OVERLAP_WATCH");
@@ -151,6 +151,11 @@ static bool overlap_on(void) {
         LOG("[vk] GPU overlap %s (the game's frame fence waited one frame late; LARECOMP_GPU_OVERLAP=%d: %s%s)\n", on ? "on" : "off",
             !on, on ? "off" : "on", on && !tracked ? "; forced without page write tracking: the hash probe instead of the write watch" : "");
     }
+    return on;
+}
+static bool overlap_on(void) {
+    static int on = -1;
+    if (on < 0) gpu_compat_note(GPU_OVERLAP, on = overlap_decide());
     return on;
 }
 bool vk_overlap_state(void) { return overlap_on(); }  // (device.c vk_device_fault_report)
@@ -1517,6 +1522,7 @@ void vk_exec_init(void) {
     bool flat_auto = g_vk.props.vendorID != 0x1002 || !(gw && strtoull(gw, NULL, 10) == 0);
 #endif
     maxwell_flat_default = fcs != GPU_AUTO ? fcs == GPU_ON : flat_auto;
+    gpu_compat_note(GPU_STRAIGHT, maxwell_flat_default);
     VkPhysicalDeviceSubgroupProperties sg = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES};
     VkPhysicalDeviceProperties2 pr2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &pr2);
@@ -6066,6 +6072,7 @@ static bool xm_on(void) {
         on = e ? atoi(e) != 0 : cs != GPU_AUTO ? cs == GPU_ON : g_vk.props.vendorID != 0x1002;
         if (!on && !e) LOG("[vk] transform feedback mirror off (%s; LARECOMP_VK_XFB_MIRROR=1: on)\n",
                            cs == GPU_OFF ? "F1 > Compatibility" : "this AMD GPU, F1 > Compatibility to turn it on");
+        gpu_compat_note(GPU_XFB_MIRROR, on && g_vk.host_import);
     }
     return on && g_vk.host_import;
 }
@@ -6428,7 +6435,7 @@ static int pages_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t 
     if (!size || !pt_init()) return -1;
     if (addr < gwin_base || addr - gwin_base + size > gwin_max) {
         static int outside = -1;  // LARECOMP_VK_PAGES_OUTSIDE=0: unknown there, as before (F1 > Compatibility)
-        if (outside < 0) outside = gpu_feature_on(GPU_PAGES_OUTSIDE, "LARECOMP_VK_PAGES_OUTSIDE");
+        if (outside < 0) gpu_compat_note(GPU_PAGES_OUTSIDE, outside = gpu_feature_on(GPU_PAGES_OUTSIDE, "LARECOMP_VK_PAGES_OUTSIDE"));
         int r = outside ? pages_changed_outside(addr, size, since, now) : -1;
         static int nlog;  // LARECOMP_LOG_PAGES=1 (debug): the first ranges outside the tracked window
         if (r < 0 && ENV("LARECOMP_LOG_PAGES") && nlog++ < 12)

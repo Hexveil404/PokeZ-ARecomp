@@ -22,6 +22,9 @@ extern "C" {
 static float g_scale = 1;
 static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's hovered / selected row, and the last shown
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
+static std::string g_note_hover, g_note_focus, g_note_first, g_note_shown;  // (opt_note: the same, of the row's note)
+static bool g_last_foc, g_last_hov, g_last_first;  // the row drawn last: selected, hovered, the page's first
+static ImVec2 g_note_at;                           // where its note's mark goes
 
 static const ImU32 kGold = IM_COL32(242, 181, 68, 255);  // (ZA Recomp's gold, as its start screen)
 
@@ -63,7 +66,10 @@ int opt_focused_row(void) { return g_row_focus; }
 void opt_frame_reset(void) { g_rows.clear(), g_row_pane.clear(), g_row_first = g_row_focus = -1; }
 // Up / Down between option rows go by the rows' order, not ImGui's spatial pick: that skipped indented sub-rows
 // (Rumble -> Controller light past Intensity), and past the last row went up to the tab bar
+static bool g_past_end;
+bool opt_nav_past_end(void) { return g_past_end; }
 bool opt_nav_step(int dir) {
+    g_past_end = false;
     int from = g_row_focus, n = (int)g_row_pane.size();  // (the frame before's rows)
     if (from < 0 || from >= n) return false;  // (the cursor isn't on an option row)
     int to = from + dir;
@@ -71,6 +77,7 @@ bool opt_nav_step(int dir) {
     if (to < 0 || to >= n) {
         if (dir < 0) return false;  // Up from the top row: out of the page (ImGui: the tab bar / controls above)
         to = from;                  // Down from the last row: stays
+        g_past_end = true;
     }
     g_focus_row = to;
     return true;
@@ -86,6 +93,7 @@ void opt_begin(const char *id, float scale) {
     if (g_take_first) ImGui::NavMoveRequestCancel();  // (this frame's Down goes to the first row instead)
     g_indent = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
+    g_note_hover.clear(), g_note_focus.clear(), g_note_first.clear();
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
     ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
@@ -104,9 +112,9 @@ void opt_section(const char *title) {
 
 // One row: draws it, handles A / click and left / right while selected. Returns 2 (A / click), -1 / +1 (left / right) or 0.
 // arrows: ◀ value ▶ (a choice of several, or a stepper): left / right step it, and the arrows click too
-// chevron: a ">" on the right (opt_link)
+// chevron: a ">" on the right (opt_link); val_w: the width of the widest value this row can show (with arrows)
 static int row(const char *label, const std::string &value, bool changed, const char *desc, bool upper = true,
-               bool arrows = false, bool chevron = false) {
+               bool arrows = false, bool chevron = false, float val_w = 0) {
     // a label a row above already has (Save Editor: Bombs, Magic Powder under Equipment and Ammo) gets an id of its
     // own: two rows with one id share the controller's cursor - ImGui kept the later one's place, so Up / Down from
     // the first went on from the second (a row far below, or the edge of the view)
@@ -157,9 +165,11 @@ static int row(const char *label, const std::string &value, bool changed, const 
         for (ImGuiKey k : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
             ImGui::SetKeyOwner(k, ImGui::GetItemID());
     }
-    if (foc) g_desc_focus = desc ? desc : "";
-    if (hov) g_desc_hover = desc ? desc : "";
-    if (g_desc_first.empty() && desc) g_desc_first = desc;
+    if (foc) g_desc_focus = desc ? desc : "", g_note_focus.clear();
+    if (hov) g_desc_hover = desc ? desc : "", g_note_hover.clear();
+    g_last_first = g_desc_first.empty() && desc;
+    if (g_last_first) g_desc_first = desc;
+    g_last_foc = foc, g_last_hov = hov;
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
     float r = 9 * g_scale, pad = 16 * g_scale, fs = ImGui::GetFontSize();
@@ -173,10 +183,16 @@ static int row(const char *label, const std::string &value, bool changed, const 
     float ty = p.y + (h - fs) * 0.5f;
     ImU32 label_col = off ? IM_COL32(100, 116, 128, 255) : IM_COL32(238, 243, 246, 255);  // (greyed out: clearly dim)
     dl->AddText(ImVec2(p.x + pad, ty), label_col, t.c_str());
+    float lw = ImGui::CalcTextSize(t.c_str()).x;
+    g_note_at = ImVec2(p.x + pad + lw + fs * 0.45f, ty);  // (opt_note's mark)
     float right = p.x + w - pad;  // (the value's right edge)
+    float vw = ImGui::CalcTextSize(value.c_str()).x, slot = vw;  // (the value, and the room it is centred in)
     if (arrows && !value.empty()) {  // ◀ value ▶, drawn (the fonts have no arrow glyphs); a click on one steps
         float aw = fs * 0.42f, gap = fs * 0.55f, cy = ty + fs * 0.52f;
-        float rx = right - aw, lx = rx - gap - ImGui::CalcTextSize(value.c_str()).x - gap - aw;
+        // room for the row's widest value, so the arrows stay where they are as it changes (as far as the row has it)
+        float most = w - 2 * pad - lw - fs * 1.2f - 2 * (aw + gap);
+        slot = val_w > vw ? (val_w < most ? val_w : most > vw ? most : vw) : vw;
+        float rx = right - aw, lx = rx - gap - slot - gap - aw;
         ImU32 ac = off ? IM_COL32(100, 116, 128, 255) : hov || foc ? kGold : IM_COL32(159, 179, 194, 255);
         dl->AddTriangleFilled(ImVec2(lx, cy), ImVec2(lx + aw, cy - aw * 0.75f), ImVec2(lx + aw, cy + aw * 0.75f), ac);
         dl->AddTriangleFilled(ImVec2(rx + aw, cy), ImVec2(rx, cy - aw * 0.75f), ImVec2(rx, cy + aw * 0.75f), ac);
@@ -196,13 +212,21 @@ static int row(const char *label, const std::string &value, bool changed, const 
         if (step == 1) step = 2;  // (Right opens it too)
     }
     if (!value.empty()) {
-        float vw = ImGui::CalcTextSize(value.c_str()).x, vx = right - vw;
+        float vx = right - vw - (slot - vw) * 0.5f;
         dl->AddText(ImVec2(vx, ty), off ? IM_COL32(100, 116, 128, 255) : warn ? IM_COL32(240, 110, 90, 255)
                                     : changed ? IM_COL32(255, 255, 255, 255) : IM_COL32(194, 209, 219, 255), value.c_str());
     }
     if (dup) ImGui::PopID();
     ImGui::PopID();
     return step;
+}
+
+void opt_note(const char *text) {
+    if (!text || !*text) return;
+    ImGui::GetWindowDrawList()->AddText(g_note_at, kGold, "!");
+    if (g_last_foc) g_note_focus = text;
+    if (g_last_hov) g_note_hover = text;
+    if (g_last_first) g_note_first = text;
 }
 
 bool opt_toggle(const char *label, bool *v, bool def, const char *desc) {
@@ -213,7 +237,9 @@ bool opt_toggle(const char *label, bool *v, bool def, const char *desc) {
 
 bool opt_choice(const char *label, int *v, const char *const *names, int n, int def, const char *desc, bool wrap) {
     int cur = *v >= 0 && *v < n ? *v : 0;
-    int step = row(label, names[cur], cur != def, desc, true, true);
+    float vw = 0;
+    for (int i = 0; i < n; i++) vw = fmaxf(vw, ImGui::CalcTextSize(names[i]).x);
+    int step = row(label, names[cur], cur != def, desc, true, true, false, vw);
     if (!step) return false;
     int nv = cur + (step == 2 ? 1 : step);
     nv = wrap ? (nv + n) % n : nv < 0 ? 0 : nv >= n ? n - 1 : nv;
@@ -225,7 +251,10 @@ bool opt_choice(const char *label, int *v, const char *const *names, int n, int 
 bool opt_slider(const char *label, float *v, float lo, float hi, float step, float def, const char *fmt, const char *desc) {
     char buf[32];
     snprintf(buf, sizeof buf, fmt, *v);
-    int s = row(label, buf, fabsf(*v - def) > step * 0.01f, desc, true, true);
+    char ends[2][32];
+    snprintf(ends[0], sizeof ends[0], fmt, lo), snprintf(ends[1], sizeof ends[1], fmt, hi);
+    int s = row(label, buf, fabsf(*v - def) > step * 0.01f, desc, true, true, false,
+                fmaxf(ImGui::CalcTextSize(ends[0]).x, ImGui::CalcTextSize(ends[1]).x));
     if (!s) return false;
     float eps = step * 0.01f, n = roundf(*v / step) * step + (s == 2 ? step : s * step);
     if (s == 2 && n > hi + eps) n = lo;  // (A / click past the top wraps to the bottom; left / right stop at the ends)
@@ -238,7 +267,11 @@ bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const
     char buf[48];
     if (lo_name && *v == lo) snprintf(buf, sizeof buf, "%s", lo_name);
     else snprintf(buf, sizeof buf, fmt, *v);
-    int s = row(label, buf, *v != def, desc, true, true);
+    char ends[2][48];
+    snprintf(ends[0], sizeof ends[0], fmt, lo), snprintf(ends[1], sizeof ends[1], fmt, hi);
+    float vw = fmaxf(ImGui::CalcTextSize(ends[0]).x, ImGui::CalcTextSize(ends[1]).x);
+    if (lo_name) vw = fmaxf(vw, ImGui::CalcTextSize(lo_name).x);
+    int s = row(label, buf, *v != def, desc, true, true, false, vw);
     if (!s) return false;
     int d = s == 2 ? step : s * step * (g_held && hi - lo > 40 * step ? 10 : 1);
     int n = *v + d;
@@ -348,9 +381,9 @@ static void left_end(void) {
     if (const char *t = getenv("LARECOMP_OPT_SCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(t));  // (test)
     ImGui::EndChild();
     // the description: the hovered row (mouse) wins, else the selected one (controller), else the last shown
-    if (!g_desc_hover.empty()) g_desc_shown = g_desc_hover;
-    else if (!g_desc_focus.empty()) g_desc_shown = g_desc_focus;
-    else if (g_desc_shown.empty()) g_desc_shown = g_desc_first;
+    if (!g_desc_hover.empty()) g_desc_shown = g_desc_hover, g_note_shown = g_note_hover;
+    else if (!g_desc_focus.empty()) g_desc_shown = g_desc_focus, g_note_shown = g_note_focus;
+    else if (g_desc_shown.empty()) g_desc_shown = g_desc_first, g_note_shown = g_note_first;
 }
 
 // the right pane's child window, after a gold line between the two
@@ -369,6 +402,10 @@ static void right_begin(const char *id, ImGuiWindowFlags flags) {
 void opt_desc_text(void) {
     ImGui::SetWindowFontScale(1.3f);  // (the description reads at a glance)
     ImGui::PushTextWrapPos(0);
+    if (!g_note_shown.empty()) {
+        ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", g_note_shown.c_str());
+        ImGui::Spacing();
+    }
     ImGui::TextUnformatted(g_desc_shown.c_str());
     ImGui::PopTextWrapPos();
     ImGui::SetWindowFontScale(1.0f);

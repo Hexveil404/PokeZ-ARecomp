@@ -1256,6 +1256,8 @@ static void create_device(void) {
             "in each pipeline (vkCmdSetVertexInputEXT missing)");
     }
     LOG("[vk] robust buffer / image access 2: %s\n", x_rb2 ? "yes" : "no");
+    gpu_compat_note(GPU_DYN_VERTEX, g_vk.vids);
+    gpu_compat_note(GPU_ROBUST2, x_rb2);
     g_present_wait = x_pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR") : NULL;
     LOG("[vk] present watch: %s\n", g_present_wait ? "yes" : "no (no VK_KHR_present_wait)");
 

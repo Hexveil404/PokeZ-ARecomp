@@ -700,7 +700,9 @@ static void boot_progress(int done, int total) {
 void shader_prep_boot(const char *romfs) {
     extern int g_game_is_la;  // (runtime/rt.h)
     // (Pokémon Z-A only; F1 > Compatibility)
-    if (g_game_is_la || !gpu_feature_on(GPU_SHADER_PREP, "LARECOMP_SHADER_PREP")) {
+    const bool prep = gpu_feature_on(GPU_SHADER_PREP, "LARECOMP_SHADER_PREP");
+    if (!g_game_is_la) gpu_compat_note(GPU_SHADER_PREP, prep);
+    if (g_game_is_la || !prep) {
         const char *e = getenv("LARECOMP_SHADER_PREP");
         if (!(e && atoi(e))) return;  // (=1 still forces it, Link's Awakening included)
     }

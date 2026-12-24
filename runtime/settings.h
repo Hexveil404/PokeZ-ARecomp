@@ -32,6 +32,9 @@ enum { GPU_DYN_VERTEX = 0 /* LARECOMP_VK_DYN_VERTEX */, GPU_OVERLAP /* LARECOMP_
 extern unsigned g_gpu_vendor;
 extern bool g_gpu_dozen;  // (vulkan/device.c) the device is Dozen: DirectX 12 underneath
 bool gpu_feature_on(int feature, const char *env);
+// What a Compatibility option came to this session, told where it is decided: logged, and shown next to Auto in F1
+void gpu_compat_note(int feature, bool on);
+extern signed char g_gpu_compat_auto[];  // (per GPU_*: what Auto came to, 0 / 1; -1: not decided yet, or not on Auto)
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
 enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4 };  // (Settings.taa)
 enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)

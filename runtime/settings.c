@@ -24,6 +24,15 @@ static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameb
 unsigned g_gpu_vendor;
 bool g_gpu_dozen;
 bool g_settings_fresh;  // (settings_load found no settings file: a first start)
+signed char g_gpu_compat_auto[GPU_COMPAT_N] = {-1, -1, -1, -1, -1, -1, -1, -1};
+void gpu_compat_note(int feature, bool on) {
+    static const char *const names[GPU_COMPAT_N] = {"dynamic vertex input", "CPU / GPU overlap", "straight-line shaders",
+        "skinning mirror", "robust GPU access", "early texture uploads", "prepare shaders at start", "page tracking outside the window"};
+    if (feature < 0 || feature >= GPU_COMPAT_N) return;
+    const bool chosen = g_settings.gpu_compat[feature] != GPU_AUTO;
+    if (!chosen) g_gpu_compat_auto[feature] = on;
+    LOG("[compat] %s: %s (%s)\n", names[feature], on ? "on" : "off", chosen ? "chosen" : "auto");
+}
 bool gpu_feature_on(int feature, const char *env) {
     const char *e = env ? getenv(env) : NULL;
     if (e && *e) return atoi(e) != 0;

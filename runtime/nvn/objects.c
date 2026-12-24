@@ -827,7 +827,7 @@ static void register_texture(Cpu *c) {
     // (Queued after the lock: enqueue takes the registrations above with it.)
     static int prefetch = -1;
     // (F1 > Compatibility)
-    if (prefetch < 0) prefetch = gpu_feature_on(GPU_TEX_PREFETCH, "LARECOMP_TEX_PREFETCH");
+    if (prefetch < 0) gpu_compat_note(GPU_TEX_PREFETCH, prefetch = gpu_feature_on(GPU_TEX_PREFETCH, "LARECOMP_TEX_PREFETCH"));
     if (prefetch && r.tex && rq_on() && !(r.tex->flags & (0x1 | 0x8 | 0x40))) rq_prefetch_texture(r.tex);
 }
 

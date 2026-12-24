@@ -526,6 +526,10 @@ static void drain_events(ImGuiIO &io) {
     }
 }
 
+#ifndef __APPLE__
+extern "C" int vk_tex_hd_count(void);  // (vulkan/textures.c)
+#endif
+
 static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: ZA Recomp's own set)
 extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/controls_ui.mm)
 extern "C" void renderer_get_scale(float *sx, float *sy);
@@ -576,7 +580,8 @@ static void tab_display(bool in_game) {
                   "ultrawide. Original 16:9: the game's own framing, with bars.",
                   "Livre: a imagem ocupa a janela toda, então janelas mais largas (ou mais altas) mostram mais do mundo "
                   "- até ultrawide. 16:9 original: o enquadramento do próprio jogo, com barras."));
-    if (!la && g_settings.aspect == ASPECT_UNLOCKED)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
+    if (!la && g_settings.aspect != ASPECT_UNLOCKED) opt_disable_next();
+    if (!la)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
         opt_int(TR("HUD width", "Largura do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
                 TR("In a window wider than 16:9: how far the HUD's corners move out towards the window's sides. 16:9: "
                    "the HUD as the game lays it out, in the middle. 100%: at the window's edges. Menus stay in the middle. "
@@ -650,11 +655,9 @@ static void tab_display(bool in_game) {
                               "na primeira vez (cerca de 2 minutos, em segundo plano); vale a partir da próxima abertura."));
                 if (g_settings.full_detail && !was) launcher_maxlod_kick();
                 int st = g_settings.full_detail ? launcher_maxlod_state() : 0;
-                if (st == 1)
-                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                       TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
+                if (st == 1) opt_note(TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
                 else if (st == 2 && in_game && !g_maxlod_on)
-                    ImGui::TextDisabled("%s", TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
             }
             {   // #190: cache/drawdist (runtime/ui/launcher.mm launcher_drawdist_kick), layered from the next start
                 static const int pcts[] = {100, 150, 200, 300};
@@ -676,8 +679,7 @@ static void tab_display(bool in_game) {
                 if (g_settings.draw_dist != was) launcher_drawdist_kick();
                 int st = launcher_drawdist_state();
                 if (g_settings.draw_dist != 100 && st == 1)
-                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                       TR("Preparing the draw distance...", "Preparando a distância de visão..."));
+                    opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
             }
             if (in_game && g_settings.fps60 && g_fps60_fell_back)
                 ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
@@ -704,7 +706,7 @@ static void tab_display(bool in_game) {
                               "branco, até o brilho máximo abaixo. O HUD e os menus ficam no brilho da interface.")
                          : TR("Needs an HDR display with HDR turned on in Windows (Settings > System > Display > Use HDR).",
                               "Precisa de uma tela HDR com o HDR ligado no Windows (Configurações > Sistema > Tela > Usar HDR)."));
-        if (g_settings.hdr) {
+        {
             static const int peaks[] = {400, 600, 800, 1000, 1500}, papers[] = {100, 150, 200, 250, 300};
             static const char *const peak_names[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"};
             static const char *const paper_names[] = {"100 nits", "150 nits", "200 nits", "250 nits", "300 nits"};
@@ -713,12 +715,14 @@ static void tab_display(bool in_game) {
                 if (abs(peaks[i] - g_settings.hdr_peak) < abs(peaks[pk] - g_settings.hdr_peak)) pk = i;
                 if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
             }
+            if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
                            TR("The brightest highlights. Set it to your display's peak (its HDR rating: DisplayHDR 600 = 600 "
                               "nits) or a little below.",
                               "Os pontos mais claros. Use o pico da sua tela (a classificação HDR: DisplayHDR 600 = 600 nits) "
                               "ou um pouco menos.")))
                 g_settings.hdr_peak = peaks[pk];
+            if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
                            TR("White in the HUD and menus, and the rest of the picture below its highlights (\"paper white\").",
                               "O branco do HUD e dos menus, e o resto da imagem abaixo dos pontos mais claros (\"branco de papel\").")))
@@ -771,21 +775,33 @@ static void tab_display(bool in_game) {
                 g_settings.opmode = hh;
         }
     }
+    int hd_count = -1;  // (what the HD pack has; -1: not known)
     {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
         int tx = g_settings.tex_hd ? 1 : 0;
+#ifndef __APPLE__
+        hd_count = in_game ? vk_tex_hd_count() : -1;
+#endif
         const char *tex[] = {TR("Original", "Originais"), "HD"};
-        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
-                       TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
-                          "sharper, more GPU memory.",
-                          "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a "
-                          "textura - mais nítido, usa mais memória da GPU.")))
+        char d[700];
+        int n = snprintf(d, sizeof d, "%s", TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a "
+                         "texture - sharper, more GPU memory. Packs made as mods (mods/<name>/romfs) are always used, whatever is "
+                         "chosen here.",
+                         "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a textura - "
+                         "mais nítido, usa mais memória da GPU. Pacotes feitos como mods (mods/<nome>/romfs) são sempre usados, "
+                         "seja qual for a escolha aqui."));
+        if (hd_count == 0)
+            snprintf(d + n, sizeof d - n, "\n\n%s", TR("None is installed: textures/hd is empty, so HD looks the same as Original.",
+                                                      "Nenhum está instalado: textures/hd está vazia, então HD fica igual a Originais."));
+        else if (hd_count > 0) snprintf(d + n, sizeof d - n, TR("\n\nInstalled: %d textures.", "\n\nInstaladas: %d texturas."), hd_count);
+        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1, d))
             g_settings.tex_hd = tx == 1;
     }
-    if (g_settings.tex_hd) {  // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
+    {   // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
         static const int mb[] = {0, 256, 512, 1024, 2048};
         const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB"};
         int ci = 2;
         for (int i = 0; i < 5; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
+        if (!g_settings.tex_hd || !hd_count) opt_disable_next();
         if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 5, 2,
                        TR("How much RAM keeps the HD pack's images once read from the disk. The game loads the same "
                           "textures again and again (menus, battles, areas): kept ones show in HD at once, the others "
@@ -1122,13 +1138,47 @@ static void tab_display(bool in_game) {
             {"Early texture uploads", "Envio antecipado de texturas"},
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
-        for (int i = 0; i < GPU_COMPAT_N; i++)
-            opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO,
-                       TR("For crashes with a graphics driver error (\"Your graphics driver crashed\", a GPU page fault): "
-                          "turn these off one at a time. Auto: what works on your GPU (some are off on AMD GPUs). Applies from the next start.",
-                          "Para travamentos com erro do driver de vídeo (\"Your graphics driver crashed\", falha de página "
-                          "da GPU): desligue um de cada vez. Auto: o que funciona na sua GPU (alguns ficam desligados em GPUs AMD). "
-                          "Vale a partir do próximo início."));
+        static const char *const does[GPU_COMPAT_N][2] = {
+            {"The layout of the 3D models is set as they are drawn, so fewer shaders have to be built. Off on AMD GPUs and on "
+             "Intel's old Windows driver, which crash or draw nothing with it.",
+             "O formato dos modelos 3D é definido na hora de desenhar, então menos shaders precisam ser montados. Desligado em "
+             "GPUs AMD e no driver antigo da Intel no Windows, que travam ou não desenham nada com isso."},
+            {"The CPU prepares the next frame while the GPU still draws this one: more fps. Off on AMD GPUs, which crashed with "
+             "it, and where the system can't tell which memory the game has written.",
+             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha este: mais fps. Desligado em GPUs AMD, que travavam com "
+             "isso, e onde o sistema não sabe dizer que memória o jogo escreveu."},
+            {"The game's shaders are rewritten without jumps where they can be. Without it some drivers draw dots over clothes and "
+             "hair. On for every GPU.",
+             "Os shaders do jogo são reescritos sem saltos onde dá. Sem isso alguns drivers desenham pontos sobre roupas e cabelos. "
+             "Ligado em todas as GPUs."},
+            {"The animated shapes of characters are kept in the GPU's own memory: faster. Off on AMD GPUs, which crashed with it.",
+             "As formas animadas dos personagens ficam na memória da própria GPU: mais rápido. Desligado em GPUs AMD, que travavam "
+             "com isso."},
+            {"A shader that reads past the end of its data gets zeros instead of crashing the driver. Off on AMD GPUs, whose driver "
+             "crashes with this on.",
+             "Um shader que lê além do fim dos seus dados recebe zeros em vez de travar o driver. Desligado em GPUs AMD, cujo driver "
+             "trava com isso ligado."},
+            {"Textures are sent to the GPU as the game loads them, not when they are first seen: fewer hitches. On for every GPU.",
+             "As texturas vão para a GPU quando o jogo as carrega, e não quando aparecem: menos engasgos. Ligado em todas as GPUs."},
+            {"Every shader used before is built while the game starts: a longer start, fewer hitches. Off on AMD GPUs with Vulkan, "
+             "where it led to crashes in battles. On keeps them all ready with less than 24 GB of RAM too.",
+             "Todo shader já usado é montado enquanto o jogo inicia: início mais longo, menos engasgos. Desligado em GPUs AMD com "
+             "Vulkan, onde levou a travamentos em batalhas. Ligado os mantém prontos também com menos de 24 GB de RAM."},
+            {"Finds out which of the game's memory outside the part the GPU sees directly has changed, instead of comparing all of "
+             "it: less CPU time. On for every GPU.",
+             "Descobre o que mudou na memória do jogo fora da parte que a GPU vê diretamente, em vez de comparar tudo: menos "
+             "trabalho para a CPU. Ligado em todas as GPUs."}};
+        for (int i = 0; i < GPU_COMPAT_N; i++) {
+            char d[900];
+            snprintf(d, sizeof d, "%s\n\n%s", TR(does[i][0], does[i][1]),
+                     TR("Leave these on Auto, unless the game crashes with a graphics driver error: then turn them off one at a "
+                        "time. From the next start.",
+                        "Deixe em Auto, a não ser que o jogo trave com erro do driver de vídeo: aí desligue um de cada vez. A "
+                        "partir do próximo início."));
+            const int a = in_game ? g_gpu_compat_auto[i] : -1;  // (what Auto came to on this GPU, this session)
+            aoo[0] = a < 0 ? "Auto" : a ? TR("Auto (on)", "Auto (ligado)") : TR("Auto (off)", "Auto (desligado)");
+            opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO, d);
+        }
     }
 #endif
 
@@ -1409,9 +1459,9 @@ static void tab_content(bool in_game) {
     if (stones != g_settings.content_stones || trade != g_settings.content_trade) settings_save(), launcher_content_kick();
     int st = launcher_content_state();
     if ((g_settings.content_stones || g_settings.content_trade) && st == 1)
-        ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Preparing...", "Preparando..."));
+        opt_note(TR("Preparing...", "Preparando..."));
     else if ((g_settings.content_stones || g_settings.content_trade) && st == 2 && in_game && !g_content_on)
-        ImGui::TextDisabled("%s", TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+        opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
     opt_end();
 }
 
@@ -1728,9 +1778,25 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         g_page_fresh = false;
         g_focus_tab = -99, g_focus_frames = 0;  // (the cursor stops going back to the tab)
     }
+    // The bar under the page (in game: options that wait for a restart). Its room is kept while it is empty: at the top,
+    // as it was, every row jumped down under the cursor as soon as such an option changed. Down on the last row goes to
+    // its buttons, Up from them back to that row.
+    const float foot_h = in_game ? ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().ItemSpacing.y : 0;
+    static bool foot_focused, foot_take, foot_back;  // (its buttons have the cursor / take it / gave it back)
+    static int foot_from = -1;                       // (the row the cursor came from)
+    if (foot_focused && !any_popup && (up || foot_back)) {
+        ImGui::NavMoveRequestCancel();
+        opt_focus_row(foot_from);
+        foot_focused = false, up = false;
+    }
+    foot_back = false;
     opt_focus_first(down_from_tab);
     // Up / Down on a page of option rows: the next / previous row in order (opt_nav_step), not ImGui's spatial pick
-    if ((down || up) && !down_from_tab && !switching && opt_nav_step(down ? 1 : -1)) ImGui::NavMoveRequestCancel();
+    const int nav_row = opt_focused_row();
+    if ((down || up) && !down_from_tab && !switching && opt_nav_step(down ? 1 : -1)) {
+        ImGui::NavMoveRequestCancel();
+        if (down && opt_nav_past_end() && in_game && rs_pending()) foot_take = true, foot_from = nav_row, opt_focus_row(-1);
+    }
     opt_frame_reset();
     // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
     // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
@@ -1739,20 +1805,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     ImGuiWindow *root = ImGui::GetCurrentWindow()->RootWindow;
     static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
     if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
-    if (in_game) {  // options for the next start (RestartSnap): pending / applied, and the question on closing
-        static const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
-        if (rs_pending()) {
-            ImGui::TextColored(gold, "%s", TR("Some changes only take effect after restarting the game and aren't applied yet.",
-                                              "Algumas mudanças só valem depois de reiniciar o jogo e ainda não foram aplicadas."));
-            if (ImGui::Button(TR("Apply (after restart)", "Aplicar (ao reiniciar)"))) rs_apply();
-            ImGui::SameLine();
-            if (ImGui::Button(TR("Discard", "Descartar"))) rs_discard();
-            ImGui::Separator();
-        } else if (g_rs_applied) {
-            ImGui::TextColored(gold, "%s", TR("Changes saved: restart the game for them to take effect (Quit > Start screen, then Play).",
-                                              "Mudanças salvas: reinicie o jogo para elas valerem (Sair > Tela inicial, depois Jogar)."));
-            ImGui::Separator();
-        }
+    if (in_game) {  // options for the next start (RestartSnap): the question on closing (the bar: below the page)
         if (g_rs_ask) { g_rs_ask = false; ImGui::OpenPopup("###restart_ask"); }
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal(TR("Apply changes?###restart_ask", "Aplicar mudanças?###restart_ask"), NULL,
@@ -1820,7 +1873,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 if (t.id != g_shown_tab) g_shown_tab = t.id, g_page_fresh = true, g_page_focus_next = false;
                 g_tab = t.id;
                 ImGui::Spacing();
-                ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
+                ImGui::BeginChild("##page", ImVec2(0, -foot_h), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
                                   ImGuiWindowFlags_NavFlattened);
                 if (g_page_focus_next) {  // (a page without option rows: its first control)
                     g_page_focus_next = false;
@@ -1858,6 +1911,30 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         g_tab_request = -2;
         opt_focus_first_left();  // (no page drawn: nothing took it)
         ImGui::EndTabBar();
+    }
+    if (in_game) {
+        static const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
+        const bool pending = rs_pending();
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeight());
+        foot_focused = false;
+        if (pending) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(gold, "%s", TR("Some changes need a restart of the game.", "Algumas mudanças precisam reiniciar o jogo."));
+            ImGui::SameLine();
+            bool done = false;
+            if (ImGui::Button(TR("Apply (after restart)", "Aplicar (ao reiniciar)"))) rs_apply(), done = true;
+            if (foot_take) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()), ImGui::SetNavCursorVisible(true);
+            foot_focused = ImGui::IsItemFocused() || foot_take;
+            ImGui::SameLine();
+            if (ImGui::Button(TR("Discard", "Descartar"))) rs_discard(), done = true;
+            foot_focused |= ImGui::IsItemFocused();
+            if (done && foot_focused && foot_from >= 0 && ImGui::GetCurrentContext()->NavCursorVisible) foot_back = true;
+        } else if (g_rs_applied) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(gold, "%s", TR("Changes saved: restart the game for them to take effect (Quit > Start screen, then Play).",
+                                              "Mudanças salvas: reinicie o jogo para elas valerem (Sair > Tela inicial, depois Jogar)."));
+        }
+        foot_take = false;
     }
     nav_in_page = g.NavWindow && g.NavWindow != g.NavWindow->RootWindow && g.NavWindow->RootWindow == root;
     // (checks: fresh presses only - a held key's repeats come faster than a check's few frames)

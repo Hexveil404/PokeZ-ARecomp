@@ -774,6 +774,9 @@ static void hd_init(void) {
     if (hd_on) hd_scan(&hd_sets[1], "textures/hd");
 }
 
+// (F1: the textures the HD pack has; 0: none installed, -1: not looked for yet)
+int vk_tex_hd_count(void) { return hd_on > 0 ? hd_sets[1].n : -1; }
+
 static const HdSet *hd_find(uint64_t h) {
     for (int i = 0; i < (hd_on > 0 ? 2 : 1); i++)
         if (hd_sets[i].n && bsearch(&h, hd_sets[i].h, hd_sets[i].n, sizeof h, hd_cmp)) return &hd_sets[i];
@@ -834,6 +837,10 @@ static bool hd_read_dds(const char *path, HdData *o) {
     default: free(d); LOG("[tex] %s: unsupported DDS format %u\n", path, dxgi); return false;
     }
     if (!levels) levels = 1;
+    if (!w || !hh || w > 16384 || hh > 16384) { free(d); LOG("[tex] %s: %u x %u is no size for a texture\n", path, w, hh); return false; }
+    uint32_t most = 1;
+    while (w >> most || hh >> most) most++;
+    if (levels > most) levels = most;  // (more than the size has: a damaged header)
     uint64_t total = 0;
     for (uint32_t lv = 0; lv < levels; lv++) {
         uint32_t lw = w >> lv ? w >> lv : 1, lh = hh >> lv ? hh >> lv : 1;

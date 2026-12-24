@@ -553,9 +553,9 @@ static std::string hdp_trouble(const HdpStatus &s) {
         else snprintf(b, sizeof b, "%s", UI_TR("The drive is full. Free some space and go on from here.", "O disco está cheio. Libere espaço e continue daqui."));
         break;
     case HDE_GPU:
-        snprintf(b, sizeof b, "%s", UI_TR("The program that enlarges the textures makes no pictures with this graphics card. A newer "
+        snprintf(b, sizeof b, "%s", UI_TR("The program that enlarges the textures makes no usable pictures with this graphics card. A newer "
                                           "graphics driver may help. Your game is not changed.",
-                                          "O programa que amplia as texturas não gera imagens com esta placa de vídeo. Um driver de "
+                                          "O programa que amplia as texturas não gera imagens que sirvam com esta placa de vídeo. Um driver de "
                                           "vídeo mais novo pode ajudar. Seu jogo não foi alterado."));
         break;
     case HDE_ENC:

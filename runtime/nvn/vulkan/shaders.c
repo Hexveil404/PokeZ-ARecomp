@@ -1217,6 +1217,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  ivec2 hp = ivec2(gl_FragCoord.xy), ip = min(hp * 2, ivec2(pc.sz.xy) - 1), last = ivec2(pc.sz.zw) - 1;\n"
                 "  float d = texelFetch(t2, ip, 0).r, w = view_w(d);\n"
                 "  vec3 now = texelFetch(t0, hp, 0).rgb;\n"
+                "  if (!all(lessThan(abs(now), vec3(6e4)))) now = vec3(0.0);\n"  // (NaN, infinity: it would stay in the history and spread)
                 "  o = vec4(now, d <= 0.0 ? 0.0 : w);\n"
                 "  if (d <= 0.0 || pc.prm.w >= 1.0) return;\n"
                 "  vec3 P = view_ray(to_ndc(vec2(ip) + 0.5)) * w;\n"
@@ -1232,7 +1233,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "    if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) continue;\n"
                 "    vec4 v = texelFetch(t1, at, 0);\n"
                 "    float k = (o2.x == 1 ? f.x : 1.0 - f.x) * (o2.y == 1 ? f.y : 1.0 - f.y) * step(abs(v.a - c.z), 0.04 * c.z + 0.02);\n"
-                "    old += k * v.rgb; n += k;\n"
+                "    if (k > 0.0) old += k * v.rgb, n += k;\n"
                 "  }\n"
                 "  if (n > 0.05) o.rgb = mix(old / n, now, mix(1.0, pc.prm.w, min(n * 2.0, 1.0)));\n"
                 "}\n";

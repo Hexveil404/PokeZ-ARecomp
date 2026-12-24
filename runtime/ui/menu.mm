@@ -1141,21 +1141,23 @@ static void tab_display(bool in_game) {
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
         static const char *const does[GPU_COMPAT_N][2] = {
-            {"The layout of the 3D models is set as they are drawn, so fewer shaders have to be built. Off on AMD GPUs and on "
-             "Intel's old Windows driver, which crash or draw nothing with it.",
-             "O formato dos modelos 3D é definido na hora de desenhar, então menos shaders precisam ser montados. Desligado em "
-             "GPUs AMD e no driver antigo da Intel no Windows, que travam ou não desenham nada com isso."},
-            {"The CPU prepares the next frame while the GPU still draws this one: more fps. Off on AMD GPUs, which crashed with "
-             "it, and where the system can't tell which memory the game has written.",
-             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha este: mais fps. Desligado em GPUs AMD, que travavam com "
-             "isso, e onde o sistema não sabe dizer que memória o jogo escreveu."},
+            {"The layout of the 3D models is set as they are drawn, so fewer shaders have to be built. Auto keeps it off on Intel's "
+             "old Windows driver, which fails with it, and on AMD GPUs as a precaution: On may give more fps there.",
+             "O formato dos modelos 3D é definido na hora de desenhar, então menos shaders precisam ser montados. Auto o deixa "
+             "desligado no driver antigo da Intel no Windows, que falha com isso, e em GPUs AMD por precaução: Ligado pode dar "
+             "mais fps nelas."},
+            {"The CPU prepares the next frame while the GPU still draws this one: more fps. Auto keeps it off where the "
+             "system can't tell which memory the game has written, and on AMD GPUs as a precaution: On may give more fps there.",
+             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha este: mais fps. Auto a deixa desligada onde "
+             "o sistema não sabe dizer que memória o jogo escreveu, e em GPUs AMD por precaução: Ligado pode dar mais fps nelas."},
             {"The game's shaders are rewritten without jumps where they can be. Without it some drivers draw dots over clothes and "
              "hair. On for every GPU.",
              "Os shaders do jogo são reescritos sem saltos onde dá. Sem isso alguns drivers desenham pontos sobre roupas e cabelos. "
              "Ligado em todas as GPUs."},
-            {"The animated shapes of characters are kept in the GPU's own memory: faster. Off on AMD GPUs, which crashed with it.",
-             "As formas animadas dos personagens ficam na memória da própria GPU: mais rápido. Desligado em GPUs AMD, que travavam "
-             "com isso."},
+            {"The animated shapes of characters are kept in the GPU's own memory: faster. Auto keeps it off on AMD GPUs as a "
+             "precaution: On may give more fps there. Does nothing where the driver can't use the game's memory directly.",
+             "As formas animadas dos personagens ficam na memória da própria GPU: mais rápido. Auto o deixa desligado em GPUs AMD "
+             "por precaução: Ligado pode dar mais fps nelas. Não faz nada onde o driver não usa a memória do jogo diretamente."},
             {"A shader that reads past the end of its data gets zeros instead of crashing the driver. Off on AMD GPUs, whose driver "
              "crashes with this on.",
              "Um shader que lê além do fim dos seus dados recebe zeros em vez de travar o driver. Desligado em GPUs AMD, cujo driver "

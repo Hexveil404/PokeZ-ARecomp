@@ -37,6 +37,7 @@ extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.c
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
+#include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
 extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulkan 1.2 GPUs (the Graphics card row)
 #endif
@@ -754,6 +755,28 @@ static void tab_display(bool in_game) {
                           "novo aparece a cada atualização (mailbox) - mantém o jogo na velocidade total quando o Windows "
                           "demora para mostrar a janela (gravação de tela, área de trabalho ocupada).")))
             g_settings.present_fifo = fp == 1;
+    }
+    if (!menu_la_rows()) {  // NVIDIA Reflex (runtime/nvn/vulkan/reflex.c): applies at once
+        const char *modes[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("On + Boost", "Ligado + Boost")};
+        const int st = vk_rfx_state();
+        const char *text =
+            st == RFX_NOT_NVIDIA ? TR("Shortens the delay between pressing a button and seeing the result. Needs an NVIDIA graphics card.",
+                                      "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de uma placa de vídeo NVIDIA.")
+            : st == RFX_DX12 ? TR("Shortens the delay between pressing a button and seeing the result. Needs Graphics API set to Vulkan.",
+                                  "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
+            : st == RFX_OLD_DRIVER ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer NVIDIA driver.",
+                                        "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver NVIDIA mais novo.")
+            : TR("Shortens the delay between pressing a button and seeing the result: the game waits before it reads the "
+                 "controller, not after. Helps most with a frame rate limit, or when the graphics card is what limits the "
+                 "frame rate. On + Boost: also keeps the graphics card at a high clock speed, which can help when the processor "
+                 "is the limit; uses more power. Performance cost: CPU none, GPU very low. Applies at once.",
+                 "Reduz o atraso entre apertar um botão e ver o resultado: o jogo espera antes de ler o controle, não depois. "
+                 "Ajuda mais com um limite de quadros, ou quando a placa de vídeo é o que limita a taxa de quadros. Ligado + "
+                 "Boost: também mantém a placa de vídeo em velocidade alta, o que pode ajudar quando o processador é o limite; "
+                 "gasta mais energia. Custo de desempenho: CPU nenhum, GPU muito baixo. Vale na hora.");
+        int m = st == RFX_READY ? g_settings.reflex : 0;
+        if (st != RFX_READY) opt_disable_next();
+        if (opt_choice("NVIDIA Reflex", &m, modes, 3, 0, text)) g_settings.reflex = m;
     }
 #endif
     {   // Pokémon Z-A's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)

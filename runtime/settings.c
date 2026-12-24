@@ -330,6 +330,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
         else if (!strcmp(key, "present_mode")) g_settings.present_fifo = !strcmp(val, "fifo");
+        else if (!strcmp(key, "frame_generation")) { int n = atoi(val); g_settings.frame_generation = n < 2 ? 0 : n > 4 ? 4 : n; }
         else if (!strcmp(key, "reflex")) { int n = atoi(val); g_settings.reflex = n < 0 ? 0 : n > 2 ? 2 : n; }
         else if (!strcmp(key, "graphics_card")) strlcpy(g_settings.gpu_name, val, sizeof g_settings.gpu_name);
         else if (!strcmp(key, "graphics_api")) g_settings.dx12 = !strcmp(val, "dx12");
@@ -518,6 +519,7 @@ void settings_save(void) {
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
     fprintf(f, "present_mode = %s\n", g_settings.present_fifo ? "fifo" : "mailbox");
+    fprintf(f, "frame_generation = %d\n", g_settings.frame_generation);
     fprintf(f, "reflex = %d\n", g_settings.reflex);
     fprintf(f, "graphics_card = %s\n", g_settings.gpu_name);  // (empty: Auto)
     fprintf(f, "graphics_api = %s\n", g_settings.dx12 ? "dx12" : "vulkan");

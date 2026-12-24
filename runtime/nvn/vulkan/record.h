@@ -9,6 +9,7 @@
 // What the two threads share, and how (the whole table is in record.c's header comment).
 #pragma once
 #include "vk.h"
+#include "vk_framegen.h"
 
 // Submissions in flight (exec.c's ring of Sub slots; the recorder's descriptor pools follow them). A frame is ~10
 // submissions with the render thread (LARECOMP_CHUNK_PASSES) plus the window's; with the game's frame fence waited
@@ -26,12 +27,12 @@ void rec_EndCommandBuffer(VkCommandBuffer cb);
 // Submits si (up to 2 command buffers, 1 wait, 2 signals; nothing chained). seq: the timeline value it signals, which
 // rec_submitted() reaches once the driver has it. dl_trace: LARECOMP_VK_DEVLOST_TRACE's dump runs on a device loss.
 void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq);
-// vkQueuePresentKHR(image of swapchain, after wait). The result reaches rec_present_recreate(); the wait inside the
-// driver (FIFO: until the display) is the recorder's, counted in g_vk_frame_waits[2]. present_id (VK_KHR_present_id, 0:
-// none): after a successful present, the recorder runs vk_present_watch(present_id) - vkWaitForPresentKHR needs the
+// vkQueuePresentKHR(p->image of p->swapchain, after p->wait). The result reaches rec_present_recreate(); the wait inside the
+// driver (FIFO: until the display) is the recorder's, counted in g_vk_frame_waits[2]. p->id (VK_KHR_present_id, 0:
+// none): after a successful present, the recorder runs vk_present_watch(p->id) - vkWaitForPresentKHR needs the
 // swapchain synchronised with the presents (device.c).
-void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id,
-                         uint64_t frame_id);  // (vk_reflex.h: the game's frame in it, 0 none)
+// With frame generation on (p->n) the recorder hands it to that presenter instead (fg_present.c).
+void rec_QueuePresentKHR(const FgPresent *p);
 bool rec_present_recreate(void);  // (and clears it) the last present asked for a new swapchain (OUT_OF_DATE / SUBOPTIMAL)
 
 // ---- descriptor sets (the translating thread only)

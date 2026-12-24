@@ -22,6 +22,7 @@
 #include "record.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "vk_framegen.h"
 #include "vk_reflex.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -3691,13 +3692,19 @@ void vk_alias_texture_destroyed(NvnTexture *t) {
 // copies that opaque - edge anti-aliased on the way, so not the same pixels - into the image it presents, and draws the
 // HUD over it with blending. After an opaque draw into an image that has been presented, that image is copied
 // (hdr_snapshot, two: the game alternates two such images): what differs from the copy when it is shown is the HUD.
-static struct { NvnTexture *shown; TexBackend img; } hdr_snaps[2];
+static struct { NvnTexture *shown; TexBackend img; uint64_t frame; } hdr_snaps[2];
 static TexBackend *hdr_game;  // (vk_present_draw: this frame's game image, its place in the window, uv crop and flip)
 static float hdr_place[9];
 static void hdr_snapshot(NvnTexture *t);
 static TexBackend *hdr_snap_of(TexBackend *shown) {
     for (int i = 0; i < 2; i++)
         if (hdr_snaps[i].shown && hdr_snaps[i].shown->backend == shown && hdr_snaps[i].img.image) return &hdr_snaps[i].img;
+    return NULL;
+}
+// (framegen.c) that picture, if it was taken in this frame
+TexBackend *vk_scene_before_hud(const TexBackend *shown, uint64_t frame) {
+    for (int i = 0; i < 2; i++)
+        if (hdr_snaps[i].shown && hdr_snaps[i].shown->backend == shown && hdr_snaps[i].img.image && hdr_snaps[i].frame == frame) return &hdr_snaps[i].img;
     return NULL;
 }
 static NvnTexture *mv_depth;  // (mv_note_draw below)
@@ -3968,6 +3975,15 @@ static void mv_note_draw(Prog *pr) {
     float fx = vp[2] / (float)mv_depth->width, fy = fabsf(vp[3]) / (float)mv_depth->height;
     bool part = vp[0] == 0 && (vp[1] == 0 || vp[1] == -vp[3]) && fx > 0.2f && fx < 0.99f && fabsf(fx - fy) < 0.01f;
     mv_fx = part ? fx : 1, mv_fy = part ? fy : 1;
+}
+
+// (framegen.c) No made frames between the last frame's picture and this one's: no scene was drawn in one of them, or the
+// camera turned by more than 18 degrees
+bool vk_camera_cut(uint64_t f) {
+    if (mv_frame[0] != f || mv_frame[1] + 1 != f) return true;
+    const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's row of the projection x view)
+    float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
+    return la > 0 && lb > 0 && (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f;
 }
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
@@ -8357,7 +8373,7 @@ static void draw(CmdRec *r, bool indexed) {
     draw_(r, indexed);
     // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
     // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
-    if (g_vk.hdr && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
+    if ((g_vk.hdr || vk_fg_n() > 1) && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
     PROF_ADD(prof_draw);
@@ -12896,6 +12912,7 @@ static void hdr_snapshot(NvnTexture *t) {
     static int next;
     int k = hdr_snaps[0].shown == t ? 0 : hdr_snaps[1].shown == t ? 1 : !hdr_snaps[0].shown ? 0 : !hdr_snaps[1].shown ? 1 : (next ^= 1);
     hdr_snaps[k].shown = t;
+    hdr_snaps[k].frame = vk_frame_counter();
     TexBackend *d = &hdr_snaps[k].img;
     VkFormat f = b->format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : b->format == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : b->format;
     if (d->image && (d->width != b->width || d->height != b->height || d->format != f)) {

@@ -77,6 +77,7 @@ typedef struct {
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
     bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
+    int frame_generation; // vulkan/framegen.c: 0 off, 2 .. 4: frames shown for each of the game's
     int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost
     int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)

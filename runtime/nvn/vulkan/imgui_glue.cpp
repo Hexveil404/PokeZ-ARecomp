@@ -6,6 +6,7 @@
 extern "C" {
 #include "vk.h"
 #include "record.h"
+#include "vk_framegen.h"
 }
 
 // imgui_impl_vulkan.cpp: fixed vertex input draws nothing on this driver while dynamic vertex input is enabled.
@@ -26,6 +27,7 @@ extern "C" bool vk_imgui_backend_init(void) {
     ii.DescriptorPoolSize = 64;
     ii.MinImageCount = 2;
     ii.ImageCount = (g_vk.sc_count > 3 ? g_vk.sc_count : 3) + 1;  // vertex buffers rotate per image: cover frames in flight
+    if (ii.ImageCount < 3 * FG_MAX + 1) ii.ImageCount = 3 * FG_MAX + 1;  // (frame generation: several window images a frame)
     ii.MSAASamples = VK_SAMPLE_COUNT_1_BIT;
     ii.PipelineCache = g_vk.pcache;
     ii.UseDynamicRendering = !g_vkc.render_pass;  // (else a render pass like vk_frame_begin's: compat_rp.c)

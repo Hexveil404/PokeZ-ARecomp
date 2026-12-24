@@ -132,7 +132,7 @@ typedef struct {
     VkPhysicalDevice phys;
     VkDevice dev;
     VkQueue queue;
-    uint32_t qfam;
+    uint32_t qfam, qfam_queues;  // (the family, and how many queues it has)
     uint32_t ts_bits;          // the queue's timestampValidBits (0: no timestamps)
     VmaAllocator vma;
     VkPhysicalDeviceProperties props;

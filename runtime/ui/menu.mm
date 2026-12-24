@@ -1775,6 +1775,7 @@ extern "C" bool race_overlay_key(char *out, size_t cap);
 // second instead of every frame.
 static int g_ov_cache = -1;
 static char g_ov_key[96];
+static bool g_ov_drawn;  // (the last menu_render drew something: menu_render_again)
 static int g_ov_same;  // frames built in a row with g_ov_key
 static float g_fps_dt[60];
 static int g_fps_n, g_fps_i;
@@ -2212,6 +2213,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !dt) {
         if (g_inited) { pthread_mutex_lock(&q_lock); q_events.clear(); pthread_mutex_unlock(&q_lock); }
         g_ov_same = 0;  // (shown again: built afresh first)
+        g_ov_drawn = false;
         return;
     }
 #ifdef __APPLE__
@@ -2242,6 +2244,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
                                   g_settings.show_fps ? g_fps_shown : 0.0, rk);
         }
         ImDrawData *dd = ImGui::GetDrawData();
+        g_ov_drawn = true;
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
             g_text_busy = false;  // (the menu is closed)
 #ifdef __APPLE__
@@ -2405,3 +2408,16 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     vk_overlay_end(cmd, oc);
 #endif
 }
+
+#ifndef __APPLE__
+// The overlay as the last menu_render drew it, into one more window image (frame generation: device.c)
+extern "C" void menu_render_again(void *cmd) {
+    if (!g_ov_drawn || !g_inited) return;
+    ImGui::SetCurrentContext(g_ctx);
+    ImDrawData *dd = ImGui::GetDrawData();
+    if (!dd || !dd->Valid) return;
+    void *oc = vk_overlay_begin(cmd);
+    ImGui_ImplVulkan_RenderDrawData(dd, (VkCommandBuffer)oc);
+    vk_overlay_end(cmd, oc);
+}
+#endif

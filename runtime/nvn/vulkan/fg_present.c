@@ -1,0 +1,283 @@
+// Frame generation: the presenter. See vk_framegen.h; the frames themselves are made in framegen.c.
+//
+// With it on, the window image is drawn n times for each frame of the game: the made frames first, the game's own last,
+// each in a swapchain image of its own and each a submission. Drawing them takes no time to speak of, so without more
+// they would all be shown at once. So the recorder thread (record.c) doesn't present: it hands each frame to the thread
+// here, which waits until the GPU has drawn it and presents it at its time, evenly spaced.
+//
+// The presents go to a second queue of the same family: on the one queue a present waits behind whatever the recorder
+// submitted meanwhile, which is the next frame's work, and the spacing would follow that. Where the family has only one
+// queue (AMD's and Intel's graphics families), the two threads share it under a lock.
+//
+// When. The game's frames arrive when the GPU is done, not evenly. `at` is when the first frame of a batch is shown: a
+// frame time after the last batch's, or when it is ready if that is later (then all after it move too). What a late one
+// has added is given back slowly (at most 2 % of a frame time each), once 32 batches in a row had it to spare: shown
+// evenly beats shown soon. The rest of the batch follows a n-th of a frame time apart. A batch without made frames (a cut,
+// a movie) shows its one frame where the game's would have been, so that it keeps the rhythm.
+//
+// So a frame of the game's is shown (n - 1) / n of a frame time later than without this, and what the lateness adds.
+//
+//   LARECOMP_FRAMEGEN=0           not available at all, nor the second queue; =2, =3, =4: on, whatever the setting says
+//   LARECOMP_FG_QUEUE=0           the presents on the one queue (tests what cards with one queue get)
+//   LARECOMP_FG_REPORT=<s>        every <s> seconds the spacing of the shown frames, frame generation off too
+#include <SDL3/SDL.h>
+#include <math.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "../../platform.h"
+#include "../../settings.h"
+#include "../rqueue.h"
+#include "record.h"
+#include "vk.h"
+#include "vk_framegen.h"
+#include "vk_reflex.h"
+
+extern volatile uint32_t g_display_any_mhz;  // (device.c ui_run: the display's rate, waited for or not)
+extern volatile uint32_t g_display_mhz;      // (framepace.c: ... 0 when the frames don't wait for it)
+uint64_t za_frame_period(void);              // (framepace.c)
+
+static VkQueue queue2;             // (VK_NULL_HANDLE: the one queue)
+static bool device_up;
+static _Atomic int fg_n = 1;       // what the swapchain is made for
+static pthread_mutex_t q_lock = PTHREAD_MUTEX_INITIALIZER;  // the one queue, shared
+
+// ================================================================== the setting
+static bool env_off(void) {
+    static int off = -1;
+    if (off < 0) off = ENV("LARECOMP_FRAMEGEN") && !atoi(ENV("LARECOMP_FRAMEGEN"));
+    return off;
+}
+int vk_fg_state(void) {
+    if (g_vk.dozen) return FG_DX12;
+    if (g_vkc.render_pass || g_vkc.sync1 || env_off() || !vk_fg_gpu_ok()) return FG_GPU;
+    return g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR") ? FG_HDR : FG_READY;
+}
+int vk_fg_want(void) {
+    int n = ENV("LARECOMP_FRAMEGEN") ? atoi(ENV("LARECOMP_FRAMEGEN")) : g_settings.frame_generation;
+    if (n < 2 || !device_up || vk_fg_state() != FG_READY) return 1;
+    if (n > FG_MAX) n = FG_MAX;
+    // (each frame of the game's takes n refreshes of the display, and it isn't made to run below 30)
+    uint32_t hz = (g_display_any_mhz + 500) / 1000;
+    while (n > 1 && hz && hz / (uint32_t)n < 30) n--;
+    return n;
+}
+int vk_fg_n(void) { return atomic_load_explicit(&fg_n, memory_order_relaxed); }
+bool vk_fg_stale(void) { return vk_fg_want() != vk_fg_n(); }
+
+// More frames than the display shows would be made for nothing, and with the frames waiting for the display they would
+// queue up. Where they don't wait for it, a little below its rate, so that a G-SYNC or FreeSync display stays the one
+// that waits (the margin NVIDIA's own limiter leaves: 157 of 165, 224 of 240)
+int vk_fg_fps_limit(void) {
+    int n = vk_fg_n();
+    double hz = g_display_any_mhz / 1000.0;
+    if (n < 2 || hz < 1) return 0;
+    if (!g_display_mhz) hz -= hz * hz / 3600;
+    int fps = (int)(hz / n + 0.01);
+    return fps < 30 ? 30 : fps;
+}
+
+// ================================================================== the thread
+enum { QN = 32 };
+static FgPresent q[QN];
+static uint32_t q_head, q_n;       // (the frame being shown stays in it until it is)
+static bool stop, hurry, running;
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t cv = PTHREAD_COND_INITIALIZER, cv_idle = PTHREAD_COND_INITIALIZER;
+static SDL_Thread *thread;
+
+static struct {
+    uint64_t at, ready, period;    // the last batch: its first frame's time, when it was drawn, the frame time gone by
+    uint64_t spare[32];            // ... and how long each of the last 32 waited
+    uint32_t i;
+    uint64_t late, batches;
+} pace;
+
+// The game's frame time: the cap's when the frames come at it, else a running mean of when they arrive
+static uint64_t frame_time(uint64_t ready) {
+    uint64_t cap = za_frame_period(), dt = ready - pace.ready;
+    static double mean;
+    if (!pace.period) mean = cap ? (double)cap : (double)dt;
+    if (dt < 4 * (uint64_t)mean + 1000000) mean += ((double)dt - mean) * 0.08;
+    return cap && fabs(mean - (double)cap) < (double)cap * 0.03 ? cap : (uint64_t)mean;
+}
+
+static uint64_t batch_start(uint64_t ready) {
+    bool again = !pace.ready || ready - pace.ready > 100000000ull;  // (a load, a pause: nothing to go by)
+    if (again) pace.period = 0;
+    pace.period = again ? (za_frame_period() ? za_frame_period() : 16666667ull) : frame_time(ready);
+    uint64_t at = again ? ready : pace.at + pace.period;
+    pace.batches++;
+    if (at < ready) at = ready, pace.late++;
+    else if (at > ready + 2 * pace.period) at = ready;  // (the frame rate went up)
+    pace.spare[pace.i++ % 32] = at - ready;
+    uint64_t least = UINT64_MAX;
+    for (int i = 0; i < 32; i++) if (pace.spare[i] < least) least = pace.spare[i];
+    if (!again && pace.i >= 32 && least > 300000) {
+        uint64_t back = least - 300000 < pace.period / 50 ? least - 300000 : pace.period / 50;
+        at -= back;
+        for (int i = 0; i < 32; i++) pace.spare[i] -= back;
+    }
+    pace.at = at, pace.ready = ready;
+    return at;
+}
+
+static bool drawn(uint64_t seq) {  // (false: quitting)
+    VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline, .pValues = &seq};
+    for (int tries = 0; tries < 100; tries++) {
+        VkResult r = vkWaitSemaphores(g_vk.dev, &wi, 100000000ull);
+        if (r == VK_SUCCESS) return true;
+        if (r != VK_TIMEOUT) return false;  // (the device is lost: the render thread's own waits report it)
+        pthread_mutex_lock(&mu);
+        bool s = stop;
+        pthread_mutex_unlock(&mu);
+        if (s) return false;
+    }
+    return true;
+}
+
+static void show(const FgPresent *p) {
+    static uint64_t batch, of = ~0ull;  // (the schedule's batch: its first frame's time, and the game's frame it is for)
+    if (!drawn(p->seq)) return;
+    uint64_t ready = plat_now_ns(), at = ready;
+    if (p->n) {
+        if (p->frame != of) batch = batch_start(ready), of = p->frame;
+        at = batch + pace.period * (uint64_t)p->k / (uint64_t)p->n;
+    } else pace.ready = 0;  // (the start screen's)
+    pthread_mutex_lock(&mu);
+    bool now = hurry || stop;
+    pthread_mutex_unlock(&mu);
+    if (!now && at > ready) plat_sleep_until_ns(at);
+    rec_present_on(queue2 ? queue2 : g_vk.queue, p, !queue2);
+}
+
+static int presenter(void *arg) {
+    (void)arg;
+    SDL_SetCurrentThreadPriority(SDL_THREAD_PRIORITY_TIME_CRITICAL);  // (asleep nearly always; on time when it isn't)
+    pthread_mutex_lock(&mu);
+    for (;;) {
+        while (!q_n && !stop) pthread_cond_wait(&cv, &mu);
+        if (stop) break;
+        FgPresent p = q[q_head % QN];
+        pthread_mutex_unlock(&mu);
+        show(&p);
+        pthread_mutex_lock(&mu);
+        q_head++, q_n--;
+        pthread_cond_broadcast(&cv_idle);
+    }
+    running = false;
+    pthread_cond_broadcast(&cv_idle);
+    pthread_mutex_unlock(&mu);
+    return 0;
+}
+
+void vk_fg_push(const FgPresent *p) {
+    pthread_mutex_lock(&mu);
+    while (q_n == QN && !stop) pthread_cond_wait(&cv_idle, &mu);  // (never: there are fewer images)
+    if (!stop) q[(q_head + q_n++) % QN] = *p;
+    pthread_cond_signal(&cv);
+    pthread_mutex_unlock(&mu);
+}
+
+void vk_fg_flush(void) {
+    pthread_mutex_lock(&mu);
+    hurry = true;
+    while (q_n && running) pthread_cond_wait(&cv_idle, &mu);
+    hurry = false;
+    pthread_mutex_unlock(&mu);
+}
+
+void vk_fg_quit(void) {
+    pthread_mutex_lock(&mu);
+    stop = true;
+    pthread_cond_broadcast(&cv);
+    pthread_cond_broadcast(&cv_idle);
+    pthread_mutex_unlock(&mu);
+    if (thread) SDL_WaitThread(thread, NULL), thread = NULL;
+}
+
+// (needed only with the presents on the one queue; nothing with frame generation off)
+void vk_fg_queue_lock(void) { if (vk_fg_n() > 1 && !queue2) pthread_mutex_lock(&q_lock); }
+void vk_fg_queue_unlock(void) { if (vk_fg_n() > 1 && !queue2) pthread_mutex_unlock(&q_lock); }
+
+// ================================================================== device, swapchain
+void vk_fg_device(VkQueue second) {
+    queue2 = second;
+    device_up = true;
+    if (!env_off()) LOG("[framegen] the presents %s\n", second ? "can have a queue of their own" : "share the game's queue");
+}
+
+void vk_fg_made_swapchain(void) {  // (the render thread; the recorder and the presenter have nothing left to do)
+    int n = vk_fg_want(), was = vk_fg_n();
+    atomic_store(&fg_n, n);
+    if (n > 1 && !thread) {
+        running = true;
+        if (queue2) vk_rfx_present_queue(queue2);
+        thread = SDL_CreateThread(presenter, "presenter", NULL);
+        if (!thread) FATAL("[framegen] no thread: %s\n", SDL_GetError());
+    }
+    if (n == was) return;
+    pace.ready = 0;
+    if (was > 1) LOG("[framegen] %llu of the game's frames shown, %llu of them late\n", (unsigned long long)pace.batches, (unsigned long long)pace.late);
+    pace.batches = pace.late = 0;
+    if (n > 1) LOG("[framegen] on: %d frames shown for each of the game's, the game at most %d fps\n", n, vk_fg_fps_limit());
+    else LOG("[framegen] off\n");
+}
+
+// ================================================================== what was shown
+static _Atomic uint32_t rate_game, rate_shown;  // 1/100 frames a second
+void vk_fg_rates(double *game, double *shown) {
+    bool on = vk_fg_n() > 1;
+    *game = on ? atomic_load(&rate_game) / 100.0 : 0;
+    *shown = on ? atomic_load(&rate_shown) / 100.0 : 0;
+}
+
+static int cmp_f(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return (x > y) - (x < y); }
+void vk_fg_shown(const FgPresent *p, uint64_t at) {
+    static double every = -1;
+    if (every < 0) every = ENV("LARECOMP_FG_REPORT") ? atof(ENV("LARECOMP_FG_REPORT")) : 0;
+    bool own = !p->n || p->k == p->n - 1;  // (the game's own frame)
+    if (vk_fg_n() > 1) {
+        static uint64_t from;
+        static uint32_t ng, ns;
+        if (at - from > 2000000000ull) from = at, ng = ns = 0;
+        ng += own, ns++;
+        if (at - from >= 500000000ull) {
+            atomic_store(&rate_game, (uint32_t)(ng * 1e11 / (double)(at - from) + 0.5));
+            atomic_store(&rate_shown, (uint32_t)(ns * 1e11 / (double)(at - from) + 0.5));
+            from = at, ng = ns = 0;
+        }
+    }
+    if (every <= 0) return;
+    // the time between two presents, and from the game reading the controller to its frame's present (first: the first
+    // frame that has any of it, a made one; own: the game's)
+    enum { KEEP = 4096 };
+    static float gap[KEEP];
+    static uint64_t last, from, seen;
+    static uint32_t n, n_own, n_first, late;
+    static double first, all;
+    if (!from) from = at;
+    if (last && n < KEEP) gap[n++] = (float)(at - last) / 1e6f;
+    last = at;
+    uint64_t in = vk_rfx_input_at(p->frame_id);
+    if (in && at > in) {
+        if (p->frame_id != seen) first += (double)(at - in) / 1e6, n_first++, seen = p->frame_id;
+        if (own) all += (double)(at - in) / 1e6, n_own++;
+    }
+    if (at - from < (uint64_t)(every * 1e9) || n < 2) return;
+    double sum = 0, sq = 0;
+    for (uint32_t i = 0; i < n; i++) sum += gap[i], sq += (double)gap[i] * gap[i];
+    sum /= n, sq = sq / n - sum * sum;
+    qsort(gap, n, sizeof *gap, cmp_f);
+    uint32_t w = n / 100 ? n / 100 : 1;
+    double worst = 0;
+    for (uint32_t i = n - w; i < n; i++) worst += gap[i];
+    LOG("[framegen] report: %u shown, one every %.2f ms +- %.2f, the worst 1 %% %.2f, the shortest 1 %% under %.2f; controller to "
+        "the first frame with it %.2f ms, to the game's own %.2f; %llu late; made in %.2f ms on the GPU\n", n + 1, sum, sqrt(sq > 0 ? sq : 0), worst / w,
+        gap[w - 1], n_first ? first / n_first : 0.0, n_own ? all / n_own : 0.0, (unsigned long long)(pace.late - late),
+        vk_fg_gpu_ms());
+    late = (uint32_t)pace.late;
+    n = n_own = n_first = 0, first = all = 0, from = at;
+}

@@ -158,7 +158,13 @@ bool za_uncapped(void) { return za_fps_chosen() == ZA_FPS_MAX; }
 int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and objects.c present_pace)
     int n = za_fps_chosen();
     int hz = (int)((g_display_mhz + 500) / 1000);  // (a frame a refresh is the most such a display shows)
-    return hz >= ZA_FPS_MIN && n > hz ? hz : n;
+    if (hz >= ZA_FPS_MIN && n > hz) n = hz;
+#ifndef __APPLE__
+    extern int vk_fg_fps_limit(void);  // (vulkan/fg_present.c: with frame generation each frame takes several refreshes)
+    int most = n ? vk_fg_fps_limit() : 0;
+    if (most && n > most) n = most;
+#endif
+    return n;
 }
 // fps_target is only the most: a PC that makes fewer frames runs the game at its normal speed all the same, each update as
 // long as the frame really took. rate_step keeps those steps even: exactly 1/fps_target s while the cap is reached, a late

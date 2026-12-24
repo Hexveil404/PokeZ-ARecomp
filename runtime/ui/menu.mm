@@ -24,7 +24,7 @@ extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
-extern "C" bool g_drawdist_on;
+extern "C" int g_drawdist_pct;
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
@@ -680,6 +680,8 @@ static void tab_display(bool in_game) {
                 int st = launcher_drawdist_state();
                 if (g_settings.draw_dist != 100 && st == 1)
                     opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
+                else if (st == 2 && in_game && g_settings.draw_dist != g_drawdist_pct)
+                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
             }
             if (in_game && g_settings.fps60 && g_fps60_fell_back)
                 ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",

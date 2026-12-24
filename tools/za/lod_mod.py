@@ -14,6 +14,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trinity
 
 M64 = (1 << 64) - 1
+# (in the finished set's .made: runtime/ui/launcher.mm maxlod_current() has one of an earlier revision made again.
+# r2: 31 models that had been left out, the Pokémon Centers' among them)
+REVISION = 'r2'
 
 
 def fnv(s):
@@ -89,13 +92,15 @@ def slashes(folder, tail, h, most=4):
     return None
 
 
-def pack_files(m, unpack, max_size):
-    """(pack index, file hash, bytes) of data.trpfs's files (in memory: a folder's file or inside romfs.bin)"""
+def pack_files(m, unpack, max_size, only=None):
+    """(pack index, file hash, bytes) of data.trpfs's files (in memory: a folder's file or inside romfs.bin); only: a
+    set of pack indices, the others aren't read"""
     fb = trinity.FB(m)
     assert bytes(m[:8]) == b'ONEPACK\0', 'not a ONEPACK file'
     root = fb.u64(8)
     n, op = fb.vec(fb.table(root + fb.u32(root))[1])
     for i in range(n):
+        if only is not None and i not in only: continue
         off = fb.u64(op + 8 * i)
         t = fb.table(off + fb.u32(off))
         nh, hp = fb.vec(t[0])
@@ -141,6 +146,11 @@ def make(trpfs, trpfd, unpack, out, levels=0, log=print):
             # the file at its end; the slashes go back where the hash says
             mm = re.match(r'(.*)' + re.escape(model) + r'\.[a-z]+$', base)
             if mm: path = slashes(mm.group(1), f'/{model}.trmdl', fh)
+            if not path:  # (named after another file, whose name starts with the folder's: .../t1_ar047/t1_ar047c.trmdl)
+                twice = sorted(((n, i) for i in range(1, len(base)) for n in range(4, (len(base) - i) // 2 + 1)
+                                if base[i:i + n] == base[i + n:i + 2 * n]), reverse=True)
+                path = next((p for n, i in twice[:3]
+                             if (p := slashes(base[:i], f'/{base[i:i + n]}/{model}.trmdl', fh))), None)
             if not path:  # (named after another file of the folder: any tail like name.ext, fewer slashes tried)
                 for k in range(len(base) - 3, max(len(base) - 40, 0), -1):
                     if not re.fullmatch(r'[a-z0-9_]+\.[a-z]+', base[k:]) or not re.match(r'[a-z0-9]', base[k]): continue

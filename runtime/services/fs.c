@@ -285,7 +285,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[19][1100];  // seed + optional Xbox presentation + 15 user mods + full-detail models + draw distance
+static char layer_root[20][1100];  // seed + optional Xbox presentation + 15 user mods + full-detail models + draw distance + content
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -368,10 +368,24 @@ static void cache_take_new(const char *dir) {
     plat_remove_tree(old);
     LOG("[fs] %s: the one made in the background taken in\n", dir);
 }
-bool g_drawdist_on;
+// DIR.new taken in only when it was made for the choice now set ("<data size> <choice>" in .made): one made for a choice
+// that was then discarded in the settings replaced the right one, and the option was off until made again
+static void cache_take_new_for(const char *dir, const char *choice) {
+    char p[320], what[32] = "";
+    snprintf(p, sizeof p, "%s.new/.made", dir);
+    FILE *f = fopen(p, "rb");
+    if (!f) return;
+    if (fscanf(f, "%*s %31s", what) != 1) what[0] = 0;
+    fclose(f);
+    if (!strcmp(what, choice)) cache_take_new(dir);
+}
+int g_drawdist_pct = 100;  // (what this session plays with: F1)
+RT_ON_RESET(drawdist_reset) { g_drawdist_pct = 100; }
 static void drawdist_layer(void) {
     if (g_settings.draw_dist == 100) return;
-    cache_take_new("cache/drawdist");
+    char want[16];
+    snprintf(want, sizeof want, "%d", g_settings.draw_dist);
+    cache_take_new_for("cache/drawdist", want);
     unsigned long long made = 0;
     int pct = 0;
     FILE *f = fopen("cache/drawdist/.made", "rb");
@@ -387,7 +401,7 @@ static void drawdist_layer(void) {
         return;
     }
     strlcpy(layer_root[nlayers++], "cache/drawdist/romfs", sizeof *layer_root);
-    g_drawdist_on = true;
+    g_drawdist_pct = pct;
     LOG("[fs] draw distance: %d%% (cache/drawdist)\n", pct);
 }
 
@@ -402,7 +416,7 @@ const char *content_want(void) {
 bool g_content_on;  // (this session serves cache/content: F1 says so)
 static void content_layer(void) {
     if (!*content_want()) return;
-    cache_take_new("cache/content");
+    cache_take_new_for("cache/content", content_want());
     unsigned long long made = 0;
     char what[32] = "";
     FILE *f = fopen("cache/content/.made", "rb");

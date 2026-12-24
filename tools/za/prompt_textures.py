@@ -358,7 +358,7 @@ if args.maxlod:
     shutil.rmtree(new, ignore_errors=True)
     made, miss = lod_mod.make(trpfs, trpfd, unpack, new, log=lambda *a: print(*a, flush=True))
     if not made: sys.exit(1)
-    with open(os.path.join(new, '.made'), 'w') as f: f.write('%d\n' % len(trpfs))
+    with open(os.path.join(new, '.made'), 'w') as f: f.write('%d %s\n' % (len(trpfs), lod_mod.REVISION))
     sys.exit(0)
 
 if args.party_icons:

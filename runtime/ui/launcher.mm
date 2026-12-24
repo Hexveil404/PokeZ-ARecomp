@@ -957,6 +957,17 @@ extern "C" int launcher_maxlod_state(void) {  // 0 off / nothing to do, 1 being 
     }
     return file_exists("cache/maxlod.new/.made") || file_exists("cache/maxlod/.made") ? 2 : 0;  // (.new: taken in at the start)
 }
+// The set there is was made by this version's helper (tools/za/lod_mod.py REVISION): one from before is played with until
+// a new one is ready, and an interrupted attempt is made again at the next start
+static bool maxlod_current(void) {
+    char rev[16] = "";
+    FILE *f = fopen("cache/maxlod.new/.made", "rb");
+    if (!f) f = fopen("cache/maxlod/.made", "rb");
+    if (!f) return false;
+    if (fscanf(f, "%*s %15s", rev) != 1) rev[0] = 0;
+    fclose(f);
+    return !strcmp(rev, "r2");
+}
 extern "C" void launcher_maxlod_kick(void) {
     char tool[1100];
     if (!g_settings.full_detail || g_root.empty() || g_maxlod_proc) return;
@@ -967,7 +978,7 @@ extern "C" void launcher_maxlod_kick(void) {
     if (stat(data.c_str(), &sb)) return;
     snprintf(src, sizeof src, "%lld %lld", (long long)sb.st_size, (long long)sb.st_mtime);
     if (FILE *f = fopen("cache/maxlod.src", "rb")) { size_t n = fread(had, 1, sizeof had - 1, f); had[n] = 0; fclose(f); }
-    if (!strcmp(src, had) && launcher_maxlod_state() == 2) return;
+    if (!strcmp(src, had) && maxlod_current()) return;
     if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
         return;
     mkdir("cache", 0755);
@@ -1443,10 +1454,24 @@ static void profiles_prompt(float s) {
     ImGui::EndPopup();
 }
 
+// A helper still making what an earlier choice asked for (the menu steps through 1.5x, 2x, 3x) is stopped for the new
+// one: it used to be left to finish and the new choice was forgotten, so the next start had the wrong one and left the
+// setting off. -> true: the one running is already making the current choice
+static bool helper_busy(PlatProc *p, bool same) {
+    if (!*p) return false;
+    if (plat_proc_wait(*p, false) < 0) {
+        if (same) return true;
+        plat_proc_kill(*p);
+    }
+    *p = 0;
+    return false;
+}
+
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
-// culling tables, ~15 s) when the setting isn't the game's and none was made for this data and distance
+// culling tables, about a second) when the setting isn't the game's and none was made for this data and distance
 // (cache/drawdist.src). Log: cache/drawdist.log.
 static PlatProc g_drawdist_proc;
+static int g_drawdist_making;  // (the distance g_drawdist_proc makes)
 extern "C" int launcher_drawdist_state(void) {  // 0 nothing to do, 1 being made, 2 ready for the setting
     if (g_drawdist_proc) {
         if (plat_proc_wait(g_drawdist_proc, false) < 0) return 1;
@@ -1461,7 +1486,7 @@ extern "C" int launcher_drawdist_state(void) {  // 0 nothing to do, 1 being made
 }
 extern "C" void launcher_drawdist_kick(void) {
     char tool[1100], fac[32];
-    if (g_settings.draw_dist == 100 || g_root.empty() || g_drawdist_proc) return;
+    if (g_settings.draw_dist == 100 || g_root.empty() || helper_busy(&g_drawdist_proc, g_drawdist_making == g_settings.draw_dist)) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[96] = "", had[96] = "";
@@ -1477,6 +1502,7 @@ extern "C" void launcher_drawdist_kick(void) {
     snprintf(fac, sizeof fac, "%g", g_settings.draw_dist / 100.0);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--drawdist", "cache/drawdist", "--factor", fac, NULL};
     g_drawdist_proc = plat_spawn(argv, "cache/drawdist.log", false);
+    g_drawdist_making = g_settings.draw_dist;
     rt_launcher_log("[launcher] draw distance %d%%: %s\n", g_settings.draw_dist,
                     g_drawdist_proc ? "being made (cache/drawdist.log)" : "zaprompts didn't start");
 }
@@ -1486,6 +1512,7 @@ extern "C" void launcher_drawdist_kick(void) {
 // Log: cache/content.log.
 extern "C" const char *content_want(void);  // (runtime/services/fs.c: "stones+tradeevo", "stones", "tradeevo" or "")
 static PlatProc g_content_proc;
+static std::string g_content_making;  // (the choice g_content_proc makes)
 extern "C" int launcher_content_state(void) {  // 0 nothing to do / not made, 1 being made, 2 ready for the choice
     if (g_content_proc) {
         if (plat_proc_wait(g_content_proc, false) < 0) return 1;
@@ -1500,7 +1527,7 @@ extern "C" int launcher_content_state(void) {  // 0 nothing to do / not made, 1 
 }
 extern "C" void launcher_content_kick(void) {
     char tool[1100], what[32];
-    if (!*content_want() || g_root.empty() || g_content_proc) return;
+    if (!*content_want() || g_root.empty() || helper_busy(&g_content_proc, g_content_making == content_want())) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[96] = "", had[96] = "";
@@ -1518,6 +1545,7 @@ extern "C" void launcher_content_kick(void) {
     for (char *p = what; *p; p++) if (*p == '+') *p = ',';
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--content", "cache/content", "--content-what", what, NULL};
     g_content_proc = plat_spawn(argv, "cache/content.log", false);
+    g_content_making = content_want();
     rt_launcher_log("[launcher] content (%s): %s\n", content_want(),
                     g_content_proc ? "being made (cache/content.log)" : "zaprompts didn't start");
 }

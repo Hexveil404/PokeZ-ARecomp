@@ -1010,13 +1010,15 @@ static void tab_display(bool in_game) {
             : TR("Shows generated frames between the game's own, so motion looks smoother: at 60 FPS, 2x shows 120. Best when "
                  "the game itself reaches about 60 FPS. The game doesn't react faster, and each frame is shown slightly later "
                  "(about 8 ms at 2x and 60 FPS). On NVIDIA cards, NVIDIA Reflex turns on with it to make up for that. The "
-                 "game's own frame rate is limited to what fits your display: at 2x, half its refresh rate. Edges of moving "
-                 "things can shimmer.\nCPU: low. GPU: low to medium.",
+                 "game's own frame rate is limited to what fits your display: at 2x, half its refresh rate. FPS limits in "
+                 "other programs, such as RTSS, count generated frames too: turn them off, or set them no lower than your "
+                 "display's refresh rate. Edges of moving things can shimmer.\nCPU: low. GPU: low to medium.",
                  "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave: a 60 FPS, 2x mostra 120. Fica "
                  "melhor quando o próprio jogo chega a uns 60 FPS. O jogo não responde mais rápido, e cada quadro aparece um "
                  "pouco mais tarde (uns 8 ms em 2x a 60 FPS). Em placas NVIDIA, o NVIDIA Reflex liga junto para compensar. A "
                  "taxa de quadros do próprio jogo é limitada ao que cabe na sua tela: em 2x, metade da taxa de atualização. "
-                 "As bordas de coisas em movimento podem tremer.\nCPU: baixo. GPU: baixo a médio.");
+                 "Limites de FPS em outros programas, como o RTSS, contam também os quadros gerados: desligue-os, ou não os "
+                 "deixe abaixo da taxa de atualização da tela. As bordas de coisas em movimento podem tremer.\nCPU: baixo. GPU: baixo a médio.");
         // (only as many as the display has room for: the setting may be from another one)
         const int most = st == FG_READY ? vk_fg_most() : 1;
         int m = g_settings.frame_generation < 2 ? 0 : (g_settings.frame_generation < most ? g_settings.frame_generation : most) - 1;

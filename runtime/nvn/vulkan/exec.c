@@ -10716,6 +10716,7 @@ static bool fsr2_copy(Prog *pr) {
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
+    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
     rec_CmdExecuteCommands(cb, 1, &sec);
     vk_full_barrier(cb);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -11076,9 +11077,20 @@ void vk_lightmap_smooth_pass(TexBackend *src, TexBackend *dst, float sigma_s, fl
 // Ambient occlusion). Test switches: LARECOMP_GTAO=<0-3> (the level), _RADIUS (metres, 1.5), _INTENSITY (the factor,
 // 0.85 at 100%), _FLIPY (ndc y sign, -1), _FROM=<frame> (on from that frame: A/B in one run), _DEBUG (1 the AO alone,
 // 2 the normals, 3 distance bands).
-// (fx / fy: the part of the depth the lighting draws - its viewport -, as fractions of it: GTAO's passes shade only that,
-// gtao_region)
-static struct { bool pending; NvnTexture *target; VkImageView ao, depth; uint64_t frame; float pc[32], fx, fy; } gtao;
+// (fx / fy: the part of the images the lighting draws - its viewport -, as fractions of them: gtao_content)
+static struct { bool pending, half_depth; NvnTexture *target; VkImageView ao, depth; uint64_t frame; float pc[32], fx, fy; } gtao;
+
+// The part of an image of the scene's size (tb) that holds the picture, in texels: its top-left part under DLSS, FSR or
+// Dynamic resolution (the render scale), and in handheld mode, where Z-A draws 1280x720 into its 1920x1080 targets (the
+// lighting's viewport, gtao.fx / fy). To GTAO, SSGI and the water passes this is the whole picture: uv 0..1 is the
+// screen the camera's constants are for. Taken over the whole image, every position came out as if the scene filled only
+// that corner of the screen - distances skewed, the effects' reach on screen off -, and at DLSS 50% three quarters of
+// the texels shaded were never shown (an RTX 4070 at 4K: SSGI 5.9 ms).
+static void gtao_content(const TexBackend *tb, uint32_t *w, uint32_t *h) {
+    int cw = content_extent((int)tb->width, tb->scalable, tb->sx, tb->ax), ch = content_extent((int)tb->height, tb->scalable, tb->sy, tb->ay);
+    long rw = lroundf(cw * gtao.fx), rh = lroundf(ch * gtao.fy);
+    *w = rw < 1 ? 1 : (uint32_t)rw, *h = rh < 1 ? 1 : (uint32_t)rh;
+}
 
 static float gtao_env(const char *name, float def) {
     const char *v = getenv(name);  // (not ENV(): its cache is per call site, and this one serves several names)
@@ -11158,14 +11170,28 @@ static void gtao_before_lighting(Prog *pr) {
     float *pc = gtao.pc;
     memcpy(pc, c + 12 * 4, 16 * sizeof(float));  // m0..m3
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
-    uint32_t aw = (db->width + 1) / 2, ah = (db->height + 1) / 2;
+    // the lighting draw's viewport, and with the render scale the part of the depth the frame has (gtao_content).
+    // LARECOMP_GTAO_REGION=0: the whole image, as if it were the picture
+    static int region = -1;
+    if (region < 0) region = !ENV("LARECOMP_GTAO_REGION") || atoi(ENV("LARECOMP_GTAO_REGION")) != 0;
+    gtao.fx = gtao.fy = 1, gtao.half_depth = false;
+    const float *vp = st.viewport[0];
+    if (region && vp[0] >= 0 && vp[1] >= 0 && vp[2] > 0 && vp[3] > 0 && de->tex->width && de->tex->height) {
+        gtao.fx = fminf(1, (vp[0] + vp[2]) / (float)de->tex->width);
+        gtao.fy = fminf(1, (vp[1] + vp[3]) / (float)de->tex->height);
+    }
+    uint32_t cw = db->width, ch = db->height;
+    if (region) gtao_content(db, &cw, &ch);
+    // (iw x ih: the passes' images, made for the whole depth so that a changing render scale doesn't make them again;
+    // aw x ah: the part of them used)
+    uint32_t iw = (db->width + 1) / 2, ih = (db->height + 1) / 2, aw = (cw + 1) / 2, ah = (ch + 1) / 2;
     pc[20] = gtao_env("LARECOMP_GTAO_RADIUS", 1.5f);
     // F1 > Ambient occlusion strength (ambient_occlusion_strength, percent: 25-100; 100 = 0.85, the look tuned on
     // Lumiose's streets); LARECOMP_GTAO_INTENSITY=<0-2> sets the factor itself
     pc[21] = getenv("LARECOMP_GTAO_INTENSITY") ? gtao_env("LARECOMP_GTAO_INTENSITY", 0.85f) : 0.85f * g_settings.gtao_strength / 100.0f;
     pc[22] = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);  // (Z-A: ndc y up - screen y down)
     pc[23] = 0;  // (one noise pattern: with no temporal accumulation, a pattern changing per frame flickered)
-    pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)db->width; pc[27] = (float)db->height;
+    pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)cw; pc[27] = (float)ch;
     pc[28] = fabsf(c[20 * 4 + 0]); pc[29] = fabsf(c[21 * 4 + 1]);  // tan(half fov) x / y
     pc[30] = gtao_env("LARECOMP_GTAO_DEBUG", 0);
     pc[31] = (float)(gtao_level() + 1);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
@@ -11191,19 +11217,6 @@ static void gtao_before_lighting(Prog *pr) {
                 if (v) water_probe = v, best = e->tex->width;            }
         }
     }
-    // The lighting draw's viewport: the part of the depth the frame has. Z-A draws 1280x720 into its 1920x1080 targets
-    // in handheld mode, and GTAO over the whole depth shaded 2.25x the pixels (Steam Deck, Lumiose: ~2.6 ms for the AO
-    // and its filter, the apply after the lighting more). The passes keep the whole image's size and uv (the world
-    // positions come out the same); only their scissor stops there, with a margin for the filter's and the upsample's
-    // taps. LARECOMP_GTAO_REGION=0 shades the whole image
-    static int region = -1;
-    if (region < 0) region = !ENV("LARECOMP_GTAO_REGION") || atoi(ENV("LARECOMP_GTAO_REGION")) != 0;
-    gtao.fx = gtao.fy = 1;
-    const float *vp = st.viewport[0];
-    if (region && vp[0] >= 0 && vp[1] >= 0 && vp[2] > 0 && vp[3] > 0 && de->tex->width && de->tex->height) {
-        gtao.fx = fminf(1, (vp[0] + vp[2]) / (float)de->tex->width);
-        gtao.fy = fminf(1, (vp[1] + vp[3]) / (float)de->tex->height);
-    }
     if (!gtao_on()) { gtao.ao = VK_NULL_HANDLE; return; }
     // the G-buffer's normals for gtao.frag (cam.w 1): the lighting's first RGBA8 texture at the depth's size, after
     // its two depth reads. LARECOMP_GTAO_GBUF_NORMALS=0: the normals from the depth, as before
@@ -11221,28 +11234,22 @@ static void gtao_before_lighting(Prog *pr) {
     pc[19] = nv ? maxr : -maxr;
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
-    TexBackend *raw = post_image(7, aw, ah), *filt = post_image(8, aw, ah);
+    TexBackend *raw = post_image(7, iw, ih), *filt = post_image(8, iw, ih);
     post_pc_big = pc;
     VkImageView in[3] = {dv, nv ? nv : dv, VK_NULL_HANDLE};
-    // (margins: the filter reads 2 texels around, the upsample 1 - raw covers both)
-    if (gtao.fx < 1 || gtao.fy < 1) post_area_w = (uint32_t)ceilf(aw * gtao.fx) + 4, post_area_h = (uint32_t)ceilf(ah * gtao.fy) + 4;
+    post_area_w = aw, post_area_h = ah;
     // The march's taps (4 x slices^2 a pixel) at scattered places in the full-size depth: cache misses, as SSGI's
     // (ssgi_apply). A half-size copy of the depth (gtao_down, R32F; t2) for them - the point and its normal still read
-    // the full size. pc[21] (prm.y, the apply's intensity, unused by the march; put back after): the copy's last texel
-    // written, x * 2048 + y. LARECOMP_GTAO_HALF=0: full-size taps
+    // the full size. LARECOMP_GTAO_HALF=0: full-size taps
     if (g_gtao_half < 0) g_gtao_half = !ENV("LARECOMP_GTAO_HALF") || atoi(ENV("LARECOMP_GTAO_HALF")) != 0;
-    if (g_gtao_half && aw <= 2048 && ah <= 2048) {  // (that packing holds 11 bits a side: a depth over 4096 takes full-size taps)
-        TexBackend *hd = post_image_f(12, aw, ah, VK_FORMAT_R32_SFLOAT);
+    if (g_gtao_half) {
+        TexBackend *hd = post_image_f(12, iw, ih, VK_FORMAT_R32_SFLOAT);
         post_pass(cb, "gtao_down.frag", in, 1, hd, NULL, false);
-        uint32_t lx = (post_area_w && post_area_w < aw ? post_area_w : aw) - 1, ly = (post_area_h && post_area_h < ah ? post_area_h : ah) - 1;
-        float intensity = pc[21];
-        pc[21] = (float)(lx * 2048 + ly);
+        gtao.half_depth = true;  // (this frame's: SSGI's taps read it too)
         in[2] = post_view(hd);
         post_pass(cb, "gtao_h.frag", in, 3, raw, NULL, false);
-        pc[21] = intensity;
     } else post_pass(cb, "gtao.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), dv};
-    if (gtao.fx < 1 || gtao.fy < 1) post_area_w -= 2, post_area_h -= 2;
     post_pass(cb, "gtao_blur.frag", bin, 2, filt, NULL, false);
     // a second pass of the filter (back into the raw image): the few steps of a wide radius leave blotches a single
     // 5x5 pass doesn't smooth (LARECOMP_GTAO_BLUR2=0: one pass)
@@ -11256,8 +11263,10 @@ static void gtao_before_lighting(Prog *pr) {
     gtao.ao = pc[30] >= 2 || blur2 ? post_view(raw) : post_view(filt);  // (debug views 2 / 3: unfiltered)
     gtao.depth = dv;
     static int nlog;
-    if (nlog++ < 2) LOG("[gtao] on: depth %ux%u, AO %ux%u (shaded %.0f%% x %.0f%%), radius %.2f m, camera (%.1f, %.1f, %.1f)\n", db->width,
-                        db->height, aw, ah, gtao.fx * 100, gtao.fy * 100, pc[20], pc[16], pc[17], pc[18]);
+    static uint32_t lw, lh;
+    if (nlog < 12 && (cw != lw || ch != lh))
+        nlog++, lw = cw, lh = ch, LOG("[gtao] on: depth %ux%u of %ux%u, AO %ux%u, radius %.2f m, camera (%.1f, %.1f, %.1f)\n", cw, ch, db->width,
+                                      db->height, aw, ah, pc[20], pc[16], pc[17], pc[18]);
 }
 
 // The lighting pass has begun drawing into target: its contents are multiplied when it ends
@@ -11276,12 +11285,13 @@ static void gtao_apply_pending(void) {
     if (!tb || !tb->image) return;
     if (gtao.ao) {
         float *pc = gtao.pc;
-        pc[26] = (float)tb->width; pc[27] = (float)tb->height;  // (apply: the lit image's size)
+        uint32_t cw, ch;
+        gtao_content(tb, &cw, &ch);
+        pc[26] = (float)cw; pc[27] = (float)ch;  // (apply: the lit picture's size)
         VkCommandBuffer cb = vk_cmd();
         post_pc_big = pc;
         VkImageView ain[2] = {gtao.ao, gtao.depth};
-        if (gtao.fx < 1 || gtao.fy < 1)  // (gtao_before_lighting: only the part the frame has - the rest is never shown)
-            post_area_w = (uint32_t)ceilf(tb->width * gtao.fx) + 2, post_area_h = (uint32_t)ceilf(tb->height * gtao.fy) + 2;
+        post_area_w = cw, post_area_h = ch;
         post_pass_ex(cb, "gtao_apply.frag", ain, 2, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
         post_area_w = post_area_h = 0;
         post_pc_big = NULL;
@@ -11296,8 +11306,11 @@ static int g_ssgi_half = -1;  // (ssgi_apply: LARECOMP_SSGI_HALF; -1 not read ye
 static void ssgi_apply(TexBackend *tb) {
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);  // (the camera: gtao_before_lighting)
-    uint32_t w = (uint32_t)pc[26], h = (uint32_t)pc[27], hw = (w + 1) / 2, hh = (h + 1) / 2;
-    if (!w || !h || !gtao.depth) return;
+    uint32_t w, h;
+    gtao_content(tb, &w, &h);
+    uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2, iw = (tb->width + 1) / 2, ih = (tb->height + 1) / 2;
+    if (!gtao.depth) return;
+    pc[26] = (float)w, pc[27] = (float)h;
     pc[20] = gtao_env("LARECOMP_SSGI_RADIUS", 4.0f);
     pc[21] = getenv("LARECOMP_SSGI_STRENGTH") ? gtao_env("LARECOMP_SSGI_STRENGTH", 1.0f) : g_settings.ssgi_strength / 100.0f;
     pc[24] = (float)hw, pc[25] = (float)hh;
@@ -11307,34 +11320,27 @@ static void ssgi_apply(TexBackend *tb) {
     VkImageView lit = vk_image_view(tb, VK_IMAGE_VIEW_TYPE_2D, tb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!lit) return;
     VkCommandBuffer cb = vk_cmd();
-    TexBackend *raw = post_image_f(9, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT), *filt = post_image_f(10, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT);
+    TexBackend *raw = post_image_f(9, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT), *filt = post_image_f(10, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
     post_pc_big = pc;
-    VkImageView in[3] = {gtao.depth, lit};
-    // (gtao_before_lighting's region - the lighting's viewport - as GTAO's passes, with the same margins: the filter
-    // reads 2 texels around, the upsample 1. Steam Deck handheld, Lumiose: ~6 ms over the whole image)
-    bool part = gtao.fx < 1 || gtao.fy < 1;
-    if (part) post_area_w = (uint32_t)ceilf(hw * gtao.fx) + 4, post_area_h = (uint32_t)ceilf(hh * gtao.fy) + 4;
+    VkImageView in[4] = {gtao.depth, lit};
+    post_area_w = hw, post_area_h = hh;
     // The march's taps (6 x slices^2 a pixel) each read the full-size depth and lit image at scattered places: cache
     // misses, not pixels, were its cost (Steam Deck, Lumiose: 4.0 ms at 960x540, 3.75 at the 644x364 part). Half size
-    // in one RGBA32F image (ssgi_down: the colour's 2x2 mean, the depth) - one fetch a tap from a 4x smaller image.
-    // The bounce light is soft and filtered after: the same look. Its taps stop at the frame's part (pc prm.w / prj.z:
-    // unused by the march), where the half image ends. LARECOMP_SSGI_HALF=0: full size
+    // instead: the depth alone (GTAO's copy of it, or gtao_down) for every tap, and the colour's 2x2 mean (ssgi_down)
+    // only for the few that light the point - most taps are too far or below the horizon so far. The bounce light is
+    // soft and filtered after: the same look. LARECOMP_SSGI_HALF=0: full size
     if (g_ssgi_half < 0) g_ssgi_half = !ENV("LARECOMP_SSGI_HALF") || atoi(ENV("LARECOMP_SSGI_HALF")) != 0;
     if (g_ssgi_half) {
-        TexBackend *packed = post_image_f(11, hw, hh, VK_FORMAT_R32G32B32A32_SFLOAT);
-        post_pass(cb, "ssgi_down.frag", in, 2, packed, NULL, false);
-        in[2] = post_view(packed);
-        float dbg = pc[30];
-        pc[23] = gtao.fx, pc[30] = gtao.fy;
-        post_pass(cb, "ssgi_h.frag", in, 3, raw, NULL, false);
-        pc[30] = dbg;
+        TexBackend *hd = post_image_f(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = post_image_f(11, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
+        if (!gtao.half_depth) post_pass(cb, "gtao_down.frag", in, 1, hd, NULL, false);
+        post_pass(cb, "ssgi_down.frag", in, 2, hc, NULL, false);
+        in[2] = post_view(hd), in[3] = post_view(hc);
+        post_pass(cb, "ssgi_h.frag", in, 4, raw, NULL, false);
     } else post_pass(cb, "ssgi.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), gtao.depth};
-    if (part) post_area_w -= 2, post_area_h -= 2;
     post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);
-    pc[26] = (float)tb->width, pc[27] = (float)tb->height;
     VkImageView ain[3] = {post_view(filt), gtao.depth, ssgi.albedo};
-    if (part) post_area_w = (uint32_t)ceilf(tb->width * gtao.fx) + 2, post_area_h = (uint32_t)ceilf(tb->height * gtao.fy) + 2;
+    post_area_w = w, post_area_h = h;
     post_pass_ex(cb, "ssgi_apply.frag", ain, 3, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 4);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
@@ -11453,7 +11459,10 @@ static void water_apply_pending(void) {
     pc[20] = water_reflect_on() ? gtao_env("LARECOMP_WATER_STRENGTH", 1.0f) : 0;
     pc[21] = (float)extras;  // (bits: 1 depth, 2 caustics, 4 vivid)
     pc[23] = (float)(renderer_exec_frame() % 36000) / 60.0f;  // (the ripples' time, in seconds)
-    pc[24] = pc[26] = (float)tb->width, pc[25] = pc[27] = (float)tb->height;
+    uint32_t cw, ch;
+    gtao_content(tb, &cw, &ch);
+    pc[24] = gtao.fx, pc[25] = gtao.fy;  // (the mirrored scene's images: drawn with the game's viewport, so as much of them)
+    pc[26] = (float)cw, pc[27] = (float)ch;
     pc[28] = gtao_env("LARECOMP_WATER_ABSORB", 1.0f);     // (depth: how fast the light fades per metre, x)
     pc[29] = gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f);  // (caustics' brightness, x)
     pc[30] = gtao_env("LARECOMP_WATER_DEBUG", 0);
@@ -11461,14 +11470,16 @@ static void water_apply_pending(void) {
     // (inputs 4, 5: the mirror image and its depth - planar_inputs -, or stand-ins the shader doesn't read: bit 8 off)
     VkImageView in[6] = {dnow, dpre, cpre, probe, cpre, dnow};
     if (planar_inputs(&in[4], &in[5], &pc[31])) pc[21] += 8;
-    else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16;
+    else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16, pc[24] = pc[25] = 1;  // (its image: the picture alone)
+    post_area_w = cw, post_area_h = ch;
     post_mips_last = true;  // (the cube: its smaller levels for the blur and the cap)
     // (kind 6: dual-source - the game's water x a per-channel transmittance, plus reflection and light; 5: alpha)
     post_pass_ex(vk_cmd(), extras ? "water_ssr2.frag" : "water_ssr.frag", in, 6, tb, NULL, false, NULL,
                  pc[30] != 0 ? 0 : extras ? 6 : 5);
+    post_area_w = post_area_h = 0;
     post_pc_big = NULL, post_mips_last = false;
     static int nlog;
-    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d\n", tb->width, tb->height,
+    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d\n", cw, ch,
                         pc[20], extras & 1, extras >> 1 & 1, extras >> 2 & 1);
     extern void planar_level_probe(VkImageView dnow, VkImageView dpre, const float *pc);
     planar_level_probe(dnow, dpre, pc);
@@ -12483,7 +12494,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
                                              {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dsl));
-        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
         VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl,
                                          .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &pi, NULL, &layout));
@@ -12498,7 +12509,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
     if (!hb || !cb2) return false;
     // the projection's constants: the mirror as one matrix from the picture's (ndc, depth) to its own clip space
     // (VP x mirror x VP^-1), and the two rows of VP^-1 that give the world height
-    float vp[16], t[16], u[28];
+    float vp[16], t[16], u[32];
     const float mirror[16] = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 2 * pl.y, 0, 1};
     inv4(wpc, vp);
     mul4(mirror, wpc, t);
@@ -12511,6 +12522,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
     for (int r = 0; r < 4; r++) up[r] = vp[r] * cen[0] / cen[3] + vp[4 + r] * (cen[1] / cen[3] + 1) + vp[8 + r] * cen[2] / cen[3] + vp[12 + r];
     bool flip = up[1] / up[3] * wpc[22] > 0;
     u[24] = wpc[22], u[25] = pl.y, u[26] = flip ? (float)(sh - 1) : -1, u[27] = 0;
+    u[28] = (float)sw, u[29] = (float)sh, u[30] = u[31] = 0;  // (the picture's part of the depth)
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     static const VkClearColorValue zero = {0};

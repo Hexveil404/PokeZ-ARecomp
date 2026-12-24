@@ -8690,11 +8690,16 @@ static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tex += SDL_GetTicksNS() - prof_tx_;
     if (fabsf(pass_sx - pass_sy) > 0.01f * pass_sy && st.rt.ncolor && renderer_texture_presented(st.rt.color[0])) {
         // Draws into the swapchain image (see renderer.m): composites fill the window, UI goes in a centred 16:9 box.
-        bool reads_scene = false;
-        for (int i = 0; i < pr->fi->ntex && i < 64; i++)
-            if ((tex_sc[1][i][0] != 1 || tex_sc[1][i][1] != 1) && tex_wh[1][i][0] == st.rt.color[0]->width &&
-                tex_wh[1][i][1] == st.rt.color[0]->height)
-                reads_scene = true;
+        bool reads_scene = false, scaled0 = false;  // (scaled0: the first image is one the GPU drew at another size)
+        for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
+            if (tex_sc[1][i][0] == 1 && tex_sc[1][i][1] == 1) continue;
+            // (an HD texture is bigger than the game's too, but it is no picture of the scene: a Pokemon's icon in the
+            // message for a new one filled the window's shape, squeezed at 4:3)
+            NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
+            if (t && t->backend && ((TexBackend *)t->backend)->hd) continue;
+            if (i == 0) scaled0 = true;
+            if (tex_wh[1][i][0] == st.rt.color[0]->width && tex_wh[1][i][1] == st.rt.color[0]->height) reads_scene = true;
+        }
         bool fullscreen_quad = r->x[2] <= 6 && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
                                st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height;
         // (a layout pane's bounds on the 16:9 screen, -1..1: runtime/hle/widescreen.c - partial, a smaller pane: boxed UI.
@@ -8706,7 +8711,7 @@ static void draw_(CmdRec *r, bool indexed) {
                     widescreen_ui_pane_bounds((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, b_lo, b_hi);
         bool partial = pane && widescreen_ui_bounds_partial(b_lo, b_hi), za_pane = pane && !g_game_is_la;
         bool fullscreen_fill = pr->fi->ntex == 0 && fullscreen_quad && !partial;
-        if (fullscreen_quad && !reads_scene && pr->fi->ntex == 1 && (tex_sc[1][0][0] != 1 || tex_sc[1][0][1] != 1)) reads_scene = true;
+        if (fullscreen_quad && !reads_scene && pr->fi->ntex == 1 && scaled0) reads_scene = true;
         static uint64_t wide_frame = ~0ull;
         extern uint64_t renderer_exec_frame(void);  // (the frame being translated)
         uint64_t fr = renderer_exec_frame();

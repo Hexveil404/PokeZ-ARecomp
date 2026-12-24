@@ -155,8 +155,18 @@ static int za_fps_chosen(void) {      // (0: off)
     return n < ZA_FPS_MAX ? n : ZA_FPS_MAX;
 }
 bool za_uncapped(void) { return za_fps_chosen() == ZA_FPS_MAX; }
-int za_fps_fixed(void) {              // (vulkan/fg_present.c) the rate of a game version that only has its own two; 0: any
-    return za_fps_chosen() ? 0 : g_settings.fps60 ? 60 : 30;
+// (vulkan/fg_present.c) The rate of a game version that only has its own two; 0: any. Asked from the start on, when the action
+// clock hasn't run yet: 2.0.2 has the sites, unless its code was translated by an older build - then channel 0 is stepped
+// without it. (By g_rate_sites alone the window's images were made again twice at every start, and 4x became 2x meanwhile)
+static uint32_t steps_without;        // (rt_za_frame_step: channel 0's, before the action clock has run)
+int za_fps_fixed(void) {
+    extern uint8_t g_main_build_id[8];
+    static const uint8_t unknown[8], v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+    if (za_fps_chosen()) return 0;
+    if (!g_rate_sites && __atomic_load_n(&steps_without, __ATOMIC_RELAXED) < 120 && !(ENV("LARECOMP_ZA_FPS") && !atoi(ENV("LARECOMP_ZA_FPS"))) &&
+        (!memcmp(g_main_build_id, v202, 8) || !memcmp(g_main_build_id, unknown, 8)))
+        return 0;
+    return g_settings.fps60 ? 60 : 30;
 }
 #ifndef __APPLE__
 uint64_t vk_fg_period(void);          // (vulkan/fg_present.c)
@@ -876,6 +886,7 @@ static uint32_t frame_step(uint32_t game_step, uint32_t channel, bool on) {
 bool g_za_step_hook;  // (rt_za_frame_step has run: this game code hands each clock channel its step through it)
 uint32_t rt_za_frame_step(uint32_t game_step, uint32_t channel) {
     g_za_step_hook = true;
+    if (channel == 0 && !g_rate_sites) __atomic_fetch_add(&steps_without, 1, __ATOMIC_RELAXED);
     if (g_rate_dur) { g_cam_dur = 0, g_ch0_smooth = false, g_ch0_restart = true; return 0; }  // (rt_za_period: the duration)
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_FRAME_STEP"); on = !e || atoi(e) != 0; }

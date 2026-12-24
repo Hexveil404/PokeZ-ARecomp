@@ -231,6 +231,19 @@ int main(int argc, char **argv) {
             assert(fabs(held - 1) < 1e-3 && fabs(speed - 1) < 2e-3);
         }
         fg_period = 0;
+    } else if (which == 23) {  // is it a version with only its own two rates (frame generation asks): known before the clocks run
+        static const uint8_t v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+        g_settings.fps60 = true;
+        assert(za_fps_fixed() == 0);                  // (no game chosen yet)
+        g_main_build_id[0] = 1;
+        assert(za_fps_fixed() == 60);                 // (another version)
+        memcpy(g_main_build_id, v202, 8);
+        assert(za_fps_fixed() == 0);
+        for (int i = 0; i < 200; i++) rt_za_frame_step(0, 0);
+        assert(za_fps_fixed() == 60);                 // (2.0.2 translated before it had the sites: they never run)
+        rt_za_action_clock(16666667);
+        assert(za_fps_fixed() == 0);
+        printf("a version with only its own two rates is known as one from the start\n");
     } else if (which == 10) {  // fewer frames than the cap: the frames' own time, normal speed, no jumps
         static const struct { int cap; double ms, jitter; } c[] = {{240, 6.3, .4}, {165, 7.5, 1}, {60, 20, 2}, {120, 25, 3},
                                                                    {60, 10, 4}, {240, 3, 1}, {144, 7, .3}, {40, 31, 1}, {60, 16.9, .5}, {30, 20, 3},

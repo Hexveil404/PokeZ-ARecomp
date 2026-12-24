@@ -180,7 +180,7 @@ uint64_t za_vsync_period(void) {
 // The present's wait: to a schedule of whole periods. Up to 100 ms late the schedule stands and the frames after come
 // without a wait until they are back on it; later than that (a load) it starts again from now
 void za_pace_wait(void) {
-    static uint64_t next;
+    static _Atomic uint64_t next;  // (the game's render thread's; with NVIDIA Reflex on, its frame thread's)
     uint64_t now = plat_now_ns(), period = za_frame_period();
     bool again = __atomic_exchange_n(&za_resync, false, __ATOMIC_RELAXED);
     if (!again && next > now && next - now <= 2 * period) plat_sleep_until_ns(next);
@@ -430,6 +430,18 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
     static int64_t acc;  // (signed: below zero, the world is ahead of the clock - see below)
     static uint64_t last_ns;
     static bool was_on;
+#ifndef __APPLE__
+    {   // NVIDIA Reflex (vulkan/reflex.c): the cap's wait, then the driver's, before the game reads the controller. The cap
+        // isn't left to the driver (its minimumIntervalUs): it doesn't know our schedule, by which a late frame is caught up
+        extern bool vk_rfx_on(void), vk_rfx_new_frame(void);
+        extern void vk_rfx_frame_start(bool paced), present_pace_early(void);
+        if (vk_rfx_new_frame()) {
+            bool early = vk_rfx_on();
+            if (early) present_pace_early();
+            vk_rfx_frame_start(early);
+        }
+    }
+#endif
     {
         static uint64_t rate_last;
         static int rate_was;

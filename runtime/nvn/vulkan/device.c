@@ -17,6 +17,7 @@
 #include "vk.h"
 #include "record.h"
 #include "vk_dlaa.h"
+#include "vk_reflex.h"
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -767,7 +768,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[40];
+    const char *ext[44];
     uint32_t n_ext = 0;
     // Vulkan 1.2: the 1.3 features the driver has as extensions. LARECOMP_VK_COMPAT=1 takes none of them (the compat.c
     // ways), =<names> only leaves out those: rendering, sync, eds, eds2 (e.g. =sync)
@@ -896,6 +897,11 @@ static void create_device(void) {
     // Whether the window really shows the frames presented (present_watch). LARECOMP_NO_PRESENT_WATCH=1: not checked
     bool x_pw = !ENV("LARECOMP_NO_PRESENT_WATCH") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                 has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    // NVIDIA Reflex (reflex.c). Enabled wherever it is offered, so that F1's switch works at once; it does nothing until the
+    // swapchain is made for it. It needs VK_KHR_present_id (the present watch's). LARECOMP_REFLEX=0: not enabled
+    uint32_t rfx_rev = 0;
+    for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
+        if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
     vk_dlaa_device_exts(ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
     free(ep);
 
@@ -955,6 +961,7 @@ static void create_device(void) {
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
     if (x_pw) ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+    if (rfx_rev) ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
     maxwell_output_layer = have12.shaderOutputLayer;  // (translate.c: without it, those writes are dropped)
     if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer: layer 0)\n");
     {   // what the driver offers for building pipelines (one line, for #92 reports)
@@ -1258,6 +1265,7 @@ static void create_device(void) {
     LOG("[vk] robust buffer / image access 2: %s\n", x_rb2 ? "yes" : "no");
     g_present_wait = x_pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR") : NULL;
     LOG("[vk] present watch: %s\n", g_present_wait ? "yes" : "no (no VK_KHR_present_wait)");
+    vk_rfx_device(rfx_rev);
 
     // (VMA's commands from the driver too, as above)
     VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
@@ -1460,8 +1468,10 @@ static void create_swapchain(void) {
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
     if (count > 8) count = 8;
     VkSwapchainKHR old = g_vk.swapchain;
+    vk_rfx_detach();  // (the old one: no Reflex call names it from here on)
+    VkSwapchainLatencyCreateInfoNV low;
     VkSwapchainCreateInfoKHR ci = {
-        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .pNext = vk_rfx_swapchain_next(&low, NULL), .surface = g_vk.surface, .minImageCount = count,
         .imageFormat = wf.format, .imageColorSpace = wf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
@@ -1531,6 +1541,7 @@ static void create_swapchain(void) {
     g_vk.sc_count = 8;
     VkImage *wimg = hdr ? g_vk.hdr_images : g_vk.sc_images;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swapchain, &g_vk.sc_count, wimg);
+    vk_rfx_attach(g_vk.swapchain);
     // (an SDR image to draw into: sampled by vk_hdr_encode, copied for the window shots and the overlay's base)
     VkImageCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = sf.format,
                              .extent = {ext.width, ext.height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1629,6 +1640,7 @@ bool vk_frame_begin(const float clear[4]) {
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
     else if (g_vk.hdr != (g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR"))) recreate_swapchain();  // (HDR switched)
     else if (present_fifo_made != g_settings.present_fifo) recreate_swapchain();  // (Frame pacing switched)
+    else if (vk_rfx_stale()) recreate_swapchain();  // (NVIDIA Reflex switched on or off)
     if (!g_vk.swapchain) return false;
     static int trace = -1;
     if (trace < 0) trace = ENV("LARECOMP_VK_TRACE") != NULL;
@@ -1638,12 +1650,16 @@ bool vk_frame_begin(const float clear[4]) {
     WAITING_AT(0, vk_wait_seq(slot_seq[slot]));
     VkResult r;
     uint64_t acq0 = plat_now_ns();
+    vk_rfx_lock();
     WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image));
+    vk_rfx_unlock();
     if (plat_now_ns() - acq0 > 250000000ull) atomic_fetch_add(&g_window_stalls, 1);  // (vk_window_stalls)
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         recreate_swapchain();
+        vk_rfx_lock();
         WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE,
                                           &cur_frame.image));
+        vk_rfx_unlock();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
@@ -2057,6 +2073,7 @@ static void hdr_shot_report(const void *px) {
 
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
 uint64_t renderer_present_count(void);
+static uint64_t game_frame_id;  // (backend_present_now: the game's frame in this window image, vk_reflex.h; 0: the start screen's)
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     if (ab_on && ENV("LARECOMP_VK_ADDR_TEST") && renderer_present_count() == 600) {  // (test: the report without a fault)
@@ -2105,7 +2122,8 @@ void vk_frame_end(const char *shot_path) {
     // g_vk_frame_waits[2]; an out-of-date result makes the next vk_frame_begin recreate the swapchain). The present
     // watch runs there too, after it (vk_present_watch); what it finds is acted on here.
     static uint64_t present_id;  // (VK_KHR_present_id: increasing over all swapchains)
-    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img, g_present_wait ? ++present_id : 0);
+    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img, g_present_wait ? ++present_id : 0, game_frame_id);
+    game_frame_id = 0;
     atomic_fetch_add(&g_window_frames, 1);
     ui_watch();
     static bool hw_started;
@@ -2419,6 +2437,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         static long win_shot = -1;
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         bool shot = win_shot && (long)frame + 1 == win_shot;
+        game_frame_id = vk_rfx_frame_id(frame);
         vk_frame_end(shot ? "build/window.png" : NULL);
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) exit_after_shot();
         // (overlap) the game's frame ends here: a fence the game places right after presenting is this item's, so it
@@ -2636,6 +2655,7 @@ void backend_quit(void) {
     if (atomic_flag_test_and_set(&once)) return;
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
+    vk_rfx_quit();  // (the game's threads go on until the process ends: no Reflex call from them any more)
     if (trace) LOG("[vk] quit: stopping the render thread\n");
     rq_stop();
     if (trace) LOG("[vk] quit: stopping the recorder\n");

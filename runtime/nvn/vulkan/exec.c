@@ -22,6 +22,7 @@
 #include "record.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "vk_reflex.h"
 #include "../renderer.h"
 #include "../pace.h"
 #include "../recolour.h"
@@ -13246,7 +13247,10 @@ static void execute_one(uint64_t handle, bool submit) {
     list_fenced = false;
 }
 
-void backend_execute(uint64_t handle) { execute_one(handle, true); }
+void backend_execute(uint64_t handle) {
+    vk_rfx_render_start();
+    execute_one(handle, true);
+}
 
 // The game hands its command lists over a frame at a time (Pokémon Z-A: ~100 in one nvnQueueSubmitCommands): they go
 // to the GPU in a few submissions instead of one each. ~80 submissions a frame cost ~20 % of the render thread
@@ -13257,6 +13261,7 @@ void backend_execute(uint64_t handle) { execute_one(handle, true); }
 void backend_execute_batch(const uint64_t *handles, int n) {
     static int each = -1;
     if (each < 0) each = ENV("LARECOMP_VK_SUBMIT_EACH") != NULL;
+    vk_rfx_render_start();
     for (int i = 0; i < n; i++) execute_one(handles[i], each || i == n - 1);
 }
 

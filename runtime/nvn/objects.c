@@ -142,6 +142,10 @@ int g_present_crop[4];
 int g_present_tex[2];
 
 NVN(nvnQueueSubmitCommands) {
+#ifndef __APPLE__
+    extern void vk_rfx_submitted(void);
+    vk_rfx_submitted();  // (NVIDIA Reflex: the game's own part of the frame ends here)
+#endif
     int n = (int)A(1);
     const uint64_t *handles = AP(2);
     bool rq = rq_on();
@@ -1025,7 +1029,7 @@ NVN(nvnQueueAcquireTexture) {
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
 static void present_pace(int interval) {
     static int forced = -2;
-    static uint64_t next;
+    static _Atomic uint64_t next;  // (present_pace_early: another thread's from then on)
     if (forced == -2) forced = ENV("LARECOMP_PRESENT_INTERVAL") ? atoi(ENV("LARECOMP_PRESENT_INTERVAL")) : -1;
     if (forced >= 0) interval = forced;
     extern bool g_za_mode_dyn, g_za_mode_dyn_interval;  // (framepace.c: the game's 30 fps mode on frames that are behind -
@@ -1049,6 +1053,12 @@ static void present_pace(int interval) {
     next += period;
 }
 
+// With NVIDIA Reflex on, the same wait where the next frame starts, before the game reads the controller, and none in the
+// present: frames start by the same schedule, so their steps are the same too, but each is shown as soon as it is done
+// (framepace.c rt_za_frame_dt; vulkan/reflex.c). A present no frame start led to (a movie's) still waits here.
+static _Atomic int pace_interval = 1;
+void present_pace_early(void) { present_pace(pace_interval); }
+
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
@@ -1064,6 +1074,11 @@ NVN(nvnQueuePresentTexture) {
             g_present_tex[0] = pt ? (int)pt->width : 0;
             g_present_tex[1] = pt ? (int)pt->height : 0;
         }
+        pace_interval = w->interval;
+#ifndef __APPLE__
+        extern bool vk_rfx_paced(void);
+        if (!vk_rfx_paced())
+#endif
         present_pace(w->interval);
         backend_present(HOST(NvnTexture, w->textures[i]));
         // (the fence number of this present: with the render thread an item number, as nvnQueueFenceSync's - the

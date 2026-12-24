@@ -1116,6 +1116,9 @@ static void fill_state(Cpu *c) {
     static int nlog;
     if (nlog < 6 && (sampling % 600) == 1) { nlog++; LOG("[input] GetNpadState id %#x lr %llx\n", id, c->x[30]); }
     if (id != 0) return;  // docked: only player 1 (FullKey); Handheld stays disconnected
+#ifndef __APPLE__
+    { extern void vk_rfx_input(void); vk_rfx_input(); }  // (NVIDIA Reflex: the frame's controller read)
+#endif
     if (g_game_is_la) {
     extern void warp_game_tick(Cpu *c);
     warp_game_tick(c);  // game main thread, once per frame: apply a queued warp

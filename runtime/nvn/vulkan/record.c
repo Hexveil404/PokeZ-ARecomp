@@ -42,6 +42,7 @@
 //   pipeline objects    (WAIT_PIPES) R reads Pipe.state / .pipe through the resolver: _Atomic state, the handle
 //                       written by the build worker before the state's release store
 #include "record.h"
+#include "vk_reflex.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -596,7 +597,7 @@ void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
     ENQ_END();
 }
 
-typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; uint64_t id; } PresentArgs;
+typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; uint64_t id, frame_id; } PresentArgs;
 void vk_present_watch(uint64_t id);  // (device.c)
 static void present_run(const void *p) {
     const PresentArgs *a = p;
@@ -604,11 +605,14 @@ static void present_run(const void *p) {
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = a->id ? &pid : NULL,
                            .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
                            .swapchainCount = 1, .pSwapchains = &a->swapchain, .pImageIndices = &a->image};
+    vk_rfx_lock();  // (Reflex's sleep request, on the game's thread, names the swapchain too)
+    vk_rfx_present_start(a->frame_id);
     uint64_t t0 = NOW();
     rq_watch("vkQueuePresentKHR", a->image);
     VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
     rq_watch(NULL, 0);
     uint64_t dt = NOW() - t0;
+    vk_rfx_present_end(a->frame_id);
     __atomic_fetch_add(&g_vk_frame_waits[2], dt, __ATOMIC_RELAXED);
     if (dt > 250000000) {  // (FIFO waits for the display, a few ms; this long is a stall in the driver or the compositor)
         static int n;
@@ -622,6 +626,7 @@ static void present_run(const void *p) {
         if (n++ < 10) LOG("[vk] present failed: %d\n", r);
         if (r == VK_ERROR_DEVICE_LOST) { vk_device_fault_report(); FATAL("vkQueuePresentKHR: device lost\n"); }
     }
+    vk_rfx_unlock();
     atomic_fetch_add_explicit(&presents_done, 1, memory_order_release);
     if (on > 0) {
         pthread_mutex_lock(&mu);
@@ -629,8 +634,8 @@ static void present_run(const void *p) {
         pthread_mutex_unlock(&mu);
     }
 }
-void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id) {
-    PresentArgs a = {wait, swapchain, image, present_id};
+void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id, uint64_t frame_id) {
+    PresentArgs a = {wait, swapchain, image, present_id, frame_id};
     presents_queued++;
     if (on <= 0) {  // (the wait is this thread's: idle for the pacer, as before)
         uint64_t t0 = NOW();

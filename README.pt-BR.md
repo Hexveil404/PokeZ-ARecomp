@@ -58,6 +58,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
 - Resolução interna de 25% até 4x (1x = 1080p), além de Dinâmica e Igual à tela
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
+- NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 
 **Gráficos** (todos opcionais, desligados por padrão)
 - Upscaling com AMD FSR 1, anti-aliasing com SMAA ou AMD FSR 2 (temporal), nitidez
@@ -463,4 +464,6 @@ próprias licenças; veja [docs/LASRecomp-README.md](docs/LASRecomp-README.md#li
 gráfica) roda o mesmo renderizador pelo Dozen do [Mesa](https://mesa3d.org) (Vulkan sobre Direct3D 12, MIT), compilado
 por `tools/dx12/build_dozen.sh` com as correções de `tools/dx12/dozen-za.patch`, com o `dxil.dll` da Microsoft e o
 `D3D12Core.dll` do Agility SDK do Direct3D 12 (arquivos redistribuíveis da Microsoft, sob a licença deles, nas pastas
-`dx12/` e `D3D12/`).
+`dx12/` e `D3D12/`). O NVIDIA Reflex (`runtime/nvn/vulkan/reflex.c`) é adaptado de `vk_reflex.c` e
+`vk_reflex_frame.c` do [mkw-recomp](https://github.com/adriadam10/mkw-recomp) (MIT, © 2026 Adrià; o aviso está no
+arquivo).

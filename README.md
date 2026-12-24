@@ -60,6 +60,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
 - Internal resolution from 25% up to 4x (1x = 1080p), plus Dynamic and Match display
 - Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
+- NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 
 **Graphics** (all optional, off by default)
 - Upscaling with AMD FSR 1, anti-aliasing with SMAA or AMD FSR 2 (temporal), sharpening
@@ -510,4 +511,6 @@ Direct3D 12 Agility SDK's `D3D12Core.dll` (Microsoft's redistributable files, un
 `dx12/` and `D3D12/`). The NVIDIA DLAA integration
 (`runtime/nvn/vulkan/dlaa.c`) follows [totk-pc-recomp](https://github.com/valentderah/totk-pc-recomp)'s
 `runtime/vk_dlaa.c` (MIT). DLAA uses NVIDIA DLSS: `nvngx_dlss.dll` is NVIDIA's (NVIDIA RTX SDK license) and isn't
-included; NVIDIA, DLSS and DLAA are trademarks of NVIDIA Corporation.
+included; NVIDIA, DLSS, DLAA and Reflex are trademarks of NVIDIA Corporation. NVIDIA Reflex
+(`runtime/nvn/vulkan/reflex.c`) is adapted from [mkw-recomp](https://github.com/adriadam10/mkw-recomp)'s
+`vk_reflex.c` and `vk_reflex_frame.c` (MIT, © 2026 Adrià; the notice is in the file).

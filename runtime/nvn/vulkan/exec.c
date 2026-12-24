@@ -110,7 +110,7 @@ static int passes_in_sub;  // render passes in the submission being recorded (LA
 // wait changes. What the game may touch in that frame while the GPU still reads it: its per-frame vertex /
 // index data in the guest heap (bound in place; an engine built to overlap double-buffers it anyway), uniform data is
 // copied at translation (guest_copy), GPU results the CPU reads (texture / buffer copies) are flushed synchronously,
-// and the storage buffers it rewrites one frame ahead get copies (snap_storage). The timing counters are read a frame
+// and the storage buffers it rewrites one frame ahead get copies (snap_storage; what both it and the GPU write: mr_scan). The timing counters are read a frame
 // before their GPU time is known: in this mode an end counter reports the latest completed frame's GPU span
 // (cq_resolve keeps it host side and no longer writes the game's memory late - the game may have reused the slot).
 // LARECOMP_GPU_OVERLAP=0: off (the wait on the fence's own submission, as before); =1: on.
@@ -2547,7 +2547,7 @@ static void compile_program(void *arg) {
 // compute reads landing while the GPU read it: garbage indirect draws, a ring timeout at a big scene change on the Deck.
 typedef struct { uint64_t base, max, ring; bool phys; } GWin;  // (ring: the copies' offset in the window, 0: none)
 static GWin gwin_ = {HEAP_BASE, HEAP_MAX, 0, false};
-#define GWIN_RING (64ull << 20)  // (= SNAP_RING, below)
+#define GWIN_RING (65ull << 20)  // (= SNAP_RING, below)
 static atomic_bool gwin_done;
 static void gwin_pick(void) {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -4092,7 +4092,8 @@ static VkSpan rscale_dedupe(int sg, const float rs[66][4], int nt) {
 // filling within one submission (not a real case) binds the original for that draw.
 // LARECOMP_OVERLAP_SNAP=0: off (everything in place, as before: shows the race).
 #define SNAP_HALF (32ull << 20)  // (8 MB until Z-A: its 4 MB culling input, with its pristine image, filled a half alone - "copy ring full")
-#define SNAP_RING (2 * SNAP_HALF)
+#define SNAP_KEEP (1ull << 20)    // after the two halves: Z-A's mesh records (MR_SIZE), the GPU's own
+#define SNAP_RING (2 * SNAP_HALF + SNAP_KEEP)
 _Static_assert(SNAP_RING == GWIN_RING, "gwin_pick reserves the ring");
 enum { RS_PROBE, RS_COPY, RS_PLACE };
 typedef struct { uint64_t addr, size, copy, pristine, hash, frame; uint32_t gen, level, wgen; uint8_t mode; bool cs_bound, draw_bound; } RangeState;  // (wgen: watch_check; pristine: rs_copy_make)
@@ -4126,6 +4127,7 @@ static uint64_t range_hash(uint64_t addr, uint64_t size) {
     return h;
 }
 static void snap_ring_import_tail(void);  // (with the lazy chunks below)
+static void mr_reset(void);
 // Decided once the game's heap is set up (SetHeapSize), which is before anything is drawn: the ring follows the heap.
 static bool snap_on(void) {
     if (snap_state >= 0) return snap_state;
@@ -4182,6 +4184,7 @@ static void snap_reset(void) {  // (vk_exec_reset: a reboot - the heap is set up
     snap_gen++;
     nrs = 0;
     sb_eff_on = false;
+    mr_reset();
 }
 static void rs_level_tick(void) {  // (a new level: every range is probed again on its next use)
     extern const char *game_level_name(void);
@@ -4581,6 +4584,74 @@ static void bind_note(int kind, uint64_t addr, uint64_t size) {
     if (pf < 0 || !(pf & 1)) wr[kind] += size;  // (distinct bytes in pools the CPU can write: what a snapshot would copy)
 }
 
+// ---- Pokémon Z-A's mesh records (its culling compute: three dispatches a frame), under the overlap: a copy the GPU owns
+// Storage 1 of those dispatches is 2048 records of 128 bytes, one per mesh, and both sides write it. The CPU: the number of
+// objects (word 2), the bounds, .. - the whole record, whenever the mesh changes (each new one twice in an area's first frames).
+// The GPU, while it culls: the objects done so far (word 0) and the lengths of the lists of visible ones (words 24-27). The
+// object that brings word 0 up to word 2 knows it is the last: it writes the mesh's indirect parameters and sets those words
+// back to 0 for the next view. The CPU's record has zeros there too, which is right with the GPU idle, as the frame's fence
+// promises. With the overlap the GPU can be in the last frame's culling just then: word 0 starts again from 0 in the middle, is
+// not 0 at the end, and may go past word 2, which nothing sets back - the lists then get longer with every frame, out of the 1 MB
+// they have (storage 4) and over what comes next: the indirect parameters (storage 3), which then hold instance numbers (as in #70
+// #81 #82 #86 #106). It stayed so for the rest of the area: thousands of draws skipped, others with thousands of instances.
+// So the dispatches get a copy of the records at the end of the snapshots' ring. The CPU never writes that, and the GPU no
+// longer writes the game's, which so holds the CPU's words alone: what differs there from the submission before is what the
+// CPU wrote for this one (mr_scan, on the game's thread before the lists are queued), and goes into the copy on the GPU, between
+// two dispatches (mr_apply). LARECOMP_MESH_RECORDS=0: in place, as before.
+#define MR_SIZE 0x40000u
+#define MR_REC 128u
+#define MR_N (MR_SIZE / MR_REC)
+#define MR_Q 4096u  // changed records on their way (a power of two)
+_Static_assert(MR_SIZE <= SNAP_KEEP, "the mesh records' copy");
+typedef struct { uint64_t after; uint32_t gen, rec, mask, w[MR_REC / 4]; } MrChange;  // (after: the last item queued before)
+static MrChange *mr_q;
+static _Atomic uint32_t mr_head, mr_tail;
+static _Atomic uint32_t mr_gen;   // counts the times the copy started again from the whole of the game's records (0: none in use)
+static _Atomic bool mr_lost;      // the changes no longer fit: start again
+static uint8_t *mr_base;          // (published by mr_gen) what the copy started from
+static uint64_t mr_addr;          // (the same) the game's records
+static bool mr_due;               // (the render thread) this dispatch uses the copy
+static uint64_t stat_mr_scans, stat_mr_ns, stat_mr_recs, stat_mr_starts;  // (cullwatch.h)
+static void mr_reset(void) { atomic_store(&mr_gen, 0); mr_addr = 0; }
+static bool mr_on(void) {
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_MESH_RECORDS") || atoi(ENV("LARECOMP_MESH_RECORDS")) != 0;
+    return on && gwin_.phys && snap_on();
+}
+// (the game's thread, before its lists are queued; `after`: the last item queued) the records the CPU changed since last time
+static void mr_scan_locked(uint64_t after) {
+    static uint8_t *seen;
+    static uint32_t gen;
+    uint32_t g = atomic_load_explicit(&mr_gen, memory_order_acquire);
+    if (!g || atomic_load_explicit(&mr_lost, memory_order_relaxed)) return;
+    uint64_t t0 = SDL_GetTicksNS();
+    if (!seen && !(seen = malloc(MR_SIZE))) return;
+    if (g != gen) memcpy(seen, mr_base, MR_SIZE), gen = g;
+    const uint8_t *now = (const uint8_t *)(uintptr_t)mr_addr;
+    for (uint32_t at = 0; at < MR_SIZE; at += 4096) {
+        if (!memcmp(now + at, seen + at, 4096)) continue;
+        for (uint32_t o = at; o < at + 4096; o += MR_REC) {
+            if (!memcmp(now + o, seen + o, MR_REC)) continue;
+            uint32_t h = atomic_load_explicit(&mr_head, memory_order_relaxed);
+            if (h - atomic_load_explicit(&mr_tail, memory_order_acquire) >= MR_Q) { atomic_store(&mr_lost, true); return; }  // (no culling takes them: another area's memory by now)
+            MrChange *c = &mr_q[h & (MR_Q - 1)];
+            c->after = after, c->gen = g, c->rec = o / MR_REC, c->mask = 0;
+            memcpy(c->w, now + o, MR_REC);
+            for (uint32_t w = 0; w < MR_REC / 4; w++) c->mask |= (uint32_t)(c->w[w] != ((const uint32_t *)(const void *)(seen + o))[w]) << w;
+            memcpy(seen + o, c->w, MR_REC);
+            atomic_store_explicit(&mr_head, h + 1, memory_order_release);
+        }
+    }
+    stat_mr_scans++, stat_mr_ns += SDL_GetTicksNS() - t0;
+}
+static void mr_scan(uint64_t after) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // (one thread submits the frame's lists; should another too)
+    pthread_mutex_lock(&lock);
+    mr_scan_locked(after);
+    pthread_mutex_unlock(&lock);
+}
+static void mr_bind(void);  // (with mr_apply, by dispatch_compute_)
+
 // Before a draw (stages 0 and 1: the slots the shader reads addresses of, si->ssbo_read) or a dispatch (stage 5: every
 // bound slot): the stage's effective storage table, with the copies' addresses where a range is snapshotted. Every
 // reader of the table in the draw / dispatch (drv_dedupe, cbuf_info, gmem_direct_pick, gmem_chunk_bind, gfast_prepare,
@@ -4590,7 +4661,7 @@ static void snap_apply(int stage, uint32_t read_mask) {
     for (int i = 0; i < 16; i++)
         if (st.sbuf[stage][i].addr && ((read_mask >> i) & 1)) bind_note(stage == 5 ? 3 : 2, st.sbuf[stage][i].addr, st.sbuf[stage][i].size);
     if (!on) {
-        sb_eff_on = false;
+        sb_eff_on = mr_due = false;
         if (stage == 5)
             for (int i = 0; i < 16; i++) gw_note("compute storage", st.sbuf[5][i].addr, st.sbuf[5][i].size, st.program ? st.program->stages[5].code_addr : 0);
         return;
@@ -4601,6 +4672,7 @@ static void snap_apply(int stage, uint32_t read_mask) {
         Range *r = &sb_eff[stage][i];
         if (r->addr && ((read_mask >> i) & 1)) r->addr = snap_storage(r->addr, r->size, stage == 5);
     }
+    if (stage == 5) mr_bind();
     if (stage == 5)
         for (int i = 0; i < 16; i++) gw_note("compute storage", st.sbuf[5][i].addr, st.sbuf[5][i].size, st.program ? st.program->stages[5].code_addr : 0);
 }
@@ -7704,6 +7776,77 @@ static void snap_merge_back(VkCommandBuffer cb) {
     if (set) vk_full_barrier(cb);
 }
 
+// (snap_apply) a dispatch with these records bound: its storage 1 is the copy from here on. (Not over chunks of the window: the overlap
+// is off there by itself, as they have no page write tracking.)
+static void mr_bind(void) {
+    mr_due = false;
+    Range *b = sb_eff[5];
+    if (b[1].size != MR_SIZE || b[4].size != 0x100000 || b[3].size != 0x40000 || b[0].size != 0x10020 || !mr_on()) return;
+    uint64_t own = gwin_base + snap_base + 2 * SNAP_HALF;
+    if (b[1].addr < gwin_base || b[1].addr + MR_SIZE > gwin_base + snap_base || !GM_IN(own, MR_SIZE)) return;
+    b[1].addr = own;
+    mr_due = true;
+}
+// (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item
+static void mr_apply(VkCommandBuffer cb) {
+    if (!mr_due) return;
+    extern uint64_t rq_current_item(void);
+    uint64_t game = st.sbuf[5][1].addr, own = sbufs(5)[1].addr, q = rq_current_item();
+    static VkBufferCopy rg[1024];
+    uint32_t n = 0;
+    if (game != mr_addr || !atomic_load(&mr_gen) || atomic_load(&mr_lost)) {  // the whole of them: a new area, or too many changes
+        if (!mr_q && !(mr_q = malloc(MR_Q * sizeof *mr_q))) FATAL("out of memory for the mesh records\n");
+        static uint8_t *base[4];  // (the game's thread may still be reading the one before)
+        static uint32_t gen;
+        uint8_t **b = &base[++gen & 3];
+        if (!*b && !(*b = malloc(MR_SIZE))) FATAL("out of memory for the mesh records\n");
+        memcpy(*b, (const void *)(uintptr_t)game, MR_SIZE);
+        VkSpan sp = vk_transient_copy(*b, MR_SIZE, 16);
+        rg[n++] = (VkBufferCopy){sp.off, GM_OFF(own), MR_SIZE};
+        rec_CmdCopyBuffer(cb, sp.buf, gmem_buf, n, rg);
+        atomic_store(&mr_tail, atomic_load(&mr_head));
+        mr_base = *b, mr_addr = game;
+        atomic_store(&mr_lost, false);
+        atomic_store_explicit(&mr_gen, gen, memory_order_release);
+        extern void (*rq_presubmit_hook)(uint64_t queued);
+        rq_presubmit_hook = mr_scan;
+        if (!stat_mr_starts++) LOG("[vk] the culling's mesh records: %llx+%u, the GPU's own copy at %llx (LARECOMP_MESH_RECORDS=0: in place)\n",
+                                   (unsigned long long)game, MR_SIZE, (unsigned long long)own);
+    } else {
+        if (!q) mr_scan(0);  // (no render thread: this is the submission)
+        uint32_t t = atomic_load_explicit(&mr_tail, memory_order_relaxed), h = atomic_load_explicit(&mr_head, memory_order_acquire);
+        uint32_t gen = atomic_load(&mr_gen);
+        static uint32_t val[MR_N][MR_REC / 4], mask[MR_N], recs[MR_N];  // (one record may have changed for several items: each word once, the last)
+        uint32_t nrec = 0;
+        for (; t != h; t++) {
+            const MrChange *c = &mr_q[t & (MR_Q - 1)];
+            if (q && c->after >= q) break;  // (a later item's)
+            if (c->gen != gen) continue;
+            if (!mask[c->rec] && c->mask) recs[nrec++] = c->rec;
+            for (uint32_t w = 0; w < MR_REC / 4; w++) if (c->mask >> w & 1) val[c->rec][w] = c->w[w];
+            mask[c->rec] |= c->mask;
+        }
+        atomic_store_explicit(&mr_tail, t, memory_order_release);
+        if (!nrec) return;
+        VkSpan sp = vk_transient((uint64_t)nrec * MR_REC, 16);
+        for (uint32_t i = 0; i < nrec; i++) {
+            uint32_t m = recs[i], bits = mask[m];
+            memcpy((uint8_t *)sp.ptr + i * MR_REC, val[m], MR_REC);
+            mask[m] = 0;
+            for (uint32_t w = 0; w < MR_REC / 4;) {  // (only the words that changed: the others may be the GPU's)
+                if (!(bits >> w & 1)) { w++; continue; }
+                uint32_t e = w + 1;
+                while (e < MR_REC / 4 && (bits >> e & 1)) e++;
+                if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, gmem_buf, n, rg), n = 0;
+                rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, GM_OFF(own) + m * MR_REC + w * 4, (e - w) * 4};
+                w = e;
+            }
+        }
+        stat_mr_recs += nrec;
+        rec_CmdCopyBuffer(cb, sp.buf, gmem_buf, n, rg);
+    }
+    vk_full_barrier(cb);
+}
 static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz);
 static void dispatch_compute(uint32_t gx, uint32_t gy, uint32_t gz) {
     dispatch_compute_(gx, gy, gz);
@@ -7745,6 +7888,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    mr_apply(cb);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);

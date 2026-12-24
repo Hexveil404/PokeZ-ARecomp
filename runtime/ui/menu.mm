@@ -1233,12 +1233,12 @@ static void tab_display(bool in_game) {
                               "effects, as on the Switch's own screen, and 1x to 4x in Internal resolution count from "
                               "720p instead of 1080p. That is much easier on the GPU (a Steam Deck: about 25 FPS "
                               "instead of 12). Auto picks Handheld on a Steam Deck and Docked elsewhere. "
-                              "Changes at once.",
+                              "Changes at once.\nCPU: about the same. GPU: high docked, medium handheld.",
                               "Em qual modo do Switch o jogo acha que está. Na base: efeitos completos. Portátil: "
                               "efeitos mais leves, como na tela do próprio Switch, e 1x a 4x na Resolução interna "
                               "contam a partir de 720p, não 1080p. É bem mais leve para a GPU (num Steam Deck: cerca "
                               "de 25 FPS em vez de 12). Auto escolhe Portátil no Steam Deck e Na "
-                              "base nos outros. Muda na hora.")))
+                              "base nos outros. Muda na hora.\nCPU: quase igual. GPU: alto na base, médio no portátil.")))
                 g_settings.opmode = hh;
         }
     }

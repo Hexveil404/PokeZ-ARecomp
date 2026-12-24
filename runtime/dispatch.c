@@ -545,6 +545,35 @@ static const char *host_sym(uint64_t pc, uint64_t *offset) {
     return s ? s : plat_symbol(pc, offset);
 }
 
+static void dump_words(const char *what, uint64_t at, int words) {
+    for (int i = 0; i < words; i += 4) {
+        uint64_t w[4];
+        if (!plat_peek(at + (uint64_t)i * 8, w, sizeof w)) return;
+        fprintf(stderr, "[mem] %s%s%llx: %016llx %016llx %016llx %016llx\n", i ? "" : what, i ? "  " : " ",
+                (unsigned long long)at + (unsigned long long)i * 8, (unsigned long long)w[0], (unsigned long long)w[1],
+                (unsigned long long)w[2], (unsigned long long)w[3]);
+    }
+}
+// The game's callers (its frame pointers), its object (x0) and what the object's pointers lead to: with a damaged
+// object the values in it are the only trace of who wrote them.
+static void dump_guest(const Cpu *c) {
+    uint64_t fp = c->x[29], pair[2], w[32];
+    fprintf(stderr, "guest callers: %llx", (unsigned long long)c->x[30]);
+    for (int i = 0; i < 24 && fp && !(fp & 7) && plat_peek(fp, pair, sizeof pair) && pair[1]; i++) {
+        fprintf(stderr, " %llx", (unsigned long long)pair[1]);
+        if (pair[0] <= fp) break;
+        fp = pair[0];
+    }
+    fprintf(stderr, "\n");
+    if (!plat_peek(c->x[0], w, sizeof w)) return;
+    dump_words("x0", c->x[0], 32);
+    for (int i = 0; i < 32; i++) {
+        char name[16];
+        snprintf(name, sizeof name, "[x0+%x]", i * 8);
+        if (w[i] >= 0x7000000000ull && w[i] < 0x8000000000ull && !(w[i] & 7)) dump_words(name, w[i], 12);
+    }
+}
+
 void rt_fatal_trace(void) {
     fprintf(stderr, "host backtrace (guest functions are f_<addr>):\n");
     plat_print_backtrace();
@@ -554,6 +583,7 @@ void rt_fatal_trace(void) {
         for (int i = 0; i < 31; i += 4)
             fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
                     c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+        dump_guest(c);
         // (#359: the data these point into, where it was read from - a mod's file, or the game's own)
         extern void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp);
         fs_log_origins("[origin]", c->x, c->sp);

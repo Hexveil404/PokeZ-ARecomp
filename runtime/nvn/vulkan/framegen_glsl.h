@@ -67,6 +67,8 @@ static const char fg_luma_glsl[] =
 // still patch (the HUD), which matches it exactly, keeps still.
 // After SkyboundTotk's kFlowWgsl (a64-kit/gpu/render/rx_framegen.cpp, https://github.com/NotRexed/SkyboundTotk @
 // a4495f95b5e5ab6562d603058dcaa3457d0c8027, MIT, Copyright (c) 2026 NotRexed), which searches one level only.
+// Changed here: the search starts from whichever of the coarser level's nine vectors around matches best (a patch at the
+// edge of something that moves otherwise only had the wrong side's; stairs and other patterns matched a step too far).
 static const char fg_flow_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
@@ -94,6 +96,18 @@ static const char fg_flow_glsl[] =
     "    float pa[SIDE * SIDE];\n"
     "    for (int i = 0; i < SIDE * SIDE; i++) pa[i] = lum(la, c + ivec2(i % SIDE, i / SIDE) * STEP, lm);\n"
     "    ivec2 start = START != 0 ? ivec2(round(texelFetch(cand, g >> SPARSE, 0).xy / pc.a.x)) : ivec2(0);\n"
+    "    if (START != 0) {\n"
+    "        ivec2 cm = textureSize(cand, 0) - 1, own = start;\n"
+    "        float least = 1e9;\n"
+    "        for (int n = 0; n < 9; n++) {\n"  // (its own first)
+    "            int o = (n + 4) % 9;\n"
+    "            ivec2 d = ivec2(round(texelFetch(cand, clamp((g >> SPARSE) + ivec2(o % 3 - 1, o / 3 - 1), ivec2(0), cm), 0).xy / pc.a.x));\n"
+    "            if (n > 0 && d == own) continue;\n"
+    "            float e = n > 0 ? 0.002 : 0.0;\n"
+    "            for (int i = 0; i < SIDE * SIDE; i++) e += abs(pa[i] - lum(lb, c + d + ivec2(i % SIDE, i / SIDE) * STEP, lm)) / float(SIDE * SIDE);\n"
+    "            if (e < least) least = e, start = d;\n"
+    "        }\n"
+    "    }\n"
     "    float cost[WIN * WIN];\n"
     "    float best = 1e9;\n"
     "    ivec2 bv = ivec2(0);\n"
@@ -132,32 +146,61 @@ static const char fg_flow_glsl[] =
 // own, so a lone wrong match takes its neighbours' motion. After SkyboundTotk's kMedianWgsl
 // (a64-kit/gpu/render/rx_framegen.cpp, https://github.com/NotRexed/SkyboundTotk @
 // a4495f95b5e5ab6562d603058dcaa3457d0c8027, MIT, Copyright (c) 2026 NotRexed).
+// Changed here: the one of the nine vectors nearest to all the others, not each component's median (which can be a motion
+// that none of them has).
 static const char fg_median_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform sampler2D src;\n"
     "layout(set = 0, binding = 5, rg16f) uniform writeonly image2D dst;\n"
-    "float med9(float v[9]) {\n"
-    "    for (int i = 0; i < 5; i++)\n"  // the 5 smallest in order: the 5th is the median
-    "        for (int j = i + 1; j < 9; j++)\n"
-    "            if (v[j] < v[i]) {\n"
-    "                float t = v[i];\n"
-    "                v[i] = v[j];\n"
-    "                v[j] = t;\n"
-    "            }\n"
-    "    return v[4];\n"
-    "}\n"
     "void main() {\n"
     "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
     "    if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
     "    ivec2 m = textureSize(src, 0) - 1;\n"
-    "    float xs[9], ys[9];\n"
+    "    vec2 v[9];\n"
+    "    for (int i = 0; i < 9; i++) v[i] = texelFetch(src, clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), m), 0).xy;\n"
+    "    int best = 4;\n"
+    "    float least = 1e9;\n"
     "    for (int i = 0; i < 9; i++) {\n"
-    "        vec2 f = texelFetch(src, clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), m), 0).xy;\n"
-    "        xs[i] = f.x;\n"
-    "        ys[i] = f.y;\n"
+    "        float d = 0.0;\n"
+    "        for (int j = 0; j < 9; j++) d += abs(v[i].x - v[j].x) + abs(v[i].y - v[j].y);\n"
+    "        if (i == 4) d *= 0.999;\n"  // (its own where they are as good)
+    "        if (d < least) least = d, best = i;\n"
     "    }\n"
-    "    imageStore(dst, g, vec4(med9(xs), med9(ys), 0.0, 0.0));\n"
+    "    imageStore(dst, g, vec4(v[best], 0.0, 0.0));\n"
+    "}\n";
+
+// Not mkw-recomp's: the vectors spread. Each takes over the one of its eight neighbours `a.z` vectors away that matches its
+// own patch better, if one does by more than a.y. Run with 8, 4, 2 and 1, a right match reaches everything that moves with
+// it in a few steps. The search alone kept wrong ones side by side: on stairs and paving a patch matches just as well one
+// step further, more so on the coarsest level, where a step can be a whole number of its texels.
+static const char fg_spread_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D la;\n"  // the last frame at a quarter of its size
+    "layout(set = 0, binding = 1) uniform sampler2D lb;\n"  // the new frame's
+    "layout(set = 0, binding = 2) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 5, rg16f) uniform writeonly image2D dst;\n"
+    "layout(push_constant) uniform Params {\n"
+    "    vec4 a;\n"  // x: pixels per level texel; y, z: above
+    "} pc;\n"
+    "void main() {\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
+    "    ivec2 lm = textureSize(la, 0) - 1, m = textureSize(src, 0) - 1, c = g * 4 - 2;\n"
+    "    float pa[64];\n"
+    "    for (int i = 0; i < 64; i++) pa[i] = texelFetch(la, clamp(c + ivec2(i % 8, i / 8), ivec2(0), lm), 0).r;\n"
+    "    vec2 best = vec2(0.0);\n"
+    "    float least = 1e9;\n"
+    "    for (int n = 0; n < 9; n++) {\n"  // (its own first)
+    "        int o = (n + 4) % 9;\n"
+    "        vec2 v = texelFetch(src, clamp(g + ivec2(o % 3 - 1, o / 3 - 1) * int(pc.a.z), ivec2(0), m), 0).xy;\n"
+    "        ivec2 d = ivec2(round(v / pc.a.x));\n"
+    "        float e = n > 0 ? pc.a.y : 0.0;\n"
+    "        for (int i = 0; i < 64; i++) e += abs(pa[i] - texelFetch(lb, clamp(c + d + ivec2(i % 8, i / 8), ivec2(0), lm), 0).r) / 64.0;\n"
+    "        if (e < least) least = e, best = v;\n"
+    "    }\n"
+    "    imageStore(dst, g, vec4(best, 0.0, 0.0));\n"
     "}\n";
 
 // Frame generation (runtime/gfx/vk/device/vk_framegen.c): one made frame at time t between the last frame (a) and the
@@ -169,8 +212,11 @@ static const char fg_median_glsl[] =
 // motion rather than a blend of two (white text over a still sky came out doubled), and a still pixel (the HUD) takes
 // zero. Where even the best candidate's samples disagree (an occlusion, a cut, motion past the search) the pixel is the
 // nearer frame's sample alone, not a double image.
-// Changed here: two samples agree when their four neighbours do as well (a pixel alone matched anything of its colour: specks
-// on paving and foliage), the first candidate is taken at once where it fits, and the search may run on a smaller picture.
+// Changed here: two samples agree when eight around them do as well (a pixel alone matched anything of its colour: specks on
+// paving and foliage), blocks further away are tried too (thin things and the ground next to the player are often in the
+// block of something else), the first candidate is taken at once where it fits, and the search may run on a smaller picture.
+// Against the game's real middle frame on nine triples of running and turning, these changes, those of the search and the
+// median and the spreading took the pixels that are plainly wrong (off by over 60 of 255) from 2.6 % to 1.6 %.
 static const char fg_synth_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
@@ -192,11 +238,11 @@ static const char fg_synth_glsl[] =
     "    a = textureLod(fa, pa * inv, 0.0).rgb;\n"
     "    b = textureLod(fb, pb * inv, 0.0).rgb;\n"
     "    float e = 2.0 * diff(a, b);\n"
-    "    for (int i = 0; i < 4; i++) {\n"
-    "        vec2 o = i < 2 ? vec2(i * 3 - 1.5, 0.0) : vec2(0.0, i * 3 - 7.5);\n"
+    "    for (int i = 0; i < 8; i++) {\n"
+    "        vec2 o = i < 4 ? vec2(i < 2 ? i * 6 - 3 : 0, i < 2 ? 0 : i * 6 - 15) : vec2((i & 1) * 12 - 6, (i & 2) * 6 - 6);\n"
     "        e += diff(textureLod(fa, (pa + o) * inv, 0.0).rgb, textureLod(fb, (pb + o) * inv, 0.0).rgb);\n"
     "    }\n"
-    "    return e / 6.0;\n"
+    "    return e / 10.0;\n"
     "}\n"
     "void main() {\n"
     "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
@@ -206,11 +252,12 @@ static const char fg_synth_glsl[] =
     "    vec2 p = vec2(g) + 0.5;\n"
     "    ivec2 blk = g / int(16.0 * pc.a.w), gm = textureSize(flow, 0) - 1;\n"
     "    vec3 best_a, best_b;\n"
-    // candidate 0: the vectors read bilinearly; 1..9 the 3x3 blocks; 10 zero. A small cost for leaving the first
+    // candidate 0: the vectors read bilinearly; 1..9 the 3x3 blocks; 10..18 the same three blocks apart; 19 zero. A small cost for leaving the first
     // keeps the motion smooth where the samples agree anyway (flat areas)
     "    float best = differ(p, textureLod(flow, p * pc.a.yz, 0.0).xy * pc.a.w, best_a, best_b);\n"
-    "    for (int k = 1; k < 11 && best > 0.015; k++) {\n"
-    "        vec2 v = k < 10 ? texelFetch(flow, clamp(blk + ivec2((k - 1) % 3 - 1, (k - 1) / 3 - 1), ivec2(0), gm), 0).xy * pc.a.w\n"
+    "    for (int k = 1; k < 20 && best > 0.015; k++) {\n"
+    "        ivec2 o = ivec2((k - 1) % 3 - 1, (k - 1) / 3 % 3 - 1) * (k < 10 ? 1 : 3);\n"
+    "        vec2 v = k < 19 ? texelFetch(flow, clamp(blk + o, ivec2(0), gm), 0).xy * pc.a.w\n"
     "                        : vec2(0.0);\n"
     "        vec3 a, b;\n"
     "        float e = differ(p, v, a, b) + 0.01;\n"

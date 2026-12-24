@@ -35,7 +35,7 @@ bool vk_camera_cut(uint64_t frame);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 // (in the order of init's table)
-enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SYNTH, P_HUD, P_N };
+enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_SYNTH, P_HUD, P_N };
 static struct {
     bool tried, ok;
     VkDescriptorSetLayout dsl;
@@ -94,7 +94,7 @@ static bool init(void) {
     static const int level[3][7] = {{2, 4, 8, 0, 1, 0, 0}, {4, 4, 3, 1, 1, 0, 1}, {16, 4, 2, 1, 2, 1, 0}};
     static const struct { const char *name, *src; const int *spec; } sh[P_N] = {
         {"fg_luma.comp", fg_luma_glsl, NULL}, {"fg_flow.comp", fg_flow_glsl, level[0]}, {"fg_flow.comp", fg_flow_glsl, level[1]},
-        {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
+        {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
         {"fg_hud.comp", fg_hud_glsl, NULL}};
     VkSpecializationMapEntry me[7];
     for (uint32_t i = 0; i < 7; i++) me[i] = (VkSpecializationMapEntry){i, i * 4, 4};
@@ -222,6 +222,10 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     pass(cb, P_MEDIAN, (TexBackend *[5]){&v[0]}, &v[1], none);
     pass(cb, P_FINE, (TexBackend *[5]){&A[1], &B[1], &v[1]}, &v[2], at4);
     pass(cb, P_MEDIAN, (TexBackend *[5]){&v[2]}, &v[3], none);
+    for (int i = 0; i < 4; i++) {  // (v[3] to v[2] and back, twice)
+        const float pc[4] = {4, 0.001f, (float)(8 >> i)};
+        pass(cb, P_SPREAD, (TexBackend *[5]){&A[1], &B[1], &v[3 - i % 2]}, &v[2 + i % 2], pc);
+    }
     pass(cb, P_FULL, (TexBackend *[5]){&A[0], &B[0], &v[3]}, &v[4], at1);
     pass(cb, P_MEDIAN, (TexBackend *[5]){&v[4]}, &v[5], none);
     for (int k = 0; k < j->count; k++) {

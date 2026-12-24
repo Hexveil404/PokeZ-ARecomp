@@ -37,6 +37,7 @@ extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.c
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
+#include "../nvn/vulkan/vk_framegen.h"  // (vk_fg_state, vk_fg_rates: frame generation)
 #include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
 extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulkan 1.2 GPUs (the Graphics card row)
@@ -945,6 +946,31 @@ static void tab_display(bool in_game) {
                           "demora para mostrar a janela (gravação de tela, área de trabalho ocupada).")))
             g_settings.present_fifo = fp == 1;
     }
+    if (!menu_la_rows()) {  // Frame generation (runtime/nvn/vulkan/framegen.c, fg_present.c): a new swapchain at once
+        const char *modes[] = {TR("Off", "Desligada"), "2x", "3x", "4x"};
+        const int st = vk_fg_state();
+        const char *text =
+            st == FG_DX12 ? TR("Shows made frames between the game's own, for smoother motion. Needs Graphics API set to Vulkan.",
+                               "Mostra quadros gerados entre os do jogo, para um movimento mais suave. Precisa da API gráfica em Vulkan.")
+            : st == FG_DISPLAY ? TR("Shows made frames between the game's own, for smoother motion. Needs a display of 60 Hz or more.",
+                                    "Mostra quadros gerados entre os do jogo, para um movimento mais suave. Precisa de uma tela de 60 Hz ou mais.")
+            : st == FG_GPU ? TR("Shows made frames between the game's own, for smoother motion. This graphics card or its driver lacks what it needs.",
+                                "Mostra quadros gerados entre os do jogo, para um movimento mais suave. Esta placa de vídeo ou o driver dela não "
+                                "tem o que é preciso.")
+            : TR("Makes motion look smoother by showing made frames between the game's own: at 60 fps, 2x shows 120. It doesn't "
+                 "make the game react faster, and it looks best when the game itself reaches about 60 fps. Each of the game's "
+                 "frames is shown a little later (about 8 ms at 2x and 60 fps); on NVIDIA cards Reflex comes on with it to make "
+                 "up for that. The frame rate is limited to what your display can show: at 2x, half its refresh rate. Edges "
+                 "around moving things can shimmer. Applies at once.\nCPU: low. GPU: low to medium.",
+                 "Deixa o movimento mais suave mostrando quadros gerados entre os do jogo: a 60 fps, 2x mostra 120. O jogo não "
+                 "responde mais rápido, e o resultado é melhor quando o próprio jogo chega a uns 60 fps. Cada quadro do jogo "
+                 "aparece um pouco mais tarde (uns 8 ms em 2x a 60 fps); em placas NVIDIA o Reflex liga junto para compensar. A "
+                 "taxa de quadros é limitada ao que a sua tela consegue mostrar: em 2x, metade da taxa de atualização. As bordas "
+                 "de coisas em movimento podem tremer. Vale na hora.\nCPU: baixo. GPU: baixo a médio.");
+        int m = st == FG_READY && g_settings.frame_generation >= 2 ? g_settings.frame_generation - 1 : 0;
+        if (st != FG_READY) opt_disable_next();
+        if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, 4, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
+    }
     if (!menu_la_rows()) {  // NVIDIA Reflex (runtime/nvn/vulkan/reflex.c): applies at once
         const char *modes[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("On + Boost", "Ligado + Boost")};
         const int st = vk_rfx_state();
@@ -964,6 +990,7 @@ static void tab_display(bool in_game) {
                  "Boost: também mantém a placa de vídeo em velocidade alta, o que pode ajudar quando o processador é o limite; "
                  "gasta mais energia. Custo de desempenho: CPU nenhum, GPU muito baixo. Vale na hora.");
         int m = st == RFX_READY ? g_settings.reflex : 0;
+        if (st == RFX_READY && !m && vk_fg_want() > 1) m = 1;  // (frame generation keeps it on: reflex.c wanted)
         if (st != RFX_READY) opt_disable_next();
         if (opt_choice("NVIDIA Reflex", &m, modes, 3, 0, text)) g_settings.reflex = m;
     }
@@ -1774,7 +1801,7 @@ extern "C" bool race_overlay_key(char *out, size_t cap);
 // The FPS counter then shows the same average as ImGui's io.Framerate (the last 60 frame times), sampled twice a
 // second instead of every frame.
 static int g_ov_cache = -1;
-static char g_ov_key[96];
+static char g_ov_key[128];
 static bool g_ov_drawn;  // (the last menu_render drew something: menu_render_again)
 static int g_ov_same;  // frames built in a row with g_ov_key
 static float g_fps_dt[60];
@@ -1790,6 +1817,17 @@ static void fps_note(double now, float dt) {
         g_fps_at = now;
         g_fps_shown = g_fps_sum > 0 ? g_fps_n / g_fps_sum : 0;
     }
+}
+
+// What the counter says. With frame generation the game's own frames, then all that are shown: "60 fps (120 shown)"
+static const char *fps_text(char *out, size_t cap) {
+    double game = g_ov_cache ? g_fps_shown : (double)ImGui::GetIO().Framerate, own = 0, shown = 0;
+#ifndef __APPLE__
+    vk_fg_rates(&own, &shown);
+#endif
+    if (shown > 0) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
+    else snprintf(out, cap, "%.0f fps", game);
+    return out;
 }
 
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
@@ -2240,8 +2278,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %d %.0f | %s", tw, th, (int)g_settings.show_fps,
-                                  g_settings.show_fps ? g_fps_shown : 0.0, rk);
+            char ft[48];
+            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %s | %s", tw, th, g_settings.show_fps ? fps_text(ft, sizeof ft) : "", rk);
         }
         ImDrawData *dd = ImGui::GetDrawData();
         g_ov_drawn = true;
@@ -2299,7 +2337,8 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowBgAlpha(0.5f);
         ImGui::Begin("##fps", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        ImGui::Text("%.0f fps", g_ov_cache ? g_fps_shown : io.Framerate);
+        char ft[48];
+        ImGui::TextUnformatted(fps_text(ft, sizeof ft));
         ImGui::End();
     }
 

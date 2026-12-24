@@ -41,6 +41,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // while playing. LARECOMP_DLSSG=0: never.
 bool vk_dlssg_wanted(void);
 int vk_dlssg_most(void);      // how many frames it can make between two of the game's (RTX 40: 1); 0: it doesn't run
+int vk_dlssg_card(void);      // the same, also after it stopped
 bool vk_dlssg_stopped(void);  // off after three errors in a row, until the game restarts
 enum {
     DLSSG_WHY_NOT_STARTED = DLAA_WHY_REFUSED + 1,  // the file wasn't there at the start, or Built-in was chosen

@@ -47,7 +47,7 @@ static uint64_t za_frame_period(void) { return cap; }
 enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS };
 static struct { int fg_engine; } g_settings;
 static int dlss;
-static int vk_dlssg_most(void) { return dlss; }
+static int vk_dlssg_card(void) { return dlss; }  // (also after DLSS stopped)
 static uint64_t mv_frame[2];
 static float mv_vp[2][16];
 ''' + code + r'''

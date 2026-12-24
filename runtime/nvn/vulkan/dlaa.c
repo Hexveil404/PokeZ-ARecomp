@@ -652,6 +652,7 @@ static void dlssg_init(NgxParam *caps) {
 }
 
 int vk_dlssg_most(void) { return G.stopped ? 0 : G.most; }
+int vk_dlssg_card(void) { return G.most; }
 bool vk_dlssg_stopped(void) { return G.stopped; }
 int vk_dlssg_why(unsigned *code, bool *driver_old) {
     *code = G.why_code, *driver_old = G.driver_old;
@@ -807,6 +808,7 @@ void vk_dlaa_idle(bool scene) { (void)scene; }
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev, (void)cmd, (void)f; return false; }
 bool vk_dlssg_wanted(void) { return false; }
 int vk_dlssg_most(void) { return 0; }
+int vk_dlssg_card(void) { return 0; }
 bool vk_dlssg_stopped(void) { return false; }
 int vk_dlssg_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_CARD; }
 int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) { (void)cmd, (void)f; return -1; }

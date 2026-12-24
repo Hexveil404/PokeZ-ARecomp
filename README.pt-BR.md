@@ -452,8 +452,10 @@ São projetos à parte: problemas e versões deles ficam nas páginas de cada um
   [LibHac](https://github.com/Thealexbarney/LibHac), [Zig](https://ziglang.org) e as outras listadas em
   [docs/LASRecomp-README.md](docs/LASRecomp-README.md#license).
 - **Pacote de texturas HD** (feito no PC do jogador; nada disto vem incluído, é baixado quando o jogador pede o pacote):
-  [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) e seu programa ncnn Vulkan, de Xintao Wang e outros,
-  [texconv](https://github.com/microsoft/DirectXTex), da Microsoft, e para a cidade o modelo
+  [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD 3-Clause) e seu
+  [programa ncnn Vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (MIT), de Xintao Wang e outros, com a
+  biblioteca OpenMP vcomp140.dll do Visual C++ da Microsoft (não é código aberto) no mesmo download,
+  [texconv](https://github.com/microsoft/DirectXTex), da Microsoft (MIT), e para a cidade o modelo
   [4xNomosWebPhoto_esrgan](https://github.com/Phhofm/models/releases/tag/4xNomosWebPhoto_esrgan), de Philip Hofmann,
   sob a licença [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.pt-br) (os pesos são usados sem mudanças).
 

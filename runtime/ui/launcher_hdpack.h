@@ -13,8 +13,14 @@
 // cache/hdtools: what was downloaded. cache/hdpack.want: the choice; .src: the game files it was made from (their size and
 // time: others need textures the pack hasn't); .log, .progress: this run's.
 // textures/hd/made/.recipe: our mark - without it the folder is somebody else's pack, and neither made into nor removed.
-// .made: there once a run finished, "<data size> <revision> <made> <failed> <ui|all|part> <languages>".
+// .made: there once a run finished, "<data size> <revision> <made> <failed> <ui|all|part> <languages> <made with another
+// model than the city's>". cache/hdpack.lock, textures/hd/made.lock: HdpLock.
 #include "../cache_sha256.h"
+#ifdef _WIN32
+#include <fcntl.h>
+#include <io.h>
+#include <share.h>
+#endif
 
 #define HDP_DIR "textures/hd/made"
 #define HDP_TOOLS "cache/hdtools"
@@ -24,19 +30,20 @@
 #define HDP_NOMOS "4xNomosWebPhoto_esrgan_fp16"
 
 enum { HDP_IDLE, HDP_DOWNLOAD, HDP_UNPACK, HDP_SCAN, HDP_MAKE, HDP_REMOVE };  // what the thread does now
-enum { HDE_NONE, HDE_NET, HDE_SUM, HDE_UNPACK, HDE_GONE, HDE_SPACE, HDE_GPU, HDE_ENC, HDE_FOREIGN, HDE_HELPER, HDE_WRITE, HDE_REMOVE, HDE_OTHER };
+enum { HDE_NONE, HDE_NET, HDE_SUM, HDE_UNPACK, HDE_GONE, HDE_SPACE, HDE_GPU, HDE_ENC, HDE_FOREIGN, HDE_HELPER, HDE_WRITE, HDE_REMOVE, HDE_NAME, HDE_BUSY, HDE_OTHER };
 
 struct HdpStatus {
     int err;                  // HDE_*: how the last run ended
-    std::string file;         // the file it is about (HDE_NET, _SUM, _UNPACK, _GONE)
+    std::string file;         // the file it is about (HDE_NET, _SUM, _UNPACK, _GONE, _HELPER, _WRITE)
     long long need_mb, free_mb;  // (HDE_SPACE)
-    int code;                 // (HDE_OTHER: zaprompts' exit code)
+    int code;                 // (HDE_OTHER: zaprompts' exit code; HDE_NET: the server's answer, 404, or curl's exit code)
     long long done, total;    // textures, or bytes while downloading
     int pct;                  // of the whole pack
+    long long left = -1;      // seconds to go (-1: not known yet)
     bool plain;               // (this run) the city's model could not be had: made with the upscaler's own
     bool ours, foreign;       // textures/hd/made is there with our mark; with textures and without it
     bool ready;               // a run finished: made textures, failed ones, of what (0 menus, 1 everything), languages
-    long long made, failed;
+    long long made, failed, other;  // (other: with the stand-in for the city's model)
     int what;
     std::string langs;
 };
@@ -46,6 +53,7 @@ static std::atomic<bool> g_hdp_finished{false};  // (a run just finished: Textur
 static HdpStatus g_hdp;                          // (g_hdp_lock)
 static pthread_mutex_t g_hdp_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_hdp_want;  // 0 menus, portraits and icons; 1 everything
+static bool g_hdp_redo;  // (this run) those of the stand-in are made again
 static bool g_hdp_looked;
 static bool g_hdp_cursor;  // (started from the question: the cursor goes back to the row)
 
@@ -75,10 +83,33 @@ static std::string hdp_source(void) {
     return b;
 }
 
+#ifdef _WIN32
+// One program at a time downloads, makes or removes: two on one data folder took each other's files away. Two files that
+// only one of them can have open, this one's and the one hd_pack.py holds while it runs (its Lock; also when it was started
+// by hand). Windows closes and deletes them however the program ends, so none is ever left locked.
+struct HdpLock {
+    int here, made;  // -1: in use, -2: no such folder, or one that can't be written to
+    static int open_one(const char *path, int tries) {
+        for (;;) {
+            int fd = _sopen(path, _O_CREAT | _O_RDWR | _O_TEMPORARY | _O_NOINHERIT, _SH_DENYRW, _S_IREAD | _S_IWRITE);
+            if (fd >= 0) return fd;
+            const bool used = _doserrno == 32;  // (ERROR_SHARING_VIOLATION)
+            if (--tries <= 0) return used ? -1 : -2;
+            SDL_Delay(100);  // (a program just ended, or one that only looks)
+        }
+    }
+    explicit HdpLock(int tries) : here(open_one("cache/hdpack.lock", tries)), made(here == -1 ? -1 : open_one(HDP_DIR ".lock", tries)) {}
+    HdpLock(const HdpLock &) = delete;
+    ~HdpLock() { let_maker(); if (here >= 0) _close(here); }
+    void let_maker(void) { if (made >= 0) _close(made); made = -2; }  // (it takes its own)
+    bool used(void) const { return here == -1 || made == -1; }
+};
+#endif
+
 // What is on the disk: a finished pack, a part of one (how much of it), the choice made last time
 static void hdp_look(void) {
     char what[16] = "", rev[16] = "", langs[64] = "", stage[16] = "";
-    long long size, made = 0, failed = 0, done = 0, total = 0;
+    long long size, made = 0, failed = 0, other = 0, done = 0, total = 0;
     int pct = 0;
     HdpStatus s = hdp_status();
     s.ready = s.foreign = false;
@@ -96,13 +127,13 @@ static void hdp_look(void) {
             fclose(f);
         }
 #ifdef _WIN32
-        // what a run that was ended with the program left behind (a rename fails while another ZA Recomp uses it)
-        for (const char *d : {HDP_WORK, HDP_TOOLS "/unpack"}) {
-            const std::string old = std::string(d) + ".old";
-            if (is_dir(old)) plat_remove_tree(old.c_str());
-            if (is_dir(d) && !rename(d, old.c_str())) plat_remove_tree(old.c_str());
+        // what a run that was ended with the program left behind, unless it is another program's that is at it now
+        HdpLock lock(1);
+        if (lock.used()) s.err = HDE_BUSY;
+        else {
+            plat_remove_tree(HDP_WORK), plat_remove_tree(HDP_TOOLS "/unpack");
+            remove(HDP_TOOLS "/download.part"), remove(HDP_TOOLS "/" HDP_ZIP);
         }
-        remove(HDP_TOOLS "/download.part"), remove(HDP_TOOLS "/" HDP_ZIP);
 #endif
     }
     bool same = true;
@@ -114,10 +145,11 @@ static void hdp_look(void) {
         fclose(f);
     }
     if (FILE *f = fopen(HDP_DIR "/.made", "rb")) {
-        if (fscanf(f, "%lld %15s %lld %lld %15s %63s", &size, rev, &made, &failed, what, langs) == 6 && !strcmp(rev, HDP_REV) &&
+        if (fscanf(f, "%lld %15s %lld %lld %15s %63s %lld", &size, rev, &made, &failed, what, langs, &other) >= 6 && !strcmp(rev, HDP_REV) &&
+            made && made >= failed &&  // (a run with most of them failed once counted as finished; as hd_pack.py mostly())
             // (a part made by hand isn't a whole one; LARECOMP_HDPACK_SAMPLE: hdp_make)
             (!strcmp(what, "ui") || !strcmp(what, "all") || (!strcmp(what, "part") && getenv("LARECOMP_HDPACK_SAMPLE"))))
-            s.ready = same, s.made = made, s.failed = failed, s.what = !strcmp(what, "all"), s.langs = langs;
+            s.ready = same, s.made = made, s.failed = failed, s.other = other, s.what = !strcmp(what, "all"), s.langs = langs;
         fclose(f);
     }
     s.pct = 0;
@@ -187,11 +219,28 @@ static std::string hdp_sys(const char *exe) {
     const char *sr = getenv("SystemRoot");
     return std::string(sr ? sr : "C:\\Windows") + "\\System32\\" + exe;
 }
-static void hdp_count(long long done, long long total, int pct = -1) {
+static void hdp_count(long long done, long long total, int pct = -1, long long left = -1) {
     pthread_mutex_lock(&g_hdp_lock);
-    g_hdp.done = done, g_hdp.total = total;
+    g_hdp.done = done, g_hdp.total = total, g_hdp.left = left;
     if (pct >= 0) g_hdp.pct = pct;
     pthread_mutex_unlock(&g_hdp_lock);
+}
+
+// The server's answer to the last download (curl's -w, in the log): its exit code 22 is any from 400 on
+static int hdp_http(void) {
+    int code = 0;
+    char l[512];
+    if (FILE *f = fopen("cache/hdpack.log", "rb")) {
+        while (fgets(l, sizeof l, f))
+            if (const char *p = strstr(l, "[http ")) code = atoi(p + 6);
+        fclose(f);
+    }
+    return code;
+}
+static bool hdp_full(void) {
+    std::error_code ec;
+    const fs::space_info i = fs::space(HDP_TOOLS, ec);
+    return !ec && i.available < (64u << 20);
 }
 
 // before: the bytes of what came before it, of all there is to download
@@ -204,12 +253,13 @@ static void hdp_download(const char *base, const char *name, const std::string &
     std::vector<std::string> av = {hdp_sys("curl.exe"), "-fsSL", "--retry", "2", "--connect-timeout", "30", "--speed-limit", "1000",
                                    "--speed-time", "60", "--max-time", "7200", "-A", "LASRecomp/" LARECOMP_VERSION};
     if (!test) av.insert(av.end(), {"--proto", "=https"});  // (redirects too)
-    av.insert(av.end(), {"-o", to, url});
+    av.insert(av.end(), {"-w", "[http %{http_code}]\\n", "-o", to, url});
     int r = hdp_call(av, [&] {
         struct stat st;
         hdp_count(before + (stat(to.c_str(), &st) ? 0 : (long long)st.st_size), all);
     });
-    if (r) throw HdpError{HDE_NET, name, r};
+    if (r == 23) throw hdp_full() ? HdpError{HDE_SPACE} : HdpError{HDE_WRITE, HDP_TOOLS, r};  // (it couldn't write the file)
+    if (r) throw HdpError{HDE_NET, name, r == 22 ? hdp_http() : r};
 }
 
 static std::string hdp_file(int i) { return std::string(HDP_TOOLS "/") + k_hdp_files[i].name; }
@@ -249,7 +299,7 @@ static void hdp_tools(void) {
         // (only what is needed: the zip has demo pictures and a debug library of Microsoft's as well)
         int r = hdp_call({hdp_sys("tar.exe"), "-xf", zip, "-C", un, "*realesrgan-ncnn-vulkan.exe", "*vcomp140.dll",
                           "*models/realesr-animevideov3-x2.*", "*models/realesrgan-x4plus.*"}, [] {});
-        if (r) throw HdpError{HDE_UNPACK, HDP_ZIP, r};
+        if (r) throw hdp_full() ? HdpError{HDE_SPACE} : HdpError{HDE_UNPACK, HDP_ZIP, r};
         fs::path from = un;  // (at its top, or in one folder)
         for (auto it = fs::directory_iterator(un, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
             if (fs::exists(it->path() / "realesrgan-ncnn-vulkan.exe")) from = it->path();
@@ -262,13 +312,17 @@ static void hdp_tools(void) {
     }
     if (city) return;
     remove(hdp_file(HDP_NFILES).c_str());
-    // Not there any more, or another file by now: trying again changes nothing, and without it the city is made with the
-    // upscaler's own model (hd_pack.py says so in the log, and the row does)
+    // Not there any more (404, 410), or another file by now: trying again changes nothing, and without it the city is made
+    // with the upscaler's own model (the row says so, and hd_pack.py writes down which: those can be made again). Any other
+    // answer (429, 503) is a download to try again, as for the other files
     bool ok = true;
-    try { hdp_download(HDP_NOMOS_URL, HDP_NOMOS ".bin", part, before, all); } catch (const HdpError &e) { if (e.code != 22) throw; ok = false; }
+    try { hdp_download(HDP_NOMOS_URL, HDP_NOMOS ".bin", part, before, all); } catch (const HdpError &e) {
+        if (e.err != HDE_NET || (e.code != 404 && e.code != 410)) throw;
+        ok = false;
+    }
     g_hdp_now = HDP_UNPACK;
     if (ok && !hdp_check(part, k_hdp_files[HDP_NFILES].sha)) { hdp_move(part, hdp_file(HDP_NFILES)); return; }
-    rt_launcher_log("[hdpack] " HDP_NOMOS ".bin %s: the city is made without it\n", ok ? "is another file" : "could not be downloaded");
+    rt_launcher_log("[hdpack] " HDP_NOMOS ".bin %s: the city is made without it\n", ok ? "is another file" : "is not there any more");
     pthread_mutex_lock(&g_hdp_lock);
     g_hdp.plain = true;
     pthread_mutex_unlock(&g_hdp_lock);
@@ -283,17 +337,19 @@ static void hdp_make(void) {
     std::vector<std::string> av = {tool, "--romfs", g_hdp_romfs, "--mods", "mods", "--hdpack", HDP_DIR, "--tools", HDP_TOOLS, "--work", HDP_WORK,
                                    "--progress", "cache/hdpack.progress", "--lang", g_hdp_langs};
     if (!g_hdp_want) av.insert(av.end(), {"--only", "ui"});
+    if (g_hdp_redo) av.push_back("--redo");
     if (const char *t = getenv("LARECOMP_HDPACK_SAMPLE")) av.insert(av.end(), {"--sample", t});  // (test) so many textures
     g_hdp_now = HDP_SCAN;
     long long a = 0, b = 0, c = 0;
     auto look = [&] {
         char stage[16] = "";
         int pct = 0;
+        long long left = -1;
         FILE *f = fopen("cache/hdpack.progress", "rb");
         if (!f) return;
-        if (fscanf(f, "%15s %lld %lld %lld %d", stage, &a, &b, &c, &pct) == 5) {
+        if (fscanf(f, "%15s %lld %lld %lld %d %lld", stage, &a, &b, &c, &pct, &left) >= 5) {
             if (!strcmp(stage, "scan")) hdp_count(pct, 100);
-            if (!strcmp(stage, "make")) hdp_count(a, b, pct), g_hdp_now = HDP_MAKE;
+            if (!strcmp(stage, "make")) hdp_count(a, b, pct, left), g_hdp_now = HDP_MAKE;
         }
         fclose(f);
     };
@@ -311,7 +367,7 @@ static void hdp_make(void) {
     }
     for (int i = 0; r == 4 && i < HDP_NFILES; i++)
         if (!file_exists(hdp_file(i))) throw HdpError{HDE_GONE, k_hdp_files[i].name};
-    throw HdpError{r == 5 ? HDE_GPU : r == 6 ? HDE_ENC : r == 7 ? HDE_FOREIGN : HDE_OTHER, "", r};
+    throw HdpError{r == 5 ? HDE_GPU : r == 6 ? HDE_ENC : r == 7 ? HDE_FOREIGN : r == 8 ? HDE_NAME : r == 9 ? HDE_BUSY : HDE_OTHER, "", r};
 }
 
 // Only what the pack maker made, and only from a folder with its mark, which goes last: whatever else a player put there
@@ -325,7 +381,7 @@ static bool hdp_remove(void) {
         size_t hex = strspn(n.c_str(), "0123456789abcdef");
         if (hex == 16 && (n.substr(16) == ".dds" || n.substr(16) == ".dds.part")) made.push_back(it->path());
     }
-    remove(HDP_DIR "/.made");
+    remove(HDP_DIR "/.made"), remove(HDP_DIR "/.made.part"), remove(HDP_DIR "/.models");
     bool ok = !ec;
     for (auto &p : made) {
         if (g_hdp_stop) throw HdpStopped();
@@ -343,7 +399,16 @@ static bool g_hdp_joinable;
 static void *hdp_thread(void *remove_it) {
     HdpError e{HDE_NONE};
     bool stopped = false;
-    if (remove_it) {
+    std::error_code ec;
+    fs::create_directories("textures/hd", ec);  // (for the lock)
+    HdpLock lock(15);
+    if (lock.used()) {
+        e.err = HDE_BUSY;
+        rt_launcher_log("[hdpack] another program is at it\n");
+    } else if (lock.here < 0 || lock.made < 0) {
+        e.err = HDE_WRITE, e.file = lock.here < 0 ? "cache" : "textures/hd";
+        rt_launcher_log("[hdpack] %s can't be written to\n", e.file.c_str());
+    } else if (remove_it) {
         g_hdp_now = HDP_REMOVE;
         try { if (!hdp_remove()) e.err = HDE_REMOVE; } catch (const HdpStopped &) {}
         rt_launcher_log("[hdpack] " HDP_DIR " %s\n", e.err ? "could not be removed completely" : "removed");
@@ -351,6 +416,7 @@ static void *hdp_thread(void *remove_it) {
         try {
             hdp_tools();
             const std::string src = hdp_source();
+            lock.let_maker();
             hdp_make();
             if (FILE *f = fopen("cache/hdpack.src", "wb")) fputs(src.c_str(), f), fclose(f);
             g_hdp_finished = true;
@@ -394,7 +460,8 @@ static void hdp_start(bool remove_it) {
         if (FILE *f = fopen("cache/hdpack.want", "wb")) fputs(g_hdp_want ? "all\n" : "ui\n", f), fclose(f);
     g_hdp_romfs = romfs_source(), g_hdp_langs = hdp_lang();
     pthread_mutex_lock(&g_hdp_lock);
-    g_hdp.err = HDE_NONE, g_hdp.file.clear(), g_hdp.done = g_hdp.total = 0, g_hdp.plain = false;
+    g_hdp.err = HDE_NONE, g_hdp.file.clear(), g_hdp.done = g_hdp.total = 0, g_hdp.left = -1, g_hdp.plain = false;
+    g_hdp.need_mb = g_hdp.free_mb = 0;
     pthread_mutex_unlock(&g_hdp_lock);
     g_hdp_now = remove_it ? HDP_REMOVE : HDP_UNPACK;
     g_hdp_joinable = !pthread_create(&g_hdp_thread, NULL, hdp_thread, remove_it ? (void *)1 : NULL);
@@ -402,6 +469,18 @@ static void hdp_start(bool remove_it) {
 #else
     (void)remove_it;
 #endif
+}
+
+// ", about 2 hours left", rounded so that it doesn't jump about ("" not known yet)
+static std::string hdp_left(long long s) {
+    char b[80] = "";
+    const int m = (int)(s < 0 ? 0 : s / 60), round = m < 10 ? m : (m + 2) / 5 * 5;
+    if (s < 0) return b;
+    if (m < 2) snprintf(b, sizeof b, "%s", UI_TR(", about a minute left", ", falta cerca de 1 minuto"));
+    else if (round < 55) snprintf(b, sizeof b, UI_TR(", about %d minutes left", ", faltam cerca de %d minutos"), round);
+    else if (m < 90) snprintf(b, sizeof b, "%s", UI_TR(", about an hour left", ", falta cerca de 1 hora"));
+    else snprintf(b, sizeof b, UI_TR(", about %d hours left", ", faltam cerca de %d horas"), (m + 30) / 60);
+    return b;
 }
 
 // "" while nothing runs; brief: the row's value, else a sentence
@@ -423,7 +502,7 @@ static std::string hdp_doing(bool brief) {
         break;
     case HDP_MAKE:
         if (brief) snprintf(b, sizeof b, "%d%%", s.pct);
-        else snprintf(b, sizeof b, UI_TR("Making the textures: %lld of %lld (%d%%).", "Fazendo as texturas: %lld de %lld (%d%%)."), s.done, s.total, s.pct);
+        else snprintf(b, sizeof b, UI_TR("Making the textures: %lld of %lld (%d%%)%s.", "Fazendo as texturas: %lld de %lld (%d%%)%s."), s.done, s.total, s.pct, hdp_left(s.left).c_str());
         break;
     case HDP_REMOVE: snprintf(b, sizeof b, "%s", UI_TR("Removing", "Removendo")); break;
     default: break;
@@ -445,7 +524,13 @@ static std::string hdp_trouble(const HdpStatus &s) {
     const char *f = s.file.c_str();
     switch (s.err) {
     case HDE_NET:
-        snprintf(b, sizeof b, UI_TR("The download of %s did not finish. Check your internet connection and try again.",
+        if (s.code == 404 || s.code == 410)
+            snprintf(b, sizeof b, UI_TR("%s is no longer where ZA Recomp looks for it on GitHub. A newer ZA Recomp may know its new place.",
+                                        "%s não está mais onde o ZA Recomp procura no GitHub. Um ZA Recomp mais novo talvez saiba o novo lugar."), f);
+        else if (s.code >= 400)
+            snprintf(b, sizeof b, UI_TR("GitHub does not hand out %s right now (answer %d). Try again later.",
+                                        "O GitHub não está entregando %s agora (resposta %d). Tente de novo mais tarde."), f, s.code);
+        else snprintf(b, sizeof b, UI_TR("The download of %s did not finish. Check your internet connection and try again.",
                                     "O download de %s não terminou. Confira sua internet e tente de novo."), f);
         break;
     case HDE_SUM:
@@ -497,6 +582,16 @@ static std::string hdp_trouble(const HdpStatus &s) {
         snprintf(b, sizeof b, "%s", UI_TR("Some files in " HDP_DIR " could not be deleted. Close the programs that use them and try again.",
                                           "Alguns arquivos em " HDP_DIR " não puderam ser apagados. Feche os programas que usam eles e tente de novo."));
         break;
+    case HDE_NAME:
+        snprintf(b, sizeof b, "%s", UI_TR("Real-ESRGAN cannot write to this folder, because Windows' own character set lacks letters in its "
+                                          "name. Move ZA Recomp to a folder with plain letters, such as C:\\Games.",
+                                          "O Real-ESRGAN não consegue gravar nesta pasta, porque o nome dela tem letras que o conjunto de "
+                                          "caracteres do Windows não tem. Mova o ZA Recomp para uma pasta com letras simples, como C:\\Jogos."));
+        break;
+    case HDE_BUSY:
+        snprintf(b, sizeof b, "%s", UI_TR("Another ZA Recomp is making the HD pack right now. Wait until it is done, or stop it there.",
+                                          "Outro ZA Recomp está fazendo o pacote HD agora. Espere ele terminar ou pare por lá."));
+        break;
     case HDE_OTHER:
         snprintf(b, sizeof b, UI_TR("It stopped with an error (code %d). The details are in cache/hdpack.log. Trying again goes on from there.",
                                     "Parou com um erro (código %d). Os detalhes estão em cache/hdpack.log. Tentar de novo continua de onde parou."), s.code);
@@ -545,17 +640,23 @@ static void hdp_question(float s) {
     ImGui::BulletText(UI_TR("Disk space: %s GB, and %s GB more while it is made (%s GB free)", "Espaço em disco: %s GB, e mais %s GB enquanto é feito (%s GB livres)"),
                       hdp_num(left).c_str(), hdp_num(need - left).c_str(), hdp_num(floor(free_gb), 0).c_str());
     if (have_gb > 0.01) ImGui::BulletText(UI_TR("Already made: %s GB. It goes on from there", "Já feito: %s GB. Continua daí"), hdp_num(have_gb).c_str());
-    ImGui::BulletText(UI_TR("Time: %s with a fast graphics card, which is fully used meanwhile", "Tempo: %s com uma placa de vídeo rápida, que fica toda ocupada"), hdp_time(w));
+    ImGui::BulletText(UI_TR("Time: %s with a fast graphics card, %s with a slower one",
+                            "Tempo: %s com uma placa de vídeo rápida, %s com uma mais lenta"),
+                      hdp_time(w), w ? UI_TR("several hours", "várias horas") : UI_TR("much longer", "bem mais"));
+    ImGui::BulletText("%s", UI_TR("The card is fully used meanwhile. You can stop at any time and go on later",
+                                  "A placa fica toda ocupada. Dá para parar a qualquer momento e continuar depois"));
     ImGui::Spacing();
     if (!room) ImGui::TextColored(ImVec4(0.94f, 0.43f, 0.35f, 1), UI_TR("Not enough space on this drive: %s GB are needed.", "Falta espaço neste disco: são necessários %s GB."), hdp_num(need).c_str());
     ImGui::PushFont(g_font_small);
     ImGui::TextDisabled("%s%s%s",
                         UI_TR("Two free programs do the work, downloaded from their makers' pages on GitHub and checked before they are used: "
-                              "texconv (github.com/microsoft/DirectXTex) and Real-ESRGAN (github.com/xinntao/Real-ESRGAN).",
+                              "Microsoft's texconv (github.com/microsoft/DirectXTex, MIT) and Real-ESRGAN (github.com/xinntao/Real-ESRGAN, "
+                              "BSD 3-Clause, its ncnn program MIT). With it comes vcomp140.dll, a part of Microsoft's Visual C++ (not open source).",
                               "Dois programas gratuitos fazem o trabalho, baixados das páginas dos autores no GitHub e conferidos antes do uso: "
-                              "texconv (github.com/microsoft/DirectXTex) e Real-ESRGAN (github.com/xinntao/Real-ESRGAN)."),
-                        w ? UI_TR(" For the city also the model 4xNomosWebPhoto_esrgan by Philip Hofmann (github.com/Phhofm/models), license CC BY 4.0.",
-                                  " Para a cidade, também o modelo 4xNomosWebPhoto_esrgan, de Philip Hofmann (github.com/Phhofm/models), licença CC BY 4.0.") : "",
+                              "texconv, da Microsoft (github.com/microsoft/DirectXTex, MIT), e Real-ESRGAN (github.com/xinntao/Real-ESRGAN, "
+                              "BSD 3-Clause, o programa ncnn MIT). Junto vem vcomp140.dll, parte do Visual C++ da Microsoft (não é código aberto)."),
+                        w ? UI_TR(" For the city also the model 4xNomosWebPhoto_esrgan by Philip Hofmann (github.com/Phhofm/models, CC BY 4.0).",
+                                  " Para a cidade, também o modelo 4xNomosWebPhoto_esrgan, de Philip Hofmann (github.com/Phhofm/models, CC BY 4.0).") : "",
                         UI_TR(" The textures come from your own game files. Nothing is sent from this PC.",
                               " As texturas vêm dos seus próprios arquivos do jogo. Nada sai deste PC."));
     ImGui::PopFont();
@@ -626,7 +727,20 @@ static const char *hdp_blocked(bool in_game) {
 void hdpack_rows(bool in_game) {
     const bool busy = g_hdp_now != HDP_IDLE;
     if (!g_hdp_looked && !busy) hdp_look();
-    const HdpStatus st = hdp_status();
+    HdpStatus st = hdp_status();
+#ifdef _WIN32
+    static Uint64 next;
+    if (st.err == HDE_BUSY && !busy && SDL_GetTicks() >= next) {  // (is the other program still at it?)
+        next = SDL_GetTicks() + 2000;
+        if (!HdpLock(1).used()) {
+            pthread_mutex_lock(&g_hdp_lock);
+            g_hdp.err = HDE_NONE;
+            pthread_mutex_unlock(&g_hdp_lock);
+        }
+        hdp_look();  // (how far it is)
+        st = hdp_status();
+    }
+#endif
     const char *no = hdp_blocked(in_game);
     const char *cost = UI_TR("\nCPU: none. GPU: low. Video memory: about 150 MB more for menus, portraits and icons, 350 MB for everything.",
                              "\nCPU: nenhum. GPU: baixo. Memória de vídeo: cerca de 150 MB a mais com menus, retratos e ícones, 350 MB com tudo.");
@@ -647,16 +761,18 @@ void hdpack_rows(bool in_game) {
     // (a pack of everything holds the menus as well; another game language has other lettering)
     const bool have = st.ready && st.what >= g_hdp_want && strstr(st.langs.c_str(), hdp_lang());
     const bool part = !st.ready && st.ours;
+    const bool redo = have && g_hdp_want && st.other > 0;  // (some made with the stand-in for the city's model)
     HdpStatus say = st;
     if (st.foreign) say.err = HDE_FOREIGN;
     const std::string bad = busy ? "" : hdp_trouble(say);
     std::string value, label, note;
     char b[300];
     if (busy) label = g_hdp_now == HDP_REMOVE ? UI_TR("Make the HD pack", "Fazer o pacote HD") : UI_TR("Stop making the HD pack", "Parar de fazer o pacote HD"), value = hdp_doing(true);
+    else if (redo) label = UI_TR("Make the city again", "Refazer a cidade"), value = UI_TR("Ready", "Pronto");
     else if (have && bad.empty()) label = UI_TR("Make the HD pack", "Fazer o pacote HD"), value = UI_TR("Ready", "Pronto");
     else if (part) snprintf(b, sizeof b, "%d%%", st.pct), label = UI_TR("Go on making the HD pack", "Continuar o pacote HD"), value = b;
     else snprintf(b, sizeof b, "%s", g_hdp_want ? "8 GB" : UI_TR("2.4 GB", "2,4 GB")), label = UI_TR("Make the HD pack", "Fazer o pacote HD"), value = b;
-    if (!bad.empty()) value = UI_TR("Failed", "Falhou"), opt_warn_next();
+    if (!bad.empty()) value = say.err == HDE_BUSY ? UI_TR("In use", "Em uso") : UI_TR("Failed", "Falhou"), opt_warn_next();
     if (busy)
         d = UI_TR("Stops it. What is made stays, and it goes on from there the next time. Play stops it as well.",
                   "Para agora. O que já foi feito fica, e da próxima vez continua daí. Jogar também para.");
@@ -666,6 +782,13 @@ void hdpack_rows(bool in_game) {
                                         : UI_TR("Ready: %lld textures. You see them when you press Play.",
                                                 "Pronto: %lld texturas. Elas aparecem quando você apertar Jogar."), st.made, st.failed);
         d = b;
+        if (redo) {
+            snprintf(b, sizeof b, UI_TR(" %lld of the city were made with Real-ESRGAN's own model, because the city's could not be used. "
+                                        "This makes them again if it can be now. You are asked first.",
+                                        " %lld da cidade foram feitas com o modelo do próprio Real-ESRGAN, porque o da cidade não pôde ser usado. "
+                                        "Isto refaz essas, se agora der. Antes, você confirma."), st.other);
+            d += b;
+        }
     } else {
         snprintf(b, sizeof b, UI_TR("Makes the pack on this PC, from your own game files: %s with a fast graphics card. You are asked first.",
                                     "Faz o pacote neste PC, com seus próprios arquivos do jogo: %s com uma placa de vídeo rápida. Antes, você confirma."), hdp_time(g_hdp_want));
@@ -673,7 +796,7 @@ void hdpack_rows(bool in_game) {
         if (part) d += UI_TR(" What is made already stays: it goes on from there.", " O que já foi feito fica: continua daí.");
     }
     d += cost;
-    if (no || st.foreign || g_hdp_now == HDP_REMOVE || (have && !busy && bad.empty())) opt_disable_next();
+    if (no || st.foreign || g_hdp_now == HDP_REMOVE || (have && !redo && !busy && bad.empty())) opt_disable_next();
     // (a row is known by its label: when that changes, the cursor would be on no row, and what is being done not be shown)
     static std::string last;
     static bool on;
@@ -683,7 +806,7 @@ void hdpack_rows(bool in_game) {
     static bool ask, ask_rm;
     if (opt_action(label.c_str(), value.c_str(), d.c_str())) {
         if (busy) g_hdp_stop = true;
-        else ask = true;
+        else ask = true, g_hdp_redo = redo;
     }
     on = opt_focused_row() == opt_row_count() - 1;
     if (busy) note = hdp_doing(false) + (st.plain ? UI_TR(" The city's own model could not be downloaded, so Real-ESRGAN's is used.",

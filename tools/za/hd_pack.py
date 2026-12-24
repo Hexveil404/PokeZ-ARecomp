@@ -561,23 +561,23 @@ class Lock:
     def __init__(s, path, wait=2.0):
         os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
         end = time.time() + wait  # (a program just stopped, or one that only looks: launcher_hdpack.h)
-        while not s.take(path):
+        while not s.take(path, time.time() > end):
             if time.time() > end: raise Stop(9, f'another program is making this pack ({path} is in use)')
             time.sleep(0.1)
 
     if os.name == 'nt':
-        def take(s, path):  # (as plat_lock_take, runtime/platform/windows.c: shared with nobody, deleted when closed)
+        def take(s, path, last=False):  # (shared with nobody, deleted when closed; as launcher_hdpack.h's HdpLock)
             s.k = ctypes.WinDLL('kernel32', use_last_error=True)
             s.k.CreateFileW.restype, s.k.CloseHandle.argtypes = ctypes.c_void_p, [ctypes.c_void_p]
             s.h = s.k.CreateFileW(ctypes.c_wchar_p(os.path.abspath(path)), 0x40000000, 0, None, 4, 0x04000000, None)
             if s.h != ctypes.c_void_p(-1).value: return True
             e = ctypes.get_last_error()
-            if e in (5, 32, 33): return False  # (in use, or being deleted)
+            if e == 32 or (e == 5 and not last): return False  # (in use; just being deleted, or a folder nobody can write to)
             raise ctypes.WinError(e)
 
         def close(s): s.k.CloseHandle(s.h)
     else:
-        def take(s, path):
+        def take(s, path, last=False):
             import fcntl
             s.h = os.open(path, os.O_RDWR | os.O_CREAT, 0o644)
             try: fcntl.flock(s.h, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -762,8 +762,8 @@ class Maker:
             pace.append((time.time(), spent))
             s.tell('make', before + i, len(todo), len(s.failed), 100 * spent // total, time_left(pace, total))
             log(f'{before + i}/{len(todo)} ({batch[0][1]}), {len(s.failed)} failed, {s.flat} of one colour left out')
-            s.mostly(max(before + i, 40))
-        s.mostly(len(todo))
+            s.mostly(max(before + i - s.flat, 40))
+        s.mostly(len(todo) - s.flat)
         log('time:', ', '.join(f'{k} {v:.0f} s' for k, v in s.clock.items()))
         for pic, why in s.failed: log(f'failed: {pic.hash:016x} {pic.name}: {why}')
         other = sum(s.other_model(p, s.want[c]) and s.is_done(p, s.want[c]) for p, c, _ in todo)
@@ -803,7 +803,8 @@ class Maker:
         return Stop(code, why)
 
     def mostly(s, done):
-        """a run most of whose textures fail is no finished one, and goes on for nothing"""
+        """a run most of whose textures fail is no finished one, and goes on for nothing (done: without the flat ones, as in
+        .made: the start screen takes a pack with more failed than made for unfinished)"""
         if len(s.failed) * 2 <= done: return
         for pic, why in s.failed[:5]: log(f'failed: {pic.hash:016x} {pic.name}: {why}')
         s.tools.log = f'{len(s.failed)} of {done} textures failed. {s.tools.log}'

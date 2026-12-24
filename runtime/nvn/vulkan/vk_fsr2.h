@@ -27,6 +27,7 @@ typedef struct {
 bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // The jitter of frame `index` for this render / output width: FSR 2's own Halton sequence, in render pixels
 void vk_fsr2_jitter(uint32_t index, uint32_t render_w, uint32_t out_w, float *jx, float *jy);
+bool vk_fsr2_stopped(void);  // (off after errors, until the settings change)
 void vk_fsr2_destroy(VkDevice dev);  // (its context and images; the next vk_fsr2_record makes them again - so FSR 3.1's and 4's)
 // AMD FSR 3.1's upscaler (fsr3.cpp), the same frame. available: its DLL loaded (Windows only) and its context hasn't
 // failed (logged; FSR 2 from then on)

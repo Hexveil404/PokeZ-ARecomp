@@ -3706,12 +3706,15 @@ static uint64_t fsr2_hist_frame = ~0ull;  // (the last frame resolved: fsr2_ok_f
 static uint32_t fsr2_scene_w, fsr2_scene_h;  // (this frame's render size: fsr2_frame_jitter)
 static bool fsr2_up_broken;  // (fsr2_copy: the picture and its depth weren't drawn at the same size while upscaling)
 static int fsr2_uneven;      // (so many frames in a row)
-// What the upscalers' work depends on: after errors one is off until this changes (dlaa.c, fsr3.cpp, fsr4.cpp, fsr2_up_broken)
+// Counts the changes of what the upscalers' work depends on: after errors one is off until the next (dlaa.c, fsr2.cpp,
+// fsr3.cpp, fsr4.cpp, fsr2_up_broken). A count, so that going to another choice and back is one too
 unsigned vk_taa_settings_key(void) {
     const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode};
     unsigned k = 2166136261u;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
-    return k;
+    static unsigned last, count;
+    if (!count || k != last) last = k, count++;
+    return count;
 }
 // (test) LARECOMP_UPSCALE_FAIL=<n>[,<count>]: the upscalers' calls n to n + count - 1 fail
 bool vk_upscale_fail_test(void) {
@@ -3766,12 +3769,12 @@ static float taa_share_wanted(void) {
     // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
     // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
-        g_settings.res_mode == RES_DYNAMIC)
+        (kind == TAA_FSR2 && vk_fsr2_stopped()) || g_settings.res_mode == RES_DYNAMIC)
         return 1;
     return pct / 100.0f;
 }
-// (F1's note: upscaling is chosen, but off after picture and depth of different sizes)
-bool vk_taa_up_stopped(void) { return fsr2_up_broken; }
+// (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
+bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()); }
 // Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after
 // the choice changed (the last frames resolved are submitted by then; vk_fsr*_destroy waits for the GPU)
 static void upscalers_idle(void) {
@@ -10659,10 +10662,11 @@ static bool fsr2_copy(Prog *pr) {
     // The first scene after 30 frames without one (the map, a menu, loading) is drawn whole, the next ones small
     // (vk_taa_render_share): that one is shown by the game's own copy. Resolved too, DLSS built a feature of the whole
     // size for it and another for the next frame, each time the map was closed. (Twice in a row at most: a scene that
-    // stays whole is resolved as it is)
+    // stays whole is resolved as it is; so is one drawn with a jitter, after a change of the render resolution in F1)
     static int whole;
+    bool jittered = fsr2_jit_frame == f && (fsr2_jx != 0 || fsr2_jy != 0);
     if (w < ow || h < oh) whole = 0;
-    else if (whole < 2 && taa_share_wanted() < 1) {
+    else if (whole < 2 && !jittered && taa_share_wanted() < 1) {
         whole++, fsr2_ok_frame = f;
         return false;
     }
@@ -10795,7 +10799,14 @@ static bool fsr2_copy(Prog *pr) {
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
               : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
-    if (!ok) return false;
+    if (!ok) {
+        // (a failed dispatch: its first commands - clearing its images - go with sec, never executed. A new context for
+        // the next frame, the old one gone only now that sec is ended; nothing to do without one, or for DLSS)
+        if (kind == TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
+        if (kind == TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
+        if (kind == TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+        return false;
+    }
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
@@ -11179,7 +11190,7 @@ static void gtao_content(const TexBackend *tb, uint32_t *w, uint32_t *h) {
 }
 
 // GTAO's and SSGI's rays: slices a pixel and steps along each (prj.w: slices + steps / 100), and which noise pattern
-// turns them (prm.w). While DLSS or FSR resolves the scene - an average of its last frames -, half the slices, turned
+// turns them (prm.w). While DLSS or FSR resolves the scene - an average of its last frames -, half the slices (2 of 3), turned
 // on another pattern each frame: the same rays over two frames, at half the cost. Otherwise all of them, always on the
 // same pattern (one that changes, with nothing averaging it, flickered). LARECOMP_GTAO_TEMPORAL=0: always so
 static void ray_budget(int slices, int steps, float *rays, float *pattern) {

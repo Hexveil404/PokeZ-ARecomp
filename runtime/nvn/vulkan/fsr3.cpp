@@ -120,9 +120,7 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     if (e != FFX_API_RETURN_OK) {
         static int n;
         if (n++ < 10) LOG("[fsr3] dispatch failed: %u\n", e);
-        // (its first commands - clearing its images - go with the command buffer the caller throws away: a new context
-        // for the next frame. Three in a row: off, FSR 2 instead until the settings change)
-        destroy(dev);
+        // (the caller drops the context: the next frame makes a new one. Three in a row: off)
         if (++bad >= 3) failed = true, LOG("[fsr3] off after %d failed frames\n", bad);
         return false;
     }

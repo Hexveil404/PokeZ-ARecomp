@@ -1068,12 +1068,14 @@ static void tab_display(bool in_game) {
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
-                   TR("Light bouncing off what is on screen (screen-space global illumination): sunlit ground and walls "
-                      "light up shaded corners, characters and walls nearby in their own colour. Strongest in shade and "
-                      "near colourful walls. Higher: smoother, at more GPU time (about 0.5 ms). Changes at once.",
-                      "Luz refletida pelo que está na tela (iluminação global em espaço de tela): chão e paredes ao sol "
-                      "iluminam cantos na sombra, personagens e paredes próximas com a sua cor. Mais forte na sombra e "
-                      "perto de paredes coloridas. Maior: mais suave, por mais tempo da GPU (cerca de 0,5 ms). Muda na hora."));
+                   TR("Adds light that bounces off sunlit ground and walls onto shaded corners, characters and walls "
+                      "nearby, in its own color. You see it most in the shade and near colorful walls. Only things on "
+                      "screen reflect light. Higher settings look smoother.\n"
+                      "CPU: none. GPU: some, much more at 4K without an upscaler.",
+                      "Adiciona a luz que o chão e as paredes ao sol refletem em cantos na sombra, personagens e "
+                      "paredes próximas, com a própria cor. Aparece mais na sombra e perto de paredes coloridas. Só "
+                      "o que está na tela reflete luz. Opções mais altas ficam mais lisas.\n"
+                      "CPU: nenhum. GPU: algum, bem mais em 4K sem upscaler."));
         static const int gp[] = {50, 100, 150, 200, 300};
         const char *gps[] = {"50%", "100%", "150%", "200%", "300%"};
         int gpi = 1;

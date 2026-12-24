@@ -11332,7 +11332,7 @@ static bool gtao_on(void) { return gtao_level() > 0; }
 // lit image after the AO. F1 > Indirect light (LARECOMP_SSGI=<0-3>: off, 2 / 3 / 4 slices) and its strength
 // (_STRENGTH, 1 = 100%: one physical bounce), _RADIUS (metres, 4),
 // _DEBUG=1 (the bounce light alone).
-static struct { VkImageView albedo; } ssgi;
+static struct { VkImageView albedo, normals; } ssgi;
 static VkImageView water_probe;  // (gtao_before_lighting: the lighting's reflection cube, for water_apply_pending)
 static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> overrides it)
     static int env = -2;  // (read once: asked on every draw)
@@ -11440,7 +11440,10 @@ static void gtao_before_lighting(Prog *pr) {
     gtao.dtex = de->tex, gtao.ready = frame + 1;
     memcpy(gtao.cam, c + 12 * 4, sizeof gtao.cam);
     if (ssgi_on()) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
-        ssgi.albedo = VK_NULL_HANDLE;
+        ssgi.albedo = ssgi.normals = VK_NULL_HANDLE;
+        NvnTexEntry *ne = gtao_tex_entry(pr->fi, 2);
+        if (ne && ne->tex->format == 0x25 && ne->tex->width == de->tex->width && ne->tex->height == de->tex->height)
+            ssgi.normals = vk_view(ne->tex, &ne->view, ne->has_view, false, pr->fi->tex[2].type);
         for (int i = 2; i < pr->fi->ntex; i++) {
             NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
             if (e && e->tex->format == 0x38 && e->tex->width == de->tex->width && e->tex->height == de->tex->height) {
@@ -11547,6 +11550,68 @@ static void gtao_apply_pending(void) {
     ssgi.albedo = VK_NULL_HANDLE;  // (this frame's G-buffer's: its texture may be gone by the next)
 }
 
+// The camera for shaders.c ssr_common (a, b, c, r0 to r2, the sizes and the flip), from gtao.pc's rows, for a picture of
+// cw x ch and its half; inv: clip space from the world. false: a camera without an inverse
+static bool ssr_camera(float *pc, uint32_t cw, uint32_t ch, double inv[4][4]) {
+    const float *m = gtao.pc;
+    memset(pc, 0, 32 * sizeof *pc);
+    if (!mat4_inverse(m, inv)) return false;
+    static const int xyw[3] = {0, 1, 3};
+    for (int i = 0; i < 3; i++) {
+        pc[i] = m[i], pc[4 + i] = m[4 + i], pc[8 + i] = (float)((double)m[12 + i] - (double)m[16 + i] * m[15]);
+        for (int r = 0; r < 3; r++) pc[12 + r * 4 + i] = (float)inv[r][xyw[i]];
+    }
+    pc[3] = m[11], pc[7] = m[15];
+    pc[11] = 2 * sqrtf(m[4] * m[4] + m[5] * m[5] + m[6] * m[6]) / (float)ch;  // (a pixel's size at 1 m)
+    pc[24] = (float)cw, pc[25] = (float)ch, pc[26] = (float)((cw + 1) / 2), pc[27] = (float)((ch + 1) / 2);
+    pc[28] = m[22];
+    return true;
+}
+
+// The indirect light with a longer reach, past thin things (shaders.c ssgi_v.frag), and mixed into the last frames' where
+// those saw the same spot (ssgi_hist.frag): half the rays or fewer, turned another way each frame. raw, filt: its two
+// images. What to add to the picture; NULL: not possible here, the march of before
+// LARECOMP_SSGI_NEW=0: that one; _RADIUS (metres, 12), _THICK (how thick things are taken to be, metres, 0.5), _HIST (how
+// much of a frame's own light goes in, 0.12; 1: no history)
+static TexBackend *ssgi_new(VkCommandBuffer cb, const VkImageView in[4], VkImageView normals, uint32_t w, uint32_t h, TexBackend *raw, TexBackend *filt, const float *gpc) {
+    extern uint64_t renderer_exec_frame(void);
+    static double last[4][4];  // (the last frame's clip space from the world)
+    static uint64_t frame;
+    static uint32_t lw, lh;
+    static int cur;
+    static VkImage from;
+    float pc[32];
+    double inv[4][4];
+    if (!ssr_camera(pc, w, h, inv)) return NULL;
+    static const int slices[4] = {1, 1, 2, 2}, steps[4] = {6, 6, 6, 10};
+    int l = ssgi_level();
+    uint64_t now = renderer_exec_frame();
+    float cam[12];
+    memcpy(cam, pc + 12, sizeof cam);
+    pc[12] = gpc[20], pc[13] = gtao_env("LARECOMP_SSGI_THICK", 0.5f), pc[14] = (float)slices[l], pc[15] = gtao_env("LARECOMP_SSGI_STEPS", (float)steps[l]);
+    pc[16] = (float)(now & 63), pc[17] = 0.35f;
+    post_pc_big = pc;
+    post_pass(cb, "ssgi_v.frag", (VkImageView[]){in[0], normals, in[2], in[3]}, 4, raw, NULL, false);
+    post_pc_big = gpc;
+    post_pass(cb, "ssgi_blur.frag", (VkImageView[]){post_view(raw), in[0]}, 2, filt, NULL, false);
+    // where a point was: the world from the camera now, plus the camera's place, through the last frame's
+    static const int xyw[3] = {0, 1, 3};
+    for (int i = 0; i < 3; i++) {
+        double o = last[3][xyw[i]];
+        for (int r = 0; r < 3; r++) pc[12 + r * 4 + i] = (float)last[r][xyw[i]], o += (double)gtao.pc[16 + r] * last[r][xyw[i]];
+        pc[15 + i * 4] = (float)o;
+    }
+    TexBackend *old = post_image_f(19 + cur, raw->width, raw->height, VK_FORMAT_R16G16B16A16_SFLOAT), *out = post_image_f(20 - cur, raw->width, raw->height, VK_FORMAT_R16G16B16A16_SFLOAT);
+    bool have = now - frame <= 2 && lw == w && lh == h && old->image == from;
+    pc[31] = have ? gtao_env("LARECOMP_SSGI_HIST", 0.12f) : 1;
+    post_pc_big = pc;
+    post_pass(cb, "ssgi_hist.frag", (VkImageView[]){post_view(filt), post_view(old), in[0]}, 3, out, NULL, false);
+    post_pc_big = gpc;
+    memcpy(last, inv, sizeof last);
+    frame = now, lw = w, lh = h, cur = 1 - cur, from = out->image;
+    return out;
+}
+
 // SSGI, when the lighting pass has ended (its image tb is the bounce light's source and its target): the bounce light
 // at half size from the depth and the lit image, a depth-aware filter, then x the albedo, added onto the lit image
 static int g_ssgi_half = -1;  // (ssgi_apply: LARECOMP_SSGI_HALF; -1 not read yet)
@@ -11570,6 +11635,7 @@ static void ssgi_apply(TexBackend *tb) {
     TexBackend *raw = post_image_f(9, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT), *filt = post_image_f(10, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
     post_pc_big = pc;
     VkImageView in[4] = {gtao.depth, lit};
+    TexBackend *done = NULL;
     post_area_w = hw, post_area_h = hh;
     // The march's taps (6 x slices^2 a pixel) each read the full-size depth and lit image at scattered places: cache
     // misses, not pixels, were its cost (Steam Deck, Lumiose: 4.0 ms at 960x540, 3.75 at the 644x364 part). Half size
@@ -11585,11 +11651,20 @@ static void ssgi_apply(TexBackend *tb) {
         post_pass(cb, pyr ? "ssgi_pyr.frag" : "ssgi_down.frag", in, 2, hc, NULL, false);
         post_area_w = hw, post_area_h = hh;
         in[2] = post_view(hd), in[3] = post_view(hc);
-        post_pass(cb, pyr ? "ssgi_p.frag" : "ssgi_h.frag", in, 4, raw, NULL, false);
+        static int fresh = -1;
+        if (fresh < 0) fresh = gtao_env("LARECOMP_SSGI_NEW", 1) != 0;
+        if (pyr && fresh && ssgi.normals && light_alt()) {
+            if (!getenv("LARECOMP_SSGI_RADIUS")) pc[20] = 12;
+            done = ssgi_new(cb, in, ssgi.normals, w, h, raw, filt, pc);
+        }
+        if (!done) post_pass(cb, pyr ? "ssgi_p.frag" : "ssgi_h.frag", in, 4, raw, NULL, false);
     } else post_pass(cb, "ssgi.frag", in, 2, raw, NULL, false);
-    VkImageView bin[2] = {post_view(raw), gtao.depth};
-    post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);
-    VkImageView ain[3] = {post_view(filt), gtao.depth, ssgi.albedo};
+    if (!done) {
+        VkImageView bin[2] = {post_view(raw), gtao.depth};
+        post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);
+        done = filt;
+    }
+    VkImageView ain[3] = {post_view(done), gtao.depth, ssgi.albedo};
     post_area_w = w, post_area_h = h;
     post_pass_ex(cb, "ssgi_apply.frag", ain, 3, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 4);
     post_area_w = post_area_h = 0;

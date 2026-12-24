@@ -296,16 +296,29 @@ static unsigned dlssg_exts(VkInstance inst, VkPhysicalDevice phys, VkExtensionPr
     return n;
 }
 
+static bool dlssg_lacks;  // an extension frame generation asks for isn't there: it stays off (dlssg_init)
+
+// (one the loader doesn't have would fail vkCreateInstance, so the game wouldn't start, with frame generation off as well)
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) {
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
     if (!ngx_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
-    for (unsigned i = 0; i < ni; i++)
-        if (!listed(ext, *n, ie[i]) && *n < max) ext[(*n)++] = ie[i];
     static VkExtensionProperties kept[16];  // (NGX's list may not outlive the call)
     unsigned k = dlssg_exts(VK_NULL_HANDLE, VK_NULL_HANDLE, kept);
-    for (unsigned i = 0; i < k; i++)
-        if (!listed(ext, *n, kept[i].extensionName) && *n < max) ext[(*n)++] = kept[i].extensionName;
+    uint32_t nhave = 0;
+    vkEnumerateInstanceExtensionProperties(NULL, &nhave, NULL);
+    VkExtensionProperties *have = calloc(nhave ? nhave : 1, sizeof *have);
+    if (!have || vkEnumerateInstanceExtensionProperties(NULL, &nhave, have) < 0) nhave = 0;
+    for (unsigned i = 0; i < ni + k; i++) {
+        const char *e = i < ni ? ie[i] : kept[i - ni].extensionName;
+        if (listed(ext, *n, e)) continue;
+        bool ok = false;
+        for (uint32_t h = 0; h < nhave && !ok; h++) ok = !strcmp(have[h].extensionName, e);
+        if (ok && *n < max) { ext[(*n)++] = e; continue; }
+        LOG("[%s] the Vulkan loader lacks %s, which NGX asks for\n", i < ni ? "dlaa" : "dlssg", e);
+        if (i >= ni) dlssg_lacks = true;
+    }
+    free(have);
 }
 
 void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext,
@@ -322,6 +335,7 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
         if (i >= nd) LOG("[dlssg] device extension %s\n", e);
         if (!ok) LOG("[dlaa] the device lacks %s, which NGX asks for\n", e);
         else if (!listed(ext, *n, e) && *n < max) ext[(*n)++] = e;
+        if (i >= nd && !listed(ext, *n, e)) dlssg_lacks = true;
     }
 }
 
@@ -627,14 +641,14 @@ static void dlssg_init(NgxParam *caps) {
         p_getu(caps, "FrameGeneration.MinDriverVersionMinor", &minor);
         p_getu(caps, "DLSSG.MultiFrameCountMax", &most);
     }
-    G.driver_old = old != 0;
-    if (avail) {
+    G.driver_old = old || dlssg_lacks;
+    if (avail && !dlssg_lacks) {
         G.most = most < 1 ? 1 : most > 3 ? 3 : (int)most;
         LOG("[dlssg] available: %d frame%s between two of the game's at most\n", G.most, G.most > 1 ? "s" : "");
         return;
     }
-    G.why = old ? DLAA_WHY_REFUSED : DLSSG_WHY_CARD_OLD, G.why_code = NGX_OK(init) ? 0 : (unsigned)init;
-    LOG("[dlssg] not available (NGX's result %08x%s, needs driver %u.%u)\n", (unsigned)init, old ? ", the driver needs an update" : "", major, minor);
+    G.why = G.driver_old ? DLAA_WHY_REFUSED : DLSSG_WHY_CARD_OLD, G.why_code = NGX_OK(init) ? 0 : (unsigned)init;
+    LOG("[dlssg] not available (NGX's result %08x%s, needs driver %u.%u)\n", (unsigned)init, old ? ", the driver needs an update" : dlssg_lacks ? ", an extension is missing" : "", major, minor);
 }
 
 int vk_dlssg_most(void) { return G.stopped ? 0 : G.most; }

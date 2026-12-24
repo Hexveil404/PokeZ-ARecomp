@@ -57,6 +57,8 @@ OF="-O2 -Itools/za/ooz_posix -include tools/za/ooz_posix/ooz_posix.h -include sy
 g++ $OF -Dmain=ooz_main -c $O/kraken.cpp -o build/ooz/kraken.o && g++ $OF -c $O/bitknit.cpp -o build/ooz/bitknit.o &&
     g++ $OF -c $O/lzna.cpp -o build/ooz/lzna.o && g++ $OF -c $O/oodec.cpp -o build/ooz/oodec.o &&
     g++ build/ooz/kraken.o build/ooz/bitknit.o build/ooz/lzna.o build/ooz/oodec.o -o build/ooz/oodec
+mkdir -p build/hd  # (the HD texture pack's helper, --hdpack)
+gcc -O2 -shared -fPIC -o build/hd/hd_native.so tools/za/hd_native.c
 PV=$L/prompts-venv
 if [ ! -f "$PV/.ok" ]; then
     rm -rf "$PV" && "$PY" -m venv "$PV"

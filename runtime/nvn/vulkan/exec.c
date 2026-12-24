@@ -12064,7 +12064,7 @@ static Prog *sun_twin(Prog *pr) {
 
 // F1 > Soft shadows. LARECOMP_SOFT=<0/1> overrides it, _SUN (metres of blur a metre behind the edge: 0.02; the real sun's
 // is 0.005), _MAX (the widest, metres: 0.8), _BLUR=0 (the noise left in)
-static struct { NvnTexture *mask; VkImageView depth; float fx, fy; } soft;
+static struct { NvnTexture *mask, *of; VkImageView depth; float fx, fy; } soft;  // (of: the depth's texture)
 static bool soft_on(void) {
     static int env = -2;  // (read once: asked on every draw)
     if (env == -2) { const char *e = getenv("LARECOMP_SOFT"); env = e ? atoi(e) != 0 : -1; }
@@ -12088,7 +12088,7 @@ static void sun_mark(Prog *pr) {
     NvnTexture *t = st.rt.color[0];
     const float *vp = st.viewport[0];
     NvnTexEntry *de = gtao_tex_entry(pr->fi, 0);
-    soft.mask = t, soft.depth = de && de->tex->backend ? vk_view(de->tex, &de->view, de->has_view, false, pr->fi->tex[0].type) : VK_NULL_HANDLE;
+    soft.mask = t, soft.of = de ? de->tex : NULL, soft.depth = de && de->tex->backend ? vk_view(de->tex, &de->view, de->has_view, false, pr->fi->tex[0].type) : VK_NULL_HANDLE;
     soft.fx = vp[2] > 0 ? fminf(1, (vp[0] + vp[2]) / (float)t->width) : 1, soft.fy = vp[3] > 0 ? fminf(1, (vp[1] + vp[3]) / (float)t->height) : 1;
 }
 static void sun_blur_pending(void) {
@@ -13465,6 +13465,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
 
 static void gtao_forget(NvnTexture *t) {
     if (gtao.target == t) gtao.target = NULL;
+    if (soft.mask == t || soft.of == t) soft.mask = soft.of = NULL, soft.depth = VK_NULL_HANDLE;  // (between its draw and the pass' end)
     if (water.target == t || water.depth == t) water.pending = false, water.target = water.depth = NULL;
 }
 

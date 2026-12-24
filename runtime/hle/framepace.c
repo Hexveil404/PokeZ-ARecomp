@@ -155,14 +155,19 @@ static int za_fps_chosen(void) {      // (0: off)
     return n < ZA_FPS_MAX ? n : ZA_FPS_MAX;
 }
 bool za_uncapped(void) { return za_fps_chosen() == ZA_FPS_MAX; }
+int za_fps_fixed(void) {              // (vulkan/fg_present.c) the rate of a game version that only has its own two; 0: any
+    return za_fps_chosen() ? 0 : g_settings.fps60 ? 60 : 30;
+}
+#ifndef __APPLE__
+uint64_t vk_fg_period(void);          // (vulkan/fg_present.c)
+#endif
 int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and objects.c present_pace)
     int n = za_fps_chosen();
     int hz = (int)((g_display_mhz + 500) / 1000);  // (a frame a refresh is the most such a display shows)
     if (hz >= ZA_FPS_MIN && n > hz) n = hz;
 #ifndef __APPLE__
-    extern int vk_fg_fps_limit(void);  // (vulkan/fg_present.c: with frame generation each frame takes several refreshes)
-    int most = n ? vk_fg_fps_limit() : 0;
-    if (most && n > most) n = most;
+    uint64_t p = n ? vk_fg_period() : 0;  // (with frame generation each frame takes several refreshes; rounded up here)
+    if (p && (uint64_t)n * p > 1000000000ull) n = (int)((999999999ull + p) / p);
 #endif
     return n;
 }
@@ -174,6 +179,10 @@ static bool za_resync;                // (za_pace_wait: its schedule starts agai
 static bool za_below;                 // (rate_step: the cap isn't reached, so there is no schedule to catch up with)
 uint64_t za_frame_period(void) {      // (a frame at the cap; 0: fps_target off)
     uint64_t n = (uint64_t)za_fps_target();
+#ifndef __APPLE__
+    uint64_t p = n ? vk_fg_period() : 0;  // (frame generation's limit isn't always a whole number: 165 Hz at 2x is 82.5)
+    if (n && p * n > 1000000000ull) return p;
+#endif
     return n ? (1000000000ull + n - 1) / n : 0;  // (rounded up, as the game's own 16,666,667 and 33,333,334: rounded down, 15
                                                  // frames at 75 fps end just short of an animation's sixth frame)
 }

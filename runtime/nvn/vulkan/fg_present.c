@@ -41,6 +41,7 @@
 extern volatile uint32_t g_display_any_mhz;  // (device.c ui_run: the display's rate, waited for or not)
 extern volatile uint32_t g_display_mhz;      // (framepace.c: ... 0 when the frames don't wait for it)
 uint64_t za_frame_period(void);              // (framepace.c)
+int za_fps_fixed(void);                      // (framepace.c)
 
 static VkQueue queue2;             // (VK_NULL_HANDLE: the one queue)
 static bool device_up;
@@ -56,16 +57,19 @@ static bool env_off(void) {
 int vk_fg_state(void) {
     if (g_vk.dozen) return FG_DX12;
     if (g_vkc.render_pass || g_vkc.sync1 || env_off() || !vk_fg_gpu_ok()) return FG_GPU;
-    return g_display_any_mhz && g_display_any_mhz < 59000 ? FG_DISPLAY : FG_READY;  // (each of the game's frames takes two refreshes)
+    return vk_fg_most() > 1 ? FG_READY : za_fps_fixed() > 30 ? FG_FIXED : FG_DISPLAY;
+}
+// Each of the game's frames takes n refreshes of the display, and the game isn't made to run below 30. Game versions without
+// the any-rate patches can't be slowed down for it: there the display must have room for n times their 60 (or 30)
+int vk_fg_most(void) {
+    int hz = (int)((g_display_any_mhz + 500) / 1000), fixed = za_fps_fixed(), n = FG_MAX;
+    while (hz && n > 1 && n * (fixed ? fixed : 30) > hz) n--;
+    return n;
 }
 int vk_fg_want(void) {
     int n = ENV("LARECOMP_FRAMEGEN") ? atoi(ENV("LARECOMP_FRAMEGEN")) : g_settings.frame_generation;
     if (n < 2 || !device_up || vk_fg_state() != FG_READY) return 1;
-    if (n > FG_MAX) n = FG_MAX;
-    // (each frame of the game's takes n refreshes of the display, and it isn't made to run below 30)
-    uint32_t hz = (g_display_any_mhz + 500) / 1000;
-    while (n > 2 && hz && hz / (uint32_t)n < 30) n--;
-    return n;
+    return n < vk_fg_most() ? n : vk_fg_most();
 }
 int vk_fg_n(void) { return atomic_load_explicit(&fg_n, memory_order_relaxed); }
 bool vk_fg_stale(void) { return vk_fg_want() != vk_fg_n(); }
@@ -73,13 +77,13 @@ bool vk_fg_stale(void) { return vk_fg_want() != vk_fg_n(); }
 // More frames than the display shows would be made for nothing, and with the frames waiting for the display they would
 // queue up. Where they don't wait for it, a little below its rate, so that a G-SYNC or FreeSync display stays the one
 // that waits (the margin NVIDIA's own limiter leaves: 157 of 165, 224 of 240)
-int vk_fg_fps_limit(void) {
+uint64_t vk_fg_period(void) {
     int n = vk_fg_n();
     double hz = g_display_any_mhz / 1000.0;
     if (n < 2 || hz < 1) return 0;
     if (!g_display_mhz) hz -= hz * hz / 3600;
-    int fps = (int)(hz / n + 0.01);
-    return fps < 30 ? 30 : fps;
+    double p = 1e9 * n / hz;  // (as it is, not a whole number of frames a second: 59 for 59.94 would repeat a frame every second)
+    return p > 33333334 ? 33333334 : (uint64_t)ceil(p);
 }
 
 // One batch of window images waits to be shown, one is on the GPU, one is being recorded, and the display has one or two.
@@ -99,7 +103,8 @@ static SDL_Thread *threads[2];
 
 static struct {
     uint64_t at, ready, period;    // the last batch: its first frame's time, when it was drawn, the frame time gone by
-    double mean;
+    double mean;                   // (0: not known yet)
+    int odd;                       // hitches in a row
     uint64_t spare[16];            // ... and how long each of the last 16 waited
     uint32_t i;
     uint64_t late, batches, waited;
@@ -108,14 +113,18 @@ static struct {
 // The game's frame time: the cap's when the frames come at it, else a running mean of when they arrive
 static uint64_t frame_time(uint64_t ready) {
     uint64_t cap = za_frame_period(), dt = ready - pace.ready;
-    if (dt < 4 * (uint64_t)pace.mean) pace.mean += ((double)dt - pace.mean) * 0.08;
+    // (a frame of four times that is a hitch and says nothing. The third in a row is the frame rate: with a cap of 208 fps
+    // - a 480 Hz display, 2x - a game at 50 is always that slow, and without this the made frames were shown for 5 ms, the
+    // game's own for 15)
+    if (dt < 4 * (uint64_t)pace.mean) pace.mean += ((double)dt - pace.mean) * 0.08, pace.odd = 0;
+    else if (++pace.odd >= 3) pace.mean = (double)dt, pace.odd = 0;
     return cap && fabs(pace.mean - (double)cap) < (double)cap * 0.03 ? cap : (uint64_t)pace.mean;
 }
 
 static uint64_t batch_start(uint64_t ready) {
     bool again = !pace.ready || ready - pace.ready > 100000000ull;  // (a load, a pause: nothing to go by)
-    if (again) pace.period = za_frame_period() ? za_frame_period() : 16666667ull, pace.mean = (double)pace.period;
-    else pace.period = frame_time(ready);
+    if (!pace.mean) pace.mean = za_frame_period() ? (double)za_frame_period() : 16666667;
+    pace.period = again ? (uint64_t)pace.mean : frame_time(ready);  // (after a load: the frame time from before it)
     uint64_t at = again ? ready : pace.at + pace.period;
     pace.batches++;
     if (at < ready) at = ready, pace.late++;
@@ -250,7 +259,7 @@ void vk_fg_made_swapchain(void) {  // (the render thread; the recorder and the p
         if (!threads[0] || !threads[1]) FATAL("[framegen] no thread: %s\n", SDL_GetError());
     }
     if (n == was) return;
-    pace.ready = 0;
+    pace.ready = 0, pace.mean = 0, pace.odd = 0;
     if (was > 1) LOG("[framegen] %llu of the game's frames shown, %llu of them late\n", (unsigned long long)pace.batches, (unsigned long long)pace.late);
     pace.batches = pace.late = 0;
     if (n > 1) LOG("[framegen] on: %d frames shown for each of the game's\n", n);

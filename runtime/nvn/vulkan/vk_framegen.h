@@ -12,13 +12,14 @@ extern "C" {
 enum { FG_MAX = 4 };  // (the most frames shown for each of the game's)
 
 // ---- the setting (fg_present.c)
-enum { FG_READY, FG_DX12, FG_GPU, FG_DISPLAY };
+enum { FG_READY, FG_DX12, FG_GPU, FG_DISPLAY, FG_FIXED };
 int vk_fg_state(void);        // whether it can work here, or why not (menu.mm)
+int vk_fg_most(void);         // the most frames for each of the game's that the display has room for (1: it can't be on)
 int vk_fg_want(void);         // frames to show for each of the game's: the setting, as far as the display goes. 1: off
 int vk_fg_n(void);            // ... that the swapchain is made for
 bool vk_fg_stale(void);       // the two differ: a new swapchain
 uint32_t vk_fg_images(void);  // how many window images it wants
-int vk_fg_fps_limit(void);    // the most frames a second the game may make with it (0: no limit; framepace.c)
+uint64_t vk_fg_period(void);  // the least time between two of the game's frames with it, ns (0: no limit; framepace.c)
 void vk_fg_rates(double *game, double *shown);  // frames a second over the last half second, for the FPS counter (0: off)
 
 // ---- the device, its swapchain (device.c)

@@ -954,6 +954,10 @@ static void tab_display(bool in_game) {
                                "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Precisa da API gráfica em Vulkan.")
             : st == FG_DISPLAY ? TR("Shows generated frames between the game's own, so motion looks smoother. Needs a display of 60 Hz or more.",
                                     "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Precisa de uma tela de 60 Hz ou mais.")
+            : st == FG_FIXED ? TR("Shows generated frames between the game's own, so motion looks smoother. This version of the game always runs at "
+                                  "60 FPS (or 30), so it needs a display of 120 Hz or more.",
+                                  "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Esta versão do jogo sempre roda a "
+                                  "60 FPS (ou 30), então precisa de uma tela de 120 Hz ou mais.")
             : st == FG_GPU ? TR("Shows generated frames between the game's own, so motion looks smoother. This graphics card or its driver lacks what it needs.",
                                 "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Esta placa de vídeo ou o driver dela não "
                                 "tem o que é preciso.")
@@ -967,9 +971,11 @@ static void tab_display(bool in_game) {
                  "pouco mais tarde (uns 8 ms em 2x a 60 FPS). Em placas NVIDIA, o NVIDIA Reflex liga junto para compensar. A "
                  "taxa de quadros do próprio jogo é limitada ao que cabe na sua tela: em 2x, metade da taxa de atualização. "
                  "As bordas de coisas em movimento podem tremer.\nCPU: baixo. GPU: baixo a médio.");
-        int m = st == FG_READY && g_settings.frame_generation >= 2 ? g_settings.frame_generation - 1 : 0;
+        // (only as many as the display has room for: the setting may be from another one)
+        const int most = st == FG_READY ? vk_fg_most() : 1;
+        int m = g_settings.frame_generation < 2 ? 0 : (g_settings.frame_generation < most ? g_settings.frame_generation : most) - 1;
         if (st != FG_READY) opt_disable_next();
-        if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, 4, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
+        if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, most, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
     }
     if (!menu_la_rows()) {  // NVIDIA Reflex (runtime/nvn/vulkan/reflex.c): applies at once
         const char *modes[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("On + Boost", "Ligado + Boost")};

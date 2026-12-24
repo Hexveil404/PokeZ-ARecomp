@@ -640,7 +640,11 @@ static const char *builtin_src(const char *name, int *stage) {
         "  vec2 n = vec2(uv.x * 2.0 - 1.0, (uv.y * 2.0 - 1.0) * pc.prm.z);\n"
         "  return n.x * pc.m0 + n.y * pc.m1 + d * pc.m2 + pc.m3;\n"
         "}\n"
-        "vec3 wpos(vec2 uv, float d) { vec4 p = wpos4(uv, d); return p.xyz / p.w; }\n";
+        "vec3 wpos(vec2 uv, float d) { vec4 p = wpos4(uv, d); return p.xyz / p.w; }\n"
+        // where the half-size texel ip lies in the picture: at the centre of the full-size texel whose depth it goes by.
+        // (Its own centre is the corner between four of those: rounding chose one of them, row by row, and a point given
+        // the depth of the row above it was under flat ground, which then lit it - all of the ground at 4K, stripes below)
+        "vec2 half_uv(vec2 ip) { return (ip * 2.0 + 0.5) / pc.sz.zw; }\n";
     // gtao_h.frag: the march's taps from gtao_down.frag's half-size depth (t2) - a 4x smaller image for the scattered
     // reads, the same as SSGI's (exec.c gtao_before_lighting, LARECOMP_GTAO_HALF). The point and its normal still read
     // the full-size depth (and t1, the G-buffer's normals, when cam.w > 0).
@@ -655,7 +659,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "#ifdef GTAO_HALF\n"
                 "vec3 pos_far(vec2 u) {\n"
                 "  ivec2 ip = clamp(ivec2(u * pc.sz.xy), ivec2(0), ivec2(pc.sz.xy) - 1);\n"
-                "  return wpos((vec2(ip) * 2.0 + 0.5) / pc.sz.zw, texelFetch(t2, ip, 0).r);\n"  // (the full-size texel it holds)
+                "  return wpos(half_uv(vec2(ip)), texelFetch(t2, ip, 0).r);\n"
                 "}\n"
                 "#else\n"
                 "vec3 pos_far(vec2 u) { return pos_at(u); }\n"
@@ -663,7 +667,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
                 "float facos(float x) { float r = -0.156583 * abs(x) + HALF_PI; r *= sqrt(1.0 - abs(x)); return x >= 0.0 ? r : PI - r; }\n"
                 "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.xy;\n"
+                "  vec2 uv = half_uv(gl_FragCoord.xy - 0.5);\n"
                 "  float d = depth_at(t0, uv);\n"
                 "  vec4 P4 = wpos4(uv, d);\n"
                 "  if (abs(P4.w) < 1e-7) { o = vec4(1.0); return; }\n"
@@ -774,13 +778,13 @@ static const char *builtin_src(const char *name, int *stage) {
         if (!src) {
             static const char body[] =
                 "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.xy;\n"
+                "  vec2 uv = half_uv(gl_FragCoord.xy - 0.5);\n"
                 "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
                 "  if (abs(c4.w) < 1e-7) { o = vec4(1.0); return; }\n"
                 "  float cd = length(c4.xyz / c4.w - pc.cam.xyz);\n"
                 "  float sum = 0.0, wsum = 0.0;\n"
                 "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
-                "    vec2 u = uv + vec2(x, y) / pc.sz.xy;\n"
+                "    vec2 u = half_uv(gl_FragCoord.xy - 0.5 + vec2(x, y));\n"
                 "    vec4 p4 = wpos4(u, depth_at(t1, u));\n"
                 "    float sd = abs(p4.w) < 1e-7 ? 1e9 : length(p4.xyz / p4.w - pc.cam.xyz);\n"
                 "    float w = exp(-abs(sd - cd) / (0.03 * cd + 0.01)) * (1.0 / (1.0 + float(x * x + y * y) * 0.25));\n"
@@ -806,11 +810,11 @@ static const char *builtin_src(const char *name, int *stage) {
                 // (a background texel's AO doesn't spill onto a character's arm in front of it)
                 "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
                 "  float cd = abs(c4.w) < 1e-7 ? 1e9 : length(c4.xyz / c4.w - pc.cam.xyz);\n"
-                "  vec2 hp = uv * pc.sz.xy - 0.5, b = floor(hp), fr = hp - b;\n"
+                "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = floor(hp), fr = hp - b;\n"
                 "  float v = 0.0, ws = 0.0;\n"
                 "  for (int k = 0; k < 4; k++) {\n"
                 "    vec2 o2 = vec2(k & 1, k >> 1), tc = b + o2;\n"
-                "    vec2 tuv = (tc + 0.5) / pc.sz.xy;\n"
+                "    vec2 tuv = half_uv(tc);\n"
                 "    vec4 t4 = wpos4(tuv, depth_at(t1, tuv));\n"
                 "    float td = abs(t4.w) < 1e-7 ? 1e9 : length(t4.xyz / t4.w - pc.cam.xyz);\n"
                 "    float bw = (o2.x > 0.5 ? fr.x : 1.0 - fr.x) * (o2.y > 0.5 ? fr.y : 1.0 - fr.y) + 1e-3;\n"
@@ -848,7 +852,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "vec3 pos_at(vec2 uv) { return wpos(uv, depth_at(t0, uv)); }\n"
                 "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
                 "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.xy;\n"
+                "  vec2 uv = half_uv(gl_FragCoord.xy - 0.5);\n"
                 "  float d = depth_at(t0, uv);\n"
                 "  vec4 P4 = wpos4(uv, d);\n"
                 "  if (abs(P4.w) < 1e-7) { o = vec4(0.0); return; }\n"
@@ -883,7 +887,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "#ifdef SSGI_HALF\n"
                 "        ivec2 ip = clamp(ivec2(su * pc.sz.xy), ivec2(0), ivec2(pc.sz.xy) - 1);\n"
                 "        float sd = texelFetch(t2, ip, 0).r;\n"
-                "        vec4 Q4 = wpos4((vec2(ip) * 2.0 + 0.5) / pc.sz.zw, sd);\n"  // (the full-size texel it holds)
+                "        vec4 Q4 = wpos4(half_uv(vec2(ip)), sd);\n"
                 "#else\n"
                 "        float sd = depth_at(t0, su);\n"
                 "        vec4 Q4 = wpos4(su, sd);\n"
@@ -936,14 +940,14 @@ static const char *builtin_src(const char *name, int *stage) {
         if (!src) {
             static const char body[] =
                 "void main() {\n"
-                "  vec2 uv = gl_FragCoord.xy / pc.sz.xy;\n"
+                "  vec2 uv = half_uv(gl_FragCoord.xy - 0.5);\n"
                 "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
                 "  if (abs(c4.w) < 1e-7) { o = vec4(0.0); return; }\n"
                 "  float cd = length(c4.xyz / c4.w - pc.cam.xyz);\n"
                 "  vec3 sum = vec3(0.0);\n"
                 "  float wsum = 0.0;\n"
                 "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
-                "    vec2 u = uv + vec2(x, y) / pc.sz.xy;\n"
+                "    vec2 u = half_uv(gl_FragCoord.xy - 0.5 + vec2(x, y));\n"
                 "    vec4 p4 = wpos4(u, depth_at(t1, u));\n"
                 "    float sd = abs(p4.w) < 1e-7 ? 1e9 : length(p4.xyz / p4.w - pc.cam.xyz);\n"
                 "    float w = exp(-abs(sd - cd) / (0.03 * cd + 0.01)) * (1.0 / (1.0 + float(x * x + y * y) * 0.25));\n"
@@ -970,12 +974,12 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec2 uv = gl_FragCoord.xy / pc.sz.zw;\n"
                 "  vec4 c4 = wpos4(uv, depth_at(t1, uv));\n"
                 "  float cd = abs(c4.w) < 1e-7 ? 1e9 : length(c4.xyz / c4.w - pc.cam.xyz);\n"
-                "  vec2 hp = uv * pc.sz.xy - 0.5, b = floor(hp), fr = hp - b;\n"
+                "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = floor(hp), fr = hp - b;\n"
                 "  vec3 v = vec3(0.0);\n"
                 "  float ws = 0.0;\n"
                 "  for (int k = 0; k < 4; k++) {\n"
                 "    vec2 o2 = vec2(k & 1, k >> 1), tc = b + o2;\n"
-                "    vec2 tuv = (tc + 0.5) / pc.sz.xy;\n"
+                "    vec2 tuv = half_uv(tc);\n"
                 "    vec4 t4 = wpos4(tuv, depth_at(t1, tuv));\n"
                 "    float td = abs(t4.w) < 1e-7 ? 1e9 : length(t4.xyz / t4.w - pc.cam.xyz);\n"
                 "    float bw = (o2.x > 0.5 ? fr.x : 1.0 - fr.x) * (o2.y > 0.5 ? fr.y : 1.0 - fr.y) + 1e-3;\n"

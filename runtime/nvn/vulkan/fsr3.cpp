@@ -98,8 +98,8 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     d.commandList = (void *)cmd;
     const uint32_t rd = FFX_API_RESOURCE_STATE_GENERIC_READ;
-    d.color = res(f->color, f->color_format, f->ow, f->oh, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
-    d.depth = res(f->depth, f->depth_format, f->ow, f->oh, rd, 0);
+    d.color = res(f->color, f->color_format, f->cw, f->ch, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
+    d.depth = res(f->depth, f->depth_format, f->cw, f->ch, rd, 0);
     d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
     d.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->w, f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
     d.output = res(f->out, f->out_format, f->ow, f->oh, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);

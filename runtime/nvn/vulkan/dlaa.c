@@ -406,11 +406,11 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     bool reset = f->reset;
     (void)dev;
     reap();
-    // the model: LARECOMP_DLAA_PRESET=<n> (NVSDK_NGX_DLSS_Hint_Render_Preset: 0 the DLL's default, 6 F, 10 J, 11 K
-    // transformer...), as a hint for every quality value; unset: K, or F when upscaling with F1 > DLSS model Fast - at 4K
-    // Performance 1.0 ms instead of 2.5 on an RTX 4070 (an older DLSS ignores what it doesn't know)
+    // the model (F1 > DLSS model; LARECOMP_DLAA_PRESET=<n> overrides it), as a hint for every quality value:
+    // NVSDK_NGX_DLSS_Hint_Render_Preset, 0 the DLL's own choice for the mode, 6 F, 10 J, 11 K, 12 L, 13 M (an older DLSS
+    // ignores what it doesn't know)
     const char *pe = getenv("LARECOMP_DLAA_PRESET");
-    unsigned pr = pe ? (unsigned)atoi(pe) : g_settings.dlss_model && f->w < f->ow ? 6u : 11u;
+    unsigned pr = pe ? (unsigned)atoi(pe) : (unsigned)g_settings.dlss_model;
     if (N.feat[sl] && N.model[sl] != pr) retire(sl);
     if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h || N.fow[sl] != f->ow || N.foh[sl] != f->oh)) retire(sl);  // (another size: a new feature)
     if (!N.feat[sl]) {
@@ -450,15 +450,15 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         N.model[sl] = pr, N.fw[sl] = f->w, N.fh[sl] = f->h, N.fow[sl] = f->ow, N.foh[sl] = f->oh;
         reset = true;
         if (sl) LOG("[dlaa] DLSS feature %d (clothing screen's character) created at %ux%u\n", sl, f->w, f->h);
-        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (preset %c, %s)\n", f->w, f->h, f->ow, f->oh, pr ? 'A' + (int)pr - 1 : '-',
+        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (preset %c, %s)\n", f->w, f->h, f->ow, f->oh, pr ? 'A' + (int)pr - 1 : '0',
                  mode == NGX_PERFQ_DLAA ? "DLAA" : mode == NGX_PERFQ_MAXQUALITY ? "DLSS Quality"
                  : mode == NGX_PERFQ_BALANCED ? "DLSS Balanced" : mode == NGX_PERFQ_MAXPERF ? "DLSS Performance"
                  : "DLSS Ultra Performance");
     }
     // (the picture and its depth: images of the shown size, drawn in their top-left w x h - the subrect below)
-    NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->ow, f->oh, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->cw, f->ch, VK_IMAGE_ASPECT_COLOR_BIT, false);
     NgxResourceVK ro = res_image(f->out_view, f->out, f->out_format, f->ow, f->oh, VK_IMAGE_ASPECT_COLOR_BIT, true);
-    NgxResourceVK rz = res_image(f->depth_view, f->depth, f->depth_format, f->ow, f->oh, VK_IMAGE_ASPECT_DEPTH_BIT, false);
+    NgxResourceVK rz = res_image(f->depth_view, f->depth, f->depth_format, f->cw, f->ch, VK_IMAGE_ASPECT_DEPTH_BIT, false);
     NgxResourceVK rm = res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
     // LARECOMP_DLAA_JX / _JY = -1: the jitter handed over the other way on that axis (test)
     static float sx = 0, sy = 0;

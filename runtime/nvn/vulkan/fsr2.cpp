@@ -92,8 +92,8 @@ bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     }
     FfxFsr2DispatchDescription d = {};
     d.commandList = ffxGetCommandListVK(cmd);
-    d.color = ffxGetTextureResourceVK(&ctx, f->color, f->color_view, f->ow, f->oh, f->color_format, L"FSR2_InputColor");
-    d.depth = ffxGetTextureResourceVK(&ctx, f->depth, f->depth_view, f->ow, f->oh, f->depth_format, L"FSR2_InputDepth");
+    d.color = ffxGetTextureResourceVK(&ctx, f->color, f->color_view, f->cw, f->ch, f->color_format, L"FSR2_InputColor");
+    d.depth = ffxGetTextureResourceVK(&ctx, f->depth, f->depth_view, f->cw, f->ch, f->depth_format, L"FSR2_InputDepth");
     d.motionVectors = ffxGetTextureResourceVK(&ctx, f->mv, f->mv_view, f->w, f->h, VK_FORMAT_R16G16_SFLOAT, L"FSR2_InputMotionVectors");
     d.reactive = ffxGetTextureResourceVK(&ctx, f->reactive, f->reactive_view, f->w, f->h, VK_FORMAT_R8_UNORM, L"FSR2_InputReactiveMap");
     d.output = ffxGetTextureResourceVK(&ctx, f->out, f->out_view, f->ow, f->oh, f->out_format, L"FSR2_OutputUpscaledColor",

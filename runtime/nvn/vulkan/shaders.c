@@ -262,11 +262,13 @@ static const char *builtin_src(const char *name, int *stage) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
-               "layout(push_constant) uniform F { layout(offset = 32) vec4 pf; };\n"  // (the screen filter)
+               "layout(push_constant) uniform F { layout(offset = 16) vec4 crop; vec4 pf; };\n"  // (pf: the screen filter)
                "layout(location = 0) in vec2 uv;\n"
                "layout(location = 0) out vec4 o;\n"
                "void main() {\n"
-               "  vec3 c = texture(t, uv).rgb;\n"
+               // (only the picture's own texels: enlarged, its last ones were blended with what lies past them in the image)
+               "  vec2 q = 0.5 / vec2(textureSize(t, 0)), e = crop.xy + crop.zw;\n"
+               "  vec3 c = texture(t, clamp(uv, min(crop.xy, e) + q, max(crop.xy, e) - q)).rgb;\n"
                SCREEN_FILTER_SRC("vec3")
                "  o = vec4(c, 1.0);\n"
                "}\n";
@@ -679,8 +681,10 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec2 px = 1.0 / pc.sz.zw;\n"
                 "  vec3 Pl = pos_at(uv - vec2(px.x * 2.0, 0.0)), Pr = pos_at(uv + vec2(px.x * 2.0, 0.0));\n"
                 "  vec3 Pu = pos_at(uv - vec2(0.0, px.y * 2.0)), Pd = pos_at(uv + vec2(0.0, px.y * 2.0));\n"
-                "  vec3 dx = length(Pr - P) < length(P - Pl) ? Pr - P : P - Pl;\n"
-                "  vec3 dy = length(Pd - P) < length(P - Pu) ? Pd - P : P - Pu;\n"
+                // (at the picture's edge: the neighbour inside it - past the edge there is no depth, only the edge's again)
+                "  bvec2 lo = lessThan(uv, px * 2.0), hi = greaterThan(uv, 1.0 - px * 2.0);\n"
+                "  vec3 dx = lo.x || !hi.x && length(Pr - P) < length(P - Pl) ? Pr - P : P - Pl;\n"
+                "  vec3 dy = lo.y || !hi.y && length(Pd - P) < length(P - Pu) ? Pd - P : P - Pu;\n"
                 "  vec3 N = normalize(cross(dy, dx));\n"
                 // cam.w > 0: t1 is the G-buffer's normals - the game's own, smooth across a character's polygons (the
                 // depth's are flat per polygon: on faces and bodies close up the AO changed at each polygon's edge, in
@@ -863,8 +867,10 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec2 px = 1.0 / pc.sz.zw;\n"
                 "  vec3 Pl = pos_at(uv - vec2(px.x * 2.0, 0.0)), Pr = pos_at(uv + vec2(px.x * 2.0, 0.0));\n"
                 "  vec3 Pu = pos_at(uv - vec2(0.0, px.y * 2.0)), Pd = pos_at(uv + vec2(0.0, px.y * 2.0));\n"
-                "  vec3 dx = length(Pr - P) < length(P - Pl) ? Pr - P : P - Pl;\n"
-                "  vec3 dy = length(Pd - P) < length(P - Pu) ? Pd - P : P - Pu;\n"
+                // (at the picture's edge: the neighbour inside it - past the edge there is no depth, only the edge's again)
+                "  bvec2 lo = lessThan(uv, px * 2.0), hi = greaterThan(uv, 1.0 - px * 2.0);\n"
+                "  vec3 dx = lo.x || !hi.x && length(Pr - P) < length(P - Pl) ? Pr - P : P - Pl;\n"
+                "  vec3 dy = lo.y || !hi.y && length(Pd - P) < length(P - Pu) ? Pd - P : P - Pu;\n"
                 "  vec3 N = normalize(cross(dy, dx));\n"
                 "  if (dot(N, V) < 0.0) N = -N;\n"
                 "  float radius = pc.prm.x;\n"
@@ -1073,7 +1079,9 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec2 px = 1.0 / pc.sz.zw, ex = vec2(px.x, 0.0), ey = vec2(0.0, px.y);\n"
                 "  vec3 Xa = P - wpos(uv - ex, depth_at(t0, uv - ex)), Xb = wpos(uv + ex, depth_at(t0, uv + ex)) - P;\n"
                 "  vec3 Ya = P - wpos(uv - ey, depth_at(t0, uv - ey)), Yb = wpos(uv + ey, depth_at(t0, uv + ey)) - P;\n"
-                "  vec3 Ng = cross(length(Xa) < length(Xb) ? Xa : Xb, length(Ya) < length(Yb) ? Ya : Yb);\n"
+                // (at the picture's edge the one inside it: its last row had no reflections)
+                "  bvec2 lo = lessThan(uv, px), hi = greaterThan(uv, 1.0 - px);\n"
+                "  vec3 Ng = cross(hi.x || !lo.x && length(Xa) < length(Xb) ? Xa : Xb, hi.y || !lo.y && length(Ya) < length(Yb) ? Ya : Yb);\n"
                 "  if (abs(Ng.y) < 0.98 * length(Ng)) discard;\n"
                 "  vec3 V = normalize(pc.cam.xyz - P);\n"
                 // (Z-A's water is level: straight up - the depth's own slope left thin lines at its triangles' seams -

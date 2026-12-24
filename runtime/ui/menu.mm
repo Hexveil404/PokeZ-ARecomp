@@ -533,6 +533,36 @@ extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/cont
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" void output_scale_size(double *w, double *h);
+#ifndef __APPLE__
+extern "C" bool vk_taa_upscaling(void);
+// "Performance (50%)", and the size that comes to while DLSS / FSR rebuilds the picture
+static const char *share_label(char *b, size_t n, const char *name, int pct) {
+    double w = 0, h = 0;
+    output_scale_size(&w, &h);
+    if (vk_taa_upscaling() && w > 0) snprintf(b, n, "%s, %.0f x %.0f", name, w * pct / 100, h * pct / 100);
+    else snprintf(b, n, "%s", name);
+    return b;
+}
+#endif
+
+#ifndef __APPLE__
+// The model of DLSS (upscaling) and DLAA, by NVIDIA's names; applies at once (dlaa.c makes the feature again)
+static void dlss_model_choice(void) {
+    static const int presets[] = {0, 6, 11, 13, 12};
+    int m = 2;
+    for (int i = 0; i < 5; i++) if (g_settings.dlss_model == presets[i]) m = i;
+    const char *ms[] = {TR("Auto (chosen by DLSS)", "Automático (escolhido pelo DLSS)"), "F (DLSS 3)", "K (DLSS 4)", "M (DLSS 4.5)", "L (DLSS 4.5)"};
+    if (opt_choice(TR("DLSS model", "Modelo do DLSS"), &m, ms, 5, 2,
+                   TR("NVIDIA's name for each model (preset). Auto: the one DLSS picks for the mode - in current versions K "
+                      "for Quality, Balanced and DLAA, M for Performance, L for Ultra Performance. M and L are the "
+                      "newest and take the most GPU time, above all on RTX 20 and 30 cards. F is the lightest.",
+                      "O nome da NVIDIA para cada modelo (preset). Automático: o que o DLSS escolhe para o modo - nas "
+                      "versões atuais K para Qualidade, Equilibrado e DLAA, M para Desempenho, L para Ultra desempenho. "
+                      "M e L são os mais novos e usam mais tempo de GPU, principalmente nas RTX 20 e 30. F é o mais leve.")))
+        g_settings.dlss_model = presets[m];
+}
+#endif
 
 static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
@@ -833,6 +863,22 @@ static void tab_display(bool in_game) {
         if (g_settings.res_mode == RES_DYNAMIC)
             snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
                      output_scale_dynamic_factor() * 100);
+#ifndef __APPLE__
+        if (vk_taa_upscaling()) {  // (Output resolution and the upscaler's own share decide: output_scale.c)
+            char now[48];
+            snprintf(now, sizeof now, "%.0f x %.0f", 1920.0 * sx, 1080.0 * sy);
+            const char *by[] = {now};
+            int z = 0;
+            opt_disable_next();
+            opt_choice(TR("Internal resolution", "Resolução interna"), &z, by, 1, 0,
+                       TR("DLSS or FSR sets this while it rebuilds the picture: the world is drawn at the size above and "
+                          "comes out at the Output resolution below. Change that, or how much of it is drawn (DLSS mode, FSR "
+                          "render resolution). Your own choice here is kept for when they are off.",
+                          "O DLSS ou o FSR define isto enquanto reconstrói a imagem: o mundo é desenhado no tamanho acima e "
+                          "sai na Resolução de saída abaixo. Mude aquela, ou quanto dela é desenhado (Modo do DLSS, Resolução "
+                          "de render do FSR). A sua escolha aqui fica guardada para quando eles estiverem desligados."));
+        } else
+#endif
         if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
@@ -851,8 +897,8 @@ static void tab_display(bool in_game) {
         const int n_ups = 3;
         const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
                             "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft. NVIDIA DLSS: the "
-                            "world is drawn at a share of the internal resolution (DLSS mode below) and NVIDIA's DLSS "
-                            "rebuilds it at the full one from several frames - faster, and it smooths edges too, in "
+                            "world is drawn smaller (DLSS mode below) and NVIDIA's DLSS rebuilds it at the Output "
+                            "resolution from several frames - faster, and it smooths edges too, in "
                             "place of Temporal anti-aliasing. The HUD stays sharp. NVIDIA RTX GPUs, with "
 #ifdef _WIN32
                             "nvngx_dlss.dll next to lasrecomp.exe; "
@@ -862,8 +908,8 @@ static void tab_display(bool in_game) {
                             "the first time, it applies from the next start.",
                             "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. AMD FSR 1: "
                             "ampliação que respeita as bordas, com nitidez - mais nítido. Bilinear: simples e suave. "
-                            "NVIDIA DLSS: o mundo é desenhado numa parte da resolução interna (Modo do DLSS abaixo) e o "
-                            "DLSS da NVIDIA o reconstrói na resolução cheia a partir de vários quadros - mais rápido, e "
+                            "NVIDIA DLSS: o mundo é desenhado menor (Modo do DLSS abaixo) e o DLSS da NVIDIA o "
+                            "reconstrói na Resolução de saída a partir de vários quadros - mais rápido, e "
                             "também suaviza as bordas, no lugar do Anti-aliasing temporal. O HUD fica nítido. GPUs NVIDIA "
 #ifdef _WIN32
                             "RTX, com o nvngx_dlss.dll ao lado do lasrecomp.exe; "
@@ -879,12 +925,46 @@ static void tab_display(bool in_game) {
                      TR("Not used at Match display: the game already renders at your display's resolution.",
                         "Não é usado em Igual à tela: o jogo já renderiza na resolução da sua tela."));
             ud = udm;
+#ifdef __APPLE__
             opt_disable_next();
+#endif  // (elsewhere DLSS is one of the choices, and it does work at Match display)
         }
         if (opt_choice("Upscaler", &ui, ups, n_ups, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
             g_settings.upscaler = ui == 2 ? UPSCALE_DLSS : ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 #ifndef __APPLE__
+        {
+            static const int out_mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
+            enum { NOUT = sizeof out_mode / sizeof out_mode[0] };
+            const char *on[] = {TR("Match display", "Igual à tela"), "1x (1920 x 1080)", "1.5x (2880 x 1620)", "2x (3840 x 2160)",
+                                "3x (5760 x 3240)", "4x (7680 x 4320)"};
+            int oi = 0;
+            for (int i = 0; i < NOUT; i++)
+                if (out_mode[i] == g_settings.out_mode) oi = i;
+            const bool fsr_up = g_settings.taa >= TAA_FSR2 && g_settings.taa != TAA_DLAA && g_settings.taa_render < 100;
+            if (g_settings.upscaler != UPSCALE_DLSS && !fsr_up) opt_disable_next();
+            if (opt_choice(TR("Output resolution", "Resolução de saída"), &oi, on, NOUT, 0,
+                           TR("The resolution DLSS or FSR rebuilds the picture at. Match display: your screen's own, so a 4K "
+                              "screen gets a 4K picture however small the world is drawn. Lower: faster and softer. Higher "
+                              "than your screen: smoother, but slower and with much more GPU memory. Used only with DLSS, or "
+                              "with FSR below 100%; without them the Internal resolution above is what you see.",
+                              "A resolução em que o DLSS ou o FSR reconstrói a imagem. Igual à tela: a da sua própria tela, "
+                              "então uma tela 4K recebe uma imagem 4K por menor que o mundo seja desenhado. Menor: mais "
+                              "rápido e mais suave. Maior que a tela: mais liso, mas mais lento e com muito mais memória da "
+                              "GPU. Só é usada com o DLSS, ou com o FSR abaixo de 100%; sem eles, o que você vê é a "
+                              "Resolução interna acima."), false))
+                g_settings.out_mode = out_mode[oi];
+        }
         if (g_settings.upscaler == UPSCALE_DLSS) {
+            if (vk_dlaa_stopped() || vk_taa_up_stopped())
+                opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                            "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+            else if (!vk_dlaa_available())
+                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                               "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
+                                          : TR("DLSS starts with the next start of the game.",
+                                               "O DLSS começa no próximo início do jogo."));
+        }
+        {
             // NVIDIA's modes (Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra Performance 3x); an ini value between
             // them shows as the nearest, kept until a pick. Applies at once (exec.c vk_taa_render_share).
             static const int pcts[] = {67, 58, 50, 33};
@@ -892,35 +972,23 @@ static void tab_display(bool in_game) {
             for (int i = 1; i < 4; i++)
                 if (abs(g_settings.dlss_render - pcts[i]) < abs(g_settings.dlss_render - pcts[r])) r = i;
             const int r0 = r;
-            const char *rs[] = {TR("Quality (67%)", "Qualidade (67%)"), TR("Balanced (58%)", "Equilibrado (58%)"),
-                                TR("Performance (50%)", "Desempenho (50%)"),
-                                TR("Ultra Performance (33%)", "Ultra desempenho (33%)")};
-            ImGui::BeginDisabled(g_settings.res_mode == RES_DYNAMIC);
+            char lb[4][64];
+            const char *rs[] = {share_label(lb[0], sizeof lb[0], TR("Quality (67%)", "Qualidade (67%)"), 67),
+                                share_label(lb[1], sizeof lb[1], TR("Balanced (58%)", "Equilibrado (58%)"), 58),
+                                share_label(lb[2], sizeof lb[2], TR("Performance (50%)", "Desempenho (50%)"), 50),
+                                share_label(lb[3], sizeof lb[3], TR("Ultra Performance (33%)", "Ultra desempenho (33%)"), 33)};
+            if (g_settings.upscaler != UPSCALE_DLSS) opt_disable_next();
             if (opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
-                           TR("How much of the internal resolution the world is drawn at before DLSS rebuilds it: lower "
+                           TR("How much of the Output resolution the world is drawn at before DLSS rebuilds it: lower "
                               "is faster and softer. For DLAA (no upscaling) pick Temporal anti-aliasing NVIDIA DLAA "
-                              "with another upscaler. Not with Dynamic resolution.",
-                              "Em quanto da resolução interna o mundo é desenhado antes de o DLSS reconstruí-lo: mais "
+                              "with another upscaler.",
+                              "Em quanto da Resolução de saída o mundo é desenhado antes de o DLSS reconstruí-lo: mais "
                               "baixo é mais rápido e mais suave. Para o DLAA (sem ampliação) escolha o Anti-aliasing "
-                              "temporal NVIDIA DLAA com outro upscaler. Não com a Resolução dinâmica.")))
+                              "temporal NVIDIA DLAA com outro upscaler.")))
                 if (r != r0) g_settings.dlss_render = pcts[r];
-            const char *ms[] = {TR("Best", "Melhor"), TR("Fast", "Rápido")};
-            opt_choice(TR("DLSS model", "Modelo do DLSS"), &g_settings.dlss_model, ms, 2, 0,
-                       TR("Best: NVIDIA's newer model, sharper in motion. Fast: the older one, for less than half the GPU "
-                          "time - at 4K or on an RTX 20 / 30 card that can be a lot of frames.",
-                          "Melhor: o modelo mais novo da NVIDIA, mais nítido em movimento. Rápido: o mais antigo, por menos "
-                          "da metade do tempo de GPU - em 4K ou numa RTX 20 / 30 isso pode render muitos quadros."));
-            ImGui::EndDisabled();
-            if (vk_dlaa_stopped() || vk_taa_up_stopped())
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               TR("Stopped after an error (details in the log). Changing its settings starts it again.",
-                                  "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
-            else if (!vk_dlaa_available())
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                   vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                                         "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                                    : TR("DLSS starts with the next start of the game.",
-                                                         "O DLSS começa no próximo início do jogo."));
+            // (the model: DLAA's too, F1 > Temporal anti-aliasing)
+            if (g_settings.upscaler != UPSCALE_DLSS && g_settings.taa != TAA_DLAA) opt_disable_next();
+            dlss_model_choice();
         }
 #endif
     }
@@ -941,7 +1009,9 @@ static void tab_display(bool in_game) {
                           "sombras mais lisas, sem os degraus, por um pouco de tempo da GPU e mais memória da GPU (4x: uns "
                           "240 MB, 2x: 60 MB). A partir do próximo início.")))
             g_settings.shadow_res = si + 1;
-        int sh = g_settings.shadow_sharp - 1;
+        const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
+        int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
+        const int sh0 = sh;
         const char *shd = TR("How soft the edges of the sun's shadows are: the game's own blur, or 2-4 times narrower - "
                              "sharper shadows. At most the shadow resolution (its blur is measured in the map's texels). "
                              "Changes at once.",
@@ -949,7 +1019,7 @@ static void tab_display(bool in_game) {
                              "mais estreito - sombras mais nítidas. No máximo a resolução das sombras (o desfoque é medido "
                              "nos texels do mapa). Muda na hora.");
         if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
-        if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, 4, 0, shd))
+        if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
     }
 #ifndef __APPLE__
@@ -1011,9 +1081,10 @@ static void tab_display(bool in_game) {
                   "Fontes, lagos e o mar refletem os prédios, personagens e o céu ao redor, com ondulações suaves; onde "
                   "a imagem não tem o que refletir, o reflexo do céu do próprio jogo. Mais visível em ângulos baixos. "
                   "Muda na hora."));
-    if (g_settings.water_ssr) {  // (vulkan/exec.c water_mode)
+    {   // (vulkan/exec.c water_mode)
         const char *wms[3] = {TR("Screen search", "Busca na tela"), TR("Mirrored picture", "Imagem espelhada"),
                               TR("Mirrored scene", "Cena espelhada")};
+        if (!g_settings.water_ssr) opt_disable_next();
         opt_choice(TR("Reflection method", "Método de reflexo"), &g_settings.water_mode, wms, 3, 0,
                    TR("Screen search: follows each ray through the picture. Mirrored picture: flips the picture in the "
                       "water, sharper and steadier, showing only what is on screen. Mirrored scene: draws the scene "
@@ -1050,7 +1121,21 @@ static void tab_display(bool in_game) {
         const int n_taa = 4;
         if (t == TAA_FSR4) t = TAA_FSR3;  // (an ini from Linux: exec.c taa_kind runs FSR 3.1 for it here)
 #endif
-        if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, n_taa, 0,
+        // Upscaler NVIDIA DLSS (exec.c taa_kind): DLSS resolves the scene, this one waits - greyed out, the choice kept
+        // for when the upscaler changes. (A DLSS that isn't available leaves this one running: it stays open then.)
+        const bool by_dlss = g_settings.upscaler == UPSCALE_DLSS && (vk_dlaa_available() || !vk_dlaa_wanted());
+        if (by_dlss) {
+            int z = 0;
+            const char *by[] = {"NVIDIA DLSS"};
+            opt_disable_next();
+            opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &z, by, 1, 0,
+                       TR("DLSS already does the temporal anti-aliasing while it is the Upscaler, so there is nothing to "
+                          "choose here. Pick another Upscaler to use the game's, AMD FSR or NVIDIA DLAA; your earlier choice "
+                          "is kept.",
+                          "O DLSS já faz o anti-aliasing temporal enquanto é o Upscaler, então não há o que escolher aqui. "
+                          "Escolha outro Upscaler para usar o do jogo, o AMD FSR ou o NVIDIA DLAA; sua escolha anterior fica "
+                          "guardada."));
+        } else if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, n_taa, 0,
                        TR("AMD FSR or NVIDIA DLAA in place of the game's own edge smoothing: they combine several frames, "
                           "so fences, railings, leaves and thin lines stay smooth and stop flickering as you move. Uses a "
                           "little GPU time. FSR 3.1 leaves less of a trail behind moving things than FSR 2 (FSR 2 if its DLL is "
@@ -1075,32 +1160,27 @@ static void tab_display(bool in_game) {
                           "com o driver da NVIDIA e o libnvidia-ngx-dlss.so.* na pasta de dados; vale a partir do próximo início.")))
 #endif
             g_settings.taa = t;
-        if (g_settings.upscaler == UPSCALE_DLSS)  // (exec.c taa_kind: DLSS resolves the scene, this one waits)
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               TR("Upscaler NVIDIA DLSS does the temporal anti-aliasing while it is on.",
-                                  "O upscaler NVIDIA DLSS faz o anti-aliasing temporal enquanto está ligado."));
-        else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               TR("Stopped after an error (details in the log). Changing its settings starts it again.",
-                                  "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+        if (by_dlss) {
+        } else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
+            opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                        "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
-                               vk_dlaa_wanted() && g_settings.dx12
-                                   ? TR("DLAA works only with Graphics API = Vulkan: DirectX 12 is on.",
-                                        "O DLAA só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.")
-                               : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                                     "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                                : TR("DLAA starts with the next start of the game.",
-                                                     "O DLAA começa no próximo início do jogo."));
-        if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               TR("FSR 4.1.2 isn't available: its libamd_fidelityfx_upscaler_vk.so and fsr4-assets folder "
-                                  "must be next to lasrecomp, and the GPU needs cooperative matrix and shader float8.",
-                                  "O FSR 4.1.2 não está disponível: o libamd_fidelityfx_upscaler_vk.so e a pasta "
-                                  "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa de cooperative matrix "
-                                  "e shader float8."));
-        if (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4) {  // (exec.c vk_taa_render_share: applies at once)
+            // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
+            opt_note(vk_dlaa_wanted() && g_settings.dx12
+                         ? TR("DLAA works only with Graphics API = Vulkan: DirectX 12 is on.",
+                              "O DLAA só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.")
+                     : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                             "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
+                                        : TR("DLAA starts with the next start of the game.",
+                                             "O DLAA começa no próximo início do jogo."));
+        else if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
+            opt_note(TR("FSR 4.1.2 isn't available: its libamd_fidelityfx_upscaler_vk.so and fsr4-assets folder "
+                        "must be next to lasrecomp, and the GPU needs cooperative matrix and shader float8.",
+                        "O FSR 4.1.2 não está disponível: o libamd_fidelityfx_upscaler_vk.so e a pasta "
+                        "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa de cooperative matrix "
+                        "e shader float8."));
+        const bool fsr = !by_dlss && (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4);
+        {   // (exec.c vk_taa_render_share: applies at once)
             // AMD's FSR modes (Native AA, Quality 1.5x, Balanced 1.7x, Performance 2x; not Ultra Performance's 3x:
             // temporal_aa_render keeps 50-100). An ini value between them shows as the nearest, kept until a pick.
             static const int pcts[] = {100, 67, 59, 50};
@@ -1108,20 +1188,22 @@ static void tab_display(bool in_game) {
             for (int i = 1; i < 4; i++)
                 if (abs(g_settings.taa_render - pcts[i]) < abs(g_settings.taa_render - pcts[r])) r = i;
             const int r0 = r;
-            const char *rs[] = {TR("100% (Native AA)", "100% (AA nativo)"), TR("67% (Quality)", "67% (Qualidade)"),
-                                TR("59% (Balanced)", "59% (Equilibrado)"), TR("50% (Performance)", "50% (Desempenho)")};
-            ImGui::BeginDisabled(g_settings.res_mode == RES_DYNAMIC);
+            char lb[4][64];
+            const char *rs[] = {TR("100% (Native AA)", "100% (AA nativo)"),
+                                share_label(lb[1], sizeof lb[1], TR("67% (Quality)", "67% (Qualidade)"), 67),
+                                share_label(lb[2], sizeof lb[2], TR("59% (Balanced)", "59% (Equilibrado)"), 59),
+                                share_label(lb[3], sizeof lb[3], TR("50% (Performance)", "50% (Desempenho)"), 50)};
+            if (!fsr) opt_disable_next();
             if (opt_choice(TR("FSR render resolution", "Resolução de render do FSR"), &r, rs, 4, 0,
-                           TR("Below 100% the world is drawn at that share of the resolution above and FSR rebuilds it "
-                              "at the full one from several frames: fewer pixels for the GPU (67%: under half, 50%: a "
-                              "quarter), softer the lower it goes. The HUD and text stay sharp. 100%: smoothing only. "
-                              "Not with Dynamic resolution.",
-                              "Abaixo de 100% o mundo é desenhado nessa parte da resolução acima e o FSR o reconstrói na "
-                              "resolução cheia a partir de vários quadros: menos pixels para a GPU (67%: menos da metade, "
+                           TR("Below 100% the world is drawn at that share of the Output resolution above and FSR "
+                              "rebuilds it from several frames: fewer pixels for the GPU (67%: under half, 50%: a "
+                              "quarter), softer the lower it goes. The HUD and text stay sharp. 100%: smoothing only, at "
+                              "the Internal resolution.",
+                              "Abaixo de 100% o mundo é desenhado nessa parte da Resolução de saída acima e o FSR o "
+                              "reconstrói a partir de vários quadros: menos pixels para a GPU (67%: menos da metade, "
                               "50%: um quarto), mais suave quanto mais baixo. O HUD e os textos ficam nítidos. 100%: só "
-                              "suavização. Não com a Resolução dinâmica.")))
+                              "suavização, na Resolução interna.")))
                 if (r != r0) g_settings.taa_render = pcts[r];
-            ImGui::EndDisabled();
         }
     }
 #endif

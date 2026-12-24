@@ -152,6 +152,8 @@ RT_ON_RESET(widescreen_reset) { g_indoor = false; g_indoor_streak = g_outdoor_st
 
 void widescreen_frame_end(uint64_t frame) {
     za_view_hook();
+    extern void effects_frame(void);
+    effects_frame();
     bool saw = g_site0_frame == frame;
     if (saw) { g_outdoor_streak++; g_indoor_streak = 0; }
     else { g_indoor_streak++; g_outdoor_streak = 0; }

@@ -60,6 +60,7 @@ Settings g_settings = {
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .smooth_anim = true,  // (Pokémon Z-A 2.0.2: distant characters animate every frame)
     .draw_dist = 100,  // (the game's own draw distances: #190's option off)
+    .dof = true, .bloom = true,
     .frame_dt = true,    // (Pokémon Z-A: the world step from a wall-clock accumulator - the same speed at any frame rate)
     .tex_hd = true,
     .tex_hd_cache_mb = 512,
@@ -336,6 +337,8 @@ void settings_load(void) {
                 if (!strcmp(key, names[i])) g_settings.gpu_compat[i] = !strcmp(val, "on") ? GPU_ON : !strcmp(val, "off") ? GPU_OFF : GPU_AUTO;
         }
         else if (!strcmp(key, "aniso16")) g_settings.aniso16 = atoi(val) != 0;
+        else if (!strcmp(key, "depth_of_field")) g_settings.dof = atoi(val) != 0;
+        else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "dynamic_res")) g_settings.game_drs = !strcmp(val, "game");
         else if (!strcmp(key, "tex_hd")) g_settings.tex_hd = atoi(val) != 0;
@@ -498,6 +501,7 @@ void settings_save(void) {
     fprintf(f, "full_detail_models = %d\n", g_settings.full_detail);
     fprintf(f, "draw_distance = %d\n", g_settings.draw_dist);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
+    fprintf(f, "depth_of_field = %d\nbloom = %d\n", g_settings.dof, g_settings.bloom);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);

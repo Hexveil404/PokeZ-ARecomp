@@ -25,6 +25,7 @@ extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" bool g_drawdist_on;
+extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
@@ -970,6 +971,19 @@ static void tab_display(bool in_game) {
                           "O quão escuras essas sombras suaves ficam: 100% o padrão, menos para um visual mais sutil. O "
                           "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
             g_settings.gtao_strength = pct[pi];
+    }
+    if (!la) {  // the game's own effects (runtime/hle/effects.c)
+        bool can = !in_game || effects_supported();
+        if (!can) opt_disable_next();
+        opt_toggle(TR("Depth of field", "Profundidade de campo"), &g_settings.dof, true,
+                   TR("The blur in front of and behind what the camera looks at, as when talking to someone. Off: "
+                      "everything is sharp.\nNo effect on speed.",
+                      "O desfoque na frente e atrás do que a câmera mostra, como ao falar com alguém. Desligado: tudo "
+                      "fica nítido.\nNão muda a velocidade."));
+        if (!can) opt_disable_next();
+        opt_toggle(TR("Bloom", "Brilho (bloom)"), &g_settings.bloom, true,
+                   TR("The glow around bright lights and the sky.\nNo effect on speed.",
+                      "O brilho em volta de luzes fortes e do céu.\nNão muda a velocidade."));
     }
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};

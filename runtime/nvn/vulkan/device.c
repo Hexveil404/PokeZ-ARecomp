@@ -1473,9 +1473,9 @@ static void create_swapchain(void) {
     bool hdr = g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR");
     VkSurfaceFormatKHR wf = hdr ? hf : sf;
     uint32_t count = caps.minImageCount + 1;
-    if (vk_fg_want() > 1 && count < 3 * (uint32_t)vk_fg_want()) count = 3 * (uint32_t)vk_fg_want();  // (one batch shown, one drawn, one begun)
+    if (vk_fg_want() > 1 && count < vk_fg_images()) count = vk_fg_images();
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
-    if (count > 8) count = 8;
+    if (count > SC_MAX) count = SC_MAX;
     VkSwapchainKHR old = g_vk.swapchain;
     vk_rfx_detach();  // (the old one: no Reflex call names it from here on)
     VkSwapchainLatencyCreateInfoNV low;
@@ -1547,7 +1547,7 @@ static void create_swapchain(void) {
     g_vk.hdr_space = wf.colorSpace;
     g_vk.sc_format = sf.format;
     g_vk.sc_extent = ext;
-    g_vk.sc_count = 8;
+    g_vk.sc_count = SC_MAX;
     VkImage *wimg = hdr ? g_vk.hdr_images : g_vk.sc_images;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swapchain, &g_vk.sc_count, wimg);
     vk_rfx_attach(g_vk.swapchain);
@@ -1609,7 +1609,7 @@ uint64_t g_vk_frame_waits[4];
 // Acquire semaphores rotate per frame in flight; a slot is reused once the submission that waited on it is done.
 // With frame generation each of the game's frames takes several window images, and as many slots
 enum { FRAMES = 3, SLOTS = FRAMES * FG_MAX };
-static VkSemaphore acquire_sem[SLOTS], done_sem[8];
+static VkSemaphore acquire_sem[SLOTS], done_sem[SC_MAX];
 static uint64_t slot_seq[SLOTS];
 static int slot;
 
@@ -2469,6 +2469,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             VkCommandBuffer cb = vk_cmd();
             vk_gpuprof_mark(cb, "a made picture into the window");
             vk_present_draw(cb, between[k], (float)vx, (float)vy, (float)vw, (float)vh, pv);
+            vk_hdr_mark_base();
             if (!k) menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
             else menu_render_again((void *)cb);
             shown = (FgPresent){.frame_id = vk_rfx_frame_id(frame), .frame = frame, .k = k, .n = fg_n};

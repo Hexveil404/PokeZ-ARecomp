@@ -190,8 +190,15 @@ static void luma_levels(VkCommandBuffer cb, TexBackend *scene, int s, TexBackend
 }
 
 // ================================================================== the engines
-// a -> b: the scenes of the last picture and the new one, w x h; out: count frames evenly between them, RGBA8
-typedef struct { TexBackend *a, *b; uint32_t w, h; int count; TexBackend *out[FG_MAX - 1]; } FgJob;
+// a -> b: the scenes of the last picture and the new one, w x h (without their HUD where the game's frame has such a
+// picture, which is then laid over what the engine makes); out: count frames evenly between them, RGBA8
+typedef struct {
+    uint64_t frame;                // b's; an engine that keeps something of a looks whether it was there for the one before
+    TexBackend *a, *b;
+    uint32_t w, h;
+    int count;
+    TexBackend *out[FG_MAX - 1];
+} FgJob;
 
 static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     // the search on at most about 1080 lines: it reaches as far across a 4K picture then, and takes a quarter of the time
@@ -226,7 +233,22 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     return true;
 }
 
-static bool (*const engine)(VkCommandBuffer cb, const FgJob *j) = flow_make;
+// The first that can make a frame's in-between frames makes them, so one that needs more than pictures (a file, the scene's
+// depth and motion, a kind of graphics card) goes before the motion search and returns false where it can't. NVIDIA's DLSS
+// Frame Generation would be one: its NGX feature 11 takes this job plus the depth, the motion vectors, the jitter and the
+// camera that exec.c's fsr2_copy gives DLSS, and nvngx_dlssg.dll next to the game.
+//   LARECOMP_FG_ENGINE=<name>     only that one
+static const struct { const char *name; bool (*make)(VkCommandBuffer cb, const FgJob *j); } engines[] = {{"motion", flow_make}};
+static bool engine(VkCommandBuffer cb, const FgJob *j) {
+    static const char *said;
+    const char *only = ENV("LARECOMP_FG_ENGINE");
+    for (size_t i = 0; i < sizeof engines / sizeof *engines; i++) {
+        if ((only && strcmp(only, engines[i].name)) || !engines[i].make(cb, j)) continue;
+        if (said != engines[i].name) LOG("[framegen] engine: %s\n", said = engines[i].name);
+        return true;
+    }
+    return false;
+}
 
 // ================================================================== a frame
 static void dump(uint64_t frame, int count, TexBackend *a, TexBackend *made[], TexBackend *b) {
@@ -264,6 +286,11 @@ static void gpu_time_end(VkCommandBuffer cb) {
 }
 double vk_fg_gpu_ms(void) { return F.gpu_ms; }
 
+TexBackend *vk_fg_scene_of(const TexBackend *shown) {
+    for (int k = 0; k < FG_MAX - 1; k++) if (shown == &F.made[k]) return &F.gen[k];
+    return NULL;
+}
+
 int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1]) {
     static int test = -1;
     if (test < 0) test = !ENV("LARECOMP_FG_TEST") ? 0 : !strcmp(ENV("LARECOMP_FG_TEST"), "copy") ? 1 : !strcmp(ENV("LARECOMP_FG_TEST"), "hud") ? 2 : 0;
@@ -285,7 +312,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     gpu_time_begin(cb);
     int count = 0;
     if (usable) {
-        FgJob j = {ls, scene ? scene : b, b->width, b->height, n - 1, {0}};
+        FgJob j = {frame, ls, scene ? scene : b, b->width, b->height, n - 1, {0}};
         bool ok = true;
         for (int k = 0; k < n - 1; k++) {
             ok = ok && image(&F.gen[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h) && (!scene || image(&F.made[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h));
@@ -312,7 +339,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     static bool said;
     if (count && !said) {
         said = true;
-        LOG("[framegen] motion search on %ux%u pictures, %s\n", b->width, b->height, scene ? "the HUD laid over the made frames" :
+        LOG("[framegen] %ux%u pictures, %s\n", b->width, b->height, scene ? "the HUD laid over the made frames" :
             "HUD included: no picture without it");
     }
     last.scene = scene != NULL, last.frame = frame, last.sx = b->sx, last.sy = b->sy;

@@ -12,11 +12,12 @@ extern "C" {
 enum { FG_MAX = 4 };  // (the most frames shown for each of the game's)
 
 // ---- the setting (fg_present.c)
-enum { FG_READY, FG_DX12, FG_HDR, FG_GPU };
+enum { FG_READY, FG_DX12, FG_GPU, FG_DISPLAY };
 int vk_fg_state(void);        // whether it can work here, or why not (menu.mm)
 int vk_fg_want(void);         // frames to show for each of the game's: the setting, as far as the display goes. 1: off
 int vk_fg_n(void);            // ... that the swapchain is made for
 bool vk_fg_stale(void);       // the two differ: a new swapchain
+uint32_t vk_fg_images(void);  // how many window images it wants
 int vk_fg_fps_limit(void);    // the most frames a second the game may make with it (0: no limit; framepace.c)
 void vk_fg_rates(double *game, double *shown);  // frames a second over the last half second, for the FPS counter (0: off)
 
@@ -48,6 +49,7 @@ struct TexBackend;
 // The frames between the game's last picture and this one (n - 1 of them, in order), drawn before the window image is
 // begun. Returns how many: 0 when there is nothing to go by (the first frame, a cut, a movie)
 int vk_fg_make(struct NvnTexture *t, uint64_t frame, int n, struct TexBackend *made[FG_MAX - 1]);
+struct TexBackend *vk_fg_scene_of(const struct TexBackend *shown);  // a made frame before the HUD, for HDR (NULL: not one)
 double vk_fg_gpu_ms(void);          // GPU time a frame of the game's takes with it, for all its made frames
 bool vk_fg_gpu_ok(void);            // the GPU can write the formats it needs
 

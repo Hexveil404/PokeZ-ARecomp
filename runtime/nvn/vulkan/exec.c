@@ -3699,7 +3699,7 @@ static void hdr_snapshot(NvnTexture *t);
 static TexBackend *hdr_snap_of(TexBackend *shown) {
     for (int i = 0; i < 2; i++)
         if (hdr_snaps[i].shown && hdr_snaps[i].shown->backend == shown && hdr_snaps[i].img.image) return &hdr_snaps[i].img;
-    return NULL;
+    return vk_fg_scene_of(shown);  // (a made frame)
 }
 // (framegen.c) that picture, if it was taken in this frame
 TexBackend *vk_scene_before_hud(const TexBackend *shown, uint64_t frame) {

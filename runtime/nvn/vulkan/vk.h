@@ -127,6 +127,7 @@ void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);
 #define VK_CHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { if (r_ == VK_ERROR_DEVICE_LOST) vk_device_fault_report(); \
     FATAL("%s failed: %d (%s:%d)\n", #x, r_, __FILE__, __LINE__); } } while (0)
 
+enum { SC_MAX = 16 };  // (window images at most: a few, more with frame generation)
 typedef struct {
     VkInstance inst;
     VkPhysicalDevice phys;
@@ -167,16 +168,16 @@ typedef struct {
     VkFormat sc_format;
     VkExtent2D sc_extent;
     uint32_t sc_count;
-    VkImage sc_images[8];
-    VkImageView sc_views[8];
+    VkImage sc_images[SC_MAX];
+    VkImageView sc_views[SC_MAX];
     // HDR output (F1 > Video > HDR; device.c create_swapchain): the window's own images; sc_images / sc_views are then
     // SDR images everything draws into, turned into HDR at vk_frame_end (exec.c vk_hdr_encode)
     bool hdr, hdr_capable;  // (on; the display offers it now)
     VkFormat hdr_format;
     VkColorSpaceKHR hdr_space;
-    VkImage hdr_images[8];
-    VkImageView hdr_views[8];
-    VmaAllocation sdr_mem[8];
+    VkImage hdr_images[SC_MAX];
+    VkImageView hdr_views[SC_MAX];
+    VmaAllocation sdr_mem[SC_MAX];
     VkImage hdr_base;  // the window image before the overlay (vk_hdr_mark_base): what ImGui drew is told apart from it
     VmaAllocation hdr_base_mem;
     VkImageView hdr_base_view;

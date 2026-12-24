@@ -159,6 +159,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
         g_focus_row = -1;
         ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
         ImGui::SetNavCursorVisible(true);
+        ImGui::GetCurrentContext()->NavHighlightItemUnderNav = true;  // (as ImGui's own steps: the mouse's row counts once it moves again)
         ImGui::ScrollToItem(ImGuiScrollFlags_KeepVisibleEdgeY);
     }
     if (!off && g_row_first < 0) g_row_first = (int)g_rows.size();

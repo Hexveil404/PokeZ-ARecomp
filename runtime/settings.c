@@ -65,6 +65,7 @@ Settings g_settings = {
     .tex_hd_cache_mb = 512,
     .taa_render = 100,
     .dlss_render = 67,
+    .dlss_model = 11,
     .shadow_res = 1,
     .shadow_sharp = 1,
     .gtao_strength = 100,
@@ -288,7 +289,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
-    bool tip_key = false, aspect_key = false, video_key = false;
+    bool tip_key = false, aspect_key = false, video_key = false, out_seen = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -364,6 +365,10 @@ void settings_load(void) {
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
                                   (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
         }
+        else if (!strcmp(key, "output_resolution")) {
+            int n = atoi(val);
+            g_settings.out_mode = !strcmp(val, "1.5x") ? RES_X15 : n >= 1 && n <= 4 ? n : RES_MATCH, out_seen = true;
+        }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
             if (!g_settings.upscaler_auto)
@@ -384,6 +389,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
         else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
+        else if (!strcmp(key, "dlss_model"))
+            g_settings.dlss_model = !strcmp(val, "auto") ? 0 : val[0] && !val[1] && strchr("fklm", val[0]) ? val[0] - 'a' + 1 : 11;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
@@ -465,6 +472,11 @@ void settings_load(void) {
     if (g_settings.rstick_deadzone < 0 || g_settings.rstick_deadzone > 30) g_settings.rstick_deadzone = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
+    // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
+    // output, 1x and the shares were what kept a 4K display at 1080p)
+    if (!out_seen && ((g_settings.res_mode >= 2 && g_settings.res_mode <= 4) || g_settings.res_mode == RES_X15) &&
+        (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa_render < 100))
+        g_settings.out_mode = g_settings.res_mode;
     settings_env_overrides();
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
     {   // F1 > Compatibility choices that aren't Auto, and a chosen graphics card: a report's log shows them (#288 had
@@ -538,7 +550,10 @@ void settings_save(void) {
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
+    if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
+    else fprintf(f, "dlss_model = auto\n");
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
+    fprintf(f, "output_resolution = %s\n", res_name(g_settings.out_mode));
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "battle_abxy_position = %d\n", g_settings.battle_abxy_position);

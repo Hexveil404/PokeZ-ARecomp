@@ -678,6 +678,7 @@ static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     gp_cs[gp_n] = 0;
     gp_n++;
 }
+void vk_gpuprof_mark(VkCommandBuffer cb, const char *what) { gp_mark(cb, "%s", what); }  // (device.c)
 // (the compute sweep, below with the compute programs: #315)
 static int csw_state, csw_variant, csw_samples;  // (csw_samples: the variant's profiled frames so far)
 static bool gp_sweep;
@@ -1027,7 +1028,7 @@ static void ring_unpin(void) {
 }
 // (per-object motion vectors, objmv_capture / objmv_replay) the same, a pin of their own: their draws are drawn again
 // later than the planar reflections' (at the temporal anti-aliasing's motion pass)
-static uint64_t mv_pin;
+static uint64_t mv_pin, mv_pin_frame;  // (the first one kept; the frame its draws are of)
 static bool mv_lost;
 static void mv_unpin(void) {
     if (!mv_pin) return;
@@ -1048,6 +1049,10 @@ VkSpan vk_transient(uint64_t size, uint64_t align) {
             return (VkSpan){c->buf, off, c->ptr + off};
         }
     }
+    // (a few frames later those draws are never drawn again. Usually the next capture sees to that, but there is none once the
+    // motion vectors were turned off: then no chunk from the pin on was ever used again, and new ones filled the memory)
+    extern uint64_t renderer_exec_frame(void);
+    if (mv_pin && renderer_exec_frame() > mv_pin_frame + 3) mv_unpin();
     uint64_t done = vk_completed_seq();
     int pick = -1;
     for (int i = 0; i < nchunks; i++)
@@ -3698,12 +3703,40 @@ static TexBackend *hdr_snap_of(TexBackend *shown) {
 static NvnTexture *mv_depth;  // (mv_note_draw below)
 static uint64_t mv_frame[2];
 static float mv_vp[2][16];
+static float mv_fx = 1, mv_fy = 1;  // (the part of its targets the scene is drawn in: mv_note_draw)
+// (a part f of n texels)
+static uint32_t mv_part(uint32_t n, float f) {
+    long v = lroundf((float)n * f);
+    return f >= 1 ? n : v < 1 ? 1 : (uint32_t)v;
+}
 // ---- temporal anti-aliasing, AMD FSR 2 (fsr2_copy below): this frame's jitter, in the scene's pixels, while FSR 2
 // resolved the frame before (a frame it doesn't resolve is never shown jittered: at most the first one)
 static float fsr2_jx, fsr2_jy;
 static uint64_t fsr2_jit_frame = ~0ull, fsr2_ok_frame = ~0ull;
+static uint64_t fsr2_hist_frame = ~0ull;  // (the last frame resolved: fsr2_ok_frame also counts one shown whole, fsr2_copy)
 static uint32_t fsr2_scene_w, fsr2_scene_h;  // (this frame's render size: fsr2_frame_jitter)
 static bool fsr2_up_broken;  // (fsr2_copy: the picture and its depth weren't drawn at the same size while upscaling)
+static int fsr2_uneven;      // (so many frames in a row)
+// Counts the changes of what the upscalers' work depends on: after errors one is off until the next (dlaa.c, fsr2.cpp,
+// fsr3.cpp, fsr4.cpp, fsr2_up_broken). A count, so that going to another choice and back is one too
+unsigned vk_taa_settings_key(void) {
+    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode, g_settings.out_mode};
+    unsigned k = 2166136261u;
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
+    static unsigned last, count;
+    if (!count || k != last) last = k, count++;
+    return count;
+}
+// (test) LARECOMP_UPSCALE_FAIL=<n>[,<count>]: the upscalers' calls n to n + count - 1 fail
+bool vk_upscale_fail_test(void) {
+    static long at = -2, count = 1, calls;
+    if (at == -2) {
+        const char *e = getenv("LARECOMP_UPSCALE_FAIL");
+        at = -1;
+        if (e && sscanf(e, "%ld,%ld", &at, &count) < 1) at = -1;
+    }
+    return at >= 0 && calls++ >= at && calls <= at + count;
+}
 // The temporal anti-aliasing that runs (TAA_*): F1 > Video > Temporal anti-aliasing (LARECOMP_FSR2=0 / 1 overrides it:
 // the game's / FSR 2). DLAA when it came up at the start - chosen but not up, a change waiting for the restart or no
 // RTX GPU: the game's; FSR 3.1 while its DLL loads and its context works, else FSR 2.
@@ -3727,10 +3760,13 @@ static int taa_kind(void) {
 // its images, as with Dynamic resolution, and FSR 2 upscales it to the whole of the shown image, the HUD drawn over it
 // at the full resolution (textures.c renderer_set_present_full). Only while FSR 2 resolves the frames (it did in the
 // last 30): a scene it can't resolve - its context failed, a frame without the game's copy - is shown through the
-// game's own copy (stretched) for those 30 frames, then drawn whole. Not with Dynamic resolution (its own share of the
-// images), and off for the session once its picture and depth came out at different sizes (fsr2_up_broken, logged):
-// that would only flip between the two every 30 frames.
-float vk_taa_render_share(void) {
+// game's own copy (stretched) for those 30 frames, then drawn whole. Dynamic resolution (its own share of the images)
+// stands back meanwhile, as the whole internal resolution does (output_scale.c); and off for the session once its
+// picture and depth came out at different sizes (fsr2_up_broken, logged): that would only flip between the two every
+// 30 frames.
+static float taa_share_wanted(void) {
+    static unsigned key;
+    if (key != vk_taa_settings_key()) key = vk_taa_settings_key(), fsr2_up_broken = false, fsr2_uneven = 0;
     static int env = -2;
     if (env == -2) env = ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : -1;
     int pct = env > 0 ? env : g_settings.taa_render;
@@ -3745,9 +3781,35 @@ float vk_taa_render_share(void) {
     // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
     // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
-        g_settings.res_mode == RES_DYNAMIC || fsr2_ok_frame == ~0ull || fsr2_ok_frame + 30 < vk_frame_counter())
+        (kind == TAA_FSR2 && vk_fsr2_stopped()))
         return 1;
     return pct / 100.0f;
+}
+// The scene is meant to be drawn smaller and rebuilt by DLSS / FSR: its size comes from F1 > Output resolution
+// (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
+bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
+// (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
+bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()); }
+// Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after
+// the choice changed (the last frames resolved are submitted by then; vk_fsr*_destroy waits for the GPU)
+static void upscalers_idle(void) {
+    static int last = -1;
+    static uint64_t since;
+    static bool done;
+    int kind = taa_kind();
+    uint64_t f = vk_frame_counter();
+    if (kind != last) last = kind, since = f, done = false;
+    vk_dlaa_idle(kind == TAA_DLAA);
+    if (done || f < since + 600) return;
+    done = true;
+    if (kind != TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
+    if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
+    if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+}
+float vk_taa_render_share(void) {
+    upscalers_idle();
+    float k = taa_share_wanted();
+    return fsr2_ok_frame == ~0ull || fsr2_ok_frame + 30 < vk_frame_counter() ? 1 : k;
 }
 static void fsr2_frame_jitter(void) {
     uint64_t f = vk_frame_counter();
@@ -3762,8 +3824,9 @@ static void fsr2_frame_jitter(void) {
     renderer_get_scale(&rx, &ry);
     fsr2_scene_w = (uint32_t)content_extent((int)db->width, db->scalable, rx, db->ax);
     fsr2_scene_h = (uint32_t)content_extent((int)db->height, db->scalable, ry, db->ay);
+    fsr2_scene_w = mv_part(fsr2_scene_w, mv_fx), fsr2_scene_h = mv_part(fsr2_scene_h, mv_fy);
     static uint32_t index;
-    vk_fsr2_jitter(index++, fsr2_scene_w, db->width, &fsr2_jx, &fsr2_jy);
+    vk_fsr2_jitter(index++, fsr2_scene_w, mv_part(db->width, mv_fx), &fsr2_jx, &fsr2_jy);
     // The jitter in (0, 1) pixel, not (-0.5, 0.5): the same sample positions over the sequence, but never changing
     // sign. Z-A fades objects near the camera with a dither pattern that rounds the pixel position at its centre, so
     // a jitter changing sign moved the pattern of one layer against another's: through a fading umbrella, how much of
@@ -3899,6 +3962,12 @@ static void mv_note_draw(Prog *pr) {
     mv_frame[1] = mv_frame[0], memcpy(mv_vp[1], mv_vp[0], sizeof mv_vp[0]);
     mv_frame[0] = f, memcpy(mv_vp[0], m, sizeof mv_vp[0]);
     mv_depth = st.rt.depth;
+    // Handheld mode: 1280x720 in the top-left of targets that stay 1920x1080. DLSS and FSR work on that part - taken for
+    // the whole target, the camera's motion came out wrong by up to half and the jitter was two thirds of what they were told
+    const float *vp = st.viewport[0];
+    float fx = vp[2] / (float)mv_depth->width, fy = fabsf(vp[3]) / (float)mv_depth->height;
+    bool part = vp[0] == 0 && (vp[1] == 0 || vp[1] == -vp[3]) && fx > 0.2f && fx < 0.99f && fabsf(fx - fy) < 0.01f;
+    mv_fx = part ? fx : 1, mv_fy = part ? fy : 1;
 }
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
@@ -6750,6 +6819,15 @@ static void shadow_slot_check(int stage, const ShaderTexture *st_, int i, uint64
     *view = vk_dummy_depth_view(st_->type);
 }
 
+// F1 > Shadow sharpness for a shadow map drawn bigger: how many times narrower than the game's its blur is (1 to the
+// map's own scale)
+static float shadow_narrow(const TexBackend *b) {
+    static int env = -2;
+    if (env == -2) { const char *v = ENV("LARECOMP_SHADOW_SHARP"); env = v ? atoi(v) : -1; }
+    int s = env >= 0 ? env : g_settings.shadow_sharp;
+    return s <= 1 ? 1 : (float)s < b->shadow_k ? (float)s : b->shadow_k;
+}
+
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
     ShaderTexture *st_ = &si->tex[i];
     int slot = ((int)st_->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
@@ -6792,20 +6870,17 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
                 // report s times the game's size, so the taps sit s times closer - s times less blur, as many texels
                 // wide as at the game's size. Applies at once. Only the queries see it: the reads use normalized
                 // coordinates (uvs() takes the fraction, not this scale).
-                static int env_sharp = -2;
-                if (env_sharp == -2) { const char *v = ENV("LARECOMP_SHADOW_SHARP"); env_sharp = v ? atoi(v) : -1; }
-                int sharp = env_sharp >= 0 ? env_sharp : g_settings.shadow_sharp;
-                TexBackend *sb = sharp > 1 ? (TexBackend *)e->tex->backend : NULL;
+                TexBackend *sb = (TexBackend *)e->tex->backend;
                 if (sb && sb->shadow_k > 1 && (sb->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
-                    float d = sharp < sb->shadow_k ? (float)sharp : sb->shadow_k;
+                    float d = shadow_narrow(sb);
                     sc[0] /= d; sc[1] /= d;
                 } else if (sb && sb->shadow_k > 1) {
                     // The 8-bit object-id map drawn beside it (Z-A's self-shadowing guard: a tap on the same object at
                     // about the same depth counts as lit) is read with texelFetch at trunc(its queried size x the
                     // tap's uv): at the game's size that is the 4x4 block's centre, up to 2 texels from where the depth
-                    // tap is - with the taps narrowed (sharpness 3-4) the id no longer belongs to the depth's texel and
-                    // the guard fails along a character's inner edges (dark streaks across a shirt, a Pokémon's
-                    // belly). Its real size and no scale instead: the id is read at the depth tap's own texel.
+                    // tap is: the id doesn't belong to the depth's texel and the guard fails along a character's inner
+                    // edges (dark streaks across a shirt, a Pokémon's belly; worst with the taps narrowed, sharpness
+                    // 3-4). Its real size and no scale instead: the id is read at the depth tap's own texel.
                     sc[0] = sc[1] = 1;
                 }
             }
@@ -8114,6 +8189,7 @@ void vk_read_explain(uint64_t addr) {
 
 static void draw_(CmdRec *r, bool indexed);
 static void gtao_before_lighting(Prog *pr);
+static bool scene_jitter(float *u, float *v);
 static void gtao_mark(NvnTexture *target);
 static bool gtao_is_lighting(Prog *pr);
 #define GTAO_LIGHTING 0xfe18220311c32b2eull
@@ -8279,7 +8355,9 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
     draw_(r, indexed);
-    if (g_vk.hdr && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
+    // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
+    // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
+    if (g_vk.hdr && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
     PROF_ADD(prof_draw);
@@ -8789,7 +8867,20 @@ static void draw_(CmdRec *r, bool indexed) {
     apply_scissor();
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
+    // The lighting works out each pixel's place in the world from the depth, for the shadows and the lights: from where the
+    // scene would be without the frame's jitter (as gtao_before_lighting's camera). Without this the shadows' edges stayed
+    // put while the picture moved, so DLSS / FSR had nothing to smooth them with.
+    float ju, jv;
+    const Range cam0 = st.ubuf[1][2];
+    if (lighting && cam0.addr && cam0.size >= 22 * 16 && scene_jitter(&ju, &jv)) {
+        static float cam[64 * 4];
+        uint64_t n = cam0.size < sizeof cam ? cam0.size : sizeof cam;
+        memcpy(cam, (const void *)(uintptr_t)cam0.addr, n);
+        for (int r = 0; r < 4; r++) cam[15 * 4 + r] -= 2 * ju * cam[12 * 4 + r] - 2 * jv * cam[13 * 4 + r];
+        st.ubuf[1][2].addr = (uint64_t)(uintptr_t)cam, st.ubuf[1][2].size = n;
+    }
     VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
+    st.ubuf[1][2] = cam0;
     if (prof) prof_sets += SDL_GetTicksNS() - prof_t1_;
     VkDescriptorSet sets[2] = {vset, fset};
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pr->layout, 0, 2, sets, ndyn, ndyn ? dyn : NULL);
@@ -10469,7 +10560,7 @@ static VkImageView post_view(TexBackend *d) {
 // its camera motion vectors and reactive mask are made from the depth and stencil (fsr2_mv.frag, with the view-
 // projections of this frame and the last: mv_note_draw), FSR 2 resolves the picture with its history, and the result
 // is copied into the shown image. The scene can be drawn smaller, in the top-left part of its images (F1 > FSR 2 render
-// resolution, vk_taa_render_share): FSR 2 then upscales it to the whole shown image. Not with Dynamic resolution.
+// resolution, vk_taa_render_share): FSR 2 then upscales it to the whole shown image.
 
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8);
 // 3-6 pv_resolve's
@@ -10557,6 +10648,34 @@ static void inv4(const float *m, float *o) {  // (a 4x4 inverse; the same layout
     for (int i = 0; i < 16; i++) o[i] = a[i] * r;
 }
 
+// o = prev x inverse(cur) (by columns): this frame's clip space -> the last one's. In double precision, multiplied here
+// and not in the shader: Z-A's city lies a kilometre from the world's origin, where the way through world space in 32
+// bits was off by a quarter of a pixel with the camera still. A camera that didn't move: exactly the identity.
+static void reproject(const float *cur, const float *prev, float *o) {
+    double m[4][8];
+    bool ok = memcmp(cur, prev, 64) != 0;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) m[r][c] = cur[c * 4 + r], m[r][c + 4] = r == c;
+    for (int i = 0; i < 4 && ok; i++) {  // (Gauss-Jordan, the largest pivot)
+        int p = i;
+        for (int r = i + 1; r < 4; r++) if (fabs(m[r][i]) > fabs(m[p][i])) p = r;
+        if (m[p][i] == 0) { ok = false; break; }
+        for (int c = 0; c < 8; c++) { double t = m[i][c]; m[i][c] = m[p][c], m[p][c] = t; }
+        double d = 1 / m[i][i];
+        for (int c = 0; c < 8; c++) m[i][c] *= d;
+        for (int r = 0; r < 4; r++) {
+            double k = m[r][i];
+            if (r != i) for (int c = 0; c < 8; c++) m[r][c] -= k * m[i][c];
+        }
+    }
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) {
+            double v = 0;
+            for (int k = 0; k < 4; k++) v += prev[k * 4 + r] * m[k][c + 4];
+            o[c * 4 + r] = ok ? (float)v : r == c;
+        }
+}
+
 // Called for each draw with its program: true when this draw was the game's copy into its shown image and FSR 2 did
 // it instead (the draw is then skipped)
 static bool fsr2_copy(Prog *pr) {
@@ -10579,11 +10698,23 @@ static bool fsr2_copy(Prog *pr) {
     if (db->scalable && (db->ax != db->sx || db->ay != db->sy)) return false;
     uint32_t w = (uint32_t)content_extent((int)sb->width, sb->scalable, sb->sx, sb->ax), h = (uint32_t)content_extent((int)sb->height, sb->scalable, sb->sy, sb->ay);
     if (w != (uint32_t)content_extent((int)zb->width, zb->scalable, zb->sx, zb->ax) || h != (uint32_t)content_extent((int)zb->height, zb->scalable, zb->sy, zb->ay)) {
-        if (!fsr2_up_broken && (w != sb->width || zb->sx != zb->ax))
+        if (!fsr2_up_broken && (w != sb->width || zb->sx != zb->ax) && ++fsr2_uneven >= 3)  // (one such frame: a change of size)
             fsr2_up_broken = true, LOG("[fsr2] picture %ux%u and depth drawn at different sizes: upscaling off\n", w, h);
         return false;
     }
-    uint32_t ow = db->width, oh = db->height;
+    w = mv_part(w, mv_fx), h = mv_part(h, mv_fy);  // (handheld: the picture's part of the images)
+    uint32_t ow = mv_part(db->width, mv_fx), oh = mv_part(db->height, mv_fy);
+    // The first scene after 30 frames without one (the map, a menu, loading) is drawn whole, the next ones small
+    // (vk_taa_render_share): that one is shown by the game's own copy. Resolved too, DLSS built a feature of the whole
+    // size for it and another for the next frame, each time the map was closed. (Twice in a row at most: a scene that
+    // stays whole is resolved as it is; so is one drawn with a jitter, after a change of the render resolution in F1)
+    static int whole;
+    bool jittered = fsr2_jit_frame == f && (fsr2_jx != 0 || fsr2_jy != 0);
+    if (w < ow || h < oh) whole = 0;
+    else if (whole < 2 && !jittered && taa_share_wanted() < 1) {
+        whole++, fsr2_ok_frame = f;
+        return false;
+    }
     vk_end_pass();
     TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -10638,7 +10769,7 @@ static bool fsr2_copy(Prog *pr) {
         VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
     }
     // camera cuts (another view: a scene change, a cutscene's cut) start FSR 2's history again
-    bool reset = mv_frame[1] + 1 != f || fsr2_ok_frame + 1 != f;
+    bool reset = mv_frame[1] + 1 != f || fsr2_hist_frame + 1 != f;
     {
         const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's row of the projection x view)
         float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
@@ -10649,13 +10780,29 @@ static bool fsr2_copy(Prog *pr) {
         react[0] = ENV("LARECOMP_FSR2_REACT_CHAR") ? (float)atof(ENV("LARECOMP_FSR2_REACT_CHAR")) : 0.8f;
         react[1] = ENV("LARECOMP_FSR2_REACT_FOLIAGE") ? (float)atof(ENV("LARECOMP_FSR2_REACT_FOLIAGE")) : 0.2f;
     }
-    float u[40];
-    inv4(mv_vp[0], u);
-    memcpy(u + 16, reset ? mv_vp[0] : mv_vp[1], 64);
-    u[32] = fsr2_jx, u[33] = fsr2_jy, u[34] = 1.0f / w, u[35] = 1.0f / h;
-    u[36] = react[0], u[37] = react[1], u[38] = u[39] = 0;
+    float u[24];
+    reproject(mv_vp[0], reset ? mv_vp[0] : mv_vp[1], u);
+    u[16] = fsr2_jx, u[17] = fsr2_jy, u[18] = 1.0f / w, u[19] = 1.0f / h;
+    u[20] = react[0], u[21] = react[1], u[22] = u[23] = 0;
     VkCommandBuffer cb = vk_cmd();
+    if (g_gpuprof_frame) gp_mark(cb, "motion vectors %ux%u", w, h);
     vk_full_barrier(cb);
+    // The jitter moves the scene right and down by up to a pixel (fsr2_frame_jitter): past half of one, nothing is drawn
+    // on the centres of the first column / row, which kept what was there before. They take the next one's picture.
+    if (jittered && (fsr2_jx > 0.5f || fsr2_jy > 0.5f) && w > 1 && h > 1) {
+        TexBackend *im[2] = {sb, zb};
+        for (int i = 0; i < 2; i++) {
+            VkImageCopy e[2];
+            uint32_t n = 0;
+            VkImageSubresourceLayers l = {im[i]->aspect, 0, 0, 1};
+            if (fsr2_jx > 0.5f) e[n++] = (VkImageCopy){l, {1, 0, 0}, l, {0, 0, 0}, {1, h, 1}};
+            if (fsr2_jy > 0.5f) e[n++] = (VkImageCopy){l, {0, 1, 0}, l, {0, 0, 0}, {w, 1, 1}};
+            for (uint32_t k = 0; k < n; k++) {
+                rec_CmdCopyImage(cb, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, 1, &e[k]);
+                vk_full_barrier(cb);  // (the corner: the row's copy reads the column's)
+            }
+        }
+    }
     VkDescriptorSet set = vk_alloc_set(dsl);
     VkSampler near = vk_default_sampler(false);
     VkDescriptorImageInfo ii[2] = {{near, zv, VK_IMAGE_LAYOUT_GENERAL}, {near, sv, VK_IMAGE_LAYOUT_GENERAL}};
@@ -10702,7 +10849,7 @@ static bool fsr2_copy(Prog *pr) {
     VkFsr2Frame fr = {.color = sb->image, .depth = zb->image, .mv = mvb->image, .reactive = rb->image, .out = ob->image,
                       .color_view = cv, .depth_view = zv, .mv_view = post_view(mvb), .reactive_view = post_view(rb), .out_view = post_view(ob),
                       .color_format = sb->format, .depth_format = zb->format, .out_format = VK_FORMAT_R8G8B8A8_UNORM,
-                      .w = w, .h = h, .ow = ow, .oh = oh, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
+                      .w = w, .h = h, .ow = ow, .oh = oh, .cw = sb->width, .ch = sb->height, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
                       .near_z = m[14] > 0 ? m[14] : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset};
     // DLAA, FSR 3.1 when chosen and its DLL loads, else FSR 2; a switch between them starts the history again (each has its own)
     int kind = taa_kind();
@@ -10713,11 +10860,20 @@ static bool fsr2_copy(Prog *pr) {
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
               : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
-    if (!ok) return false;
+    if (!ok) {
+        // (a failed dispatch: its first commands - clearing its images - go with sec, never executed. A new context for
+        // the next frame, the old one gone only now that sec is ended; nothing to do without one, or for DLSS)
+        if (kind == TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
+        if (kind == TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
+        if (kind == TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+        return false;
+    }
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
+    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
     rec_CmdExecuteCommands(cb, 1, &sec);
+    if (g_gpuprof_frame) gp_mark(cb, "upscaled picture's copy %ux%u", ow, oh);
     vk_full_barrier(cb);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .extent = {ow, oh, 1}};
@@ -10740,7 +10896,7 @@ static bool fsr2_copy(Prog *pr) {
             kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
     last_w = w;
-    fsr2_ok_frame = f;
+    fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;
     return true;
 }
 
@@ -10846,12 +11002,11 @@ static void pv_resolve(void) {
         float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
         if (!(la > 0 && lb > 0) || (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f) reset = true;
     }
-    float u[36];
-    inv4(pv_cur.vp, u);
-    memcpy(u + 16, reset ? pv_cur.vp : pv_last_vp, 64);
+    float u[20];
+    reproject(pv_cur.vp, reset ? pv_cur.vp : pv_last_vp, u);
     bool jittered = pv_ok_frame + 1 == f;  // (pv_note: its draws took this frame's jitter)
     float jx = jittered ? fsr2_jx : 0, jy = jittered ? fsr2_jy : 0;
-    u[32] = jx, u[33] = jy, u[34] = 1.0f / w, u[35] = 1.0f / h;
+    u[16] = jx, u[17] = jy, u[18] = 1.0f / w, u[19] = 1.0f / h;
     memcpy(pv_last_vp, pv_cur.vp, 64);
     pv_last_frame = f;
     vk_end_pass();
@@ -10894,7 +11049,7 @@ static void pv_resolve(void) {
     VkFsr2Frame fr = {.color = cb->image, .depth = zb->image, .mv = mvb->image, .reactive = mvb->image, .out = oc->image,
                       .color_view = cv, .depth_view = zv, .mv_view = post_view(mvb), .reactive_view = post_view(mvb),
                       .out_view = post_view(oc), .color_format = cb->format, .depth_format = zb->format,
-                      .out_format = VK_FORMAT_R16G16B16A16_SFLOAT, .w = w, .h = h, .ow = w, .oh = h, .jx = jx, .jy = jy,
+                      .out_format = VK_FORMAT_R16G16B16A16_SFLOAT, .w = w, .h = h, .ow = w, .oh = h, .cw = cb->width, .ch = cb->height, .jx = jx, .jy = jy,
                       .dt_ms = fminf(fmaxf(dt, 1), 100), .near_z = 0.1f, .fov_y = 1.0f, .reset = reset, .slot = 1};
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = vk_dlaa_record(g_vk.dev, sec, &fr);
@@ -10902,7 +11057,10 @@ static void pv_resolve(void) {
     fr.out = oa->image, fr.out_view = post_view(oa), fr.slot = 2;
     ok = ok && vk_dlaa_record(g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
-    if (!ok) return;  // (not resolved: its next frame takes no jitter)
+    if (!ok) {  // (not resolved: its next frame takes no jitter. A feature made just now was made in sec, which never runs)
+        vk_dlaa_drop(1), vk_dlaa_drop(2);
+        return;
+    }
     rec_CmdExecuteCommands(c, 1, &sec);
     vk_full_barrier(c);
     // ---- back into the character's image
@@ -11077,9 +11235,40 @@ void vk_lightmap_smooth_pass(TexBackend *src, TexBackend *dst, float sigma_s, fl
 // Ambient occlusion). Test switches: LARECOMP_GTAO=<0-3> (the level), _RADIUS (metres, 1.5), _INTENSITY (the factor,
 // 0.85 at 100%), _FLIPY (ndc y sign, -1), _FROM=<frame> (on from that frame: A/B in one run), _DEBUG (1 the AO alone,
 // 2 the normals, 3 distance bands).
-// (fx / fy: the part of the depth the lighting draws - its viewport -, as fractions of it: GTAO's passes shade only that,
-// gtao_region)
-static struct { bool pending; NvnTexture *target; VkImageView ao, depth; uint64_t frame; float pc[32], fx, fy; } gtao;
+// (fx / fy: the part of the images the lighting draws - its viewport -, as fractions of them: gtao_content)
+static struct { bool pending, half_depth; NvnTexture *target; VkImageView ao, depth; uint64_t frame; float pc[32], fx, fy; } gtao;
+
+// The part of an image of the scene's size (tb) that holds the picture, in texels: its top-left part under DLSS, FSR or
+// Dynamic resolution (the render scale), and in handheld mode, where Z-A draws 1280x720 into its 1920x1080 targets (the
+// lighting's viewport, gtao.fx / fy). To GTAO, SSGI and the water passes this is the whole picture: uv 0..1 is the
+// screen the camera's constants are for. Taken over the whole image, every position came out as if the scene filled only
+// that corner of the screen - distances skewed, the effects' reach on screen off -, and at DLSS 50% three quarters of
+// the texels shaded were never shown (an RTX 4070 at 4K: SSGI 5.9 ms).
+static void gtao_content(const TexBackend *tb, uint32_t *w, uint32_t *h) {
+    int cw = content_extent((int)tb->width, tb->scalable, tb->sx, tb->ax), ch = content_extent((int)tb->height, tb->scalable, tb->sy, tb->ay);
+    long rw = lroundf(cw * gtao.fx), rh = lroundf(ch * gtao.fy);
+    *w = rw < 1 ? 1 : (uint32_t)rw, *h = rh < 1 ? 1 : (uint32_t)rh;
+}
+
+// GTAO's and SSGI's rays: slices a pixel and steps along each (prj.w: slices + steps / 100), and which noise pattern
+// turns them (prm.w). While DLSS or FSR resolves the scene - an average of its last frames -, half the slices (2 of 3), turned
+// on another pattern each frame: the same rays over two frames, at half the cost. Otherwise all of them, always on the
+// same pattern (one that changes, with nothing averaging it, flickered). LARECOMP_GTAO_TEMPORAL=0: always so
+static void ray_budget(int slices, int steps, float *rays, float *pattern) {
+    static int on = -1;
+    if (on < 0) on = !getenv("LARECOMP_GTAO_TEMPORAL") || atoi(getenv("LARECOMP_GTAO_TEMPORAL")) != 0;
+    uint64_t f = vk_frame_counter();
+    bool avg = on && fsr2_hist_frame != ~0ull && fsr2_hist_frame + 2 > f;
+    *rays = (float)(avg ? (slices + 1) / 2 : slices) + steps / 100.0f;
+    *pattern = avg ? (float)(f & 63) : 0;
+}
+
+// This frame's jitter as a share of the picture's width and height; false: none
+static bool scene_jitter(float *u, float *v) {
+    if (fsr2_jit_frame != vk_frame_counter() || !fsr2_scene_w || !fsr2_scene_h || (fsr2_jx == 0 && fsr2_jy == 0)) return false;
+    *u = fsr2_jx / (float)fsr2_scene_w, *v = fsr2_jy / (float)fsr2_scene_h;
+    return true;
+}
 
 static float gtao_env(const char *name, float def) {
     const char *v = getenv(name);  // (not ENV(): its cache is per call site, and this one serves several names)
@@ -11126,7 +11315,7 @@ static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i) {
 // depth texture (the scene depth, read twice) and a camera in constant buffer 2. Decided once per shader.
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return true;
-    if (!(gtao_on() || ssgi_on() || water_on()) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    if (!(gtao_on() || ssgi_on() || water_on() || taa_kind() != TAA_GAME) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
     static uint64_t known[64]; static bool verdict[64]; static int nk;
     uint64_t fs = st.program->stages[1].code_addr;
     for (int i = 0; i < nk; i++) if (known[i] == fs) return verdict[i];
@@ -11159,17 +11348,34 @@ static void gtao_before_lighting(Prog *pr) {
     float *pc = gtao.pc;
     memcpy(pc, c + 12 * 4, 16 * sizeof(float));  // m0..m3
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
-    uint32_t aw = (db->width + 1) / 2, ah = (db->height + 1) / 2;
+    // the lighting draw's viewport, and with the render scale the part of the depth the frame has (gtao_content).
+    // LARECOMP_GTAO_REGION=0: the whole image, as if it were the picture
+    static int region = -1;
+    if (region < 0) region = !ENV("LARECOMP_GTAO_REGION") || atoi(ENV("LARECOMP_GTAO_REGION")) != 0;
+    gtao.fx = gtao.fy = 1, gtao.half_depth = false;
+    const float *vp = st.viewport[0];
+    if (region && vp[0] >= 0 && vp[1] >= 0 && vp[2] > 0 && vp[3] > 0 && de->tex->width && de->tex->height) {
+        gtao.fx = fminf(1, (vp[0] + vp[2]) / (float)de->tex->width);
+        gtao.fy = fminf(1, (vp[1] + vp[3]) / (float)de->tex->height);
+    }
+    uint32_t cw = db->width, ch = db->height;
+    if (region) gtao_content(db, &cw, &ch);
+    // (iw x ih: the passes' images, made for the whole depth so that a changing render scale doesn't make them again;
+    // aw x ah: the part of them used)
+    uint32_t iw = (db->width + 1) / 2, ih = (db->height + 1) / 2, aw = (cw + 1) / 2, ah = (ch + 1) / 2;
     pc[20] = gtao_env("LARECOMP_GTAO_RADIUS", 1.5f);
     // F1 > Ambient occlusion strength (ambient_occlusion_strength, percent: 25-100; 100 = 0.85, the look tuned on
     // Lumiose's streets); LARECOMP_GTAO_INTENSITY=<0-2> sets the factor itself
     pc[21] = getenv("LARECOMP_GTAO_INTENSITY") ? gtao_env("LARECOMP_GTAO_INTENSITY", 0.85f) : 0.85f * g_settings.gtao_strength / 100.0f;
     pc[22] = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);  // (Z-A: ndc y up - screen y down)
-    pc[23] = 0;  // (one noise pattern: with no temporal accumulation, a pattern changing per frame flickered)
-    pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)db->width; pc[27] = (float)db->height;
+    // (DLSS / FSR: the scene was drawn up to a pixel off, fsr2_frame_jitter; its points are where they'd be without it)
+    float ju, jv;
+    if (scene_jitter(&ju, &jv))
+        for (int r = 0; r < 4; r++) pc[12 + r] -= 2 * ju * pc[r] + 2 * jv * pc[22] * pc[4 + r];
+    pc[24] = (float)aw; pc[25] = (float)ah; pc[26] = (float)cw; pc[27] = (float)ch;
     pc[28] = fabsf(c[20 * 4 + 0]); pc[29] = fabsf(c[21 * 4 + 1]);  // tan(half fov) x / y
     pc[30] = gtao_env("LARECOMP_GTAO_DEBUG", 0);
-    pc[31] = (float)(gtao_level() + 1);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
+    ray_budget(gtao_level() + 1, (gtao_level() + 1) * 2, &pc[31], &pc[23]);  // (slices: 2 / 3 / 4, twice as many steps each)  // (1: the lit image replaced by the AO alone, to check it)
     if (pc[28] <= 0 || pc[29] <= 0) return;
     gtao.depth = dv;
     if (ssgi_on()) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
@@ -11192,19 +11398,6 @@ static void gtao_before_lighting(Prog *pr) {
                 if (v) water_probe = v, best = e->tex->width;            }
         }
     }
-    // The lighting draw's viewport: the part of the depth the frame has. Z-A draws 1280x720 into its 1920x1080 targets
-    // in handheld mode, and GTAO over the whole depth shaded 2.25x the pixels (Steam Deck, Lumiose: ~2.6 ms for the AO
-    // and its filter, the apply after the lighting more). The passes keep the whole image's size and uv (the world
-    // positions come out the same); only their scissor stops there, with a margin for the filter's and the upsample's
-    // taps. LARECOMP_GTAO_REGION=0 shades the whole image
-    static int region = -1;
-    if (region < 0) region = !ENV("LARECOMP_GTAO_REGION") || atoi(ENV("LARECOMP_GTAO_REGION")) != 0;
-    gtao.fx = gtao.fy = 1;
-    const float *vp = st.viewport[0];
-    if (region && vp[0] >= 0 && vp[1] >= 0 && vp[2] > 0 && vp[3] > 0 && de->tex->width && de->tex->height) {
-        gtao.fx = fminf(1, (vp[0] + vp[2]) / (float)de->tex->width);
-        gtao.fy = fminf(1, (vp[1] + vp[3]) / (float)de->tex->height);
-    }
     if (!gtao_on()) { gtao.ao = VK_NULL_HANDLE; return; }
     // the G-buffer's normals for gtao.frag (cam.w 1): the lighting's first RGBA8 texture at the depth's size, after
     // its two depth reads. LARECOMP_GTAO_GBUF_NORMALS=0: the normals from the depth, as before
@@ -11222,28 +11415,22 @@ static void gtao_before_lighting(Prog *pr) {
     pc[19] = nv ? maxr : -maxr;
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
-    TexBackend *raw = post_image(7, aw, ah), *filt = post_image(8, aw, ah);
+    TexBackend *raw = post_image(7, iw, ih), *filt = post_image(8, iw, ih);
     post_pc_big = pc;
     VkImageView in[3] = {dv, nv ? nv : dv, VK_NULL_HANDLE};
-    // (margins: the filter reads 2 texels around, the upsample 1 - raw covers both)
-    if (gtao.fx < 1 || gtao.fy < 1) post_area_w = (uint32_t)ceilf(aw * gtao.fx) + 4, post_area_h = (uint32_t)ceilf(ah * gtao.fy) + 4;
+    post_area_w = aw, post_area_h = ah;
     // The march's taps (4 x slices^2 a pixel) at scattered places in the full-size depth: cache misses, as SSGI's
     // (ssgi_apply). A half-size copy of the depth (gtao_down, R32F; t2) for them - the point and its normal still read
-    // the full size. pc[21] (prm.y, the apply's intensity, unused by the march; put back after): the copy's last texel
-    // written, x * 2048 + y. LARECOMP_GTAO_HALF=0: full-size taps
+    // the full size. LARECOMP_GTAO_HALF=0: full-size taps
     if (g_gtao_half < 0) g_gtao_half = !ENV("LARECOMP_GTAO_HALF") || atoi(ENV("LARECOMP_GTAO_HALF")) != 0;
-    if (g_gtao_half && aw <= 2048 && ah <= 2048) {  // (that packing holds 11 bits a side: a depth over 4096 takes full-size taps)
-        TexBackend *hd = post_image_f(12, aw, ah, VK_FORMAT_R32_SFLOAT);
+    if (g_gtao_half) {
+        TexBackend *hd = post_image_f(12, iw, ih, VK_FORMAT_R32_SFLOAT);
         post_pass(cb, "gtao_down.frag", in, 1, hd, NULL, false);
-        uint32_t lx = (post_area_w && post_area_w < aw ? post_area_w : aw) - 1, ly = (post_area_h && post_area_h < ah ? post_area_h : ah) - 1;
-        float intensity = pc[21];
-        pc[21] = (float)(lx * 2048 + ly);
+        gtao.half_depth = true;  // (this frame's: SSGI's taps read it too)
         in[2] = post_view(hd);
         post_pass(cb, "gtao_h.frag", in, 3, raw, NULL, false);
-        pc[21] = intensity;
     } else post_pass(cb, "gtao.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), dv};
-    if (gtao.fx < 1 || gtao.fy < 1) post_area_w -= 2, post_area_h -= 2;
     post_pass(cb, "gtao_blur.frag", bin, 2, filt, NULL, false);
     // a second pass of the filter (back into the raw image): the few steps of a wide radius leave blotches a single
     // 5x5 pass doesn't smooth (LARECOMP_GTAO_BLUR2=0: one pass)
@@ -11257,8 +11444,10 @@ static void gtao_before_lighting(Prog *pr) {
     gtao.ao = pc[30] >= 2 || blur2 ? post_view(raw) : post_view(filt);  // (debug views 2 / 3: unfiltered)
     gtao.depth = dv;
     static int nlog;
-    if (nlog++ < 2) LOG("[gtao] on: depth %ux%u, AO %ux%u (shaded %.0f%% x %.0f%%), radius %.2f m, camera (%.1f, %.1f, %.1f)\n", db->width,
-                        db->height, aw, ah, gtao.fx * 100, gtao.fy * 100, pc[20], pc[16], pc[17], pc[18]);
+    static uint32_t lw, lh;
+    if (nlog < 12 && (cw != lw || ch != lh))
+        nlog++, lw = cw, lh = ch, LOG("[gtao] on: depth %ux%u of %ux%u, AO %ux%u, radius %.2f m, camera (%.1f, %.1f, %.1f)\n", cw, ch, db->width,
+                                      db->height, aw, ah, pc[20], pc[16], pc[17], pc[18]);
 }
 
 // The lighting pass has begun drawing into target: its contents are multiplied when it ends
@@ -11277,12 +11466,13 @@ static void gtao_apply_pending(void) {
     if (!tb || !tb->image) return;
     if (gtao.ao) {
         float *pc = gtao.pc;
-        pc[26] = (float)tb->width; pc[27] = (float)tb->height;  // (apply: the lit image's size)
+        uint32_t cw, ch;
+        gtao_content(tb, &cw, &ch);
+        pc[26] = (float)cw; pc[27] = (float)ch;  // (apply: the lit picture's size)
         VkCommandBuffer cb = vk_cmd();
         post_pc_big = pc;
         VkImageView ain[2] = {gtao.ao, gtao.depth};
-        if (gtao.fx < 1 || gtao.fy < 1)  // (gtao_before_lighting: only the part the frame has - the rest is never shown)
-            post_area_w = (uint32_t)ceilf(tb->width * gtao.fx) + 2, post_area_h = (uint32_t)ceilf(tb->height * gtao.fy) + 2;
+        post_area_w = cw, post_area_h = ch;
         post_pass_ex(cb, "gtao_apply.frag", ain, 2, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
         post_area_w = post_area_h = 0;
         post_pc_big = NULL;
@@ -11297,45 +11487,41 @@ static int g_ssgi_half = -1;  // (ssgi_apply: LARECOMP_SSGI_HALF; -1 not read ye
 static void ssgi_apply(TexBackend *tb) {
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);  // (the camera: gtao_before_lighting)
-    uint32_t w = (uint32_t)pc[26], h = (uint32_t)pc[27], hw = (w + 1) / 2, hh = (h + 1) / 2;
-    if (!w || !h || !gtao.depth) return;
+    uint32_t w, h;
+    gtao_content(tb, &w, &h);
+    uint32_t hw = (w + 1) / 2, hh = (h + 1) / 2, iw = (tb->width + 1) / 2, ih = (tb->height + 1) / 2;
+    if (!gtao.depth) return;
+    pc[26] = (float)w, pc[27] = (float)h;
     pc[20] = gtao_env("LARECOMP_SSGI_RADIUS", 4.0f);
     pc[21] = getenv("LARECOMP_SSGI_STRENGTH") ? gtao_env("LARECOMP_SSGI_STRENGTH", 1.0f) : g_settings.ssgi_strength / 100.0f;
     pc[24] = (float)hw, pc[25] = (float)hh;
     pc[30] = gtao_env("LARECOMP_SSGI_DEBUG", 0);
-    pc[31] = (float)(ssgi_level() + 1);
+    ray_budget(ssgi_level() + 1, (ssgi_level() + 1) * 3, &pc[31], &pc[23]);  // (slices: 2 / 3 / 4, three times as many steps)
     static const VkComponentMapping id = {0};
     VkImageView lit = vk_image_view(tb, VK_IMAGE_VIEW_TYPE_2D, tb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
     if (!lit) return;
     VkCommandBuffer cb = vk_cmd();
-    TexBackend *raw = post_image_f(9, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT), *filt = post_image_f(10, hw, hh, VK_FORMAT_R16G16B16A16_SFLOAT);
+    TexBackend *raw = post_image_f(9, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT), *filt = post_image_f(10, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
     post_pc_big = pc;
-    VkImageView in[3] = {gtao.depth, lit};
-    // (gtao_before_lighting's region - the lighting's viewport - as GTAO's passes, with the same margins: the filter
-    // reads 2 texels around, the upsample 1. Steam Deck handheld, Lumiose: ~6 ms over the whole image)
-    bool part = gtao.fx < 1 || gtao.fy < 1;
-    if (part) post_area_w = (uint32_t)ceilf(hw * gtao.fx) + 4, post_area_h = (uint32_t)ceilf(hh * gtao.fy) + 4;
+    VkImageView in[4] = {gtao.depth, lit};
+    post_area_w = hw, post_area_h = hh;
     // The march's taps (6 x slices^2 a pixel) each read the full-size depth and lit image at scattered places: cache
     // misses, not pixels, were its cost (Steam Deck, Lumiose: 4.0 ms at 960x540, 3.75 at the 644x364 part). Half size
-    // in one RGBA32F image (ssgi_down: the colour's 2x2 mean, the depth) - one fetch a tap from a 4x smaller image.
-    // The bounce light is soft and filtered after: the same look. Its taps stop at the frame's part (pc prm.w / prj.z:
-    // unused by the march), where the half image ends. LARECOMP_SSGI_HALF=0: full size
+    // instead: the depth alone (GTAO's copy of it, or gtao_down) for every tap, and the colour's 2x2 mean (ssgi_down)
+    // only for the few that light the point - most taps are too far or below the horizon so far. The bounce light is
+    // soft and filtered after: the same look. LARECOMP_SSGI_HALF=0: full size
     if (g_ssgi_half < 0) g_ssgi_half = !ENV("LARECOMP_SSGI_HALF") || atoi(ENV("LARECOMP_SSGI_HALF")) != 0;
     if (g_ssgi_half) {
-        TexBackend *packed = post_image_f(11, hw, hh, VK_FORMAT_R32G32B32A32_SFLOAT);
-        post_pass(cb, "ssgi_down.frag", in, 2, packed, NULL, false);
-        in[2] = post_view(packed);
-        float dbg = pc[30];
-        pc[23] = gtao.fx, pc[30] = gtao.fy;
-        post_pass(cb, "ssgi_h.frag", in, 3, raw, NULL, false);
-        pc[30] = dbg;
+        TexBackend *hd = post_image_f(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = post_image_f(11, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
+        if (!gtao.half_depth) post_pass(cb, "gtao_down.frag", in, 1, hd, NULL, false);
+        post_pass(cb, "ssgi_down.frag", in, 2, hc, NULL, false);
+        in[2] = post_view(hd), in[3] = post_view(hc);
+        post_pass(cb, "ssgi_h.frag", in, 4, raw, NULL, false);
     } else post_pass(cb, "ssgi.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), gtao.depth};
-    if (part) post_area_w -= 2, post_area_h -= 2;
     post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);
-    pc[26] = (float)tb->width, pc[27] = (float)tb->height;
     VkImageView ain[3] = {post_view(filt), gtao.depth, ssgi.albedo};
-    if (part) post_area_w = (uint32_t)ceilf(tb->width * gtao.fx) + 2, post_area_h = (uint32_t)ceilf(tb->height * gtao.fy) + 2;
+    post_area_w = w, post_area_h = h;
     post_pass_ex(cb, "ssgi_apply.frag", ain, 3, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 4);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
@@ -11454,7 +11640,10 @@ static void water_apply_pending(void) {
     pc[20] = water_reflect_on() ? gtao_env("LARECOMP_WATER_STRENGTH", 1.0f) : 0;
     pc[21] = (float)extras;  // (bits: 1 depth, 2 caustics, 4 vivid)
     pc[23] = (float)(renderer_exec_frame() % 36000) / 60.0f;  // (the ripples' time, in seconds)
-    pc[24] = pc[26] = (float)tb->width, pc[25] = pc[27] = (float)tb->height;
+    uint32_t cw, ch;
+    gtao_content(tb, &cw, &ch);
+    pc[24] = (float)cw / (float)tb->width, pc[25] = (float)ch / (float)tb->height;  // (the mirrored scene fills as much of its images)
+    pc[26] = (float)cw, pc[27] = (float)ch;
     pc[28] = gtao_env("LARECOMP_WATER_ABSORB", 1.0f);     // (depth: how fast the light fades per metre, x)
     pc[29] = gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f);  // (caustics' brightness, x)
     pc[30] = gtao_env("LARECOMP_WATER_DEBUG", 0);
@@ -11462,14 +11651,16 @@ static void water_apply_pending(void) {
     // (inputs 4, 5: the mirror image and its depth - planar_inputs -, or stand-ins the shader doesn't read: bit 8 off)
     VkImageView in[6] = {dnow, dpre, cpre, probe, cpre, dnow};
     if (planar_inputs(&in[4], &in[5], &pc[31])) pc[21] += 8;
-    else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16;
+    else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16, pc[24] = pc[25] = 1;  // (its image: the picture alone)
+    post_area_w = cw, post_area_h = ch;
     post_mips_last = true;  // (the cube: its smaller levels for the blur and the cap)
     // (kind 6: dual-source - the game's water x a per-channel transmittance, plus reflection and light; 5: alpha)
     post_pass_ex(vk_cmd(), extras ? "water_ssr2.frag" : "water_ssr.frag", in, 6, tb, NULL, false, NULL,
                  pc[30] != 0 ? 0 : extras ? 6 : 5);
+    post_area_w = post_area_h = 0;
     post_pc_big = NULL, post_mips_last = false;
     static int nlog;
-    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d\n", tb->width, tb->height,
+    if (nlog++ < 2) LOG("[water] on: %ux%u, reflection strength %.2f, depth %d, caustics %d, vivid %d\n", cw, ch,
                         pc[20], extras & 1, extras >> 1 & 1, extras >> 2 & 1);
     extern void planar_level_probe(VkImageView dnow, VkImageView dpre, const float *pc);
     planar_level_probe(dnow, dpre, pc);
@@ -11672,6 +11863,9 @@ void planar_level_probe(VkImageView dnow, VkImageView dpre, const float *pc) {
         if (v[1] >= 4) pl.y = v[0], pl_lv.have = true, pl_lv.seen = renderer_exec_frame();  // (enough water samples)
         pl_lv.seq[s] = 0;
     }
+    // (a level is still for much longer than this, and its 2592 reads, one after another, took 0.2 ms of each frame)
+    static int turn;
+    if (turn++ & 7) return;
     static TexBackend img;
     if (!img.image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R32G32B32A32_SFLOAT,
@@ -11889,7 +12083,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     bool have_prev = e->frame[prv] + 1 == f && e->size == v0.size && mo.prev_frame + 1 == f && mo.prev_moves == xm_moves;
     e->size = v0.size, e->mask = mask;
     if (!have_prev) { mo.no_prev++; return; }
-    if (!mv_pin) mv_pin = vk_pending_seq(), mo.seq = submit_seq;  // (its copies stay until objmv_replay)
+    if (!mv_pin) mv_pin = vk_pending_seq(), mv_pin_frame = f, mo.seq = submit_seq;  // (its copies stay until objmv_replay)
     // the vertex set again around last frame's copies
     Range keep[18];
     memcpy(keep, st.ubuf[0], sizeof keep);
@@ -12441,6 +12635,16 @@ static void planar_light_pending(void) {
     {   // (planar_depth.frag: back to the world with the clipping camera's inverse, forward with the unclipped one)
         float m[32];
         inv4(pl.vpm, m);
+        // (the scene drawn in the top-left part of its images, with a jitter: a pixel's place in the whole image -> in
+        // that part, without it)
+        const VkViewport *v = &d->s.vp;
+        float fx = fminf(1, v->width / (float)pl.w), fy = fminf(1, fabsf(v->height) / (float)pl.h), ju = 0, jv = 0;
+        scene_jitter(&ju, &jv);
+        if (fx > 0 && fy > 0)
+            for (int r = 0; r < 4; r++) {
+                float a = m[r], b = m[4 + r];
+                m[r] = a / fx, m[4 + r] = b / fy, m[12 + r] += a * (1 / fx - 1 - 2 * ju) + b * (1 - 1 / fy + 2 * jv);
+            }
         memcpy(m + 16, pl.vpm_std, sizeof pl.vpm_std);
         post_pc_big = m;
         VkImageView in[1] = {vk_image_view(&pl.img[8], VK_IMAGE_VIEW_TYPE_2D, pl.img[8].format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT)};
@@ -12484,7 +12688,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
                                              {1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1, VK_SHADER_STAGE_COMPUTE_BIT, NULL}};
         VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b};
         VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &dsl));
-        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 112};
+        VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 128};
         VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &dsl,
                                          .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
         VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &pi, NULL, &layout));
@@ -12499,7 +12703,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
     if (!hb || !cb2) return false;
     // the projection's constants: the mirror as one matrix from the picture's (ndc, depth) to its own clip space
     // (VP x mirror x VP^-1), and the two rows of VP^-1 that give the world height
-    float vp[16], t[16], u[28];
+    float vp[16], t[16], u[32];
     const float mirror[16] = {1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 2 * pl.y, 0, 1};
     inv4(wpc, vp);
     mul4(mirror, wpc, t);
@@ -12512,6 +12716,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
     for (int r = 0; r < 4; r++) up[r] = vp[r] * cen[0] / cen[3] + vp[4 + r] * (cen[1] / cen[3] + 1) + vp[8 + r] * cen[2] / cen[3] + vp[12 + r];
     bool flip = up[1] / up[3] * wpc[22] > 0;
     u[24] = wpc[22], u[25] = pl.y, u[26] = flip ? (float)(sh - 1) : -1, u[27] = 0;
+    u[28] = (float)sw, u[29] = (float)sh, u[30] = u[31] = 0;  // (the picture's part of the depth)
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     static const VkClearColorValue zero = {0};

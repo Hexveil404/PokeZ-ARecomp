@@ -13,6 +13,8 @@ typedef struct {
 // dw x dh: the window's drawable size in pixels; now: seconds; GPU time of the last frame: game_ms the game's (< 0:
 // unknown), win_ms the window step's - the game's image drawn into the window (upscale, SMAA) and the menu (< 0:
 // unknown / not counted)
+// The size of the picture the last output_scale() call asked for (before Dynamic's and the upscalers' share)
+void output_scale_size(double *w, double *h);
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o);
 double output_scale_dynamic_factor(void);
 double output_scale_dynamic_hold_fps(void);

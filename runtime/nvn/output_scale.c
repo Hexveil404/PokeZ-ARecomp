@@ -442,6 +442,13 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
 
 // (DevTools, runtime/ui/devtools.mm: while its IDE layout is up the game goes in a box of the window - weak)
 extern bool devtools_view(double dw, double dh, double *x, double *y, double *w, double *h) __attribute__((weak));
+// (vulkan/exec.c: DLSS or FSR draws the scene smaller and rebuilds it. The size it is rebuilt at is F1 > Output resolution
+// then - the display's own by default -, not the internal resolution: that one is for a picture drawn whole, and at 1x
+// DLSS on a 4K display only rebuilt 1080p from 540p.)
+extern bool vk_taa_upscaling(void) __attribute__((weak));
+static double last_w, last_h;
+void output_scale_size(double *w, double *h) { *w = last_w; *h = last_h; }
+
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o) {
     double bx = 0, by = 0, bw = dw, bh = dh;
     bool boxed = devtools_view && devtools_view(dw, dh, &bx, &by, &bw, &bh);
@@ -456,7 +463,8 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
     bool hh = g_za_frame_hook && am_handheld();  // (Pokémon Z-A told it runs handheld: its image is 720 lines)
-    int mode = g_settings.res_mode;
+    const bool up = vk_taa_upscaling && vk_taa_upscaling();
+    int mode = up ? g_settings.out_mode : g_settings.res_mode;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
     static int p_mode = -1, p_ups, p_aa;
@@ -468,7 +476,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     }
     p_mode = mode, p_ups = g_settings.upscaler, p_aa = g_settings.antialias;
     if (forced > 0) h = forced;
-    else if (mode >= 1 && mode <= 8) h = mode == 1 && g_gpu_integrated ? 720 / 1080.0 : mode;
+    else if (mode >= 1 && mode <= 8) h = mode == 1 && g_gpu_integrated && !up ? 720 / 1080.0 : mode;
     else if (mode == RES_X15) h = 1.5;  // (between 1x and 2x: most of 2x's smoothing for about half its cost)
     else {
         h = reshape ? dh / 1080.0 : fit;  // Match display
@@ -493,6 +501,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (cap < 1.0) { ax *= cap; ay *= cap; }
     o->ax = ax; o->ay = ay;
     o->sx = ax * dyn; o->sy = ay * dyn; o->shape = shape;
+    last_w = base_w * ax, last_h = base_h * ay;
     // where the image goes in the window: fills it when reshaped, else a fitted 16:9 box
     if (reshape) { o->vw = dw; o->vh = dh; }
     else { o->vw = 1920.0 * fit; o->vh = 1080.0 * fit; }

@@ -15,6 +15,7 @@
 #include "../../ui/menu.h"
 #include "../rqueue.h"
 #include "vk.h"
+#include "../../dll_check.h"
 #include "record.h"
 #include "vk_dlaa.h"
 #include "vk_reflex.h"
@@ -2425,6 +2426,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
+        extern void vk_gpuprof_mark(VkCommandBuffer cb, const char *what);
+        vk_gpuprof_mark(cb, "the picture into the window");
         vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
         pp_mark(PP_BLIT);
         static long menu_at = -1;
@@ -2432,7 +2435,9 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         if (menu_at && (long)frame + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
         // (ImGui records through vk_overlay_begin / vk_overlay_end, when it draws anything)
         vk_hdr_mark_base();
+        vk_gpuprof_mark(cb, "overlay");
         menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
+        vk_gpuprof_mark(cb, "end of the frame");
         pp_mark(PP_OVERLAY);
         static long win_shot = -1;
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
@@ -2679,6 +2684,12 @@ static void quick_exit_handler(void) {
 #endif
 }
 
+#ifdef _WIN32
+static bool dx12_no_files;  // (DirectX 12 chosen at the start, its files not there to load)
+// F1 > Graphics API. 1: DirectX 12 runs; -1: chosen at the start, but its files weren't there; 0: Vulkan
+int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
+#endif
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -2710,14 +2721,23 @@ void ui_window_init(void) {
         bool dx = e ? atoi(e) != 0 : g_settings.dx12;
         char icd[1100];
         if (dx && !getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
-            if (rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd)) {
+            // (vulkan_dzn.dll missing or damaged: the loader found no driver and the start ended in a fatal error)
+            unsigned dzn = dll_check("dx12\\vulkan_dzn.dll");
+            if (dzn) {
+                dx12_no_files = true;
+                if (dzn == DLL_MISSING) LOG("[vk] graphics API: DirectX 12 chosen, but dx12\\vulkan_dzn.dll is missing from %s: Vulkan\n", dll_folder());
+                else LOG("[vk] graphics API: DirectX 12 chosen, but dx12\\vulkan_dzn.dll in %s can't be loaded (error %u): Vulkan\n", dll_folder(), dzn);
+            } else if (rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd)) {
                 // (backslashes only: the loader finds the json's folder - where its relative library_path points - by
                 // the last backslash, and a mixed path loaded nothing: "doesn't implement VK_KHR_surface")
                 for (char *q = icd; *q; q++) if (*q == '/') *q = '\\';
                 _putenv_s("VK_DRIVER_FILES", icd);
                 LOG("[vk] graphics API: DirectX 12 (Dozen, %s)\n", icd);
                 dx12_chosen = g_settings.dx12 && !e;
-            } else LOG("[vk] graphics API: DirectX 12 chosen, but the dx12 folder isn't next to the exe: Vulkan\n");
+            } else {
+                dx12_no_files = true;
+                LOG("[vk] graphics API: DirectX 12 chosen, but dx12\\dzn_icd.x86_64.json isn't next to the exe: Vulkan\n");
+            }
         }
         if (dx12_chosen) { g_settings.dx12 = false; settings_save(); g_settings.dx12 = true; }
     }

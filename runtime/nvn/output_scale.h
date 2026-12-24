@@ -17,6 +17,7 @@ typedef struct {
 void output_scale_size(double *w, double *h);
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o);
 double output_scale_dynamic_factor(void);
+bool output_scale_handheld(void);
 double output_scale_dynamic_hold_fps(void);
 // (diagnostics) "[scale] frame f drawable WxH -> render scale sx x sy" whenever the render scale or the window changes
 void output_scale_log(unsigned long long frame, double dw, double dh, const OutScale *o);  // the frame rate Dynamic holds (60 out of reach), else 0

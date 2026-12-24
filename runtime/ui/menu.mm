@@ -557,6 +557,7 @@ extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/cont
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" bool output_scale_handheld(void);
 extern "C" void output_scale_size(double *w, double *h);
 #ifndef __APPLE__
 extern "C" bool vk_taa_upscaling(void);
@@ -846,12 +847,12 @@ static void tab_display(bool in_game) {
             if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
                            TR("The most frames per second (FPS) the game may draw. Higher looks smoother and makes the "
                               "CPU and GPU work harder. With fewer FPS the game keeps its normal speed down to 30 and "
-                              "slows down below that, as on the Switch. With Frame pacing on Smooth, the limit is your "
-                              "display's refresh rate. Before game version 2.0.2 there are only 30 and 60.",
+                              "slows down below that, as on the Switch. With Frame pacing on Smooth, it never goes "
+                              "above your display's refresh rate. Before game version 2.0.2 there are only 30 and 60.",
                               "O máximo de quadros por segundo (FPS) que o jogo pode desenhar. Mais alto fica mais "
                               "fluido e exige mais da CPU e da GPU. Com menos FPS o jogo mantém a velocidade normal "
                               "até 30 e fica mais lento abaixo disso, como no Switch. Com Ritmo dos quadros em "
-                              "Suave, o limite é a taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
+                              "Suave, nunca passa da taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
                               "só têm 30 e 60."))) {
                 int n = two ? fps_two[fr] : fps[fr];
                 g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
@@ -863,10 +864,10 @@ static void tab_display(bool in_game) {
                 ImGui::BeginDisabled(!g_settings.fps60);
                 if (opt_toggle(TR("Drop to 30 FPS when needed", "Cair para 30 FPS quando preciso"), &fall, false,
                                TR("Switches from 60 to 30 FPS by itself when this PC stays below 50 FPS for a few "
-                                  "seconds. To try 60 again, choose it again in Frame rate. Off: the limit stays at 60, "
+                                  "seconds. To try 60 again, set Frame rate to 30 FPS and back to 60 FPS. Off: the limit stays at 60, "
                                   "which looks smoother but less even when the PC can't keep up.",
                                   "Passa sozinho de 60 para 30 FPS quando este PC fica abaixo de 50 FPS por alguns "
-                                  "segundos. Para tentar 60 outra vez, escolha de novo em Taxa de quadros. "
+                                  "segundos. Para tentar 60 outra vez, mude a Taxa de quadros para 30 FPS e volte para 60 FPS. "
                                   "Desligado: o limite continua em 60, mais fluido, mas menos regular quando o PC "
                                   "não acompanha.")))
                     g_settings.fps60_lock = !fall;
@@ -960,13 +961,13 @@ static void tab_display(bool in_game) {
                                   "of the original distances (about 70 to 250 m). Higher means less of the city popping "
                                   "in as you walk, for a little more memory. Made from your own game files in about ten "
                                   "seconds. Needs a game restart.\n"
-                                  "CPU: none. GPU: none.",
+                                  "CPU: low. GPU: low.",
                                   "A que distância as partes detalhadas da cidade e das zonas selvagens são "
                                   "carregadas, em múltiplos das distâncias originais (cerca de 70 a 250 m). Mais "
-                                  "alto, menos partes da cidade surgem do nada enquanto você anda, por um pouco mais "
-                                  "de memória. Feito a partir dos seus arquivos do jogo em cerca de dez segundos. "
+                                  "alto, menos partes da cidade surgem do nada enquanto você anda, em troca de um pouco "
+                                  "mais de memória. Feito a partir dos seus arquivos do jogo em cerca de dez segundos. "
                                   "Precisa reiniciar o jogo.\n"
-                                  "CPU: nenhum. GPU: nenhum.")))
+                                  "CPU: baixo. GPU: baixo.")))
                     g_settings.load_dist = pcts[li];
                 if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
                 int st = launcher_popin_state();
@@ -1102,13 +1103,15 @@ static void tab_display(bool in_game) {
             const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
                                    TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
             if (opt_choice(TR("Console mode", "Modo do console"), &hh, modes, 3, 0,
-                           TR("Which Switch mode the game thinks it is in. Docked: 1080p. Handheld: 720p with lighter "
-                              "effects, as on the Switch's own screen, which is much easier on the GPU (a Steam Deck: "
-                              "about 25 FPS instead of 12). Auto picks Handheld on a Steam Deck and Docked elsewhere. "
+                           TR("Which Switch mode the game thinks it is in. Docked: full effects. Handheld: lighter "
+                              "effects, as on the Switch's own screen, and 1x to 4x in Internal resolution count from "
+                              "720p instead of 1080p. That is much easier on the GPU (a Steam Deck: about 25 FPS "
+                              "instead of 12). Auto picks Handheld on a Steam Deck and Docked elsewhere. "
                               "Needs a game restart.",
-                              "Em qual modo do Switch o jogo acha que está. Na base: 1080p. Portátil: 720p com "
-                              "efeitos mais leves, como na tela do próprio Switch, bem mais leve para a GPU (num "
-                              "Steam Deck: cerca de 25 FPS em vez de 12). Auto escolhe Portátil no Steam Deck e Na "
+                              "Em qual modo do Switch o jogo acha que está. Na base: efeitos completos. Portátil: "
+                              "efeitos mais leves, como na tela do próprio Switch, e 1x a 4x na Resolução interna "
+                              "contam a partir de 720p, não 1080p. É bem mais leve para a GPU (num Steam Deck: cerca "
+                              "de 25 FPS em vez de 12). Auto escolhe Portátil no Steam Deck e Na "
                               "base nos outros. Precisa reiniciar o jogo.")))
                 g_settings.opmode = hh;
         }
@@ -1177,7 +1180,9 @@ static void tab_display(bool in_game) {
         }
         float sx, sy;
         renderer_get_scale(&sx, &sy);
-        char d[700];
+        const bool hand = output_scale_handheld();  // (the scales are of the game's own size)
+        const double bw = hand ? 1280 : 1920, bh = hand ? 720 : 1080;
+        char d[900];
         int n = snprintf(d, sizeof d, TR("The size the 3D world is drawn at: higher is sharper. Match display: your "
                                          "display's resolution. Dynamic: as sharp as your GPU can draw at the chosen "
                                          "frame rate (60 FPS on Uncapped). 1x to 4x: multiples of the Switch's 1080p%s. "
@@ -1192,7 +1197,8 @@ static void tab_display(bool in_game) {
                                          "CPU: nenhum. GPU: alto. Memória de vídeo: 1,8 GB no total em 1080p, 3 GB "
                                          "em 4K.\n\n"
                                          "Desenhando em %.0f x %.0f agora."),
-                         g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", 1920.0 * sx, 1080.0 * sy);
+                         hand ? TR(" (720p in Handheld)", " (720p em Portátil)")
+                         : g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", bw * sx, bh * sy);
         if (g_settings.res_mode == RES_DYNAMIC)
             snprintf(d + n, sizeof d - n, TR(" Dynamic is at %.0f%% of your display.",
                                              " A Dinâmica está em %.0f%% da sua tela."),
@@ -1200,7 +1206,7 @@ static void tab_display(bool in_game) {
 #ifndef __APPLE__
         if (vk_taa_upscaling()) {  // (Output resolution and the upscaler's own share decide: output_scale.c)
             char now[48];
-            snprintf(now, sizeof now, "%.0f x %.0f", 1920.0 * sx, 1080.0 * sy);
+            snprintf(now, sizeof now, "%.0f x %.0f", bw * sx, bh * sy);
             const char *by[] = {now};
             int z = 0;
             opt_disable_next();
@@ -1253,7 +1259,11 @@ static void tab_display(bool in_game) {
 #endif
         int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : g_settings.upscaler == UPSCALE_DLSS ? 2 : 1;
         char udm[1400];
-        if (g_settings.res_mode == RES_MATCH && g_settings.upscaler != UPSCALE_DLSS) {  // (renders at the window's size: nothing to scale up)
+        if (g_settings.res_mode == RES_MATCH && g_settings.upscaler != UPSCALE_DLSS
+#ifndef __APPLE__
+            && !vk_taa_upscaling()  // (FSR's Output resolution can be smaller than the window)
+#endif
+        ) {  // (renders at the window's size: nothing to scale up)
             snprintf(udm, sizeof udm, "%s\n\n%s", ud,
                      TR("Does nothing now: with Internal resolution on Match display, the picture already has your "
                         "display's size.",
@@ -1286,8 +1296,10 @@ static void tab_display(bool in_game) {
         {
             static const int out_mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
             enum { NOUT = sizeof out_mode / sizeof out_mode[0] };
-            const char *on[] = {TR("Match display", "Igual à tela"), "1x (1920 x 1080)", "1.5x (2880 x 1620)", "2x (3840 x 2160)",
-                                "3x (5760 x 3240)", "4x (7680 x 4320)"};
+            const bool ho = output_scale_handheld();  // (N times the game's own size)
+            const char *on[] = {TR("Match display", "Igual à tela"), ho ? "1x (1280 x 720)" : "1x (1920 x 1080)",
+                                ho ? "1.5x (1920 x 1080)" : "1.5x (2880 x 1620)", ho ? "2x (2560 x 1440)" : "2x (3840 x 2160)",
+                                ho ? "3x (3840 x 2160)" : "3x (5760 x 3240)", ho ? "4x (5120 x 2880)" : "4x (7680 x 4320)"};
             int oi = 0;
             for (int i = 0; i < NOUT; i++)
                 if (out_mode[i] == g_settings.out_mode) oi = i;
@@ -1349,20 +1361,21 @@ static void tab_display(bool in_game) {
         if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
                        TR("How detailed the sun's shadows are. Higher makes their edges smoother, without stair steps. "
                           "Needs a game restart.\n"
-                          "CPU: none. GPU: medium. Video memory: 60 MB at 2x, 140 MB at 3x, 240 MB at 4x.",
+                          "CPU: none. GPU: low. Video memory: 60 MB at 2x, 140 MB at 3x, 240 MB at 4x.",
                           "O quão detalhadas são as sombras do sol. Mais alto deixa as bordas mais lisas, sem "
                           "degraus. Precisa reiniciar o jogo.\n"
-                          "CPU: nenhum. GPU: médio. Memória de vídeo: 60 MB em 2x, 140 MB em 3x, 240 MB em 4x.")))
+                          "CPU: nenhum. GPU: baixo. Memória de vídeo: 60 MB em 2x, 140 MB em 3x, 240 MB em 4x.")))
             g_settings.shadow_res = si + 1;
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
         const char *shd = TR("How sharp the edges of the sun's shadows are. Game's: soft, as on the Switch. 2x to 4x: "
-                             "sharper with each step. It can't go above Shadow resolution, so raise that first.\n"
+                             "sharper with each step. It can't go above Shadow resolution, so raise that first and restart the "
+                             "game.\n"
                              "CPU: none. GPU: none.",
                              "O quão nítidas são as bordas das sombras do sol. Do jogo: suaves, como no Switch. 2x a "
                              "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
-                             "aquela primeiro.\n"
+                             "aquela primeiro e reinicie o jogo.\n"
                              "CPU: nenhum. GPU: nenhum.");
         if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
@@ -1471,7 +1484,7 @@ static void tab_display(bool in_game) {
                TR("Deep water looks darker and bluer, while shallow water at the edges stays clear. Try it if pools and "
                   "rivers look flat.",
                   "A água funda fica mais escura e azulada, e a água rasa das bordas continua clara. Experimente se "
-                  "fontes e rios parecerem sem profundidade."));
+                  "lagos e rios parecerem sem profundidade."));
     opt_toggle(TR("Water caustics", "Cáusticas na água"), &g_settings.water_caustics, false,
                TR("Shows moving patterns of sunlight on the floor under the water, as the ripples bend the light. They "
                   "are brightest in shallow, well-lit water.",
@@ -2432,10 +2445,10 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             if (done && foot_focused && foot_from >= 0 && ImGui::GetCurrentContext()->NavCursorVisible) foot_back = true;
         } else if (g_rs_applied) {
             ImGui::AlignTextToFramePadding();
-            ImGui::TextColored(gold, "%s", TR("Changes saved. Restart the game to use them (Quit > Quit to Start "
-                                              "Screen, then Play).",
-                                              "Mudanças salvas. Reinicie o jogo para usá-las (Sair > Sair para a "
-                                              "tela inicial, depois Jogar)."));
+            ImGui::TextColored(gold, "%s", TR("Changes saved. To use them, close ZA Recomp and open it again (Quit > "
+                                              "Quit to Desktop).",
+                                              "Mudanças salvas. Para usá-las, feche o ZA Recomp e abra de novo (Sair > "
+                                              "Sair para a área de trabalho)."));
         }
         foot_take = false;
     }

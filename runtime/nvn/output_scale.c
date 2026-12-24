@@ -427,6 +427,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
 }
 
 double output_scale_dynamic_factor(void) { return g_dyn; }
+bool output_scale_handheld(void) { return g_za_frame_hook && am_handheld(); }  // (the game's own image is 1280x720, not 1920x1080)
 double output_scale_dynamic_hold_fps(void) { return g_hold_dt > 0 ? 1000 / g_hold_dt : 0; }
 
 void output_scale_log(unsigned long long frame, double dw, double dh, const OutScale *o) {

@@ -6,9 +6,11 @@
 // the built-in one, the motion search of mkw-recomp and SkyboundTotk (framegen_glsl.h, with their notices): the luma of both pictures at
 // full size, a quarter and a sixteenth; one vector per 32x32 pixels at the coarsest, refined twice to one per 16x16 with
 // a fraction of a pixel, a 3x3 median after each (above about 1080 lines on a picture of a half or a third of the size);
-// then each pixel takes both pictures along the vector around it that they agree on best. It sees pictures only, no depth
-// and none of the game's own motion, so what comes out from behind something is guessed, and fine repeating patterns can
-// follow the wrong copy of themselves.
+// then each pixel takes both pictures along the vector around it that they agree on best. The search sees pictures only,
+// and fine repeating patterns can follow the wrong copy of themselves: paving did, in scattered patches, and at the edge
+// where the picture enters the screen nothing could be found. So the game's own motion (exec.c fsr2_copy, as the upscalers
+// get it: the camera's and the characters') is tried first where the scene has it, and the search's vectors only where that
+// doesn't fit; a place only one of the two pictures has, as beside a character in front of it, is taken from that one.
 //
 // The last picture is a copy of our own: the game blackens the image it will draw next before it presents this one, so by
 // now the other of its two images holds nothing any more, and neither does its snapshot.
@@ -18,6 +20,7 @@
 //   LARECOMP_FG_TEST=dlsshud      DLSS gets the picture with the HUD and the one without, and keeps the HUD in place itself
 //   LARECOMP_FG_DUMP=<frame>[,..] the last picture, the made ones and the new one of that frame as PNG, build/frames/
 //   LARECOMP_FG_SEARCH=1, 2, 3    the picture's pixels per pixel of the search (by its size otherwise)
+//   LARECOMP_FG_MOTION=0          the built-in engine without the game's own motion
 //   LARECOMP_FG_LAMBDA, _BIAS     the search's cost per pixel away from its start, and of no motion at all
 #include "vk_framegen.h"
 
@@ -39,7 +42,7 @@ bool vk_camera_cut(uint64_t frame);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 // (in the order of init's table)
-enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_N };
+enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_MOTION, P_N };
 static struct {
     bool tried, ok;
     VkDescriptorSetLayout dsl;
@@ -51,7 +54,7 @@ static struct {
     int cur;
     TexBackend pick;               // for each 2x2 pixels of the search: the vector that fits a made frame there
     TexBackend flow[6], gen[FG_MAX - 1], bare[FG_MAX - 1];  // the vectors; the made frames; them without the HUD (HDR)
-    TexBackend depth;              // (vk_fg_motion)
+    TexBackend depth, motion[2];   // (vk_fg_motion; the last frame's motion and this one's, mo.at)
     VkQueryPool qp;
     uint32_t q_i;
     double gpu_ms;                 // the running mean of a frame's making
@@ -103,7 +106,8 @@ static bool init(void) {
         {"fg_luma.comp", fg_luma_glsl, NULL}, {"fg_flow.comp", fg_flow_glsl, level[0]}, {"fg_flow.comp", fg_flow_glsl, level[1]},
         {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL},
         {"fg_pick.comp", fg_pick_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
-        {"fg_hud.comp", fg_hud_glsl, NULL}, {"fg_depth.comp", fg_depth_glsl, NULL}};
+        {"fg_hud.comp", fg_hud_glsl, NULL}, {"fg_depth.comp", fg_depth_glsl, NULL},
+        {"fg_motion.comp", fg_motion_glsl, NULL}};
     VkSpecializationMapEntry me[7];
     for (uint32_t i = 0; i < 7; i++) me[i] = (VkSpecializationMapEntry){i, i * 4, 4};
     for (int i = 0; i < P_N; i++) {
@@ -177,7 +181,7 @@ static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[5], TexBa
                                           [P_MEDIAN] = "frame generation: median", [P_SPREAD] = "frame generation: spread",
                                           [P_PICK] = "frame generation: the vectors that fit",
                                           [P_SYNTH] = "frame generation: the made picture", [P_HUD] = "frame generation: the HUD over it",
-                                          [P_DEPTH] = "frame generation: depth"};
+                                          [P_DEPTH] = "frame generation: depth", [P_MOTION] = "frame generation: the game's motion"};
     vk_gpuprof_mark(cb, what[p]);
     VkDescriptorSet set = vk_alloc_set(F.dsl);
     VkSampler lin = vk_default_sampler(true);
@@ -223,20 +227,27 @@ typedef struct {
     TexBackend *out[FG_MAX - 1];
 } FgJob;
 
-static struct { VkFgMotion m; float vp[16]; bool have; } mo;  // (this frame's vk_fg_motion; its depth is F.depth)
+static struct { VkFgMotion m; float vp[16]; bool have; int at; } mo;  // (this frame's vk_fg_motion; its depth is F.depth)
 static bool only_engine(const char *name) { return !ENV("LARECOMP_FG_ENGINE") || !strcmp(ENV("LARECOMP_FG_ENGINE"), name); }
 bool vk_fg_dlss(int n) {
     return n > 1 && g_settings.fg_engine != FG_ENGINE_BUILTIN && n - 1 <= vk_dlssg_most() && only_engine("dlss");
 }
-bool vk_fg_wants_motion(void) { return vk_fg_dlss(vk_fg_n()); }
+bool vk_fg_wants_motion(void) {
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_FG_MOTION") || atoi(ENV("LARECOMP_FG_MOTION"));
+    return vk_fg_dlss(vk_fg_n()) || (on && vk_fg_n() > 1);
+}
 
 void vk_fg_motion(const VkFgMotion *m) {
-    mo.have = false;
-    if (!init() || !image(&F.depth, VK_FORMAT_R32_SFLOAT, m->w, m->h)) return;
+    const bool had = mo.have && mo.m.frame + 1 == m->frame && mo.m.w == m->w && mo.m.h == m->h;
+    mo.have = false, mo.at ^= 1;
+    if (!init() || !image(&F.depth, VK_FORMAT_R32_SFLOAT, m->w, m->h) || !image(&F.motion[mo.at], VK_FORMAT_R16G16B16A16_SFLOAT, m->w, m->h)) return;
     static const int none[4] = {0};
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
-    pass_views(cb, P_DEPTH, (VkImageView[5]){m->depth}, &F.depth, none);
+    if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[5]){m->depth}, &F.depth, none);
+    const float to[4] = {(float)m->ow / (float)m->w, (float)m->oh / (float)m->h, had};
+    pass_views(cb, P_MOTION, (VkImageView[5]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], to);
     mo.m = *m, memcpy(mo.vp, m->vp, sizeof mo.vp), mo.m.vp = mo.vp;
     mo.have = true;
 }
@@ -294,13 +305,16 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     }
     pass(cb, P_FULL, (TexBackend *[5]){&A[0], &B[0], &v[3]}, &v[4], at1);
     pass(cb, P_MEDIAN, (TexBackend *[5]){&v[4]}, &v[5], none);
+    // (the game's own motion, if it is this frame's and fills the picture)
+    TexBackend *own = mo.have && mo.m.frame == j->frame && mo.m.ow == j->w && mo.m.oh == j->h && !mo.m.reset ? &F.motion[mo.at] : NULL;
     for (int k = 0; k < j->count; k++) {
-        const float pc[4] = {(float)(k + 1) / (float)(j->count + 1), 1.0f / (16.0f * (float)s * (float)gw),
-                             1.0f / (16.0f * (float)s * (float)gh), (float)s};
+        // (0.12 and 0.08: the fewest wrong pixels against real frames; at 0.01 the paving again found stones that fit
+        // better by chance, at 0.25 what the vectors don't know, as shadows, stayed behind)
+        const float pc[4] = {(float)(k + 1) / (float)(j->count + 1), own ? 0.12f : 0, 0.08f, (float)s};
         // (which of the 20 vectors around fit is found at a few points, and each pixel tries those of the points next to it:
         // all 20 at every pixel, 18 reads each, were 5 ms at 4K with the camera turning)
-        pass(cb, P_PICK, (TexBackend *[5]){j->a, j->b, &v[5]}, &F.pick, pc);
-        pass(cb, P_SYNTH, (TexBackend *[5]){j->a, j->b, &v[5], &F.pick}, j->out[k], pc);
+        pass(cb, P_PICK, (TexBackend *[5]){j->a, j->b, &v[5], NULL, own}, &F.pick, pc);
+        pass(cb, P_SYNTH, (TexBackend *[5]){j->a, j->b, &v[5], &F.pick, own}, j->out[k], pc);
     }
     last.luma = true;  // (B is the next frame's A)
     return true;

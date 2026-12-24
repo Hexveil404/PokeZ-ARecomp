@@ -237,9 +237,10 @@ static const char fg_pick_glsl[] =
     "layout(set = 0, binding = 0) uniform sampler2D fa;\n"
     "layout(set = 0, binding = 1) uniform sampler2D fb;\n"
     "layout(set = 0, binding = 2) uniform sampler2D flow;\n"  // pixels of the search, one vector per 16x16 of them
+    "layout(set = 0, binding = 4) uniform sampler2D motion;\n"  // fg_motion's
     "layout(set = 0, binding = 5, rg16f) uniform writeonly image2D dst;\n"  // the vector that fits, in the picture's pixels, for each 2x2 of the search's
     "layout(push_constant) uniform Params {\n"
-    "    vec4 a;\n"  // x: t; y, z: 1 / (16 w x the vector grid's width, height); w: the picture's pixels per pixel of the search
+    "    vec4 a;\n"  // x: t; y: what leaving the game's own vector costs, 0: there is none; z: how well it must fit; w: the picture's pixels per pixel of the search
     "} pc;\n"
     "vec2 inv;\n"
     "float t;\n"
@@ -258,6 +259,34 @@ static const char fg_pick_glsl[] =
     "    }\n"
     "    return e / 10.0;\n"
     "}\n"
+    "int where(vec2 p, vec2 v) {\n"  // (inside the picture)
+    "    vec2 size = vec2(textureSize(fa, 0)), pa = p - t * v, pb = p + (1.0 - t) * v;\n"
+    "    return (all(greaterThanEqual(pa, vec2(0.0))) && all(lessThan(pa, size)) ? 1 : 0) + (all(greaterThanEqual(pb, vec2(0.0))) && all(lessThan(pb, size)) ? 2 : 0);\n"
+    "}\n"
+    // The vector tried first, and which of the two pictures has the place: 1 the last, 2 the new one, 3 both. The game's own
+    // vector where there is one: it belongs to the new picture's pixels, so it is read where the pixel goes to with it. Next to
+    // something nearer that moves otherwise that may lead from the one to the other and back: the farther one's place is
+    // covered in the new picture then. (z: how near, w: covered in the last picture; fg_motion.) Else the search's, read
+    // bilinearly; where that comes from outside the picture, as next to its edge, the search had nothing to find: the one from
+    // as far inside
+    "vec2 first(vec2 p, out int has) {\n"
+    "    vec2 size = vec2(textureSize(fa, 0));\n"
+    "    if (pc.a.y > 0.0) {\n"
+    "        vec2 k = vec2(textureSize(motion, 0)) * inv;\n"
+    "        ivec2 hi = textureSize(motion, 0) - 1;\n"
+    "        vec4 m = vec4(0.0), next = m;\n"
+    "        for (int i = 0; i < 4; i++) m = next, next = texelFetch(motion, clamp(ivec2((p + (1.0 - t) * m.xy) * k), ivec2(0), hi), 0);\n"
+    "        bool covered = next.z > m.z * 1.15 + 1e-5;\n"
+    "        if (m.z > next.z * 1.15 + 1e-5) m = next, covered = true;\n"
+    "        has = where(p, m.xy) & (covered ? 1 : 3) & (m.w > 0.5 ? 2 : 3);\n"
+    "        return m.xy;\n"
+    "    }\n"
+    "    vec2 k = 1.0 / (16.0 * pc.a.w * vec2(textureSize(flow, 0)));\n"
+    "    vec2 v = textureLod(flow, p * k, 0.0).xy * pc.a.w, in_ = abs(v) + 8.0 * pc.a.w;\n"
+    "    v = textureLod(flow, clamp(p, in_, max(size - in_, in_)) * k, 0.0).xy * pc.a.w;\n"
+    "    has = where(p, v);\n"
+    "    return v;\n"
+    "}\n"
     "void main() {\n"
     "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
     "    if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
@@ -265,13 +294,15 @@ static const char fg_pick_glsl[] =
     "    vec2 p = (vec2(g) + 0.5) * 2.0 * pc.a.w;\n"
     "    ivec2 blk = g / 8, gm = textureSize(flow, 0) - 1;\n"
     "    vec3 a, b;\n"
-    // candidate 0: the vectors read bilinearly; 1..9 the 3x3 blocks; 10..18 the same three blocks apart; 19 zero. A small cost for leaving the first
+    // candidate 0: the first; 1..9 the 3x3 blocks; 10..18 the same three blocks apart; 19 zero. A small cost for leaving the first
     // keeps the motion smooth where the samples agree anyway (flat areas)
-    "    vec2 fits = textureLod(flow, p * pc.a.yz, 0.0).xy * pc.a.w;\n"
-    "    float best = differ(p, fits, 1e9, a, b);\n"
+    "    float leave = pc.a.y > 0.0 ? pc.a.y : 0.01, enough = pc.a.y > 0.0 ? pc.a.z : 0.015;\n"
+    "    int has;\n"
+    "    vec2 fits = first(p, has);\n"
+    "    float best = has == 1 || has == 2 ? 0.0 : differ(p, fits, 1e9, a, b);\n"
     "    vec2 tried[20];\n"  // (blocks side by side mostly have the very same vector)
     "    int n = 0;\n"
-    "    for (int k = 1; k < 20 && best > 0.015; k++) {\n"
+    "    for (int k = 1; k < 20 && best > enough; k++) {\n"
     "        ivec2 o = ivec2((k - 1) % 3 - 1, (k - 1) / 3 % 3 - 1) * (k < 10 ? 1 : 3);\n"
     "        vec2 v = k < 19 ? texelFetch(flow, clamp(blk + o, ivec2(0), gm), 0).xy * pc.a.w\n"
     "                        : vec2(0.0);\n"
@@ -279,7 +310,7 @@ static const char fg_pick_glsl[] =
     "        for (int i = 0; i < n && !again; i++) again = tried[i] == v;\n"
     "        if (again) continue;\n"
     "        tried[n++] = v;\n"
-    "        float e = differ(p, v, best - 0.01, a, b) + 0.01;\n"
+    "        float e = differ(p, v, best - leave, a, b) + leave;\n"
     "        if (e < best) best = e, fits = v;\n"
     "    }\n"
     "    imageStore(dst, g, vec4(fits, 0.0, 0.0));\n"
@@ -292,6 +323,7 @@ static const char fg_synth_glsl[] =
     "layout(set = 0, binding = 1) uniform sampler2D fb;\n"
     "layout(set = 0, binding = 2) uniform sampler2D flow;\n"  // pixels of the search, one vector per 16x16 of them
     "layout(set = 0, binding = 3) uniform sampler2D pick;\n"  // fg_pick's
+    "layout(set = 0, binding = 4) uniform sampler2D motion;\n"  // fg_motion's
     "layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;\n"
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // (as fg_pick's)
@@ -313,6 +345,34 @@ static const char fg_synth_glsl[] =
     "    }\n"
     "    return e / 10.0;\n"
     "}\n"
+    "int where(vec2 p, vec2 v) {\n"  // (inside the picture)
+    "    vec2 size = vec2(textureSize(fa, 0)), pa = p - t * v, pb = p + (1.0 - t) * v;\n"
+    "    return (all(greaterThanEqual(pa, vec2(0.0))) && all(lessThan(pa, size)) ? 1 : 0) + (all(greaterThanEqual(pb, vec2(0.0))) && all(lessThan(pb, size)) ? 2 : 0);\n"
+    "}\n"
+    // The vector tried first, and which of the two pictures has the place: 1 the last, 2 the new one, 3 both. The game's own
+    // vector where there is one: it belongs to the new picture's pixels, so it is read where the pixel goes to with it. Next to
+    // something nearer that moves otherwise that may lead from the one to the other and back: the farther one's place is
+    // covered in the new picture then. (z: how near, w: covered in the last picture; fg_motion.) Else the search's, read
+    // bilinearly; where that comes from outside the picture, as next to its edge, the search had nothing to find: the one from
+    // as far inside
+    "vec2 first(vec2 p, out int has) {\n"
+    "    vec2 size = vec2(textureSize(fa, 0));\n"
+    "    if (pc.a.y > 0.0) {\n"
+    "        vec2 k = vec2(textureSize(motion, 0)) * inv;\n"
+    "        ivec2 hi = textureSize(motion, 0) - 1;\n"
+    "        vec4 m = vec4(0.0), next = m;\n"
+    "        for (int i = 0; i < 4; i++) m = next, next = texelFetch(motion, clamp(ivec2((p + (1.0 - t) * m.xy) * k), ivec2(0), hi), 0);\n"
+    "        bool covered = next.z > m.z * 1.15 + 1e-5;\n"
+    "        if (m.z > next.z * 1.15 + 1e-5) m = next, covered = true;\n"
+    "        has = where(p, m.xy) & (covered ? 1 : 3) & (m.w > 0.5 ? 2 : 3);\n"
+    "        return m.xy;\n"
+    "    }\n"
+    "    vec2 k = 1.0 / (16.0 * pc.a.w * vec2(textureSize(flow, 0)));\n"
+    "    vec2 v = textureLod(flow, p * k, 0.0).xy * pc.a.w, in_ = abs(v) + 8.0 * pc.a.w;\n"
+    "    v = textureLod(flow, clamp(p, in_, max(size - in_, in_)) * k, 0.0).xy * pc.a.w;\n"
+    "    has = where(p, v);\n"
+    "    return v;\n"
+    "}\n"
     "void main() {\n"
     "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
     "    ivec2 size = imageSize(dst);\n"
@@ -320,19 +380,26 @@ static const char fg_synth_glsl[] =
     "    t = pc.a.x, inv = 1.0 / vec2(size);\n"
     "    vec2 p = vec2(g) + 0.5;\n"
     "    vec3 best_a, best_b;\n"
-    // the vectors read bilinearly; what fg_pick chose at the four points around the pixel; zero. The same small cost for
-    // leaving the first
-    "    float best = differ(p, textureLod(flow, p * pc.a.yz, 0.0).xy * pc.a.w, 1e9, best_a, best_b);\n"
-    "    if (best > 0.015) {\n"
+    // the first; what fg_pick chose at the four points around the pixel; zero. The same small cost for leaving the first
+    "    float leave = pc.a.y > 0.0 ? pc.a.y : 0.01, enough = pc.a.y > 0.0 ? pc.a.z : 0.015;\n"
+    "    int has;\n"
+    "    vec2 own = first(p, has);\n"
+    "    if (has == 1 || has == 2) {\n"  // at the picture's edge, or beside something nearer: there is nothing to compare
+    "        vec2 q = p + ((has == 1 ? 0.0 : 1.0) - t) * own;\n"
+    "        imageStore(dst, g, vec4(has == 1 ? textureLod(fa, q * inv, 0.0).rgb : textureLod(fb, q * inv, 0.0).rgb, 1.0));\n"
+    "        return;\n"
+    "    }\n"
+    "    float best = differ(p, own, 1e9, best_a, best_b);\n"
+    "    if (best > enough) {\n"
     "        vec2 c = p / (2.0 * pc.a.w);\n"
     "        ivec2 at = ivec2(c), to = ivec2(fract(c.x) < 0.5 ? -1 : 1, fract(c.y) < 0.5 ? -1 : 1), hi = textureSize(pick, 0) - 1;\n"
     "        vec2 one = vec2(1e9), two = vec2(1e9);\n"  // (tried already; mostly all four are the same)
-    "        for (int k = 0; k < 5 && best > 0.015; k++) {\n"
+    "        for (int k = 0; k < 5 && best > enough; k++) {\n"
     "            vec2 v = k < 4 ? texelFetch(pick, clamp(at + to * ivec2(k & 1, k >> 1), ivec2(0), hi), 0).xy : vec2(0.0);\n"
     "            if (v == one || v == two) continue;\n"
     "            two = one, one = v;\n"
     "            vec3 a, b;\n"
-    "            float e = differ(p, v, best - 0.01, a, b) + 0.01;\n"
+    "            float e = differ(p, v, best - leave, a, b) + leave;\n"
     "            if (e < best) best = e, best_a = a, best_b = b;\n"
     "        }\n"
     "    }\n"
@@ -418,4 +485,32 @@ static const char fg_hud_glsl[] =
     "    }\n"
     "    vec3 o = fc + k * (lin(g4.rgb) - sc);\n"
     "    imageStore(dst, px, vec4(enc(o), g4.a));\n"
+    "}\n";
+
+// Not mkw-recomp's either: the game's own motion (the camera's and the characters', made for the upscalers) as fg_synth takes
+// it, from the last picture to the new one in the picture's pixels. Each pixel takes the vector of the nearest of the 3x3
+// around it, so that the edge of a character, smoothed over a pixel or two, moves with it and not with the ground behind.
+// Besides that one's depth, and whether something nearer was in front of it in the last picture
+static const char fg_motion_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D mv;\n"  // to the last picture, in pixels of its own size
+    "layout(set = 0, binding = 1) uniform sampler2D depth;\n"  // (reversed: the nearer the larger)
+    "layout(set = 0, binding = 2) uniform sampler2D last;\n"  // what this wrote for the last picture
+    "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"
+    "layout(push_constant) uniform Params {\n"
+    "    vec4 a;\n"  // x, y: the picture's pixels per pixel of the vectors; z: 1 when there is a `last`
+    "} pc;\n"
+    "void main() {\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), size = imageSize(dst), at = g;\n"
+    "    if (any(greaterThanEqual(g, size))) return;\n"
+    "    float near = texelFetch(depth, g, 0).r;\n"
+    "    for (int i = 0; i < 9; i++) {\n"
+    "        ivec2 q = clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), size - 1);\n"
+    "        float d = texelFetch(depth, q, 0).r;\n"
+    "        if (d > near) near = d, at = q;\n"
+    "    }\n"
+    "    vec2 v = texelFetch(mv, at, 0).xy, was = vec2(g) + 0.5 + v;\n"
+    "    bool hid = pc.a.z > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThan(was, vec2(size))) && texelFetch(last, ivec2(was), 0).z > near * 1.15 + 1e-5;\n"
+    "    imageStore(dst, g, vec4(-v * pc.a.xy, near, hid ? 1.0 : 0.0));\n"
     "}\n";

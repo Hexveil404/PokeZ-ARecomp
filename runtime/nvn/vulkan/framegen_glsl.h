@@ -228,13 +228,16 @@ static const char fg_spread_glsl[] =
 // block of something else), the first candidate is taken at once where it fits, and the search may run on a smaller picture.
 // Against the game's real middle frame on nine triples of running and turning, these changes, those of the search and the
 // median and the spreading took the pixels that are plainly wrong (off by over 60 of 255) from 2.6 % to 1.6 %.
-static const char fg_synth_glsl[] =
+// In two passes, as all candidates at every pixel took 3.5 ms of a 4K picture with the camera turning (RTX 4070): fg_pick
+// finds the one that fits at one point for each 2x2 pixels of the search, fg_synth tries the blend, what the four points
+// around the pixel chose, and zero (together 1.4 ms, the same share of wrong pixels).
+static const char fg_pick_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform sampler2D fa;\n"
     "layout(set = 0, binding = 1) uniform sampler2D fb;\n"
     "layout(set = 0, binding = 2) uniform sampler2D flow;\n"  // pixels of the search, one vector per 16x16 of them
-    "layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;\n"
+    "layout(set = 0, binding = 5, rg16f) uniform writeonly image2D dst;\n"  // the vector that fits, in the picture's pixels, for each 2x2 of the search's
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // x: t; y, z: 1 / (16 w x the vector grid's width, height); w: the picture's pixels per pixel of the search
     "} pc;\n"
@@ -244,12 +247,67 @@ static const char fg_synth_glsl[] =
     "    vec3 d = abs(x - y);\n"
     "    return max(d.r, max(d.g, d.b));\n"
     "}\n"
-    "float differ(vec2 p, vec2 v, out vec3 a, out vec3 b) {\n"
+    "float differ(vec2 p, vec2 v, float most, out vec3 a, out vec3 b) {\n"  // (over `most` it isn't exact: it can't win)
     "    vec2 pa = p - t * v, pb = p + (1.0 - t) * v;\n"
     "    a = textureLod(fa, pa * inv, 0.0).rgb;\n"
     "    b = textureLod(fb, pb * inv, 0.0).rgb;\n"
     "    float e = 2.0 * diff(a, b);\n"
-    "    for (int i = 0; i < 8; i++) {\n"
+    "    for (int i = 0; i < 8 && e < most * 10.0; i++) {\n"
+    "        vec2 o = i < 4 ? vec2(i < 2 ? i * 6 - 3 : 0, i < 2 ? 0 : i * 6 - 15) : vec2((i & 1) * 12 - 6, (i & 2) * 6 - 6);\n"
+    "        e += diff(textureLod(fa, (pa + o) * inv, 0.0).rgb, textureLod(fb, (pb + o) * inv, 0.0).rgb);\n"
+    "    }\n"
+    "    return e / 10.0;\n"
+    "}\n"
+    "void main() {\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
+    "    t = pc.a.x, inv = 1.0 / vec2(textureSize(fa, 0));\n"
+    "    vec2 p = (vec2(g) + 0.5) * 2.0 * pc.a.w;\n"
+    "    ivec2 blk = g / 8, gm = textureSize(flow, 0) - 1;\n"
+    "    vec3 a, b;\n"
+    // candidate 0: the vectors read bilinearly; 1..9 the 3x3 blocks; 10..18 the same three blocks apart; 19 zero. A small cost for leaving the first
+    // keeps the motion smooth where the samples agree anyway (flat areas)
+    "    vec2 fits = textureLod(flow, p * pc.a.yz, 0.0).xy * pc.a.w;\n"
+    "    float best = differ(p, fits, 1e9, a, b);\n"
+    "    vec2 tried[20];\n"  // (blocks side by side mostly have the very same vector)
+    "    int n = 0;\n"
+    "    for (int k = 1; k < 20 && best > 0.015; k++) {\n"
+    "        ivec2 o = ivec2((k - 1) % 3 - 1, (k - 1) / 3 % 3 - 1) * (k < 10 ? 1 : 3);\n"
+    "        vec2 v = k < 19 ? texelFetch(flow, clamp(blk + o, ivec2(0), gm), 0).xy * pc.a.w\n"
+    "                        : vec2(0.0);\n"
+    "        bool again = false;\n"
+    "        for (int i = 0; i < n && !again; i++) again = tried[i] == v;\n"
+    "        if (again) continue;\n"
+    "        tried[n++] = v;\n"
+    "        float e = differ(p, v, best - 0.01, a, b) + 0.01;\n"
+    "        if (e < best) best = e, fits = v;\n"
+    "    }\n"
+    "    imageStore(dst, g, vec4(fits, 0.0, 0.0));\n"
+    "}\n";
+
+static const char fg_synth_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D fa;\n"
+    "layout(set = 0, binding = 1) uniform sampler2D fb;\n"
+    "layout(set = 0, binding = 2) uniform sampler2D flow;\n"  // pixels of the search, one vector per 16x16 of them
+    "layout(set = 0, binding = 3) uniform sampler2D pick;\n"  // fg_pick's
+    "layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;\n"
+    "layout(push_constant) uniform Params {\n"
+    "    vec4 a;\n"  // (as fg_pick's)
+    "} pc;\n"
+    "vec2 inv;\n"
+    "float t;\n"
+    "float diff(vec3 x, vec3 y) {\n"
+    "    vec3 d = abs(x - y);\n"
+    "    return max(d.r, max(d.g, d.b));\n"
+    "}\n"
+    "float differ(vec2 p, vec2 v, float most, out vec3 a, out vec3 b) {\n"  // (over `most` it isn't exact: it can't win)
+    "    vec2 pa = p - t * v, pb = p + (1.0 - t) * v;\n"
+    "    a = textureLod(fa, pa * inv, 0.0).rgb;\n"
+    "    b = textureLod(fb, pb * inv, 0.0).rgb;\n"
+    "    float e = 2.0 * diff(a, b);\n"
+    "    for (int i = 0; i < 8 && e < most * 10.0; i++) {\n"
     "        vec2 o = i < 4 ? vec2(i < 2 ? i * 6 - 3 : 0, i < 2 ? 0 : i * 6 - 15) : vec2((i & 1) * 12 - 6, (i & 2) * 6 - 6);\n"
     "        e += diff(textureLod(fa, (pa + o) * inv, 0.0).rgb, textureLod(fb, (pb + o) * inv, 0.0).rgb);\n"
     "    }\n"
@@ -261,18 +319,22 @@ static const char fg_synth_glsl[] =
     "    if (any(greaterThanEqual(g, size))) return;\n"
     "    t = pc.a.x, inv = 1.0 / vec2(size);\n"
     "    vec2 p = vec2(g) + 0.5;\n"
-    "    ivec2 blk = g / int(16.0 * pc.a.w), gm = textureSize(flow, 0) - 1;\n"
     "    vec3 best_a, best_b;\n"
-    // candidate 0: the vectors read bilinearly; 1..9 the 3x3 blocks; 10..18 the same three blocks apart; 19 zero. A small cost for leaving the first
-    // keeps the motion smooth where the samples agree anyway (flat areas)
-    "    float best = differ(p, textureLod(flow, p * pc.a.yz, 0.0).xy * pc.a.w, best_a, best_b);\n"
-    "    for (int k = 1; k < 20 && best > 0.015; k++) {\n"
-    "        ivec2 o = ivec2((k - 1) % 3 - 1, (k - 1) / 3 % 3 - 1) * (k < 10 ? 1 : 3);\n"
-    "        vec2 v = k < 19 ? texelFetch(flow, clamp(blk + o, ivec2(0), gm), 0).xy * pc.a.w\n"
-    "                        : vec2(0.0);\n"
-    "        vec3 a, b;\n"
-    "        float e = differ(p, v, a, b) + 0.01;\n"
-    "        if (e < best) best = e, best_a = a, best_b = b;\n"
+    // the vectors read bilinearly; what fg_pick chose at the four points around the pixel; zero. The same small cost for
+    // leaving the first
+    "    float best = differ(p, textureLod(flow, p * pc.a.yz, 0.0).xy * pc.a.w, 1e9, best_a, best_b);\n"
+    "    if (best > 0.015) {\n"
+    "        vec2 c = p / (2.0 * pc.a.w);\n"
+    "        ivec2 at = ivec2(c), to = ivec2(fract(c.x) < 0.5 ? -1 : 1, fract(c.y) < 0.5 ? -1 : 1), hi = textureSize(pick, 0) - 1;\n"
+    "        vec2 one = vec2(1e9), two = vec2(1e9);\n"  // (tried already; mostly all four are the same)
+    "        for (int k = 0; k < 5 && best > 0.015; k++) {\n"
+    "            vec2 v = k < 4 ? texelFetch(pick, clamp(at + to * ivec2(k & 1, k >> 1), ivec2(0), hi), 0).xy : vec2(0.0);\n"
+    "            if (v == one || v == two) continue;\n"
+    "            two = one, one = v;\n"
+    "            vec3 a, b;\n"
+    "            float e = differ(p, v, best - 0.01, a, b) + 0.01;\n"
+    "            if (e < best) best = e, best_a = a, best_b = b;\n"
+    "        }\n"
     "    }\n"
     "    float agree = 1.0 - smoothstep(0.08, 0.25, best);\n"
     "    vec3 c = mix(t < 0.5 ? best_a : best_b, mix(best_a, best_b, t), agree);\n"

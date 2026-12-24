@@ -39,7 +39,7 @@ bool vk_camera_cut(uint64_t frame);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 // (in the order of init's table)
-enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_SYNTH, P_HUD, P_DEPTH, P_N };
+enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_N };
 static struct {
     bool tried, ok;
     VkDescriptorSetLayout dsl;
@@ -49,6 +49,7 @@ static struct {
     // by turns the last picture's and the new one's: the picture with its HUD, without, its luma levels
     TexBackend pic[2], scene[2], luma[2][3];
     int cur;
+    TexBackend pick;               // for each 2x2 pixels of the search: the vector that fits a made frame there
     TexBackend flow[6], gen[FG_MAX - 1], bare[FG_MAX - 1];  // the vectors; the made frames; them without the HUD (HDR)
     TexBackend depth;              // (vk_fg_motion)
     VkQueryPool qp;
@@ -100,7 +101,8 @@ static bool init(void) {
     static const int level[3][7] = {{2, 4, 8, 0, 1, 0, 0}, {4, 4, 3, 1, 1, 0, 1}, {16, 4, 2, 1, 2, 1, 0}};
     static const struct { const char *name, *src; const int *spec; } sh[P_N] = {
         {"fg_luma.comp", fg_luma_glsl, NULL}, {"fg_flow.comp", fg_flow_glsl, level[0]}, {"fg_flow.comp", fg_flow_glsl, level[1]},
-        {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
+        {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL},
+        {"fg_pick.comp", fg_pick_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
         {"fg_hud.comp", fg_hud_glsl, NULL}, {"fg_depth.comp", fg_depth_glsl, NULL}};
     VkSpecializationMapEntry me[7];
     for (uint32_t i = 0; i < 7; i++) me[i] = (VkSpecializationMapEntry){i, i * 4, 4};
@@ -173,6 +175,7 @@ static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[5], TexBa
     static const char *const what[P_N] = {[P_LUMA] = "frame generation: luma", [P_COARSE] = "frame generation: coarse search",
                                           [P_FINE] = "frame generation: search", [P_FULL] = "frame generation: fine search",
                                           [P_MEDIAN] = "frame generation: median", [P_SPREAD] = "frame generation: spread",
+                                          [P_PICK] = "frame generation: the vectors that fit",
                                           [P_SYNTH] = "frame generation: the made picture", [P_HUD] = "frame generation: the HUD over it",
                                           [P_DEPTH] = "frame generation: depth"};
     vk_gpuprof_mark(cb, what[p]);
@@ -275,6 +278,7 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
              image(&l[2], VK_FORMAT_R16_SFLOAT, gw, gh);
     }
     for (int i = 0; i < 6; i++) ok = ok && image(&v[i], VK_FORMAT_R16G16_SFLOAT, i < 2 ? (gw + 1) / 2 : gw, i < 2 ? (gh + 1) / 2 : gh);
+    ok = ok && image(&F.pick, VK_FORMAT_R16G16_SFLOAT, (w + 1) / 2, (h + 1) / 2);
     last.luma = false;
     if (!ok) return false;
     if (!had) luma_levels(cb, j->a, s, A);
@@ -293,7 +297,10 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     for (int k = 0; k < j->count; k++) {
         const float pc[4] = {(float)(k + 1) / (float)(j->count + 1), 1.0f / (16.0f * (float)s * (float)gw),
                              1.0f / (16.0f * (float)s * (float)gh), (float)s};
-        pass(cb, P_SYNTH, (TexBackend *[5]){j->a, j->b, &v[5]}, j->out[k], pc);
+        // (which of the 20 vectors around fit is found at a few points, and each pixel tries those of the points next to it:
+        // all 20 at every pixel, 18 reads each, were 5 ms at 4K with the camera turning)
+        pass(cb, P_PICK, (TexBackend *[5]){j->a, j->b, &v[5]}, &F.pick, pc);
+        pass(cb, P_SYNTH, (TexBackend *[5]){j->a, j->b, &v[5], &F.pick}, j->out[k], pc);
     }
     last.luma = true;  // (B is the next frame's A)
     return true;

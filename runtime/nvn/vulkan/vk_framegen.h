@@ -27,6 +27,7 @@ void vk_fg_device(VkQueue second);  // the device is up; second: a queue of its 
 void vk_fg_made_swapchain(void);    // a swapchain is made, for vk_fg_want()
 void vk_fg_flush(void);             // everything waiting to be shown is shown now (before the swapchain goes)
 void vk_fg_quit(void);
+bool vk_fg_lost(void);              // the presenter stopped, the device is lost: no window image comes free any more
 
 // ---- showing them (record.c hands each frame over instead of presenting it)
 typedef struct {

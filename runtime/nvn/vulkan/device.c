@@ -1653,6 +1653,7 @@ static VkResult acquire_image(void) {
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
         vk_rfx_unlock();
         if ((r != VK_NOT_READY && r != VK_TIMEOUT) || rq_stopping()) break;
+        if (vk_fg_lost()) { r = VK_ERROR_DEVICE_LOST; break; }
         rq_watch("a window image to come free", 0);
         SDL_DelayNS(250000);
         rq_watch(NULL, 0);

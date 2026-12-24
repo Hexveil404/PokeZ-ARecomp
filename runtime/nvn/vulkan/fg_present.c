@@ -148,12 +148,19 @@ static uint64_t batch_start(uint64_t ready) {
     return at;
 }
 
-static bool drawn(uint64_t seq) {  // (false: quitting)
+static _Atomic bool lost;
+bool vk_fg_lost(void) { return atomic_load_explicit(&lost, memory_order_relaxed); }
+static bool drawn(uint64_t seq) {  // (false: quitting, or the device is lost)
     VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &g_vk.timeline, .pValues = &seq};
     for (int tries = 0; tries < 100; tries++) {
         VkResult r = vkWaitSemaphores(g_vk.dev, &wi, 100000000ull);
         if (r == VK_SUCCESS) return true;
-        if (r != VK_TIMEOUT) return false;  // (the device is lost: the render thread's own waits report it)
+        if (r == VK_ERROR_DEVICE_LOST) {  // (the render thread's own waits report it and end the game; vk_fg_lost gets it there)
+            LOG("[framegen] the GPU device is lost: no more frames are shown\n");
+            atomic_store(&lost, true);
+            return false;
+        }
+        if (r != VK_TIMEOUT) SDL_DelayNS(1000000);  // (no memory for the wait: again)
         pthread_mutex_lock(&mu);
         bool s = stop;
         pthread_mutex_unlock(&mu);

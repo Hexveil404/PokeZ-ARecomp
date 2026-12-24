@@ -11579,7 +11579,8 @@ static void ssgi_apply(TexBackend *tb) {
 // wherever the sun's own light is - every material, and nowhere else. So the lighting gets a twin (contact_prog): the
 // same translated shader, with one more texture, and each of the four mask texels it gathered lowered to the contact
 // shadow of its own pixel where that is darker. Their mean is then min(game's shadow, contact shadow) at full size:
-// ambient and lamp light untouched, nothing darkened twice. (Drawing the shadow into the mask itself would do without
+// lamp light untouched, nothing darkened twice, and ambient light as under the game's own shadows: untouched too, but for
+// material 5, whose base colour the shader itself lowers with min(mask, N.L). (Drawing the shadow into the mask itself would do without
 // a twin, at half the resolution: under DLSS Performance at 4K a mask texel is 4x4 pixels of the screen.)
 // The sun: the lighting's constant buffer 1 ("cb4"), row 0 the direction its light travels, rows 1.. its colours. The
 // same constants light the scene, so the ray can't go another way than the light (the moon at night: its own).
@@ -11708,8 +11709,11 @@ static void contact_before_lighting(Prog *pr) {
     if (!dv || !nv || !mv) return;
     TexBackend *db = de->tex->backend, *mb = me->tex->backend;
     uint32_t cw, ch, mw, mh;
+    // (gtao.fx / fy are put back: with two lit scenes in a frame, GTAO's and the water's are the first one's to the end)
+    const float fx = gtao.fx, fy = gtao.fy;
     lighting_region(de, &cw, &ch);
     gtao_content(mb, &mw, &mh);
+    gtao.fx = fx, gtao.fy = fy;
     // pc: r0..r2 what a metre along world x, y, z adds to a point's clip x, y and w (each row's .xyw), and in their last
     // place 1 / w's factor and constant in the depth, and the thickness; dir the same for a metre towards the sun, and the
     // ray's length; sun the direction to it, and the ndc y sign; sz the picture and the mask in texels; prm the most

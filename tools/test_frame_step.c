@@ -37,6 +37,7 @@ bool vk_rfx_new_frame(void) { return true; }
 void vk_rfx_frame_start(bool paced) { (void)paced; }
 void present_pace_early(void) { za_pace_wait(); }
 void menu_notice(const char *text, int seconds) { (void)text; (void)seconds; }
+bool settings_ui_portuguese(void) { return false; }
 // (the clock set function's override: no guest here - cases 1-3 run channel 0 in runs, case 4 drives ch0_duration)
 Cpu *kernel_current_cpu(void) { return NULL; }
 GuestFn dispatch_lookup(uint64_t addr) { (void)addr; return NULL; }

@@ -44,6 +44,10 @@ static uint64_t cap;
 static int vk_fg_n(void) { return fg_n; }
 static int za_fps_fixed(void) { return fixed; }
 static uint64_t za_frame_period(void) { return cap; }
+enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS };
+static struct { int fg_engine; } g_settings;
+static int dlss;
+static int vk_dlssg_most(void) { return dlss; }
 static uint64_t mv_frame[2];
 static float mv_vp[2][16];
 ''' + code + r'''
@@ -101,6 +105,12 @@ int main(void) {
                 assert(r > 29.9999 || (s && n == 2 && r > 29.7));
                 assert(s || r * n < hz * .985 || (n == 2 && hz < 61.1));  // (room for G-SYNC)
             }
+    dlss = 1;                                                              // (a card whose DLSS makes 2x only)
+    assert(most(165000, false, 0) == 4);
+    g_settings.fg_engine = FG_ENGINE_DLSS;
+    assert(most(165000, false, 0) == 2 && most(50000, false, 0) == 1);
+    dlss = 0;                                                              // (chosen, but it doesn't run: the built-in one)
+    assert(most(165000, false, 0) == 4);
     printf("165 Hz: %.2f fps at 2x, %.2f at 3x, waited for; %.2f and %.2f with G-SYNC\n", rate(165000, true, 2), rate(165000, true, 3),
            rate(165000, false, 2), rate(165000, false, 3));
     assert(fabs(rate(165000, true, 2) - 82.5) < .01 && fabs(rate(165000, true, 3) - 55) < .01 && fabs(rate(119880, true, 2) - 59.94) < .01);

@@ -26,6 +26,7 @@
 #include <limits.h>
 #include "../../paths.h"
 #endif
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -34,7 +35,10 @@
 typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
+#define DLSSG_FILE "nvngx_dlssg.dll"
+#define NGX_APP 231313132ull  // (the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id)
 #define NGX_FEATURE_SUPERSAMPLING 1
+#define NGX_FEATURE_FRAME_GENERATION 11
 #define NGX_PERFQ_MAXPERF 0
 #define NGX_PERFQ_BALANCED 1
 #define NGX_PERFQ_MAXQUALITY 2
@@ -65,14 +69,21 @@ typedef struct {  // NVSDK_NGX_Resource_VK
 // (the driver's Init_Ext2: the version, then NVSDK_NGX_FeatureCommonInfo - as the SDK's static library calls it)
 typedef NgxResult (*PFN_Init)(unsigned long long app, const wchar_t *path, VkInstance, VkPhysicalDevice, VkDevice,
                               PFN_vkGetInstanceProcAddr, PFN_vkGetDeviceProcAddr, int version, const void *info);
-#ifndef _WIN32
 // NVSDK_NGX_FeatureCommonInfo: the folders the DLSS model is looked for in, and NGX's log
 typedef struct {
     struct { const wchar_t *const *path; unsigned n; } paths;  // NVSDK_NGX_PathListInfo
     void *internal;
     struct { void (*callback)(const char *msg, int level, int feature); int min_level; _Bool other_sinks_off; } log;
 } NgxCommonInfo;
-#endif
+// NVSDK_NGX_FeatureDiscoveryInfo with an application id, and the two calls that take it: what one feature needs
+typedef struct {
+    int sdk, feature;
+    struct { int type; union { struct { const char *id; int engine; const char *version; } project; unsigned long long app; } v; } id;
+    const wchar_t *path;
+    const void *info;
+} NgxDiscovery;
+typedef NgxResult (*PFN_FeatInstExt)(const NgxDiscovery *, uint32_t *, VkExtensionProperties **);
+typedef NgxResult (*PFN_FeatDevExt)(VkInstance, VkPhysicalDevice, const NgxDiscovery *, uint32_t *, VkExtensionProperties **);
 typedef NgxResult (*PFN_ReqExt)(unsigned *ni, const char ***ie, unsigned *nd, const char ***de);
 typedef NgxResult (*PFN_Params)(NgxParam **);
 typedef NgxResult (*PFN_DestroyParams)(NgxParam *);
@@ -93,6 +104,8 @@ static struct {
     PFN_Create create;
     PFN_Evaluate evaluate;
     PFN_Release release;
+    PFN_FeatInstExt inst_ext;  // (NULL: a driver without them)
+    PFN_FeatDevExt dev_ext;
     bool tried, loaded, available, failed;
     NgxParam *params;
     // DLSS features, each with its own history and size: [0] the scene's, [1] / [2] the clothing screen's character -
@@ -115,6 +128,17 @@ static struct {
     bool driver_old;
 } N;
 
+static struct {  // DLSS Frame Generation (vk_dlssg_record)
+    int most, why;
+    unsigned why_code;
+    bool driver_old, stopped;
+    int bad;             // (failures in a row)
+    NgxParam *params;
+    NgxHandle *feat;
+    uint32_t w, h, rw, rh;
+    uint64_t at, used;   // the frame of its last evaluation, the submission that went into
+} G;
+
 static void reap(void) {
     if (!N.ndead) return;
     uint64_t done = vk_completed_seq();
@@ -126,24 +150,27 @@ static void reap(void) {
     N.ndead = k;
 }
 
-static void retire(int sl) {
+static void retire_handle(NgxHandle *h, uint64_t used) {
     if (N.ndead == (int)(sizeof N.dead / sizeof N.dead[0])) {  // (never expected: 8 size changes inside a few frames)
         vk_wait_seq(N.dead[0].seq);
         reap();
         if (N.ndead == (int)(sizeof N.dead / sizeof N.dead[0])) {  // (still in use: its memory is lost, not freed early)
             LOG("[dlaa] too many DLSS features waiting for release\n");
-            N.feat[sl] = NULL;
             return;
         }
     }
-    N.dead[N.ndead].h = N.feat[sl];
-    N.dead[N.ndead++].seq = N.used[sl] + VK_DEAD_MARGIN;
+    N.dead[N.ndead].h = h;
+    N.dead[N.ndead++].seq = used + VK_DEAD_MARGIN;
+}
+static void retire(int sl) {
+    retire_handle(N.feat[sl], N.used[sl]);
     N.feat[sl] = NULL;
 }
 
 typedef void (*SetI)(NgxParam *, const char *, int);
 typedef void (*SetU)(NgxParam *, const char *, unsigned);
 typedef void (*SetF)(NgxParam *, const char *, float);
+typedef void (*SetU64)(NgxParam *, const char *, unsigned long long);
 typedef void (*SetP)(NgxParam *, const char *, void *);
 typedef NgxResult (*GetI)(const NgxParam *, const char *, int *);
 typedef NgxResult (*GetU)(const NgxParam *, const char *, unsigned *);
@@ -157,6 +184,7 @@ enum { S_U64 = 0, S_F, S_D, S_U32, S_I, S_D11, S_D12, S_P, G_U64, G_F, G_D, G_U3
 static void p_seti(NgxParam *p, const char *n, int v) { ((SetI)p->vt->slot[S_I])(p, n, v); }
 static void p_setu(NgxParam *p, const char *n, unsigned v) { ((SetU)p->vt->slot[S_U32])(p, n, v); }
 static void p_setf(NgxParam *p, const char *n, float v) { ((SetF)p->vt->slot[S_F])(p, n, v); }
+static void p_setull(NgxParam *p, const char *n, unsigned long long v) { ((SetU64)p->vt->slot[S_U64])(p, n, v); }
 static void p_setp(NgxParam *p, const char *n, void *v) { ((SetP)p->vt->slot[S_P])(p, n, v); }
 static bool p_geti(const NgxParam *p, const char *n, int *v) { return NGX_OK(((GetI)p->vt->slot[G_I])(p, n, v)); }
 static bool p_getu(const NgxParam *p, const char *n, unsigned *v) { return NGX_OK(((GetU)p->vt->slot[G_U32])(p, n, v)); }
@@ -171,6 +199,20 @@ bool vk_dlaa_wanted(void) {
     }
     return wanted;
 }
+
+bool vk_dlssg_wanted(void) {
+#ifdef _WIN32
+    static int wanted = -1;
+    if (wanted < 0) {
+        const char *e = getenv("LARECOMP_DLSSG");
+        wanted = !(e && !atoi(e)) && g_settings.fg_engine != FG_ENGINE_BUILTIN && !dll_check(DLSSG_FILE);
+    }
+    return wanted;
+#else
+    return false;
+#endif
+}
+static bool ngx_wanted(void) { return vk_dlaa_wanted() || vk_dlssg_wanted(); }
 
 static bool core_load(void) {
     if (N.tried) return N.loaded;
@@ -210,6 +252,8 @@ static bool core_load(void) {
     FN(create, "NVSDK_NGX_VULKAN_CreateFeature");
     FN(evaluate, "NVSDK_NGX_VULKAN_EvaluateFeature");
     FN(release, "NVSDK_NGX_VULKAN_ReleaseFeature");
+    FN(inst_ext, "NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements");
+    FN(dev_ext, "NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements");
 #undef FN
     if (!N.init || !N.req_ext || !N.caps || !N.alloc_params || !N.create || !N.evaluate || !N.release) {
         LOG("[dlaa] the NGX core %s lacks Vulkan entry points: DLAA off\n", path);
@@ -227,23 +271,57 @@ static bool listed(const char *const *list, uint32_t n, const char *s) {
     return false;
 }
 
+// What frame generation needs besides (without its list, no more than DLSS's own): the instance's extensions, or with phys
+// the device's. (After mkw-recomp's vk_temporal.c, see the section on it below.) Returns how many are in out
+static unsigned dlssg_exts(VkInstance inst, VkPhysicalDevice phys, VkExtensionProperties out[16]) {
+    if (!vk_dlssg_wanted() || !(phys ? (void *)N.dev_ext : (void *)N.inst_ext)) return 0;
+    static wchar_t dir[1024];
+#ifdef _WIN32
+    DWORD len = GetModuleFileNameW(NULL, dir, 1024);
+    while (len && dir[len - 1] != L'\\') len--;
+    dir[len] = 0;
+#endif
+    NgxDiscovery d;
+    memset(&d, 0, sizeof d);
+    d.sdk = NGX_VERSION_API, d.feature = NGX_FEATURE_FRAME_GENERATION, d.id.v.app = NGX_APP, d.path = dir;
+    uint32_t n = 0;
+    VkExtensionProperties *p = NULL;
+    NgxResult r = phys ? N.dev_ext(inst, phys, &d, &n, &p) : N.inst_ext(&d, &n, &p);
+    if (!NGX_OK(r) || !p) {
+        if (!NGX_OK(r)) LOG("[dlssg] NGX doesn't say which %s extensions it needs (%08x)\n", phys ? "device" : "instance", (unsigned)r);
+        return 0;
+    }
+    if (n > 16) n = 16;
+    memcpy(out, p, n * sizeof *out);
+    return n;
+}
+
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) {
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
-    if (!vk_dlaa_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
+    if (!ngx_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
     for (unsigned i = 0; i < ni; i++)
         if (!listed(ext, *n, ie[i]) && *n < max) ext[(*n)++] = ie[i];
+    static VkExtensionProperties kept[16];  // (NGX's list may not outlive the call)
+    unsigned k = dlssg_exts(VK_NULL_HANDLE, VK_NULL_HANDLE, kept);
+    for (unsigned i = 0; i < k; i++)
+        if (!listed(ext, *n, kept[i].extensionName) && *n < max) ext[(*n)++] = kept[i].extensionName;
 }
 
-void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max) {
+void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext,
+                         uint32_t *n, uint32_t max) {
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
-    if (!vk_dlaa_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
-    for (unsigned i = 0; i < nd; i++) {
+    if (!ngx_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
+    static VkExtensionProperties kept[16];
+    unsigned nk = dlssg_exts(inst, phys, kept);
+    for (unsigned i = 0; i < nd + nk; i++) {
+        const char *e = i < nd ? de[i] : kept[i - nd].extensionName;
         bool ok = false;
-        for (uint32_t k = 0; k < nhave && !ok; k++) ok = !strcmp(have[k].extensionName, de[i]);
-        if (!ok) LOG("[dlaa] the device lacks %s, which NGX asks for\n", de[i]);
-        else if (!listed(ext, *n, de[i]) && *n < max) ext[(*n)++] = de[i];
+        for (uint32_t k = 0; k < nhave && !ok; k++) ok = !strcmp(have[k].extensionName, e);
+        if (i >= nd) LOG("[dlssg] device extension %s\n", e);
+        if (!ok) LOG("[dlaa] the device lacks %s, which NGX asks for\n", e);
+        else if (!listed(ext, *n, e) && *n < max) ext[(*n)++] = e;
     }
 }
 
@@ -267,6 +345,8 @@ static bool widen(const char *s, wchar_t *out, size_t n) {
     return true;
 }
 
+#endif
+
 // NGX's own log lines (LARECOMP_NGX_LOG=1)
 static void ngx_log(const char *msg, int level, int feature) {
     (void)level, (void)feature;
@@ -274,7 +354,6 @@ static void ngx_log(const char *msg, int level, int feature) {
     while (l && (msg[l - 1] == '\n' || msg[l - 1] == '\r')) l--;
     if (l) LOG("[dlaa] ngx: %.*s\n", (int)l, msg);
 }
-#endif
 
 static bool vtable_ok(void) {
     NgxParam *p = NULL;
@@ -294,6 +373,8 @@ static bool vtable_ok(void) {
     return ok;
 }
 
+static void dlssg_init(NgxParam *caps);  // (below)
+
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't run on it - #169; the F1 row says so. Looked at
     // even when not asked for: F1 says at once that choosing it won't do, not "from the next start")
@@ -309,15 +390,18 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         if (vk_dlaa_wanted()) LOG("[dlaa] %s is not an NVIDIA GPU: DLSS / DLAA off\n", pp.deviceName);
         return;
     }
-    if (!vk_dlaa_wanted()) return;
+    if (!ngx_wanted()) return;
     if (!core_load()) return;
 #ifdef _WIN32
     wchar_t wdir[MAX_PATH];
     DWORD len = GetModuleFileNameW(NULL, wdir, MAX_PATH);
     while (len && wdir[len - 1] != L'\\') len--;
     wdir[len] = 0;
-    // 231313132: the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id
-    NgxResult r = N.init(231313132ull, wdir, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, NULL);
+    NgxCommonInfo info;  // (NULL as always without LARECOMP_NGX_LOG=1)
+    memset(&info, 0, sizeof info);
+    info.log.callback = ngx_log, info.log.min_level = 1, info.log.other_sinks_off = 1;
+    const char *lg = getenv("LARECOMP_NGX_LOG");
+    NgxResult r = N.init(NGX_APP, wdir, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, lg && atoi(lg) ? &info : NULL);
 #else
     // NGX writes into the data folder; the model is looked for in LARECOMP_DLSS_PATH (its folder, if a .so file), the
     // data folder, then lasrecomp's (read-only inside the AppImage)
@@ -343,7 +427,7 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     info.log.callback = ngx_log;
     info.log.min_level = verbose ? 1 : 0;  // (NVSDK_NGX_LOGGING_LEVEL_ON / _OFF)
     info.log.other_sinks_off = !verbose;    // (otherwise NGX writes log files of its own)
-    NgxResult r = N.init(231313132ull, wdata, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, &info);
+    NgxResult r = N.init(NGX_APP, wdata, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, &info);
 #endif
     if (!NGX_OK(r)) {
         LOG("[dlaa] NGX init failed (%08x): DLAA off\n", (unsigned)r);
@@ -360,6 +444,8 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         p_geti(caps, "SuperSampling.Available", &avail);
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
     }
+    if (vk_dlssg_wanted()) dlssg_init(caps);
+    if (!vk_dlaa_wanted()) return;
     N.available = avail != 0;
     N.why = DLAA_WHY_REFUSED, N.driver_old = driver != 0;
 #ifdef _WIN32
@@ -407,6 +493,7 @@ void vk_dlaa_drop(int sl) {
 void vk_dlaa_idle(bool scene) {
     for (int i = 0; i < 3; i++)
         if (N.feat[i] && (!scene || (i && N.at[i] + 600 < vk_frame_counter()))) retire(i);
+    if (G.feat && G.at + 600 < vk_frame_counter()) retire_handle(G.feat, G.used), G.feat = NULL;
     reap();
 }
 
@@ -522,11 +609,177 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     return true;
 }
 
+// ================================================================== DLSS Frame Generation
+// NGX's feature 11 takes the new picture, that frame's depth, motion and camera, keeps the last ones itself, and makes the
+// frames between the two. The parameters' names, the matrices for row vectors and the clip space are as mkw-recomp's
+// vk_temporal.c found them to work through NGX alone (adriadam10 and its contributors, MIT licence, the notice in
+// framegen_glsl.h); their meaning is documented in the DLSS SDK's nvsdk_ngx_defs_dlssg.h. NVIDIA supports it through its
+// Streamline library only, with that library's Reflex and presents; here fg_present.c shows the frames and reflex.c keeps
+// Reflex on.
+static void dlssg_init(NgxParam *caps) {
+    int avail = 0, old = 0, init = 0;
+    unsigned most = 0, major = 0, minor = 0;
+    if (caps) {
+        p_geti(caps, "FrameGeneration.Available", &avail);
+        p_geti(caps, "FrameGeneration.NeedsUpdatedDriver", &old);
+        p_geti(caps, "FrameGeneration.FeatureInitResult", &init);
+        p_getu(caps, "FrameGeneration.MinDriverVersionMajor", &major);
+        p_getu(caps, "FrameGeneration.MinDriverVersionMinor", &minor);
+        p_getu(caps, "DLSSG.MultiFrameCountMax", &most);
+    }
+    G.driver_old = old != 0;
+    if (avail) {
+        G.most = most < 1 ? 1 : most > 3 ? 3 : (int)most;
+        LOG("[dlssg] available: %d frame%s between two of the game's at most\n", G.most, G.most > 1 ? "s" : "");
+        return;
+    }
+    G.why = old ? DLAA_WHY_REFUSED : DLSSG_WHY_CARD_OLD, G.why_code = NGX_OK(init) ? 0 : (unsigned)init;
+    LOG("[dlssg] not available (NGX's result %08x%s, needs driver %u.%u)\n", (unsigned)init, old ? ", the driver needs an update" : "", major, minor);
+}
+
+int vk_dlssg_most(void) { return G.stopped ? 0 : G.most; }
+bool vk_dlssg_stopped(void) { return G.stopped; }
+int vk_dlssg_why(unsigned *code, bool *driver_old) {
+    *code = G.why_code, *driver_old = G.driver_old;
+    if (G.why) return G.why;
+    if (!vk_dlssg_wanted()) return N.why == DLAA_WHY_DX12 || N.why == DLAA_WHY_CARD ? N.why : DLSSG_WHY_NOT_STARTED;
+    *code = N.why_code;
+    return N.why;  // (NGX itself didn't start)
+}
+
+static int dlssg_fail(const char *what, NgxResult r) {
+    if (G.feat) retire_handle(G.feat, G.used), G.feat = NULL;
+    G.stopped = ++G.bad >= 3;
+    LOG("[dlssg] %s failed (%08x)%s\n", what, (unsigned)r, G.stopped ? ": off until the next start" : "");
+    return -1;
+}
+
+int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
+    if (f->count < 1 || f->count > vk_dlssg_most()) return -1;
+    if (!G.params && !NGX_OK(N.alloc_params(&G.params))) return dlssg_fail("parameter allocation", 0);
+    NgxParam *p = G.params;
+    reap();
+    if (G.feat && (G.w != f->w || G.h != f->h || G.rw != f->rw || G.rh != f->rh)) retire_handle(G.feat, G.used), G.feat = NULL;
+    bool first = !G.feat || f->reset || G.at + 1 != f->frame;
+    if (!G.feat) {
+        p_setu(p, "CreationNodeMask", 1);
+        p_setu(p, "VisibilityNodeMask", 1);
+        p_setu(p, "Width", f->w);
+        p_setu(p, "Height", f->h);
+        p_setu(p, "DLSSG.Width", f->w);
+        p_setu(p, "DLSSG.Height", f->h);
+        p_setu(p, "DLSSG.BackbufferFormat", (unsigned)VK_FORMAT_R8G8B8A8_UNORM);
+        p_setu(p, "DLSSG.InternalWidth", f->rw);  // (the depth's and the motion's)
+        p_setu(p, "DLSSG.InternalHeight", f->rh);
+        p_setu(p, "DLSSG.DynamicResolution", 0);
+        NgxResult r = N.create(cmd, NGX_FEATURE_FRAME_GENERATION, p, &G.feat);
+        if (!NGX_OK(r) || !G.feat) {
+            G.feat = NULL;
+            return dlssg_fail("creation", r);
+        }
+        G.w = f->w, G.h = f->h, G.rw = f->rw, G.rh = f->rh;
+        LOG("[dlssg] DLSS Frame Generation at %ux%u, depth and motion %ux%u\n", f->w, f->h, f->rw, f->rh);
+    }
+    // the camera out of its view x projection, whose clip x, y and w are the view's axes (x and y times the projection's
+    // scales) and whose z is a + b / w: the view looks along +z
+    const float *m = f->vp;
+    float ax[3][3], len[3], t[3], a = 0, pos[3];
+    static const int clip[3] = {0, 1, 3};
+    for (int k = 0; k < 3; k++) {
+        const float *c = m + clip[k];
+        len[k] = sqrtf(c[0] * c[0] + c[4] * c[4] + c[8] * c[8]);
+        if (!(len[k] > 0)) return dlssg_fail("camera", 0);
+        for (int i = 0; i < 3; i++) ax[k][i] = c[i * 4] / len[k];
+        t[k] = c[12] / len[k];
+    }
+    for (int i = 0; i < 3; i++) {
+        a += m[i * 4 + 2] * ax[2][i];
+        pos[i] = -(t[0] * ax[0][i] + t[1] * ax[1][i] + t[2] * ax[2][i]);
+    }
+    float sx = len[0] / len[2], sy = len[1] / len[2], b;
+    a /= len[2], b = m[14] / len[2] - a * t[2];
+    float near_z = a < 1 && b > 0 ? b / (1 - a) : 0.1f, far_z = a < -1e-7f ? -b / a : 100000;
+    // (static: NGX is handed their addresses)
+    static float v2c[16], c2v[16], c2p[16], p2c[16];
+    static const float same[16] = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    memset(v2c, 0, sizeof v2c), memset(c2v, 0, sizeof c2v);
+    v2c[0] = sx, v2c[5] = sy, v2c[10] = a, v2c[11] = 1, v2c[14] = b;
+    c2v[0] = 1 / sx, c2v[5] = 1 / sy, c2v[11] = 1 / b, c2v[14] = 1, c2v[15] = -a / b;
+    memcpy(c2p, f->to_prev, sizeof c2p), memcpy(p2c, f->to_cur, sizeof p2c);
+    NgxResourceVK shown = res_image(f->shown.view, f->shown.image, VK_FORMAT_R8G8B8A8_UNORM, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK hudless = res_image(f->hudless.view, f->hudless.image, VK_FORMAT_R8G8B8A8_UNORM, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK depth = res_image(f->depth.view, f->depth.image, VK_FORMAT_R32_SFLOAT, f->rw, f->rh, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK mv = res_image(f->mv.view, f->mv.image, VK_FORMAT_R16G16_SFLOAT, f->rw, f->rh, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    p_setp(p, "DLSSG.Backbuffer", &shown);
+    p_setp(p, "DLSSG.HUDLess", f->hudless.image ? &hudless : NULL);
+    p_setp(p, "DLSSG.Depth", &depth);
+    p_setp(p, "DLSSG.MVecs", &mv);
+    static const char *const none[] = {"DLSSG.UI", "DLSSG.UIAlpha", "DLSSG.BidirectionalDistortionField", "DLSSG.OutputReal", "DLSSG.OutputDisableInterpolation"};
+    for (int i = 0; i < 5; i++) p_setp(p, none[i], NULL);
+    p_setp(p, "DLSSG.CameraViewToClip", v2c);
+    p_setp(p, "DLSSG.ClipToCameraView", c2v);
+    p_setp(p, "DLSSG.ClipToLensClip", (void *)same);
+    p_setp(p, "DLSSG.ClipToPrevClip", c2p);
+    p_setp(p, "DLSSG.PrevClipToClip", p2c);
+    p_setf(p, "DLSSG.JitterOffsetX", f->jx);
+    p_setf(p, "DLSSG.JitterOffsetY", f->jy);
+    p_setf(p, "DLSSG.MvecScaleX", 1.0f / (float)f->rw);
+    p_setf(p, "DLSSG.MvecScaleY", 1.0f / (float)f->rh);
+    p_setf(p, "DLSSG.CameraPinholeOffsetX", 0);
+    p_setf(p, "DLSSG.CameraPinholeOffsetY", 0);
+    for (int i = 0; i < 3; i++) {
+        char k[40];
+        snprintf(k, sizeof k, "DLSSG.CameraPos%c", 'X' + i), p_setf(p, k, pos[i]);
+        snprintf(k, sizeof k, "DLSSG.CameraRight%c", 'X' + i), p_setf(p, k, ax[0][i]);
+        snprintf(k, sizeof k, "DLSSG.CameraUp%c", 'X' + i), p_setf(p, k, ax[1][i]);
+        snprintf(k, sizeof k, "DLSSG.CameraFwd%c", 'X' + i), p_setf(p, k, ax[2][i]);
+    }
+    p_setf(p, "DLSSG.CameraNear", near_z);
+    p_setf(p, "DLSSG.CameraFar", far_z);
+    p_setf(p, "DLSSG.CameraFOV", 2 * atanf(1 / sy));
+    p_setf(p, "DLSSG.CameraAspectRatio", sy / sx);
+    p_setu(p, "DLSSG.ColorBuffersHDR", 0);  // (the game's picture is made for a normal display; HDR comes when it is shown)
+    p_setu(p, "DLSSG.DepthInverted", 1);
+    p_setu(p, "DLSSG.CameraMotionIncluded", 1);
+    p_setu(p, "DLSSG.Reset", first);
+    static const char *const off[] = {"DLSSG.AutomodeOverrideReset", "DLSSG.NotRenderingGameFrames", "DLSSG.OrthoProjection", "DLSSG.MvecDilated",
+                                      "DLSSG.MvecJittered", "DLSSG.MenuDetectionEnabled"};
+    for (int i = 0; i < 6; i++) p_setu(p, off[i], 0);
+    p_setf(p, "DLSSG.MvecInvalidValue", 65504.0f);  // (the largest a half float holds: never one of ours)
+    static const char *const part[] = {"MVecs", "Depth", "Backbuffer", "InputBackbuffer", "HUDLess", "OutputInterpolated", "OutputReal"};
+    for (int i = 0; i < 7; i++) {
+        char k[64];
+        snprintf(k, sizeof k, "DLSSG.%sSubrectBaseX", part[i]), p_setu(p, k, 0);
+        snprintf(k, sizeof k, "DLSSG.%sSubrectBaseY", part[i]), p_setu(p, k, 0);
+        snprintf(k, sizeof k, "DLSSG.%sSubrectWidth", part[i]), p_setu(p, k, i < 2 ? f->rw : f->w);
+        snprintf(k, sizeof k, "DLSSG.%sSubrectHeight", part[i]), p_setu(p, k, i < 2 ? f->rh : f->h);
+    }
+    p_setull(p, "DLSSG.BackbufferFrameID", f->frame);
+    p_setu(p, "DLSSG.MultiFrameCount", (unsigned)f->count);
+    G.used = vk_pending_seq(), G.at = f->frame;
+    for (int i = 0; i < f->count; i++) {
+        NgxResourceVK out = res_image(f->out[i].view, f->out[i].image, VK_FORMAT_R8G8B8A8_UNORM, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, true);
+        p_setp(p, "DLSSG.OutputInterpolated", &out);
+        p_setu(p, "DLSSG.MultiFrameIndex", (unsigned)i + 1);
+        NgxResult r = vk_upscale_fail_test() ? (NgxResult)0xBAD00001u : N.evaluate(cmd, G.feat, p, NULL);
+        if (!NGX_OK(r)) return dlssg_fail("evaluation", r);
+    }
+    static int said;
+    if (said < 1) {
+        said++;
+        LOG("[dlssg] frame %llu: camera at %.2f %.2f %.2f, near %.4f, far %.0f, view %.1f degrees, %.3f wide to high%s\n", (unsigned long long)f->frame,
+            pos[0], pos[1], pos[2], near_z, far_z, 2 * atanf(1 / sy) * 57.29578f, sy / sx, first ? ", first" : "");
+    }
+    G.bad = 0;
+    return first ? 0 : 1;
+}
+
 #else  // (NGX: Windows and Linux only)
 bool vk_dlaa_wanted(void) { return false; }
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) { (void)ext, (void)n, (void)max; }
-void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, const char **ext, uint32_t *n, uint32_t max) {
-    (void)have, (void)nhave, (void)ext, (void)n, (void)max;
+void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext,
+                         uint32_t *n, uint32_t max) {
+    (void)inst, (void)phys, (void)have, (void)nhave, (void)ext, (void)n, (void)max;
 }
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
 bool vk_dlaa_available(void) { return false; }
@@ -535,4 +788,9 @@ int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = fal
 void vk_dlaa_drop(int sl) { (void)sl; }
 void vk_dlaa_idle(bool scene) { (void)scene; }
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev, (void)cmd, (void)f; return false; }
+bool vk_dlssg_wanted(void) { return false; }
+int vk_dlssg_most(void) { return 0; }
+bool vk_dlssg_stopped(void) { return false; }
+int vk_dlssg_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_CARD; }
+int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) { (void)cmd, (void)f; return -1; }
 #endif

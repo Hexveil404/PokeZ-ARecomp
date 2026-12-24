@@ -1,8 +1,9 @@
 // Frame generation: the made frames. See vk_framegen.h; fg_present.c shows them.
 //
 // Between the game's last picture and the new one, both before their HUD (exec.c's snapshots, made for HDR first), an
-// engine makes the frames in between; then the new picture's HUD is laid over them, unmoved. The one engine that works is
-// the motion search of mkw-recomp and SkyboundTotk (framegen_glsl.h, with their notices): the luma of both pictures at
+// engine makes the frames in between; then the new picture's HUD is laid over them, unmoved. Two engines: NVIDIA's DLSS Frame
+// Generation (dlaa.c vk_dlssg_record), which also gets the scene's depth and motion, where the card and its file allow it, and
+// the built-in one, the motion search of mkw-recomp and SkyboundTotk (framegen_glsl.h, with their notices): the luma of both pictures at
 // full size, a quarter and a sixteenth; one vector per 32x32 pixels at the coarsest, refined twice to one per 16x16 with
 // a fraction of a pixel, a 3x3 median after each (above about 1080 lines on a picture of a half or a third of the size);
 // then each pixel takes both pictures along the vector around it that they agree on best. It sees pictures only, no depth
@@ -14,6 +15,7 @@
 //
 //   LARECOMP_FG_TEST=copy         the made frames are the new picture itself (tests the presenter)
 //   LARECOMP_FG_TEST=hud          the HUD goes through the engine like the rest (what laying it over is worth)
+//   LARECOMP_FG_TEST=dlsshud      DLSS gets the picture with the HUD and the one without, and keeps the HUD in place itself
 //   LARECOMP_FG_DUMP=<frame>[,..] the last picture, the made ones and the new one of that frame as PNG, build/frames/
 //   LARECOMP_FG_SEARCH=1, 2, 3    the picture's pixels per pixel of the search (by its size otherwise)
 //   LARECOMP_FG_LAMBDA, _BIAS     the search's cost per pixel away from its start, and of no motion at all
@@ -24,18 +26,20 @@
 #include <string.h>
 
 #include "../../platform.h"
+#include "../../settings.h"
 #include "../nvn.h"
 #include "framegen_glsl.h"
 #include "record.h"
 #include "shaders.h"
 #include "vk.h"
+#include "vk_dlaa.h"
 
 TexBackend *vk_scene_before_hud(const TexBackend *shown, uint64_t frame);  // (exec.c)
 bool vk_camera_cut(uint64_t frame);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 // (in the order of init's table)
-enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_SYNTH, P_HUD, P_N };
+enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_SYNTH, P_HUD, P_DEPTH, P_N };
 static struct {
     bool tried, ok;
     VkDescriptorSetLayout dsl;
@@ -46,6 +50,7 @@ static struct {
     TexBackend pic[2], scene[2], luma[2][3];
     int cur;
     TexBackend flow[6], gen[FG_MAX - 1], made[FG_MAX - 1];  // the vectors; the made frames without HUD, with it
+    TexBackend depth;              // (vk_fg_motion)
     VkQueryPool qp;
     uint32_t q_i;
     double gpu_ms;                 // the running mean of a frame's making
@@ -95,7 +100,7 @@ static bool init(void) {
     static const struct { const char *name, *src; const int *spec; } sh[P_N] = {
         {"fg_luma.comp", fg_luma_glsl, NULL}, {"fg_flow.comp", fg_flow_glsl, level[0]}, {"fg_flow.comp", fg_flow_glsl, level[1]},
         {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
-        {"fg_hud.comp", fg_hud_glsl, NULL}};
+        {"fg_hud.comp", fg_hud_glsl, NULL}, {"fg_depth.comp", fg_depth_glsl, NULL}};
     VkSpecializationMapEntry me[7];
     for (uint32_t i = 0; i < 7; i++) me[i] = (VkSpecializationMapEntry){i, i * 4, 4};
     for (int i = 0; i < P_N; i++) {
@@ -161,14 +166,14 @@ static bool keep(VkCommandBuffer cb, TexBackend *from, TexBackend *to) {  // to:
     return true;
 }
 
-// One pass over out's pixels; in: up to five pictures (NULL: not read)
-static void pass(VkCommandBuffer cb, int p, TexBackend *const in[5], TexBackend *out, const void *pc) {
+// One pass over out's pixels; in: up to five pictures (0: not read)
+static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[5], TexBackend *out, const void *pc) {
     VkDescriptorSet set = vk_alloc_set(F.dsl);
     VkSampler lin = vk_default_sampler(true);
     VkDescriptorImageInfo ii[6];
     VkWriteDescriptorSet w[6];
     for (uint32_t i = 0; i < 6; i++) {
-        ii[i] = (VkDescriptorImageInfo){i < 5 ? lin : VK_NULL_HANDLE, view(i == 5 ? out : in[i] ? in[i] : in[0]), VK_IMAGE_LAYOUT_GENERAL};
+        ii[i] = (VkDescriptorImageInfo){i < 5 ? lin : VK_NULL_HANDLE, i == 5 ? view(out) : in[i] ? in[i] : in[0], VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
                                       .descriptorType = i < 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                       .pImageInfo = &ii[i]};
@@ -179,6 +184,11 @@ static void pass(VkCommandBuffer cb, int p, TexBackend *const in[5], TexBackend 
     rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
     rec_CmdDispatch(cb, (out->width + 7) / 8, (out->height + 7) / 8, 1);
     vk_full_barrier(cb);
+}
+static void pass(VkCommandBuffer cb, int p, TexBackend *const in[5], TexBackend *out, const void *pc) {
+    VkImageView v[5];
+    for (int i = 0; i < 5; i++) v[i] = in[i] ? view(in[i]) : VK_NULL_HANDLE;
+    pass_views(cb, p, v, out, pc);
 }
 
 static void luma_levels(VkCommandBuffer cb, TexBackend *scene, int s, TexBackend l[3]) {  // s: scene's pixels per texel of l[0]
@@ -191,16 +201,59 @@ static void luma_levels(VkCommandBuffer cb, TexBackend *scene, int s, TexBackend
 
 // ================================================================== the engines
 // a -> b: the scenes of the last picture and the new one, w x h (without their HUD where the game's frame has such a
-// picture, which is then laid over what the engine makes); out: count frames evenly between them, RGBA8
+// picture, which is then laid over what the engine makes); out: count frames evenly between them, RGBA8. a NULL: nothing to
+// make, b doesn't belong to what came before; an engine that keeps the last picture itself takes it in
 typedef struct {
     uint64_t frame;                // b's; an engine that keeps something of a looks whether it was there for the one before
     TexBackend *a, *b;
+    TexBackend *shown;             // b with its HUD, for an engine that is to keep that in place itself (else NULL)
     uint32_t w, h;
     int count;
     TexBackend *out[FG_MAX - 1];
 } FgJob;
 
+static struct { VkFgMotion m; float vp[16]; bool have; } mo;  // (this frame's vk_fg_motion; its depth is F.depth)
+static bool only_engine(const char *name) { return !ENV("LARECOMP_FG_ENGINE") || !strcmp(ENV("LARECOMP_FG_ENGINE"), name); }
+bool vk_fg_dlss(int n) {
+    return n > 1 && g_settings.fg_engine != FG_ENGINE_BUILTIN && n - 1 <= vk_dlssg_most() && only_engine("dlss");
+}
+bool vk_fg_wants_motion(void) { return vk_fg_dlss(vk_fg_n()); }
+
+void vk_fg_motion(const VkFgMotion *m) {
+    mo.have = false;
+    if (!init() || !image(&F.depth, VK_FORMAT_R32_SFLOAT, m->w, m->h)) return;
+    static const int none[4] = {0};
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    pass_views(cb, P_DEPTH, (VkImageView[5]){m->depth}, &F.depth, none);
+    mo.m = *m, memcpy(mo.vp, m->vp, sizeof mo.vp), mo.m.vp = mo.vp;
+    mo.have = true;
+}
+
+static VkNgxPic ngx(TexBackend *b) { return (VkNgxPic){b->image, view(b)}; }
+static bool dlss_make(VkCommandBuffer cb, const FgJob *j) {
+    const VkFgMotion *m = &mo.m;
+    // (the scene must fill the picture: with Dynamic resolution or in handheld mode it is a part of a larger image)
+    if (!vk_fg_dlss(j->count + 1) || !mo.have || m->frame != j->frame || m->ow != j->w || m->oh != j->h ||
+        raw(j->b->format) != VK_FORMAT_R8G8B8A8_UNORM)
+        return false;
+    VkDlssgFrame f = {.frame = j->frame, .shown = ngx(j->shown ? j->shown : j->b), .depth = ngx(&F.depth), .mv = ngx(m->mv), .count = j->count,
+                      .w = j->w, .h = j->h, .rw = m->w, .rh = m->h, .vp = m->vp, .to_prev = m->to_prev, .to_cur = m->to_cur, .jx = m->jx, .jy = m->jy,
+                      .reset = m->reset || !j->a};
+    if (j->shown) f.hudless = ngx(j->b);
+    for (int k = 0; k < j->count; k++) f.out[k] = ngx(j->out[k]);
+    VkCommandBuffer sec = vk_fg_cmd();
+    int r = vk_dlssg_record(sec, &f);
+    VK_CHECK(vkEndCommandBuffer(sec));
+    if (r < 0) return false;           // (sec isn't run)
+    vk_full_barrier(cb);
+    rec_CmdExecuteCommands(cb, 1, &sec);
+    vk_full_barrier(cb);
+    return r > 0;
+}
+
 static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
+    if (!j->a) return last.luma = false;
     // the search on at most about 1080 lines: it reaches as far across a 4K picture then, and takes a quarter of the time
     int s = j->h > 2700 ? 3 : j->h > 1350 ? 2 : 1;
     if (ENV("LARECOMP_FG_SEARCH")) s = atoi(ENV("LARECOMP_FG_SEARCH")) > 1 ? atoi(ENV("LARECOMP_FG_SEARCH")) : 1;
@@ -237,18 +290,21 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     return true;
 }
 
-// The first that can make a frame's in-between frames makes them, so one that needs more than pictures (a file, the scene's
-// depth and motion, a kind of graphics card) goes before the motion search and returns false where it can't. NVIDIA's DLSS
-// Frame Generation would be one: its NGX feature 11 takes this job plus the depth, the motion vectors, the jitter and the
-// camera that exec.c's fsr2_copy gives DLSS, and nvngx_dlssg.dll next to the game.
-//   LARECOMP_FG_ENGINE=<name>     only that one
-static const struct { const char *name; bool (*make)(VkCommandBuffer cb, const FgJob *j); } engines[] = {{"motion", flow_make}};
+// The first that can make a frame's in-between frames makes them: DLSS returns false where it can't, and for the first
+// picture after a cut, so the motion search makes the frame after that one.
+//   LARECOMP_FG_ENGINE=dlss, motion   only that one
+static const struct { const char *name; int is; bool (*make)(VkCommandBuffer cb, const FgJob *j); } engines[] = {
+    {"dlss", FG_ENGINE_DLSS, dlss_make}, {"motion", FG_ENGINE_BUILTIN, flow_make}};
+static int now_is, other;              // the engine of the last frames; how many of another came since
+int vk_fg_engine_now(void) { return now_is; }
 static bool engine(VkCommandBuffer cb, const FgJob *j) {
-    static const char *said;
-    const char *only = ENV("LARECOMP_FG_ENGINE");
     for (size_t i = 0; i < sizeof engines / sizeof *engines; i++) {
-        if ((only && strcmp(only, engines[i].name)) || !engines[i].make(cb, j)) continue;
-        if (said != engines[i].name) LOG("[framegen] engine: %s\n", said = engines[i].name);
+        if (!only_engine(engines[i].name) || !engines[i].make(cb, j)) continue;
+        other = engines[i].is == now_is ? 0 : other + 1;
+        if (!now_is || other > 5) {    // (not for the one after a cut)
+            now_is = engines[i].is, other = 0;
+            LOG("[framegen] engine: %s\n", engines[i].name);
+        }
         return true;
     }
     return false;
@@ -297,7 +353,8 @@ TexBackend *vk_fg_scene_of(const TexBackend *shown) {
 
 int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1]) {
     static int test = -1;
-    if (test < 0) test = !ENV("LARECOMP_FG_TEST") ? 0 : !strcmp(ENV("LARECOMP_FG_TEST"), "copy") ? 1 : !strcmp(ENV("LARECOMP_FG_TEST"), "hud") ? 2 : 0;
+    if (test < 0) test = !ENV("LARECOMP_FG_TEST") ? 0 : !strcmp(ENV("LARECOMP_FG_TEST"), "copy") ? 1 : !strcmp(ENV("LARECOMP_FG_TEST"), "hud") ? 2 :
+                         !strcmp(ENV("LARECOMP_FG_TEST"), "dlsshud") ? 3 : 0;
     TexBackend *b = t->backend;
     if (n < 2 || !b || !b->image || b->aspect != VK_IMAGE_ASPECT_COLOR_BIT || b->samples > 1 || !init()) return 0;
     if (test == 1) {
@@ -315,8 +372,8 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     vk_full_barrier(cb);
     gpu_time_begin(cb);
     int count = 0;
-    if (usable) {
-        FgJob j = {frame, ls, scene ? scene : b, b->width, b->height, n - 1, {0}};
+    if (usable || vk_fg_dlss(n)) {
+        FgJob j = {frame, usable ? ls : NULL, scene ? scene : b, test == 3 && scene ? b : NULL, b->width, b->height, n - 1, {0}};
         bool ok = true;
         for (int k = 0; k < n - 1; k++) {
             ok = ok && image(&F.gen[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h) && (!scene || image(&F.made[k], VK_FORMAT_R8G8B8A8_UNORM, j.w, j.h));
@@ -325,7 +382,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
         if (ok && engine(cb, &j)) {
             for (int k = 0; k < n - 1; k++) {
                 made[k] = &F.gen[k];
-                if (scene) {
+                if (scene && !(test == 3 && !other && now_is == FG_ENGINE_DLSS)) {
                     const int pc[4] = {0, 1, (int)j.w, (int)j.h};
                     pass(cb, P_HUD, (TexBackend *[5]){b, scene, lp, ls, &F.gen[k]}, &F.made[k], pc);
                     made[k] = &F.made[k];

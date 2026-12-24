@@ -55,6 +55,17 @@ static const char fg_luma_glsl[] =
     "    imageStore(dst, g, vec4(s / float(n * n)));\n"
     "}\n";
 
+// Not mkw-recomp's: the scene's depth into an image that is still there when the frame is shown
+static const char fg_depth_glsl[] =
+    "#version 450\n"
+    "layout(local_size_x = 8, local_size_y = 8) in;\n"
+    "layout(set = 0, binding = 0) uniform sampler2D src;\n"
+    "layout(set = 0, binding = 5, r32f) uniform writeonly image2D dst;\n"
+    "void main() {\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy);\n"
+    "    if (all(lessThan(g, imageSize(dst)))) imageStore(dst, g, vec4(texelFetch(src, g, 0).r));\n"
+    "}\n";
+
 // Frame generation (runtime/gfx/vk/device/vk_framegen.c): the motion between the last frame and the new one by block
 // matching on one level of a luma pyramid, one vector per 16x16 pixels of the picture (32x32 at the coarsest), in
 // pixels. For each vector,

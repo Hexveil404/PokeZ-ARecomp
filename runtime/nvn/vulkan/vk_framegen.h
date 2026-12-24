@@ -52,6 +52,22 @@ struct TexBackend;
 // begun. Returns how many: 0 when there is nothing to go by (the first frame, a cut, a movie)
 int vk_fg_make(struct NvnTexture *t, uint64_t frame, int n, struct TexBackend *made[FG_MAX - 1]);
 struct TexBackend *vk_fg_scene_of(const struct TexBackend *shown);  // a made frame before the HUD, for HDR (NULL: not one)
+// What makes them. DLSS (dlaa.c) needs the scene's depth and motion besides the pictures: exec.c fsr2_copy hands them over
+// while vk_fg_wants_motion, also with the game's own anti-aliasing
+bool vk_fg_dlss(int n);             // DLSS makes them when n frames are shown for each of the game's
+int vk_fg_engine_now(void);         // what made the last ones, FG_ENGINE_DLSS or _BUILTIN; FG_ENGINE_AUTO: none yet
+bool vk_fg_wants_motion(void);
+typedef struct {
+    uint64_t frame;
+    VkImageView depth;              // the scene's, read at once: the top-left w x h
+    struct TexBackend *mv;          // to the last frame, in pixels, RG16F of w x h: read when the picture is shown
+    uint32_t w, h, ow, oh;          // the scene's size, and how much of the shown image it fills
+    const float *vp;                // the camera (VkDlssgFrame)
+    float to_prev[16], to_cur[16], jx, jy;
+    bool reset;
+} VkFgMotion;
+void vk_fg_motion(const VkFgMotion *m);
+VkCommandBuffer vk_fg_cmd(void);    // (exec.c) a secondary command buffer for the engine, begun
 double vk_fg_gpu_ms(void);          // GPU time a frame of the game's takes with it, for all its made frames
 bool vk_fg_gpu_ok(void);            // the GPU can write the formats it needs
 

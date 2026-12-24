@@ -35,6 +35,7 @@
 #include "../rqueue.h"
 #include "record.h"
 #include "vk.h"
+#include "vk_dlaa.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
 
@@ -69,10 +70,13 @@ static double shown_time(int n) {
 // n is what leaves the game 30 frames a second, the least it is made for: 3x and not 4x on 120 Hz with the margin, and on
 // 119.88. 2x also on 60 Hz, where the choice is that or nothing: without the margin, which only G-SYNC has a use for, and at
 // 29.97 on a 59.94 Hz display that is waited for (at normal speed: framepace.c rt_za_action_clock). Game versions without
-// the any-rate patches can't be slowed down for the display: it must have room for n times their 60 (or 30)
+// the any-rate patches can't be slowed down for the display: it must have room for n times their 60 (or 30). With
+// DLSS chosen, no more than it makes on this card (Auto: the built-in engine makes what DLSS can't)
 int vk_fg_most(void) {
     int hz = (int)((g_display_any_mhz + 500) / 1000), fixed = za_fps_fixed(), n = FG_MAX;
     while (hz && n > 1 && (fixed || n == 2 ? n * (fixed ? fixed : 30) > hz : shown_time(n) > 33333400)) n--;
+    int dlss = g_settings.fg_engine == FG_ENGINE_DLSS ? vk_dlssg_most() : 0;
+    if (dlss && n > dlss + 1) n = dlss + 1;
     return n;
 }
 int vk_fg_want(void) {

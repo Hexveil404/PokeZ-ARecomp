@@ -682,8 +682,10 @@ void vk_textures_reset(void) {
 // instead (any size; RGBA8, mipmaps made here), the shaders told its size over the game's as for render targets at the
 // internal resolution (texel fetches and size queries stay in the game's units). Textures the game rewrites go back to
 // its own data. Setting tex_hd = 0 / LARECOMP_TEX_HD=0: packs off; F1 > Textures switches them while playing.
-// A pack texture can also be <hash>.dds (BC7 / BC1 / BC3 with its mip levels, as tools/za/hd_pack.py makes them):
-// smaller in GPU memory and quicker to load than a PNG, and preferred when both are there.
+// A pack texture can also be <hash>.dds (BC7 / BC1 / BC3, or BC4 / BC5 for the UI's one and two channel shapes, with its
+// mip levels, as tools/za/hd_pack.py makes them): smaller in GPU memory and quicker to load than a PNG, and preferred
+// when both are there. A BC4 / BC5 one has the game texture's own channels: the view's swizzle (white + the shape as
+// alpha, for most of the UI) applies to it as to the game's.
 // The same way, whatever the HD setting: the game's own button icons relabelled for the prompts' style
 // (textures/prompts/<style>, runtime/hle/pl.c pl_prompt_set; made by tools/za/prompt_textures.py), ahead of the pack.
 static int hd_on = -1, hd_dump = -1;
@@ -804,8 +806,8 @@ static bool hd_candidate(const NvnTexture *t, const TexBackend *b) {
 // (buf + off, total bytes), or a .png's RGBA8 pixels, tightly packed (png: mip levels made on the GPU)
 typedef struct { uint8_t *buf; uint64_t off, total; uint32_t w, h, levels, bpb; VkFormat vf; bool png; } HdData;
 
-// A .dds pack texture: block-compressed, every mip level in the file (DX10 header: BC7 / BC1 / BC3, sRGB or not; or
-// the legacy DXT1 / DXT5 codes). False: no such file (quietly), or not one we can use (logged)
+// A .dds pack texture: block-compressed, every mip level in the file (DX10 header: BC7 / BC1 / BC3, sRGB or not, BC4 /
+// BC5; or the legacy DXT1 / DXT5 / ATI1 / ATI2 codes). False: no such file (quietly), or not one we can use (logged)
 static bool hd_read_dds(const char *path, HdData *o) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -825,6 +827,8 @@ static bool hd_read_dds(const char *path, HdData *o) {
     if (!memcmp(&fourcc, "DX10", 4)) { memcpy(&dxgi, d + 128, 4); off = 148; }
     else if (!memcmp(&fourcc, "DXT1", 4)) dxgi = 71;
     else if (!memcmp(&fourcc, "DXT5", 4)) dxgi = 77;
+    else if (!memcmp(&fourcc, "ATI1", 4) || !memcmp(&fourcc, "BC4U", 4)) dxgi = 80;
+    else if (!memcmp(&fourcc, "ATI2", 4) || !memcmp(&fourcc, "BC5U", 4)) dxgi = 83;
     VkFormat vf;
     uint32_t bpb = 16;
     switch (dxgi) {
@@ -834,6 +838,8 @@ static bool hd_read_dds(const char *path, HdData *o) {
     case 72: vf = VK_FORMAT_BC1_RGBA_SRGB_BLOCK; bpb = 8; break;
     case 77: vf = VK_FORMAT_BC3_UNORM_BLOCK; break;
     case 78: vf = VK_FORMAT_BC3_SRGB_BLOCK; break;
+    case 80: vf = VK_FORMAT_BC4_UNORM_BLOCK; bpb = 8; break;
+    case 83: vf = VK_FORMAT_BC5_UNORM_BLOCK; break;
     default: free(d); LOG("[tex] %s: unsupported DDS format %u\n", path, dxgi); return false;
     }
     if (!levels) levels = 1;
@@ -879,6 +885,13 @@ static bool hd_read(uint64_t h, const char *folder, HdData *o) {
 static bool hd_apply(NvnTexture *t, TexBackend *b, uint64_t h, const HdData *d) {
     uint32_t w = d->w, hh = d->h, levels = d->levels;
     VkFormat vf = d->vf;
+    if (!d->png) {  // sRGB or not as the game's own texture (the same bytes can be both: one file for the two)
+        static const VkFormat pair[][2] = {{VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK},
+                                           {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK},
+                                           {VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK}};
+        for (int i = 0; i < 3; i++)
+            if (vf == pair[i][0] || vf == pair[i][1]) { vf = pair[i][vk_format_is_srgb(fmt_of(t->format).vf)]; break; }
+    }
     if (d->png) {
         levels = 1;
         for (uint32_t m = w > hh ? w : hh; m > 1; m >>= 1) levels++;

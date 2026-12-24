@@ -249,6 +249,7 @@ static bool dlss_make(VkCommandBuffer cb, const FgJob *j) {
     vk_full_barrier(cb);
     rec_CmdExecuteCommands(cb, 1, &sec);
     vk_full_barrier(cb);
+    if (r > 0) last.luma = false;      // (flow_make's levels are of an older picture now)
     return r > 0;
 }
 

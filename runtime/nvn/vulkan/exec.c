@@ -962,6 +962,8 @@ static int new_chunk(uint64_t size) {
     // two 64 MB chunks took 128 of its 132 MB in use while its budget fell to 81 MB (RTX 3080 Ti), and a GTX 1060 ran
     // out (issue #45). A chunk goes there only while the window's use stays under half its budget; past that, system
     // memory (~1 ms more GPU time a frame on a 3080 Ti at 1x). The first chunks, which most frames use, stay fast.
+    // With resizable BAR the "window" is all of the video memory, textures included: there only its last 512 MB are kept
+    // free (half the budget sent an 8 GB card's chunks to system memory with 3 GB and more unused).
     // LARECOMP_VK_RING_BAR=1: no budget check.
     bool spill = false;
     if (!sysmem && !getenv("LARECOMP_VK_RING_BAR")) {
@@ -973,7 +975,7 @@ static int new_chunk(uint64_t size) {
             VmaBudget bud[VK_MAX_MEMORY_HEAPS];
             vmaGetHeapBudgets(g_vk.vma, bud);
             spill = (mp->memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-                    bud[heap].usage + size > bud[heap].budget / 2;
+                    bud[heap].usage + size > (bud[heap].budget > (1024ull << 20) ? bud[heap].budget - (512ull << 20) : bud[heap].budget / 2);
             static bool logged;
             if (spill && !logged) {
                 logged = true;

@@ -53,6 +53,9 @@ bool opt_text(const char *label, char *buf, size_t cap, const char *hint, const 
 bool opt_text_editing(const char *label);
 // the next row is shown greyed out and can't be changed (e.g. forced by the seed)
 void opt_disable_next(void);
+// a note on the row just drawn (why it isn't doing anything yet, "Preparing..."): a gold mark by its label, the text
+// above its description. Not a line between the rows: those would all move when it comes and goes.
+void opt_note(const char *text);
 // the next row is drawn as chosen (a dimmer gold border without the cursor: the list shown beside it)
 void opt_mark_next(void);
 // the next row's value in red (a problem: e.g. the same button bound twice)
@@ -72,10 +75,13 @@ void opt_split_end(void);
 void opt_focus_first(bool on);
 // this frame's page: the row with this index (in drawing order, opt_row_count) takes the controller's cursor
 void opt_focus_row(int i);
+void opt_lost_row(int i);  // (the row Down goes to when the focused one was replaced)
 // Up (-1) / Down (+1) with the cursor on an option row (the frame before): the row before / after it in the same pane
 // takes the cursor this frame (Down on the last row: it stays). False: not on a row, or Up from the top row - the
 // caller leaves that move to ImGui. Call before the page's opt_begin and before opt_frame_reset.
 bool opt_nav_step(int dir);
+// the last opt_nav_step was Down on the last row (what is under the page can take the cursor)
+bool opt_nav_past_end(void);
 // after a page: true if a focus request is still waiting (the page has no enabled option row); clears it
 bool opt_focus_first_left(void);
 // this frame's page (focus checks, LARECOMP_MENU_FOCUS_LOG): its rows in order, the first enabled one and the focused

@@ -20,11 +20,16 @@
 #include "pad_nav.h"
 extern "C" void launcher_maxlod_kick(void);  // runtime/ui/launcher.mm: F1 > Full-detail models (#190)
 extern "C" int launcher_maxlod_state(void);
+extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
 extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
-extern "C" bool g_drawdist_on;
+extern "C" int g_drawdist_pct;
+extern "C" bool effects_supported(void);  // runtime/hle/effects.c
+extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
+extern "C" int launcher_popin_state(void);
+extern "C" int g_popin_appear, g_popin_load;
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
@@ -64,12 +69,20 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
+extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
+extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
 #ifdef _WIN32
 #define DLSS_FILE "nvngx_dlss.dll"
 #else
 #define DLSS_FILE "libnvidia-ngx-dlss.so.*"
 #endif
 extern "C" bool vk_fsr4_available(void);
+#ifdef _WIN32
+#include "../dll_check.h"
+#include "../nvn/vulkan/vk_dlaa.h"  // (vk_dlaa_why)
+#include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
+extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
+#endif
 }
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
@@ -117,7 +130,7 @@ static void set_open(bool open);
 struct RestartSnap {
     int gpu_compat[GPU_COMPAT_N];
     char gpu_name[256];
-    int video_rec, opmode, shadow_res, language, draw_dist;
+    int video_rec, opmode, shadow_res, language, draw_dist, appear_dist, load_dist;
     bool dx12, full_detail;
 };
 static RestartSnap g_rs;      // (taken when F1 opens in game, and on Apply)
@@ -131,6 +144,7 @@ static void rs_take(RestartSnap *r) {
     r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode, r->shadow_res = g_settings.shadow_res;
     r->language = g_settings.language, r->dx12 = g_settings.dx12, r->full_detail = g_settings.full_detail;
     r->draw_dist = g_settings.draw_dist;
+    r->appear_dist = g_settings.appear_dist, r->load_dist = g_settings.load_dist;
 }
 static void rs_put(const RestartSnap *r) {
     memcpy(g_settings.gpu_compat, r->gpu_compat, sizeof r->gpu_compat);
@@ -138,6 +152,7 @@ static void rs_put(const RestartSnap *r) {
     g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode, g_settings.shadow_res = r->shadow_res;
     g_settings.language = r->language, g_settings.dx12 = r->dx12, g_settings.full_detail = r->full_detail;
     g_settings.draw_dist = r->draw_dist;
+    g_settings.appear_dist = r->appear_dist, g_settings.load_dist = r->load_dist;
 }
 static bool rs_pending(void) {
     if (!g_rs_taken) return false;
@@ -160,6 +175,9 @@ extern "C" void menu_test_open(void) {
 }
 
 void menu_tabs_focus(bool first_tab);
+#ifdef _WIN32
+static std::atomic<int> g_menu_opens{0};  // (dll_error: looked again)
+#endif
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (!open && rs_pending()) { g_rs_ask = true; return; }  // (F1 stays open: the question first)
@@ -167,6 +185,9 @@ static void set_open(bool open) {
     if (open && getenv("LARECOMP_TEST_RESTART_CHANGE"))  // (test: an option for the next start changed as F1 opens)
         g_settings.full_detail = !g_rs.full_detail;
     g_open.store(open);
+#ifdef _WIN32
+    if (open) g_menu_opens++, vk_fsr3_look_again();  // (the DLLs looked for again)
+#endif
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
     if (open) {
@@ -527,11 +548,189 @@ static void drain_events(ImGuiIO &io) {
     }
 }
 
+#ifndef __APPLE__
+extern "C" int vk_tex_hd_count(void);  // (vulkan/textures.c)
+#endif
+
 static bool menu_la_tabs = true;  // tabs_body: Link's Awakening's tabs and rows are shown (false: ZA Recomp's own set)
 extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/controls_ui.mm)
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" void output_scale_size(double *w, double *h);
+#ifndef __APPLE__
+extern "C" bool vk_taa_upscaling(void);
+// "Performance (50%)", and the size that comes to while DLSS / FSR rebuilds the picture
+static const char *share_label(char *b, size_t n, const char *name, int pct) {
+    double w = 0, h = 0;
+    output_scale_size(&w, &h);
+    if (vk_taa_upscaling() && w > 0) snprintf(b, n, "%s, %.0f x %.0f", name, w * pct / 100, h * pct / 100);
+    else snprintf(b, n, "%s", name);
+    return b;
+}
+#endif
+
+#ifndef __APPLE__
+// The model of DLSS (upscaling) and DLAA, by NVIDIA's names; applies at once (dlaa.c makes the feature again)
+static void dlss_model_choice(void) {
+    static const int presets[] = {0, 6, 11, 13, 12};
+    int m = 2;
+    for (int i = 0; i < 5; i++) if (g_settings.dlss_model == presets[i]) m = i;
+    const char *ms[] = {TR("Auto (chosen by DLSS)", "Automático (escolhido pelo DLSS)"), "F (DLSS 3)", "K (DLSS 4)", "M (DLSS 4.5)", "L (DLSS 4.5)"};
+    if (opt_choice(TR("DLSS model", "Modelo do DLSS"), &m, ms, 5, 2,
+                   TR("NVIDIA's name for each model (preset). Auto: the one DLSS picks for the mode - in current versions K "
+                      "for Quality, Balanced and DLAA, M for Performance, L for Ultra Performance. M and L are the "
+                      "newest and take the most GPU time, above all on RTX 20 and 30 cards. F is the lightest.",
+                      "O nome da NVIDIA para cada modelo (preset). Automático: o que o DLSS escolhe para o modo - nas "
+                      "versões atuais K para Qualidade, Equilibrado e DLAA, M para Desempenho, L para Ultra desempenho. "
+                      "M e L são os mais novos e usam mais tempo de GPU, principalmente nas RTX 20 e 30. F é o mais leve.")))
+        g_settings.dlss_model = presets[m];
+}
+#endif
+
+#ifdef _WIN32
+// ---- options that can't run: the DLL, its folder and what is wrong with it, under the option (opt_note) and in the log
+enum { DLL_DLSS, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_N };
+static const char *const dll_files[DLL_N][2] = {  // (subfolder of the program's folder, name)
+    {"", "nvngx_dlss.dll"}, {"", "amd_fidelityfx_loader_vk.dll"}, {"", "amd_fidelityfx_upscaler_vk.dll"},
+    {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}};
+
+// dll_check's answer, asked again when F1 opens or one of these options changes (not every frame)
+static unsigned dll_error(int i) {
+    static unsigned err[DLL_N];
+    static int at[4] = {-1, -1, -1, -1};
+    const int now[4] = {g_menu_opens.load(), g_settings.upscaler, g_settings.taa, g_settings.dx12};
+    if (memcmp(at, now, sizeof at)) {
+        memcpy(at, now, sizeof at);
+        for (int k = 0; k < DLL_N; k++) {
+            char rel[96];
+            snprintf(rel, sizeof rel, "%s%s%s", dll_files[k][0], dll_files[k][0][0] ? "\\" : "", dll_files[k][1]);
+            err[k] = dll_check(rel);
+        }
+    }
+    return err[i];
+}
+
+static void problem_note(const char *text) {
+    static std::vector<std::string> logged;  // (once each: this runs every frame)
+    if (std::find(logged.begin(), logged.end(), text) == logged.end()) logged.push_back(text), LOG("[menu] %s\n", text);
+    opt_note(text);
+}
+
+// "<what isn't running> <file> is missing from / can't be loaded in <folder> (error). <where it comes from>"
+static void file_note(const char *what, int i, unsigned err) {
+    const char *sub = dll_files[i][0], *name = dll_files[i][1];
+    char dir[1200], text[1800];
+    if (strlen(dll_folder()) <= 80) snprintf(dir, sizeof dir, "%s%s%s", dll_folder(), sub[0] ? "\\" : "", sub);
+    else if (sub[0]) snprintf(dir, sizeof dir, TR("the %s folder next to lasrecomp.exe", "a pasta %s ao lado do lasrecomp.exe"), sub);
+    else snprintf(dir, sizeof dir, "%s", TR("the folder of lasrecomp.exe", "a pasta do lasrecomp.exe"));
+    // (nvngx_dlss.dll is NVIDIA's, not shipped: README.md; the others are in the release, tools/za/dist.sh)
+    const char *from = i == DLL_DLSS ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
+                                          "É um arquivo da NVIDIA e não vem com o ZA Recomp.")
+                                     : TR("It comes with ZA Recomp: unzip the download again.",
+                                          "Ele vem com o ZA Recomp: extraia o download de novo.");
+    if (err == DLL_MISSING)
+        snprintf(text, sizeof text, TR("%s %s is missing. Put it in %s. %s", "%s Falta o %s. Coloque-o em %s. %s"), what, name,
+                 dir, from);
+    else
+        snprintf(text, sizeof text, TR("%s %s in %s can't be loaded (Windows error %u). Replace it. %s",
+                                       "%s O %s em %s não carrega (erro %u do Windows). Substitua-o. %s"), what, name, dir, err, from);
+    problem_note(text);
+}
+
+// DLSS (the Upscaler) or DLAA (aa: Temporal anti-aliasing) chosen and not running
+static void dlss_note(bool aa) {
+    unsigned code;
+    bool old;
+    const int why = vk_dlaa_why(&code, &old);
+    const char *what = aa ? TR("DLAA isn't running (the game's smoothing is used).", "O DLAA não está ativo (vale a suavização do jogo).")
+                          : TR("DLSS isn't running (bilinear scaling is used).", "O DLSS não está ativo (vale a ampliação bilinear).");
+    char text[600];
+    const char *say = NULL;
+    if (why == DLAA_WHY_DX12 || (!vk_dlaa_wanted() && g_settings.dx12))
+        // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
+        say = TR("It works only with Graphics API = Vulkan: DirectX 12 is on.", "Só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.");
+    else if (why == DLAA_WHY_CARD || why == DLAA_WHY_NO_DRIVER)
+        say = TR("Not supported here: it needs an NVIDIA RTX card and NVIDIA's driver.",
+                 "Sem suporte aqui: precisa de uma placa NVIDIA RTX e do driver da NVIDIA.");
+    else if (dll_error(DLL_DLSS)) {
+        file_note(what, DLL_DLSS, dll_error(DLL_DLSS));
+        return;
+    } else if (why == DLAA_WHY_DRIVER_DLL) {
+        snprintf(text, sizeof text, TR("%s The driver's _nvngx.dll can't be loaded (Windows error %u). Reinstall NVIDIA's driver.",
+                                       "%s O _nvngx.dll do driver não carrega (erro %u do Windows). Reinstale o driver da NVIDIA."),
+                 what, code);
+        problem_note(text);
+        return;
+    } else if (!vk_dlaa_wanted())
+        say = TR("It starts with the next start of the game.", "Começa no próximo início do jogo.");
+    else if (why == DLAA_WHY_MODEL)
+        say = TR("nvngx_dlss.dll is there now: restart the game to use it.", "O nvngx_dlss.dll já está lá: reinicie o jogo para usá-lo.");
+    else if (old)
+        say = TR("NVIDIA's driver is too old for it: update the driver.", "O driver da NVIDIA é antigo demais: atualize o driver.");
+    else if (code) {
+        snprintf(text, sizeof text, TR("%s NVIDIA's DLSS refused to start (error %08x): update the driver.",
+                                       "%s O DLSS da NVIDIA não quis iniciar (erro %08x): atualize o driver."), what, code);
+        problem_note(text);
+        return;
+    } else
+        say = TR("The card or driver doesn't offer DLSS, or nvngx_dlss.dll is not the right file.",
+                 "A placa ou o driver não oferece DLSS, ou o nvngx_dlss.dll não é o arquivo certo.");
+    snprintf(text, sizeof text, "%s %s", what, say);
+    problem_note(text);
+}
+
+// AMD FSR 3.1 chosen: a note when FSR 2 runs in its place
+static void fsr3_note(void) {
+    unsigned err;
+    bool stopped;
+    const int state = vk_fsr3_state(&err, &stopped);
+    const char *what = TR("FSR 3.1 isn't running (FSR 2 is used).", "O FSR 3.1 não está ativo (vale o FSR 2).");
+    char text[600];
+    if (stopped)
+        snprintf(text, sizeof text, "%s %s", what, TR("It stopped after errors. Changing its settings starts it again.",
+                                                      "Parou após erros. Mudar as configurações o inicia de novo."));
+    else if (state > 0 && !err)
+        return;
+    else if (state > 0)
+        snprintf(text, sizeof text, TR("%s This card or driver didn't start it (error %u).",
+                                       "%s Esta placa ou driver não o iniciou (erro %u)."), what, err);
+    else {
+        for (int i = DLL_FFX_LOADER; i <= DLL_FFX_UPSCALER; i++)
+            if (dll_error(i)) {
+                file_note(what, i, dll_error(i));
+                return;
+            }
+        if (state < 0 && err) file_note(what, DLL_FFX_LOADER, err);
+        return;
+    }
+    problem_note(text);
+}
+
+// Graphics API = DirectX 12: its files (vulkan/device.c ui_window_init takes them at the start)
+static void dx12_note(void) {
+    const int state = vk_dx12_state();
+    const char *off = TR("DirectX 12 isn't running (Vulkan is used).", "O DirectX 12 não está ativo (vale o Vulkan).");
+    for (int i = DLL_DZN; i <= DLL_D3D12CORE; i++)
+        if (dll_error(i)) {
+            file_note(state != 1 && i == DLL_DZN ? off : TR("DirectX 12 may not work.", "O DirectX 12 pode não funcionar."), i,
+                      dll_error(i));
+            return;
+        }
+    if (state == 1) return;
+    char icd[1100], text[1800];
+    if (!rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd))
+        snprintf(text, sizeof text, TR("%s dx12\\dzn_icd.x86_64.json is missing from %s. It comes with ZA Recomp: unzip the "
+                                       "download again.",
+                                       "%s Falta o dx12\\dzn_icd.x86_64.json em %s. Ele vem com o ZA Recomp: extraia o download "
+                                       "de novo."), off, dll_folder());
+    else
+        snprintf(text, sizeof text, "%s %s", off,
+                 state < 0 ? TR("Its files are there now: restart the game to use it.", "Os arquivos já estão lá: reinicie o jogo para usá-lo.")
+                           : TR("It starts with the next start of the game.", "Começa no próximo início do jogo."));
+    problem_note(text);
+}
+#endif
 
 static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
@@ -568,25 +767,46 @@ static void tab_display(bool in_game) {
                           "driver DirectX 12 da placa - experimente se o jogo travar no Vulkan (algumas placas AMD). "
                           "Vale a partir do próximo início; se o DirectX 12 não iniciar, o próximo início usa Vulkan.")))
             g_settings.dx12 = a == 1;
+        if (g_settings.dx12) dx12_note();
     }
 #endif
-    const char *aspects[] = {TR("Unlocked", "Livre"), TR("Original 16:9", "16:9 original")};
-    // (Pokémon Z-A: wider than 16:9 only, with its view hook - runtime/hle/widescreen.c; a taller window keeps bars)
-    opt_choice(TR("Aspect ratio", "Proporção"), &g_settings.aspect, aspects, 2, ASPECT_UNLOCKED,
-               TR("Unlocked: the view fills the window, so wider (or taller) windows show more of the world - up to "
-                  "ultrawide. Original 16:9: the game's own framing, with bars.",
-                  "Livre: a imagem ocupa a janela toda, então janelas mais largas (ou mais altas) mostram mais do mundo "
-                  "- até ultrawide. 16:9 original: o enquadramento do próprio jogo, com barras."));
-    if (!la && g_settings.aspect == ASPECT_UNLOCKED)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
+    {
+        const char *aspects[] = {TR("Auto", "Automática"), "4:3", "16:10", "16:9", "21:9"};
+        static const int order[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
+        int pick = 0;
+        for (int i = 0; i < 5; i++) if (order[i] == g_settings.aspect) pick = i;
+        // (Pokémon Z-A: with its camera hook - runtime/hle/widescreen.c -, else always 16:9)
+        if (opt_choice(TR("Aspect ratio", "Proporção"), &pick, aspects, 5, 0,
+                       TR("Auto: the picture has the shape of your screen or window, without bars. A wider one shows more on "
+                          "the sides, a taller one more above and below. The others: that shape, with black bars around it "
+                          "where the screen has another one. 16:9 is the game's own.",
+                          "Automática: a imagem tem a forma da sua tela ou janela, sem barras. Uma mais larga mostra mais dos "
+                          "lados, uma mais alta mostra mais em cima e embaixo. As outras: essa forma, com barras pretas em "
+                          "volta quando a tela tem outra. 16:9 é a do próprio jogo.")))
+            g_settings.aspect = order[pick];
+    }
+    if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
+    if (!la)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
         opt_int(TR("HUD width", "Largura do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
-                TR("In a window wider than 16:9: how far the HUD's corners move out towards the window's sides. 16:9: "
-                   "the HUD as the game lays it out, in the middle. 100%: at the window's edges. Menus stay in the middle. "
-                   "Markers over characters and places near the sides (name tags, quest markers) move with the HUD.",
-                   "Numa janela mais larga que 16:9: quanto os cantos do HUD se afastam para os lados da janela. 16:9: "
-                   "o HUD como o jogo o dispõe, no meio. 100%: nas bordas da janela. Os menus ficam no meio. "
-                   "Marcadores sobre personagens e lugares perto das laterais (nomes, marcadores de missão) se movem "
-                   "com o HUD."),
+                TR("When the picture isn't 16:9: how far the minimap, the party and the other corners of the HUD move out "
+                   "to the picture's edges. 16:9: they stay where the game puts them, in the middle. 100%: all the way "
+                   "out. Menus stay in the middle.",
+                   "Quando a imagem não é 16:9: quanto o minimapa, a equipe e os outros cantos do HUD se afastam até as "
+                   "bordas da imagem. 16:9: ficam onde o jogo os coloca, no meio. 100%: até a borda. Os menus ficam no "
+                   "meio."),
                 "16:9");
+    if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
+        ImGui::BeginDisabled(widescreen_no_camera());
+        opt_int(TR("Field of view", "Campo de visão"), &g_settings.fov, 60, 110, 2, FOV_GAME, "%d°",
+                TR("How wide the camera sees, from side to side on a 16:9 screen. The game uses 66°. Higher shows more "
+                   "of the world and makes everything smaller. Close-ups and talks widen along with it.\nCPU: low. "
+                   "GPU: low.",
+                   "A largura da visão da câmera, de um lado ao outro numa tela 16:9. O jogo usa 66°. Mais alto mostra "
+                   "mais do mundo e deixa tudo menor. Closes e conversas abrem junto.\nCPU: baixo. GPU: baixo."));
+        ImGui::EndDisabled();
+        if (widescreen_no_camera())
+            opt_note(TR("Not available with this version of the game.", "Não disponível com esta versão do jogo."));
+    }
     bool fs = g_settings.fullscreen;
     if (opt_toggle(TR("Fullscreen", "Tela cheia"), &fs, false,
                    TR("Fills the screen. Also: F11, Alt+Enter or Cmd+Ctrl+F.", "Ocupa a tela toda. Também: F11, Alt+Enter ou Cmd+Ctrl+F."))) {
@@ -623,6 +843,8 @@ static void tab_display(bool in_game) {
                 int n = two ? fps_two[fr] : fps[fr];
                 g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
             }
+            if (two && g_settings.fps60 && g_fps60_fell_back)
+                opt_note(TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
             if (two) {
                 bool fall = !g_settings.fps60_lock;
                 ImGui::BeginDisabled(!g_settings.fps60);
@@ -665,11 +887,9 @@ static void tab_display(bool in_game) {
                               "na primeira vez (cerca de 2 minutos, em segundo plano); vale a partir da próxima abertura."));
                 if (g_settings.full_detail && !was) launcher_maxlod_kick();
                 int st = g_settings.full_detail ? launcher_maxlod_state() : 0;
-                if (st == 1)
-                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                       TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
+                if (st == 1) opt_note(TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
                 else if (st == 2 && in_game && !g_maxlod_on)
-                    ImGui::TextDisabled("%s", TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
             }
             {   // #190: cache/drawdist (runtime/ui/launcher.mm launcher_drawdist_kick), layered from the next start
                 static const int pcts[] = {100, 150, 200, 300};
@@ -691,12 +911,47 @@ static void tab_display(bool in_game) {
                 if (g_settings.draw_dist != was) launcher_drawdist_kick();
                 int st = launcher_drawdist_state();
                 if (g_settings.draw_dist != 100 && st == 1)
-                    ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                       TR("Preparing the draw distance...", "Preparando a distância de visão..."));
+                    opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
+                else if (st == 2 && in_game && g_settings.draw_dist != g_drawdist_pct)
+                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
             }
-            if (two && g_settings.fps60 && g_fps60_fell_back)
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                   TR("Running at 30 fps: this PC didn't keep 60 fps.", "Rodando a 30 fps: este PC não segurou 60 fps."));
+            {   // cache/popin (runtime/ui/launcher.mm launcher_popin_kick), layered from the next start
+                static const int pcts[] = {100, 150, 200, 300};
+                const char *ds[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
+                int ai = 0, li = 0, wa = g_settings.appear_dist, wl = g_settings.load_dist;
+                for (int i = 1; i < 4; i++) {
+                    if (wa == pcts[i]) ai = i;
+                    if (wl == pcts[i]) li = i;
+                }
+                if (opt_choice(TR("Appear distance", "Distância de surgimento"), &ai, ds, 4, 0,
+                               TR("How far away people and Pokémon appear: about 50 m in the game, times this. Item balls "
+                                  "and field objects go up to 1.5x. Trainers and random items keep the game's distance.\n"
+                                  "CPU: medium at 2x, high at 3x. GPU: low.\n"
+                                  "Made from your game files in about ten seconds; applies from the next start.",
+                                  "A que distância pessoas e Pokémon surgem: cerca de 50 m no jogo, vezes este valor. "
+                                  "Itens e objetos de campo vão até 1.5x. Treinadores e itens aleatórios ficam com a do "
+                                  "jogo.\nCPU: médio em 2x, alto em 3x. GPU: baixo.\n"
+                                  "Feito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir da "
+                                  "próxima abertura.")))
+                    g_settings.appear_dist = pcts[ai];
+                if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 3, 0,
+                               TR("How far away detailed parts of the city and the wild zones load: about 70 to 250 m in "
+                                  "the game, times this.\nCPU: low. GPU: low to medium. Memory: medium.\n"
+                                  "Made from your game files in about ten seconds; applies from the next start.",
+                                  "A que distância partes detalhadas da cidade e das zonas selvagens são carregadas: cerca "
+                                  "de 70 a 250 m no jogo, vezes este valor.\nCPU: baixo. GPU: baixo a médio. Memória: "
+                                  "médio.\nFeito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir "
+                                  "da próxima abertura.")))
+                    g_settings.load_dist = pcts[li];
+                if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
+                int st = launcher_popin_state();
+                bool own = g_settings.appear_dist == 100 && g_settings.load_dist == 100;
+                if (!own && st == 1)
+                    opt_note(TR("Preparing the distances...", "Preparando as distâncias..."));
+                else if (!own && st == 2 && in_game &&
+                         (g_settings.appear_dist != g_popin_appear || g_settings.load_dist != g_popin_load))
+                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+            }
         }
     }
     {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
@@ -719,7 +974,7 @@ static void tab_display(bool in_game) {
                               "branco, até o brilho máximo abaixo. O HUD e os menus ficam no brilho da interface.")
                          : TR("Needs an HDR display with HDR turned on in Windows (Settings > System > Display > Use HDR).",
                               "Precisa de uma tela HDR com o HDR ligado no Windows (Configurações > Sistema > Tela > Usar HDR)."));
-        if (g_settings.hdr) {
+        {
             static const int peaks[] = {400, 600, 800, 1000, 1500}, papers[] = {100, 150, 200, 250, 300};
             static const char *const peak_names[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"};
             static const char *const paper_names[] = {"100 nits", "150 nits", "200 nits", "250 nits", "300 nits"};
@@ -728,12 +983,14 @@ static void tab_display(bool in_game) {
                 if (abs(peaks[i] - g_settings.hdr_peak) < abs(peaks[pk] - g_settings.hdr_peak)) pk = i;
                 if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
             }
+            if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
                            TR("The brightest highlights. Set it to your display's peak (its HDR rating: DisplayHDR 600 = 600 "
                               "nits) or a little below.",
                               "Os pontos mais claros. Use o pico da sua tela (a classificação HDR: DisplayHDR 600 = 600 nits) "
                               "ou um pouco menos.")))
                 g_settings.hdr_peak = peaks[pk];
+            if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
                            TR("White in the HUD and menus, and the rest of the picture below its highlights (\"paper white\").",
                               "O branco do HUD e dos menus, e o resto da imagem abaixo dos pontos mais claros (\"branco de papel\").")))
@@ -808,21 +1065,33 @@ static void tab_display(bool in_game) {
                 g_settings.opmode = hh;
         }
     }
+    int hd_count = -1;  // (what the HD pack has; -1: not known)
     {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
         int tx = g_settings.tex_hd ? 1 : 0;
+#ifndef __APPLE__
+        hd_count = in_game ? vk_tex_hd_count() : -1;
+#endif
         const char *tex[] = {TR("Original", "Originais"), "HD"};
-        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1,
-                       TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a texture - "
-                          "sharper, more GPU memory.",
-                          "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a "
-                          "textura - mais nítido, usa mais memória da GPU.")))
+        char d[700];
+        int n = snprintf(d, sizeof d, "%s", TR("Original: the game's own. HD: the HD texture pack (textures/hd), where it has a "
+                         "texture - sharper, more GPU memory. Packs made as mods (mods/<name>/romfs) are always used, whatever is "
+                         "chosen here.",
+                         "Originais: as do próprio jogo. HD: o pacote de texturas HD (textures/hd), onde ele tiver a textura - "
+                         "mais nítido, usa mais memória da GPU. Pacotes feitos como mods (mods/<nome>/romfs) são sempre usados, "
+                         "seja qual for a escolha aqui."));
+        if (hd_count == 0)
+            snprintf(d + n, sizeof d - n, "\n\n%s", TR("None is installed: textures/hd is empty, so HD looks the same as Original.",
+                                                      "Nenhum está instalado: textures/hd está vazia, então HD fica igual a Originais."));
+        else if (hd_count > 0) snprintf(d + n, sizeof d - n, TR("\n\nInstalled: %d textures.", "\n\nInstaladas: %d texturas."), hd_count);
+        if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1, d))
             g_settings.tex_hd = tx == 1;
     }
-    if (g_settings.tex_hd) {  // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
+    {   // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
         static const int mb[] = {0, 256, 512, 1024, 2048};
         const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB"};
         int ci = 2;
         for (int i = 0; i < 5; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
+        if (!g_settings.tex_hd || !hd_count) opt_disable_next();
         if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 5, 2,
                        TR("How much RAM keeps the HD pack's images once read from the disk. The game loads the same "
                           "textures again and again (menus, battles, areas): kept ones show in HD at once, the others "
@@ -868,6 +1137,22 @@ static void tab_display(bool in_game) {
         if (g_settings.res_mode == RES_DYNAMIC)
             snprintf(d + n, sizeof d - n, TR(" Dynamic: %.0f%% of the display right now.", " Dinâmica: %.0f%% da tela agora."),
                      output_scale_dynamic_factor() * 100);
+#ifndef __APPLE__
+        if (vk_taa_upscaling()) {  // (Output resolution and the upscaler's own share decide: output_scale.c)
+            char now[48];
+            snprintf(now, sizeof now, "%.0f x %.0f", 1920.0 * sx, 1080.0 * sy);
+            const char *by[] = {now};
+            int z = 0;
+            opt_disable_next();
+            opt_choice(TR("Internal resolution", "Resolução interna"), &z, by, 1, 0,
+                       TR("DLSS or FSR sets this while it rebuilds the picture: the world is drawn at the size above and "
+                          "comes out at the Output resolution below. Change that, or how much of it is drawn (DLSS mode, FSR "
+                          "render resolution). Your own choice here is kept for when they are off.",
+                          "O DLSS ou o FSR define isto enquanto reconstrói a imagem: o mundo é desenhado no tamanho acima e "
+                          "sai na Resolução de saída abaixo. Mude aquela, ou quanto dela é desenhado (Modo do DLSS, Resolução "
+                          "de render do FSR). A sua escolha aqui fica guardada para quando eles estiverem desligados."));
+        } else
+#endif
         if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
             g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
     }
@@ -886,8 +1171,8 @@ static void tab_display(bool in_game) {
         const int n_ups = 3;
         const char *ud = TR("How the image is scaled up to the window when it renders at a lower resolution. AMD FSR 1: "
                             "edge-aware upscaling and sharpening, sharper. Bilinear: plain and soft. NVIDIA DLSS: the "
-                            "world is drawn at a share of the internal resolution (DLSS mode below) and NVIDIA's DLSS "
-                            "rebuilds it at the full one from several frames - faster, and it smooths edges too, in "
+                            "world is drawn smaller (DLSS mode below) and NVIDIA's DLSS rebuilds it at the Output "
+                            "resolution from several frames - faster, and it smooths edges too, in "
                             "place of Temporal anti-aliasing. The HUD stays sharp. NVIDIA RTX GPUs, with "
 #ifdef _WIN32
                             "nvngx_dlss.dll next to lasrecomp.exe; "
@@ -897,8 +1182,8 @@ static void tab_display(bool in_game) {
                             "the first time, it applies from the next start.",
                             "Como a imagem é ampliada para a janela quando renderiza numa resolução menor. AMD FSR 1: "
                             "ampliação que respeita as bordas, com nitidez - mais nítido. Bilinear: simples e suave. "
-                            "NVIDIA DLSS: o mundo é desenhado numa parte da resolução interna (Modo do DLSS abaixo) e o "
-                            "DLSS da NVIDIA o reconstrói na resolução cheia a partir de vários quadros - mais rápido, e "
+                            "NVIDIA DLSS: o mundo é desenhado menor (Modo do DLSS abaixo) e o DLSS da NVIDIA o "
+                            "reconstrói na Resolução de saída a partir de vários quadros - mais rápido, e "
                             "também suaviza as bordas, no lugar do Anti-aliasing temporal. O HUD fica nítido. GPUs NVIDIA "
 #ifdef _WIN32
                             "RTX, com o nvngx_dlss.dll ao lado do lasrecomp.exe; "
@@ -914,12 +1199,52 @@ static void tab_display(bool in_game) {
                      TR("Not used at Match display: the game already renders at your display's resolution.",
                         "Não é usado em Igual à tela: o jogo já renderiza na resolução da sua tela."));
             ud = udm;
+#ifdef __APPLE__
             opt_disable_next();
+#endif  // (elsewhere DLSS is one of the choices, and it does work at Match display)
         }
         if (opt_choice("Upscaler", &ui, ups, n_ups, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
             g_settings.upscaler = ui == 2 ? UPSCALE_DLSS : ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 #ifndef __APPLE__
         if (g_settings.upscaler == UPSCALE_DLSS) {
+            if (vk_dlaa_stopped() || vk_taa_up_stopped())
+                opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                            "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+            else if (!vk_dlaa_available())
+#ifdef _WIN32
+                dlss_note(false);
+#else
+                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                               "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
+                                          : TR("DLSS starts with the next start of the game.",
+                                               "O DLSS começa no próximo início do jogo."));
+#endif
+        }
+#endif
+#ifndef __APPLE__
+        {
+            static const int out_mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
+            enum { NOUT = sizeof out_mode / sizeof out_mode[0] };
+            const char *on[] = {TR("Match display", "Igual à tela"), "1x (1920 x 1080)", "1.5x (2880 x 1620)", "2x (3840 x 2160)",
+                                "3x (5760 x 3240)", "4x (7680 x 4320)"};
+            int oi = 0;
+            for (int i = 0; i < NOUT; i++)
+                if (out_mode[i] == g_settings.out_mode) oi = i;
+            const bool fsr_up = g_settings.taa >= TAA_FSR2 && g_settings.taa != TAA_DLAA && g_settings.taa_render < 100;
+            if (g_settings.upscaler != UPSCALE_DLSS && !fsr_up) opt_disable_next();
+            if (opt_choice(TR("Output resolution", "Resolução de saída"), &oi, on, NOUT, 0,
+                           TR("The resolution DLSS or FSR rebuilds the picture at. Match display: your screen's own, so a 4K "
+                              "screen gets a 4K picture however small the world is drawn. Lower: faster and softer. Higher "
+                              "than your screen: smoother, but slower and with much more GPU memory. Used only with DLSS, or "
+                              "with FSR below 100%; without them the Internal resolution above is what you see.",
+                              "A resolução em que o DLSS ou o FSR reconstrói a imagem. Igual à tela: a da sua própria tela, "
+                              "então uma tela 4K recebe uma imagem 4K por menor que o mundo seja desenhado. Menor: mais "
+                              "rápido e mais suave. Maior que a tela: mais liso, mas mais lento e com muito mais memória da "
+                              "GPU. Só é usada com o DLSS, ou com o FSR abaixo de 100%; sem eles, o que você vê é a "
+                              "Resolução interna acima."), false))
+                g_settings.out_mode = out_mode[oi];
+        }
+        {
             // NVIDIA's modes (Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra Performance 3x); an ini value between
             // them shows as the nearest, kept until a pick. Applies at once (exec.c vk_taa_render_share).
             static const int pcts[] = {67, 58, 50, 33};
@@ -927,25 +1252,23 @@ static void tab_display(bool in_game) {
             for (int i = 1; i < 4; i++)
                 if (abs(g_settings.dlss_render - pcts[i]) < abs(g_settings.dlss_render - pcts[r])) r = i;
             const int r0 = r;
-            const char *rs[] = {TR("Quality (67%)", "Qualidade (67%)"), TR("Balanced (58%)", "Equilibrado (58%)"),
-                                TR("Performance (50%)", "Desempenho (50%)"),
-                                TR("Ultra Performance (33%)", "Ultra desempenho (33%)")};
-            ImGui::BeginDisabled(g_settings.res_mode == RES_DYNAMIC);
+            char lb[4][64];
+            const char *rs[] = {share_label(lb[0], sizeof lb[0], TR("Quality (67%)", "Qualidade (67%)"), 67),
+                                share_label(lb[1], sizeof lb[1], TR("Balanced (58%)", "Equilibrado (58%)"), 58),
+                                share_label(lb[2], sizeof lb[2], TR("Performance (50%)", "Desempenho (50%)"), 50),
+                                share_label(lb[3], sizeof lb[3], TR("Ultra Performance (33%)", "Ultra desempenho (33%)"), 33)};
+            if (g_settings.upscaler != UPSCALE_DLSS) opt_disable_next();
             if (opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
-                           TR("How much of the internal resolution the world is drawn at before DLSS rebuilds it: lower "
+                           TR("How much of the Output resolution the world is drawn at before DLSS rebuilds it: lower "
                               "is faster and softer. For DLAA (no upscaling) pick Temporal anti-aliasing NVIDIA DLAA "
-                              "with another upscaler. Not with Dynamic resolution.",
-                              "Em quanto da resolução interna o mundo é desenhado antes de o DLSS reconstruí-lo: mais "
+                              "with another upscaler.",
+                              "Em quanto da Resolução de saída o mundo é desenhado antes de o DLSS reconstruí-lo: mais "
                               "baixo é mais rápido e mais suave. Para o DLAA (sem ampliação) escolha o Anti-aliasing "
-                              "temporal NVIDIA DLAA com outro upscaler. Não com a Resolução dinâmica.")))
+                              "temporal NVIDIA DLAA com outro upscaler.")))
                 if (r != r0) g_settings.dlss_render = pcts[r];
-            ImGui::EndDisabled();
-            if (!vk_dlaa_available())
-                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                                   vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                                         "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                                    : TR("DLSS starts with the next start of the game.",
-                                                         "O DLSS começa no próximo início do jogo."));
+            // (the model: DLAA's too, F1 > Temporal anti-aliasing)
+            if (g_settings.upscaler != UPSCALE_DLSS && g_settings.taa != TAA_DLAA) opt_disable_next();
+            dlss_model_choice();
         }
 #endif
     }
@@ -966,7 +1289,9 @@ static void tab_display(bool in_game) {
                           "sombras mais lisas, sem os degraus, por um pouco de tempo da GPU e mais memória da GPU (4x: uns "
                           "240 MB, 2x: 60 MB). A partir do próximo início.")))
             g_settings.shadow_res = si + 1;
-        int sh = g_settings.shadow_sharp - 1;
+        const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
+        int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
+        const int sh0 = sh;
         const char *shd = TR("How soft the edges of the sun's shadows are: the game's own blur, or 2-4 times narrower - "
                              "sharper shadows. At most the shadow resolution (its blur is measured in the map's texels). "
                              "Changes at once.",
@@ -974,7 +1299,7 @@ static void tab_display(bool in_game) {
                              "mais estreito - sombras mais nítidas. No máximo a resolução das sombras (o desfoque é medido "
                              "nos texels do mapa). Muda na hora.");
         if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
-        if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, 4, 0, shd))
+        if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
     }
 #ifndef __APPLE__
@@ -1008,6 +1333,19 @@ static void tab_display(bool in_game) {
                           "mesmo tempo da GPU em qualquer intensidade. Muda na hora.")))
             g_settings.gtao_strength = pct[pi];
     }
+    if (!la) {  // the game's own effects (runtime/hle/effects.c)
+        bool can = !in_game || effects_supported();
+        if (!can) opt_disable_next();
+        opt_toggle(TR("Depth of field", "Profundidade de campo"), &g_settings.dof, true,
+                   TR("The blur in front of and behind what the camera looks at, as when talking to someone. Off: "
+                      "everything is sharp.\nNo effect on speed.",
+                      "O desfoque na frente e atrás do que a câmera mostra, como ao falar com alguém. Desligado: tudo "
+                      "fica nítido.\nNão muda a velocidade."));
+        if (!can) opt_disable_next();
+        opt_toggle(TR("Bloom", "Brilho (bloom)"), &g_settings.bloom, true,
+                   TR("The glow around bright lights and the sky.\nNo effect on speed.",
+                      "O brilho em volta de luzes fortes e do céu.\nNão muda a velocidade."));
+    }
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
@@ -1036,9 +1374,10 @@ static void tab_display(bool in_game) {
                   "Fontes, lagos e o mar refletem os prédios, personagens e o céu ao redor, com ondulações suaves; onde "
                   "a imagem não tem o que refletir, o reflexo do céu do próprio jogo. Mais visível em ângulos baixos. "
                   "Muda na hora."));
-    if (g_settings.water_ssr) {  // (vulkan/exec.c water_mode)
+    {   // (vulkan/exec.c water_mode)
         const char *wms[3] = {TR("Screen search", "Busca na tela"), TR("Mirrored picture", "Imagem espelhada"),
                               TR("Mirrored scene", "Cena espelhada")};
+        if (!g_settings.water_ssr) opt_disable_next();
         opt_choice(TR("Reflection method", "Método de reflexo"), &g_settings.water_mode, wms, 3, 0,
                    TR("Screen search: follows each ray through the picture. Mirrored picture: flips the picture in the "
                       "water, sharper and steadier, showing only what is on screen. Mirrored scene: draws the scene "
@@ -1075,7 +1414,21 @@ static void tab_display(bool in_game) {
         const int n_taa = 4;
         if (t == TAA_FSR4) t = TAA_FSR3;  // (an ini from Linux: exec.c taa_kind runs FSR 3.1 for it here)
 #endif
-        if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, n_taa, 0,
+        // Upscaler NVIDIA DLSS (exec.c taa_kind): DLSS resolves the scene, this one waits - greyed out, the choice kept
+        // for when the upscaler changes. (A DLSS that isn't available leaves this one running: it stays open then.)
+        const bool by_dlss = g_settings.upscaler == UPSCALE_DLSS && (vk_dlaa_available() || !vk_dlaa_wanted());
+        if (by_dlss) {
+            int z = 0;
+            const char *by[] = {"NVIDIA DLSS"};
+            opt_disable_next();
+            opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &z, by, 1, 0,
+                       TR("DLSS already does the temporal anti-aliasing while it is the Upscaler, so there is nothing to "
+                          "choose here. Pick another Upscaler to use the game's, AMD FSR or NVIDIA DLAA; your earlier choice "
+                          "is kept.",
+                          "O DLSS já faz o anti-aliasing temporal enquanto é o Upscaler, então não há o que escolher aqui. "
+                          "Escolha outro Upscaler para usar o do jogo, o AMD FSR ou o NVIDIA DLAA; sua escolha anterior fica "
+                          "guardada."));
+        } else if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, n_taa, 0,
                        TR("AMD FSR or NVIDIA DLAA in place of the game's own edge smoothing: they combine several frames, "
                           "so fences, railings, leaves and thin lines stay smooth and stop flickering as you move. Uses a "
                           "little GPU time. FSR 3.1 leaves less of a trail behind moving things than FSR 2 (FSR 2 if its DLL is "
@@ -1100,28 +1453,34 @@ static void tab_display(bool in_game) {
                           "com o driver da NVIDIA e o libnvidia-ngx-dlss.so.* na pasta de dados; vale a partir do próximo início.")))
 #endif
             g_settings.taa = t;
-        if (g_settings.upscaler == UPSCALE_DLSS)  // (exec.c taa_kind: DLSS resolves the scene, this one waits)
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               TR("Upscaler NVIDIA DLSS does the temporal anti-aliasing while it is on.",
-                                  "O upscaler NVIDIA DLSS faz o anti-aliasing temporal enquanto está ligado."));
+        if (by_dlss) {
+        } else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
+            opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                        "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+#ifdef _WIN32
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
-                               vk_dlaa_wanted() && g_settings.dx12
-                                   ? TR("DLAA works only with Graphics API = Vulkan: DirectX 12 is on.",
-                                        "O DLAA só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.")
-                               : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                                     "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                                : TR("DLAA starts with the next start of the game.",
-                                                     "O DLAA começa no próximo início do jogo."));
-        if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
-            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
-                               TR("FSR 4.1.2 isn't available: its libamd_fidelityfx_upscaler_vk.so and fsr4-assets folder "
-                                  "must be next to lasrecomp, and the GPU needs cooperative matrix and shader float8.",
-                                  "O FSR 4.1.2 não está disponível: o libamd_fidelityfx_upscaler_vk.so e a pasta "
-                                  "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa de cooperative matrix "
-                                  "e shader float8."));
-        if (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4) {  // (exec.c vk_taa_render_share: applies at once)
+            dlss_note(true);
+        else if (t == TAA_FSR3)  // (t: an ini's FSR 4.1.2, Linux's, runs FSR 3.1 here)
+            fsr3_note();
+#else
+        else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
+            // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
+            opt_note(vk_dlaa_wanted() && g_settings.dx12
+                         ? TR("DLAA works only with Graphics API = Vulkan: DirectX 12 is on.",
+                              "O DLAA só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.")
+                     : vk_dlaa_wanted() ? TR("DLAA isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                             "O DLAA não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
+                                        : TR("DLAA starts with the next start of the game.",
+                                             "O DLAA começa no próximo início do jogo."));
+        else if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
+            opt_note(TR("FSR 4.1.2 isn't available: its libamd_fidelityfx_upscaler_vk.so and fsr4-assets folder "
+                        "must be next to lasrecomp, and the GPU needs cooperative matrix and shader float8.",
+                        "O FSR 4.1.2 não está disponível: o libamd_fidelityfx_upscaler_vk.so e a pasta "
+                        "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa de cooperative matrix "
+                        "e shader float8."));
+#endif
+        const bool fsr = !by_dlss && (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4);
+        {   // (exec.c vk_taa_render_share: applies at once)
             // AMD's FSR modes (Native AA, Quality 1.5x, Balanced 1.7x, Performance 2x; not Ultra Performance's 3x:
             // temporal_aa_render keeps 50-100). An ini value between them shows as the nearest, kept until a pick.
             static const int pcts[] = {100, 67, 59, 50};
@@ -1129,20 +1488,22 @@ static void tab_display(bool in_game) {
             for (int i = 1; i < 4; i++)
                 if (abs(g_settings.taa_render - pcts[i]) < abs(g_settings.taa_render - pcts[r])) r = i;
             const int r0 = r;
-            const char *rs[] = {TR("100% (Native AA)", "100% (AA nativo)"), TR("67% (Quality)", "67% (Qualidade)"),
-                                TR("59% (Balanced)", "59% (Equilibrado)"), TR("50% (Performance)", "50% (Desempenho)")};
-            ImGui::BeginDisabled(g_settings.res_mode == RES_DYNAMIC);
+            char lb[4][64];
+            const char *rs[] = {TR("100% (Native AA)", "100% (AA nativo)"),
+                                share_label(lb[1], sizeof lb[1], TR("67% (Quality)", "67% (Qualidade)"), 67),
+                                share_label(lb[2], sizeof lb[2], TR("59% (Balanced)", "59% (Equilibrado)"), 59),
+                                share_label(lb[3], sizeof lb[3], TR("50% (Performance)", "50% (Desempenho)"), 50)};
+            if (!fsr) opt_disable_next();
             if (opt_choice(TR("FSR render resolution", "Resolução de render do FSR"), &r, rs, 4, 0,
-                           TR("Below 100% the world is drawn at that share of the resolution above and FSR rebuilds it "
-                              "at the full one from several frames: fewer pixels for the GPU (67%: under half, 50%: a "
-                              "quarter), softer the lower it goes. The HUD and text stay sharp. 100%: smoothing only. "
-                              "Not with Dynamic resolution.",
-                              "Abaixo de 100% o mundo é desenhado nessa parte da resolução acima e o FSR o reconstrói na "
-                              "resolução cheia a partir de vários quadros: menos pixels para a GPU (67%: menos da metade, "
+                           TR("Below 100% the world is drawn at that share of the Output resolution above and FSR "
+                              "rebuilds it from several frames: fewer pixels for the GPU (67%: under half, 50%: a "
+                              "quarter), softer the lower it goes. The HUD and text stay sharp. 100%: smoothing only, at "
+                              "the Internal resolution.",
+                              "Abaixo de 100% o mundo é desenhado nessa parte da Resolução de saída acima e o FSR o "
+                              "reconstrói a partir de vários quadros: menos pixels para a GPU (67%: menos da metade, "
                               "50%: um quarto), mais suave quanto mais baixo. O HUD e os textos ficam nítidos. 100%: só "
-                              "suavização. Não com a Resolução dinâmica.")))
+                              "suavização, na Resolução interna.")))
                 if (r != r0) g_settings.taa_render = pcts[r];
-            ImGui::EndDisabled();
         }
     }
 #endif
@@ -1159,13 +1520,49 @@ static void tab_display(bool in_game) {
             {"Early texture uploads", "Envio antecipado de texturas"},
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
-        for (int i = 0; i < GPU_COMPAT_N; i++)
-            opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO,
-                       TR("For crashes with a graphics driver error (\"Your graphics driver crashed\", a GPU page fault): "
-                          "turn these off one at a time. Auto: what works on your GPU (some are off on AMD GPUs). Applies from the next start.",
-                          "Para travamentos com erro do driver de vídeo (\"Your graphics driver crashed\", falha de página "
-                          "da GPU): desligue um de cada vez. Auto: o que funciona na sua GPU (alguns ficam desligados em GPUs AMD). "
-                          "Vale a partir do próximo início."));
+        static const char *const does[GPU_COMPAT_N][2] = {
+            {"The layout of the 3D models is set as they are drawn, so fewer shaders have to be built. Auto keeps it off on Intel's "
+             "old Windows driver, which fails with it, and on AMD GPUs as a precaution: On may give more fps there.",
+             "O formato dos modelos 3D é definido na hora de desenhar, então menos shaders precisam ser montados. Auto o deixa "
+             "desligado no driver antigo da Intel no Windows, que falha com isso, e em GPUs AMD por precaução: Ligado pode dar "
+             "mais fps nelas."},
+            {"The CPU prepares the next frame while the GPU still draws this one: more fps. Auto keeps it off where the "
+             "system can't tell which memory the game has written, and on AMD GPUs as a precaution: On may give more fps there.",
+             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha este: mais fps. Auto a deixa desligada onde "
+             "o sistema não sabe dizer que memória o jogo escreveu, e em GPUs AMD por precaução: Ligado pode dar mais fps nelas."},
+            {"The game's shaders are rewritten without jumps where they can be. Without it some drivers draw dots over clothes and "
+             "hair. On for every GPU.",
+             "Os shaders do jogo são reescritos sem saltos onde dá. Sem isso alguns drivers desenham pontos sobre roupas e cabelos. "
+             "Ligado em todas as GPUs."},
+            {"The animated shapes of characters are kept in the GPU's own memory: faster. Auto keeps it off on AMD GPUs as a "
+             "precaution: On may give more fps there. Does nothing where the driver can't use the game's memory directly.",
+             "As formas animadas dos personagens ficam na memória da própria GPU: mais rápido. Auto o deixa desligado em GPUs AMD "
+             "por precaução: Ligado pode dar mais fps nelas. Não faz nada onde o driver não usa a memória do jogo diretamente."},
+            {"A shader that reads past the end of its data gets zeros instead of crashing the driver. Off on AMD GPUs, whose driver "
+             "crashes with this on.",
+             "Um shader que lê além do fim dos seus dados recebe zeros em vez de travar o driver. Desligado em GPUs AMD, cujo driver "
+             "trava com isso ligado."},
+            {"Textures are sent to the GPU as the game loads them, not when they are first seen: fewer hitches. On for every GPU.",
+             "As texturas vão para a GPU quando o jogo as carrega, e não quando aparecem: menos engasgos. Ligado em todas as GPUs."},
+            {"Every shader used before is built while the game starts: a longer start, fewer hitches. Off on AMD GPUs with Vulkan, "
+             "where it led to crashes in battles. On keeps them all ready with less than 24 GB of RAM too.",
+             "Todo shader já usado é montado enquanto o jogo inicia: início mais longo, menos engasgos. Desligado em GPUs AMD com "
+             "Vulkan, onde levou a travamentos em batalhas. Ligado os mantém prontos também com menos de 24 GB de RAM."},
+            {"Finds out which of the game's memory outside the part the GPU sees directly has changed, instead of comparing all of "
+             "it: less CPU time. On for every GPU.",
+             "Descobre o que mudou na memória do jogo fora da parte que a GPU vê diretamente, em vez de comparar tudo: menos "
+             "trabalho para a CPU. Ligado em todas as GPUs."}};
+        for (int i = 0; i < GPU_COMPAT_N; i++) {
+            char d[900];
+            snprintf(d, sizeof d, "%s\n\n%s", TR(does[i][0], does[i][1]),
+                     TR("Leave these on Auto, unless the game crashes with a graphics driver error: then turn them off one at a "
+                        "time. From the next start.",
+                        "Deixe em Auto, a não ser que o jogo trave com erro do driver de vídeo: aí desligue um de cada vez. A "
+                        "partir do próximo início."));
+            const int a = in_game ? g_gpu_compat_auto[i] : -1;  // (what Auto came to on this GPU, this session)
+            aoo[0] = a < 0 ? "Auto" : a ? TR("Auto (on)", "Auto (ligado)") : TR("Auto (off)", "Auto (desligado)");
+            opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO, d);
+        }
     }
 #endif
 
@@ -1266,6 +1663,14 @@ static void tab_quit(float scale, bool in_game) {
     snprintf(d1, sizeof d1, "%s%s", TR("Leaves the game and goes back to the ZA Recomp start screen.",
                                        "Sai do jogo e volta para a tela inicial do ZA Recomp."), lost);
     snprintf(d2, sizeof d2, "%s%s", TR("Closes ZA Recomp.", "Fecha o ZA Recomp."), lost);
+    // (the controller's cursor: on Cancel when asked, the answer one Down away, then back to the choice)
+    static int asked;
+    static double asked_at;
+    if (ask != asked) {
+        if (ImGui::GetCurrentContext()->NavCursorVisible) opt_focus_row(ask ? 0 : asked - 1);
+        else opt_lost_row(ask ? 0 : asked - 1);
+        asked = ask, asked_at = ImGui::GetTime();
+    }
     opt_begin("##quit", scale);
     opt_section(TR("Quit", "Sair"));
     if (!ask) {
@@ -1274,11 +1679,15 @@ static void tab_quit(float scale, bool in_game) {
                        in_game ? d1 : TR("You're on the start screen.", "Você já está na tela inicial."))) ask = 1;
         if (opt_action(TR("Quit to Desktop", "Sair para a área de trabalho"), "", d2)) ask = 2;
     } else {
-        if (opt_action(ask == 1 ? TR("Yes, quit to Start Screen", "Sim, sair para a tela inicial")
-                                : TR("Yes, quit to Desktop", "Sim, sair para a área de trabalho"), "", ask == 1 ? d1 : d2)) {
+        const int was = ask;
+        if (opt_action(TR("Cancel", "Cancelar"), "", TR("Goes back without quitting.", "Volta sem sair."))) ask = 0;
+        // (not from the second click of a double click on the row that asked)
+        if (opt_action(was == 1 ? TR("Yes, quit to Start Screen", "Sim, sair para a tela inicial")
+                                : TR("Yes, quit to Desktop", "Sim, sair para a área de trabalho"), "", was == 1 ? d1 : d2) &&
+            ImGui::GetTime() - asked_at > 0.4) {
             settings_save();
             rs_take(&g_rs);  // (leaving the game: what's set now applies at the next Play - nothing to ask)
-            if (ask == 1) {
+            if (was == 1) {
                 rt_request_reboot(2);
                 set_open(false);
             } else {
@@ -1288,7 +1697,6 @@ static void tab_quit(float scale, bool in_game) {
             }
             ask = 0;
         }
-        if (opt_action(TR("Cancel", "Cancelar"), "", TR("Stays where you are.", "Continua onde está."))) ask = 0;
     }
     opt_end();
 }
@@ -1446,9 +1854,9 @@ static void tab_content(bool in_game) {
     if (stones != g_settings.content_stones || trade != g_settings.content_trade) settings_save(), launcher_content_kick();
     int st = launcher_content_state();
     if ((g_settings.content_stones || g_settings.content_trade) && st == 1)
-        ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", TR("Preparing...", "Preparando..."));
+        opt_note(TR("Preparing...", "Preparando..."));
     else if ((g_settings.content_stones || g_settings.content_trade) && st == 2 && in_game && !g_content_on)
-        ImGui::TextDisabled("%s", TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+        opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
     opt_end();
 }
 
@@ -1765,9 +2173,25 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         g_page_fresh = false;
         g_focus_tab = -99, g_focus_frames = 0;  // (the cursor stops going back to the tab)
     }
+    // The bar under the page (in game: options that wait for a restart). Its room is kept while it is empty: at the top,
+    // as it was, every row jumped down under the cursor as soon as such an option changed. Down on the last row goes to
+    // its buttons, Up from them back to that row.
+    const float foot_h = in_game ? ImGui::GetFrameHeight() + 2 * ImGui::GetStyle().ItemSpacing.y : 0;
+    static bool foot_focused, foot_take, foot_back;  // (its buttons have the cursor / take it / gave it back)
+    static int foot_from = -1;                       // (the row the cursor came from)
+    if (foot_focused && !any_popup && (up || foot_back)) {
+        ImGui::NavMoveRequestCancel();
+        opt_focus_row(foot_from);
+        foot_focused = false, up = false;
+    }
+    foot_back = false;
     opt_focus_first(down_from_tab);
     // Up / Down on a page of option rows: the next / previous row in order (opt_nav_step), not ImGui's spatial pick
-    if ((down || up) && !down_from_tab && !switching && opt_nav_step(down ? 1 : -1)) ImGui::NavMoveRequestCancel();
+    const int nav_row = opt_focused_row();
+    if ((down || up) && !down_from_tab && !switching && opt_nav_step(down ? 1 : -1)) {
+        ImGui::NavMoveRequestCancel();
+        if (down && opt_nav_past_end() && in_game && rs_pending()) foot_take = true, foot_from = nav_row, opt_focus_row(-1);
+    }
     opt_frame_reset();
     // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
     // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
@@ -1776,20 +2200,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     ImGuiWindow *root = ImGui::GetCurrentWindow()->RootWindow;
     static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
     if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
-    if (in_game) {  // options for the next start (RestartSnap): pending / applied, and the question on closing
-        static const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
-        if (rs_pending()) {
-            ImGui::TextColored(gold, "%s", TR("Some changes only take effect after restarting the game and aren't applied yet.",
-                                              "Algumas mudanças só valem depois de reiniciar o jogo e ainda não foram aplicadas."));
-            if (ImGui::Button(TR("Apply (after restart)", "Aplicar (ao reiniciar)"))) rs_apply();
-            ImGui::SameLine();
-            if (ImGui::Button(TR("Discard", "Descartar"))) rs_discard();
-            ImGui::Separator();
-        } else if (g_rs_applied) {
-            ImGui::TextColored(gold, "%s", TR("Changes saved: restart the game for them to take effect (Quit > Start screen, then Play).",
-                                              "Mudanças salvas: reinicie o jogo para elas valerem (Sair > Tela inicial, depois Jogar)."));
-            ImGui::Separator();
-        }
+    if (in_game) {  // options for the next start (RestartSnap): the question on closing (the bar: below the page)
         if (g_rs_ask) { g_rs_ask = false; ImGui::OpenPopup("###restart_ask"); }
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal(TR("Apply changes?###restart_ask", "Aplicar mudanças?###restart_ask"), NULL,
@@ -1857,7 +2268,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 if (t.id != g_shown_tab) g_shown_tab = t.id, g_page_fresh = true, g_page_focus_next = false;
                 g_tab = t.id;
                 ImGui::Spacing();
-                ImGui::BeginChild("##page", ImVec2(0, 0), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
+                ImGui::BeginChild("##page", ImVec2(0, -foot_h), ImGuiChildFlags_None,  // (the rest of the window: no hint line)
                                   ImGuiWindowFlags_NavFlattened);
                 if (g_page_focus_next) {  // (a page without option rows: its first control)
                     g_page_focus_next = false;
@@ -1895,6 +2306,30 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         g_tab_request = -2;
         opt_focus_first_left();  // (no page drawn: nothing took it)
         ImGui::EndTabBar();
+    }
+    if (in_game) {
+        static const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
+        const bool pending = rs_pending();
+        ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeight());
+        foot_focused = false;
+        if (pending) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(gold, "%s", TR("Some changes need a restart of the game.", "Algumas mudanças precisam reiniciar o jogo."));
+            ImGui::SameLine();
+            bool done = false;
+            if (ImGui::Button(TR("Apply (after restart)", "Aplicar (ao reiniciar)"))) rs_apply(), done = true;
+            if (foot_take) ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow()), ImGui::SetNavCursorVisible(true);
+            foot_focused = ImGui::IsItemFocused() || foot_take;
+            ImGui::SameLine();
+            if (ImGui::Button(TR("Discard", "Descartar"))) rs_discard(), done = true;
+            foot_focused |= ImGui::IsItemFocused();
+            if (done && foot_focused && foot_from >= 0 && ImGui::GetCurrentContext()->NavCursorVisible) foot_back = true;
+        } else if (g_rs_applied) {
+            ImGui::AlignTextToFramePadding();
+            ImGui::TextColored(gold, "%s", TR("Changes saved: restart the game for them to take effect (Quit > Start screen, then Play).",
+                                              "Mudanças salvas: reinicie o jogo para elas valerem (Sair > Tela inicial, depois Jogar)."));
+        }
+        foot_take = false;
     }
     nav_in_page = g.NavWindow && g.NavWindow != g.NavWindow->RootWindow && g.NavWindow->RootWindow == root;
     // (checks: fresh presses only - a held key's repeats come faster than a check's few frames)

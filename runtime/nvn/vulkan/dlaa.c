@@ -16,6 +16,7 @@
 #include "vk.h"
 #include "../../rt.h"
 #include "../../settings.h"
+#include "../../dll_check.h"
 
 #if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
@@ -97,7 +98,11 @@ static struct {
     // DLSS features, each with its own history and size: [0] the scene's, [1] / [2] the clothing screen's character -
     // its colour and its alpha (exec.c pv_resolve)
     NgxHandle *feat[3];
-    uint32_t fw[3], fh[3];
+    uint32_t fw[3], fh[3], fow[3], foh[3];  // (drawn, shown)
+    uint64_t at[3];    // (the frame of the last evaluation)
+    unsigned model[3]; // (the preset it was made with)
+    int bad[3];        // (failures in a row)
+    unsigned key;      // (the settings they came with: vk_taa_settings_key)
     uint64_t used[3];  // (the submission number the feature's last evaluation went into)
     // Features left behind by a size change, released once the GPU is done with the submission that last used them
     // (#400 #408: released at once, after a vkDeviceWaitIdle, the previous frames' evaluations - recorded, but still in
@@ -105,6 +110,9 @@ static struct {
     // "DLSS feature created", when the render scale changed on opening the map or the Pokédex app)
     struct { NgxHandle *h; uint64_t seq; } dead[8];
     int ndead;
+    int why;         // (vk_dlaa_why)
+    unsigned why_code;
+    bool driver_old;
 } N;
 
 static void reap(void) {
@@ -122,6 +130,11 @@ static void retire(int sl) {
     if (N.ndead == (int)(sizeof N.dead / sizeof N.dead[0])) {  // (never expected: 8 size changes inside a few frames)
         vk_wait_seq(N.dead[0].seq);
         reap();
+        if (N.ndead == (int)(sizeof N.dead / sizeof N.dead[0])) {  // (still in use: its memory is lost, not freed early)
+            LOG("[dlaa] too many DLSS features waiting for release\n");
+            N.feat[sl] = NULL;
+            return;
+        }
     }
     N.dead[N.ndead].h = N.feat[sl];
     N.dead[N.ndead++].seq = N.used[sl] + VK_DEAD_MARGIN;
@@ -168,12 +181,15 @@ static bool core_load(void) {
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", "FullPath", RRF_RT_REG_SZ, NULL,
                      dir, &n) != ERROR_SUCCESS) {
         LOG("[dlaa] the driver has no NGX core (no NVIDIA RTX driver): DLAA off\n");
+        N.why = DLAA_WHY_NO_DRIVER;
         return false;
     }
     snprintf(path, sizeof path, "%s\\_nvngx.dll", dir);
     N.core = LoadLibraryA(path);
     if (!N.core) {
-        LOG("[dlaa] cannot load %s (error %lu): DLAA off\n", path, GetLastError());
+        DWORD err = GetLastError();
+        LOG("[dlaa] cannot load %s (error %lu): DLAA off\n", path, err);
+        N.why = DLAA_WHY_DRIVER_DLL, N.why_code = err;
         return false;
     }
 #define FN(f, name) N.f = (void *)GetProcAddress(N.core, name)
@@ -197,6 +213,7 @@ static bool core_load(void) {
 #undef FN
     if (!N.init || !N.req_ext || !N.caps || !N.alloc_params || !N.create || !N.evaluate || !N.release) {
         LOG("[dlaa] the NGX core %s lacks Vulkan entry points: DLAA off\n", path);
+        N.why = DLAA_WHY_REFUSED;
         return false;
     }
     N.loaded = true;
@@ -278,14 +295,21 @@ static bool vtable_ok(void) {
 }
 
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
-    if (!vk_dlaa_wanted()) return;
-    // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't run on it - #169; the F1 row says so)
+    // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't run on it - #169; the F1 row says so. Looked at
+    // even when not asked for: F1 says at once that choosing it won't do, not "from the next start")
     VkPhysicalDeviceProperties pp;
     vkGetPhysicalDeviceProperties(phys, &pp);
     if (!strncmp(pp.deviceName, "Microsoft Direct3D12", 20)) {
-        LOG("[dlaa] Graphics API DirectX 12 (%s): DLAA needs Vulkan, off\n", pp.deviceName);
+        N.why = DLAA_WHY_DX12;
+        if (vk_dlaa_wanted()) LOG("[dlaa] Graphics API DirectX 12 (%s): DLAA needs Vulkan, off\n", pp.deviceName);
         return;
     }
+    if (pp.vendorID != 0x10de) {
+        N.why = DLAA_WHY_CARD;
+        if (vk_dlaa_wanted()) LOG("[dlaa] %s is not an NVIDIA GPU: DLSS / DLAA off\n", pp.deviceName);
+        return;
+    }
+    if (!vk_dlaa_wanted()) return;
     if (!core_load()) return;
 #ifdef _WIN32
     wchar_t wdir[MAX_PATH];
@@ -323,9 +347,13 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
 #endif
     if (!NGX_OK(r)) {
         LOG("[dlaa] NGX init failed (%08x): DLAA off\n", (unsigned)r);
+        N.why = DLAA_WHY_REFUSED, N.why_code = (unsigned)r;
         return;
     }
-    if (!vtable_ok()) return;
+    if (!vtable_ok()) {
+        N.why = DLAA_WHY_REFUSED;
+        return;
+    }
     NgxParam *caps = NULL;
     int avail = 0, driver = 0;
     if (NGX_OK(N.caps(&caps)) && caps) {
@@ -333,16 +361,54 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
     }
     N.available = avail != 0;
+    N.why = DLAA_WHY_REFUSED, N.driver_old = driver != 0;
 #ifdef _WIN32
-#define DLSS_MODEL_HINT "is nvngx_dlss.dll next to lasrecomp.exe?"
+    unsigned missing = N.available ? 0 : dll_check("nvngx_dlss.dll");
+    if (missing) {
+        N.why = DLAA_WHY_MODEL;
+        if (missing == DLL_MISSING) LOG("[dlaa] nvngx_dlss.dll is missing from %s\n", dll_folder());
+        else LOG("[dlaa] nvngx_dlss.dll in %s can't be loaded (error %u)\n", dll_folder(), missing);
+    }
+#define DLSS_MODEL_HINT "NGX didn't accept nvngx_dlss.dll, or this GPU has no DLSS"
 #else
 #define DLSS_MODEL_HINT "is libnvidia-ngx-dlss.so.* in the data folder, or LARECOMP_DLSS_PATH set?"
+#endif
+#ifdef _WIN32
+    if (!missing)  // (said above)
 #endif
     LOG("[dlaa] NGX up; DLSS %s%s\n", avail ? "available" : "NOT available (" DLSS_MODEL_HINT ")",
         driver ? "; the driver needs an update" : "");
 }
 
-bool vk_dlaa_available(void) { return vk_dlaa_wanted() && N.available && !N.failed; }
+extern unsigned vk_taa_settings_key(void);
+extern bool vk_upscale_fail_test(void);
+extern uint64_t vk_frame_counter(void);
+
+bool vk_dlaa_available(void) {
+    if (N.key != vk_taa_settings_key()) {  // (off after errors: another mode or size gets its own chance)
+        if (N.failed) LOG("[dlaa] the upscaling settings changed: DLSS on again\n");
+        N.key = vk_taa_settings_key(), N.failed = false;
+        memset(N.bad, 0, sizeof N.bad);
+    }
+    return vk_dlaa_wanted() && N.available && !N.failed;
+}
+bool vk_dlaa_stopped(void) { return N.available && N.failed; }
+int vk_dlaa_why(unsigned *code, bool *driver_old) {
+    *code = N.why_code, *driver_old = N.driver_old;
+    return N.why;
+}
+
+void vk_dlaa_drop(int sl) {
+    if (N.feat[sl]) retire(sl);
+}
+
+// Once a frame: the features not in use are let go - the scene's when DLSS isn't what resolves it any more, the
+// clothing screen's ten seconds or so after it was left
+void vk_dlaa_idle(bool scene) {
+    for (int i = 0; i < 3; i++)
+        if (N.feat[i] && (!scene || (i && N.at[i] + 600 < vk_frame_counter()))) retire(i);
+    reap();
+}
 
 static NgxResourceVK res_image(VkImageView v, VkImage img, VkFormat f, uint32_t w, uint32_t h, VkImageAspectFlags a, bool rw) {
     NgxResourceVK r;
@@ -353,21 +419,33 @@ static NgxResourceVK res_image(VkImageView v, VkImage img, VkFormat f, uint32_t 
     return r;
 }
 
-static bool fail(const char *what, NgxResult r) {
-    LOG("[dlaa] %s failed (%08x): DLAA off for this run\n", what, (unsigned)r);
-    N.failed = true;
+// An error: this frame isn't resolved, and the feature is made again for the next. Its creation may be in the command
+// buffer the caller now throws away: used later, it was a feature the GPU never set up. Three in a row: off, until the
+// settings change (the clothing screen's character alone goes without: slots 1 and 2).
+static bool fail(int sl, const char *what, NgxResult r) {
+    vk_dlaa_drop(sl);
+    bool off = ++N.bad[sl] >= 3;
+    LOG("[dlaa] %s failed (%08x)%s%s\n", what, (unsigned)r, sl ? ", clothing screen" : "", off ? ": off" : "");
+    if (off && !sl) N.failed = true;
     return false;
 }
 
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     if (!vk_dlaa_available()) return false;
-    if (!N.params && !NGX_OK(N.alloc_params(&N.params))) return fail("parameter allocation", 0);
+    int sl = f->slot > 0 && f->slot < 3 ? f->slot : 0;
+    if (sl && (N.bad[1] >= 3 || N.bad[2] >= 3)) return false;
+    if (!N.params && !NGX_OK(N.alloc_params(&N.params))) return fail(sl, "parameter allocation", 0);
     NgxParam *p = N.params;
     bool reset = f->reset;
-    int sl = f->slot > 0 && f->slot < 3 ? f->slot : 0;
     (void)dev;
     reap();
-    if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h)) retire(sl);  // (another size: a new feature)
+    // the model (F1 > DLSS model; LARECOMP_DLAA_PRESET=<n> overrides it), as a hint for every quality value:
+    // NVSDK_NGX_DLSS_Hint_Render_Preset, 0 the DLL's own choice for the mode, 6 F, 10 J, 11 K, 12 L, 13 M (an older DLSS
+    // ignores what it doesn't know)
+    const char *pe = getenv("LARECOMP_DLAA_PRESET");
+    unsigned pr = pe ? (unsigned)atoi(pe) : (unsigned)g_settings.dlss_model;
+    if (N.feat[sl] && N.model[sl] != pr) retire(sl);
+    if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h || N.fow[sl] != f->ow || N.foh[sl] != f->oh)) retire(sl);  // (another size: a new feature)
     if (!N.feat[sl]) {
         p_setu(p, "CreationNodeMask", 1);
         p_setu(p, "VisibilityNodeMask", 1);
@@ -377,11 +455,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         p_setu(p, "OutHeight", f->oh);
         p_seti(p, "DLSS.Feature.Create.Flags", NGX_FLAG_MV_LOWRES | NGX_FLAG_DEPTH_INVERTED);
         p_seti(p, "DLSS.Enable.Output.Subrects", 0);
-        // the model: LARECOMP_DLAA_PRESET=<n> (NVSDK_NGX_DLSS_Hint_Render_Preset: 0 the DLL's default, 6 F, 10 J, 11 K
-        // transformer...), as a hint for every quality value; unset: K (an older DLSS ignores what it doesn't know)
         {
-            const char *e = getenv("LARECOMP_DLAA_PRESET");
-            unsigned pr = e ? (unsigned)atoi(e) : 11u;
             static const char *const q[] = {"DLAA", "Quality", "Balanced", "Performance", "UltraPerformance", "UltraQuality"};
             char k[64];
             for (int i = 0; i < 6; i++) snprintf(k, sizeof k, "DLSS.Hint.Render.Preset.%s", q[i]), p_setu(p, k, pr);
@@ -397,30 +471,27 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         NgxResult r = N.create(cmd, NGX_FEATURE_SUPERSAMPLING, p, &N.feat[sl]);
         if (!NGX_OK(r) || !N.feat[sl]) {
             N.feat[sl] = NULL;
-            if (mode != NGX_PERFQ_DLAA) return fail("DLSS feature creation", r);  // (upscaling: no fallback)
+            if (mode != NGX_PERFQ_DLAA) return fail(sl, "DLSS feature creation", r);  // (upscaling: no fallback)
             p_seti(p, "PerfQualityValue", NGX_PERFQ_MAXQUALITY);
             r = N.create(cmd, NGX_FEATURE_SUPERSAMPLING, p, &N.feat[sl]);
             if (!NGX_OK(r) || !N.feat[sl]) {
                 N.feat[sl] = NULL;
-                if (sl) {  // (the clothing screen's character: only that one goes without - the scene's DLAA stays)
-                    LOG("[dlaa] DLSS feature %d creation failed (%08x)\n", sl, (unsigned)r);
-                    return false;
-                }
-                return fail("DLSS feature creation", r);
+                return fail(sl, "DLSS feature creation", r);
             }
             LOG("[dlaa] this DLSS has no DLAA quality value: Max Quality at the scene's size\n");
         }
-        N.fw[sl] = f->w, N.fh[sl] = f->h;
+        N.model[sl] = pr, N.fw[sl] = f->w, N.fh[sl] = f->h, N.fow[sl] = f->ow, N.foh[sl] = f->oh;
         reset = true;
         if (sl) LOG("[dlaa] DLSS feature %d (clothing screen's character) created at %ux%u\n", sl, f->w, f->h);
-        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (%s)\n", f->w, f->h, f->ow, f->oh,
+        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (preset %c, %s)\n", f->w, f->h, f->ow, f->oh, pr ? 'A' + (int)pr - 1 : '0',
                  mode == NGX_PERFQ_DLAA ? "DLAA" : mode == NGX_PERFQ_MAXQUALITY ? "DLSS Quality"
                  : mode == NGX_PERFQ_BALANCED ? "DLSS Balanced" : mode == NGX_PERFQ_MAXPERF ? "DLSS Performance"
                  : "DLSS Ultra Performance");
     }
-    NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    // (the picture and its depth: images of the shown size, drawn in their top-left w x h - the subrect below)
+    NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->cw, f->ch, VK_IMAGE_ASPECT_COLOR_BIT, false);
     NgxResourceVK ro = res_image(f->out_view, f->out, f->out_format, f->ow, f->oh, VK_IMAGE_ASPECT_COLOR_BIT, true);
-    NgxResourceVK rz = res_image(f->depth_view, f->depth, f->depth_format, f->w, f->h, VK_IMAGE_ASPECT_DEPTH_BIT, false);
+    NgxResourceVK rz = res_image(f->depth_view, f->depth, f->depth_format, f->cw, f->ch, VK_IMAGE_ASPECT_DEPTH_BIT, false);
     NgxResourceVK rm = res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
     // LARECOMP_DLAA_JX / _JY = -1: the jitter handed over the other way on that axis (test)
     static float sx = 0, sy = 0;
@@ -444,15 +515,10 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     p_setf(p, "DLSS.Exposure.Scale", 1.0f);
     p_setf(p, "FrameTimeDeltaInMsec", f->dt_ms);
     N.used[sl] = vk_pending_seq();  // (cmd is executed inside the pending submission's command buffer)
-    NgxResult r = N.evaluate(cmd, N.feat[sl], p, NULL);
-    if (!NGX_OK(r)) {
-        if (sl) {
-            static int nl;
-            if (nl++ < 5) LOG("[dlaa] DLSS feature %d evaluation failed (%08x)\n", sl, (unsigned)r);
-            return false;
-        }
-        return fail("DLSS evaluation", r);
-    }
+    N.at[sl] = vk_frame_counter();
+    NgxResult r = vk_upscale_fail_test() ? (NgxResult)0xBAD00001u : N.evaluate(cmd, N.feat[sl], p, NULL);
+    if (!NGX_OK(r)) return fail(sl, "DLSS evaluation", r);
+    N.bad[sl] = 0;
     return true;
 }
 
@@ -464,5 +530,9 @@ void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
 }
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
 bool vk_dlaa_available(void) { return false; }
+bool vk_dlaa_stopped(void) { return false; }
+int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_NOT_STARTED; }
+void vk_dlaa_drop(int sl) { (void)sl; }
+void vk_dlaa_idle(bool scene) { (void)scene; }
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev, (void)cmd, (void)f; return false; }
 #endif

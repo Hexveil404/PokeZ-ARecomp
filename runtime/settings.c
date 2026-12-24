@@ -24,6 +24,15 @@ static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameb
 unsigned g_gpu_vendor;
 bool g_gpu_dozen;
 bool g_settings_fresh;  // (settings_load found no settings file: a first start)
+signed char g_gpu_compat_auto[GPU_COMPAT_N] = {-1, -1, -1, -1, -1, -1, -1, -1};
+void gpu_compat_note(int feature, bool on) {
+    static const char *const names[GPU_COMPAT_N] = {"dynamic vertex input", "CPU / GPU overlap", "straight-line shaders",
+        "skinning mirror", "robust GPU access", "early texture uploads", "prepare shaders at start", "page tracking outside the window"};
+    if (feature < 0 || feature >= GPU_COMPAT_N) return;
+    const bool chosen = g_settings.gpu_compat[feature] != GPU_AUTO;
+    if (!chosen) g_gpu_compat_auto[feature] = on;
+    LOG("[compat] %s: %s (%s)\n", names[feature], on ? "on" : "off", chosen ? "chosen" : "auto");
+}
 bool gpu_feature_on(int feature, const char *env) {
     const char *e = env ? getenv(env) : NULL;
     if (e && *e) return atoi(e) != 0;
@@ -45,8 +54,9 @@ bool gpu_feature_on(int feature, const char *env) {
     return !(g_gpu_vendor == 0x1002 && (feature == GPU_ROBUST2 || feature == GPU_SHADER_PREP));
 }
 
+static const char *const k_aspects[] = {"auto", "original", "4:3", "16:10", "21:9"};  // (ASPECT_*)
 Settings g_settings = {
-    .aspect = ASPECT_UNLOCKED,
+    .aspect = ASPECT_AUTO,
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
@@ -60,11 +70,14 @@ Settings g_settings = {
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .smooth_anim = true,  // (Pokémon Z-A 2.0.2: distant characters animate every frame)
     .draw_dist = 100,  // (the game's own draw distances: #190's option off)
+    .appear_dist = 100, .load_dist = 100,
+    .dof = true, .bloom = true, .fov = FOV_GAME,
     .frame_dt = true,    // (Pokémon Z-A: the world step from a wall-clock accumulator - the same speed at any frame rate)
     .tex_hd = true,
     .tex_hd_cache_mb = 512,
     .taa_render = 100,
     .dlss_render = 67,
+    .dlss_model = 11,
     .shadow_res = 1,
     .shadow_sharp = 1,
     .gtao_strength = 100,
@@ -288,7 +301,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
-    bool tip_key = false, aspect_key = false, video_key = false;
+    bool tip_key = false, aspect_key = false, video_key = false, out_seen = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -308,7 +321,10 @@ void settings_load(void) {
             continue;
         }
         if (fields != 2) continue;
-        if (!strcmp(key, "aspect")) g_settings.aspect = !strcmp(val, "original") ? ASPECT_ORIGINAL : ASPECT_UNLOCKED;
+        if (!strcmp(key, "aspect")) {  // ("unlocked": Auto's name before)
+            g_settings.aspect = ASPECT_AUTO;
+            for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
+        }
         else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
@@ -325,6 +341,8 @@ void settings_load(void) {
         else if (!strcmp(key, "smooth_anim")) g_settings.smooth_anim = atoi(val) != 0;
         else if (!strcmp(key, "full_detail_models")) g_settings.full_detail = atoi(val) != 0;
         else if (!strcmp(key, "draw_distance")) g_settings.draw_dist = atoi(val);
+        else if (!strcmp(key, "appear_distance")) g_settings.appear_dist = atoi(val);
+        else if (!strcmp(key, "loading_distance")) g_settings.load_dist = atoi(val);
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
@@ -339,6 +357,9 @@ void settings_load(void) {
                 if (!strcmp(key, names[i])) g_settings.gpu_compat[i] = !strcmp(val, "on") ? GPU_ON : !strcmp(val, "off") ? GPU_OFF : GPU_AUTO;
         }
         else if (!strcmp(key, "aniso16")) g_settings.aniso16 = atoi(val) != 0;
+        else if (!strcmp(key, "depth_of_field")) g_settings.dof = atoi(val) != 0;
+        else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
+        else if (!strcmp(key, "field_of_view")) g_settings.fov = atoi(val);
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
         else if (!strcmp(key, "dynamic_res")) g_settings.game_drs = !strcmp(val, "game");
         else if (!strcmp(key, "tex_hd")) g_settings.tex_hd = atoi(val) != 0;
@@ -364,6 +385,10 @@ void settings_load(void) {
                                   !strcmp(val, "50%") ? RES_Q50 : !strcmp(val, "25%") ? RES_Q25 :
                                   (n >= 1 && n <= 4) ? n : n > 4 ? 4 : RES_MATCH;  // (5x-8x were removed)
         }
+        else if (!strcmp(key, "output_resolution")) {
+            int n = atoi(val);
+            g_settings.out_mode = !strcmp(val, "1.5x") ? RES_X15 : n >= 1 && n <= 4 ? n : RES_MATCH, out_seen = true;
+        }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
             if (!g_settings.upscaler_auto)
@@ -384,6 +409,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
         else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
+        else if (!strcmp(key, "dlss_model"))
+            g_settings.dlss_model = !strcmp(val, "auto") ? 0 : val[0] && !val[1] && strchr("fklm", val[0]) ? val[0] - 'a' + 1 : 11;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
         else if (!strcmp(key, "dpad_move")) g_settings.dpad_move = atoi(val) != 0;
         else if (!strcmp(key, "rumble")) g_settings.rumble = atoi(val) != 0;
@@ -464,7 +491,16 @@ void settings_load(void) {
     if (g_settings.lstick_outer < 70 || g_settings.lstick_outer > 100) g_settings.lstick_outer = 90;
     if (g_settings.rstick_deadzone < 0 || g_settings.rstick_deadzone > 30) g_settings.rstick_deadzone = 0;
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
+    if (g_settings.fov < 60 || g_settings.fov > 110) g_settings.fov = FOV_GAME;
+    for (int *p = &g_settings.appear_dist; p; p = p == &g_settings.appear_dist ? &g_settings.load_dist : NULL)
+        if (*p != 150 && *p != 200 && *p != 300) *p = 100;
+    if (g_settings.load_dist > 200) g_settings.load_dist = 200;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
+    // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
+    // output, 1x and the shares were what kept a 4K display at 1080p)
+    if (!out_seen && ((g_settings.res_mode >= 2 && g_settings.res_mode <= 4) || g_settings.res_mode == RES_X15) &&
+        (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa_render < 100))
+        g_settings.out_mode = g_settings.res_mode;
     settings_env_overrides();
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
     {   // F1 > Compatibility choices that aren't Auto, and a chosen graphics card: a report's log shows them (#288 had
@@ -485,7 +521,7 @@ void settings_save(void) {
     FILE *f = fopen(SETTINGS_FILE, "w");
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
     fprintf(f, "# ZA Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
-    fprintf(f, "aspect = %s\n", g_settings.aspect == ASPECT_ORIGINAL ? "original" : "unlocked");
+    fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
     fprintf(f, "hud_width = %d\n", g_settings.hud_width);
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     fprintf(f, "volume = %.2f\n", g_settings.volume);
@@ -501,7 +537,9 @@ void settings_save(void) {
     fprintf(f, "smooth_anim = %d\n", g_settings.smooth_anim);
     fprintf(f, "full_detail_models = %d\n", g_settings.full_detail);
     fprintf(f, "draw_distance = %d\n", g_settings.draw_dist);
+    fprintf(f, "appear_distance = %d\nloading_distance = %d\n", g_settings.appear_dist, g_settings.load_dist);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
+    fprintf(f, "depth_of_field = %d\nbloom = %d\nfield_of_view = %d\n", g_settings.dof, g_settings.bloom, g_settings.fov);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
@@ -538,7 +576,10 @@ void settings_save(void) {
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
+    if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
+    else fprintf(f, "dlss_model = auto\n");
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
+    fprintf(f, "output_resolution = %s\n", res_name(g_settings.out_mode));
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "battle_abxy_position = %d\n", g_settings.battle_abxy_position);

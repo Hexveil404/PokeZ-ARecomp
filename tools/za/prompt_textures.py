@@ -44,6 +44,10 @@ ap.add_argument('--party-icons', metavar='DIR', help="the Pokémon box icons int
 ap.add_argument('--maxlod', metavar='DIR', help='DIR/romfs: every model at its full detail (lod_mod.py; then make nothing else)')
 ap.add_argument('--drawdist', metavar='DIR', help='DIR/romfs: the scene parts with draw distances x --factor (draw_dist.py)')
 ap.add_argument('--factor', type=float, default=2, help='with --drawdist: the distances times this')
+ap.add_argument('--popin', metavar='DIR', help='DIR/romfs: the scenes with spawn triggers x --appear and streaming '
+                                               'distances x --load (pop_in.py)')
+ap.add_argument('--appear', type=float, default=1, help='with --popin')
+ap.add_argument('--load', type=float, default=1, help='with --popin')
 ap.add_argument('--content', metavar='DIR', help='DIR/romfs: the tables F1 > Content changes (content_mod.py)')
 ap.add_argument('--content-what', default='stones,tradeevo', help='with --content: stones, tradeevo or both')
 ap.add_argument('--verify', metavar='FILE', help="data.trpfs checked pack by pack against the known good copies "
@@ -287,6 +291,20 @@ if args.drawdist:
     with open(os.path.join(new, '.made'), 'w') as f: f.write('%d %d\n' % (len(trpfs), round(args.factor * 100)))
     sys.exit(0)  # (DIR.new: taken in by the game at its next start, runtime/services/fs.c cache_take_new - #266)
 
+# F1 > Appear distance, Loading distance (runtime/ui/launcher.mm launcher_popin_kick): tools/za/pop_in.py, the spawners'
+# triggers times --appear and the world's streaming distances times --load, into DIR.new (.made: data.trpfs's size and
+# both in percent, + pop_in.REVISION, checked by runtime/services/fs.c)
+if args.popin:
+    import shutil, pop_in
+    trpfs, trpfd = open_game(args.romfs[0])
+    new = args.popin.rstrip('/\\') + '.new'
+    shutil.rmtree(new, ignore_errors=True)
+    files = pop_in.make(trpfs, trpfd, unpack, new, args.appear, args.load, log=lambda *a: print(*a, flush=True))[0]
+    if not files: sys.exit(1)
+    with open(os.path.join(new, '.made'), 'w') as f:
+        f.write('%d %d+%d+%d\n' % (len(trpfs), round(args.appear * 100), round(args.load * 100), pop_in.REVISION))
+    sys.exit(0)
+
 # F1 > Content (runtime/ui/launcher.mm launcher_content_kick): tools/za/content_mod.py, the ranked Mega Stones in the
 # Mega Shard exchange and the trade evolutions without a trade, into DIR.new (.made: data.trpfs's size and what was
 # asked for, checked by runtime/services/fs.c)
@@ -358,7 +376,7 @@ if args.maxlod:
     shutil.rmtree(new, ignore_errors=True)
     made, miss = lod_mod.make(trpfs, trpfd, unpack, new, log=lambda *a: print(*a, flush=True))
     if not made: sys.exit(1)
-    with open(os.path.join(new, '.made'), 'w') as f: f.write('%d\n' % len(trpfs))
+    with open(os.path.join(new, '.made'), 'w') as f: f.write('%d %s\n' % (len(trpfs), lod_mod.REVISION))
     sys.exit(0)
 
 if args.party_icons:

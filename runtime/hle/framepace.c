@@ -675,19 +675,25 @@ uint64_t g_game_vsyncs;  // (see rt_za_frame_cfg)
 // result at ctx+0x1f8 / +0x1fc, vtable +0x50). A policy updates the entity only when its rank (by distance and view) is
 // within a limit both policies share, and the second advances it: that is what moves distant characters and Pokemon in
 // visible steps. The option lowers the rank to the limit for the duration of each policy call, so both channels update
-// every frame together, each policy keeping its own timing, accumulators and skip rules. Until #187 it forced only the
-// first channel's flag (tools/za_patches.py SMOOTH_ANIM, the byte at 0x7001dcdf60): the second stayed at the reduced
-// rate and the two disagreed - the café's blonde woman's head and an Eevee alternated between two poses every frame
-// (#187, #270; reproduced on NVIDIA too, every report on 2.0.2). Cause and approach from MonZaMac by @lucabravi
-// (lucabravi/MonZaMac#178, a Totodile's head). The four policies are found by their code (2.0.2 only); not recognised,
-// the old flag forcing stays. LARECOMP_SMOOTH_POLICY=0: the old flag forcing, for comparison.
+// every frame together, each policy keeping its own timing, accumulators and skip rules. A character that isn't drawn
+// (the policies' third argument: f_7001e66780 squares its rank then, up to one update in 60 frames) keeps the game's
+// rate: nobody sees it, and updating it every frame was work for nothing (LARECOMP_SMOOTH_HIDDEN=1: as before, for
+// comparison). Until #187 it forced only the first channel's flag (tools/za_patches.py SMOOTH_ANIM, the byte at
+// 0x7001dcdf60): the second stayed at the reduced rate and the two disagreed - the café's blonde woman's head and an
+// Eevee alternated between two poses every frame (#187, #270; reproduced on NVIDIA too, every report on 2.0.2). Cause
+// and approach from MonZaMac by @lucabravi (lucabravi/MonZaMac#178, a Totodile's head). The four policies are found by
+// their code (2.0.2 only); not recognised, the old flag forcing stays. LARECOMP_SMOOTH_POLICY=0: the old flag forcing,
+// for comparison.
 static GuestFn g_anim_policy_orig[4];
 static bool g_anim_policies;  // (the four policies are overridden: the flag read below stays the game's)
 static void anim_policy(Cpu *c, int i) {
-    uint64_t rank_p = c->x[3], limit_pp = c->x[5];
+    uint64_t hidden_p = c->x[2], rank_p = c->x[3], limit_pp = c->x[5];
     uint32_t rank = 0;
     bool lowered = false;
-    if (g_settings.smooth_anim && rank_p >> 36 == 7 && !(rank_p & 3) && limit_pp >> 36 == 7 && !(limit_pp & 7)) {
+    static int hidden_too = -1;
+    if (hidden_too < 0) hidden_too = ENV("LARECOMP_SMOOTH_HIDDEN") != NULL;
+    const bool hidden = !hidden_too && hidden_p >> 36 == 7 && *(const uint8_t *)(uintptr_t)hidden_p & 1;
+    if (g_settings.smooth_anim && !hidden && rank_p >> 36 == 7 && !(rank_p & 3) && limit_pp >> 36 == 7 && !(limit_pp & 7)) {
         uint64_t limit_p = *(const uint64_t *)(uintptr_t)limit_pp;
         if (limit_p >> 36 == 7 && !(limit_p & 3)) {
             rank = *(const uint32_t *)(uintptr_t)rank_p;

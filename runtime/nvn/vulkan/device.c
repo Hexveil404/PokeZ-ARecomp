@@ -2468,6 +2468,8 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
         renderer_set_scale((float)sx, (float)sy);
+        extern void renderer_shadow_frame(void);
+        renderer_shadow_frame();
         extern void vk_sampler_settings(double lines);
         vk_sampler_settings(os.lines);  // (the mip bias of a frame drawn smaller than shown; F1's texture filtering)
         pp_mark(PP_SCALE);

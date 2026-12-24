@@ -133,7 +133,7 @@ static void set_open(bool open);
 struct RestartSnap {
     int gpu_compat[GPU_COMPAT_N];
     char gpu_name[256];
-    int video_rec, opmode, shadow_res, language, draw_dist, appear_dist, load_dist;
+    int video_rec, opmode, language, draw_dist, appear_dist, load_dist;
     bool dx12, full_detail;
 };
 static RestartSnap g_rs;      // (taken when F1 opens in game, and on Apply)
@@ -144,7 +144,7 @@ static void rs_take(RestartSnap *r) {
     memset(r, 0, sizeof *r);
     memcpy(r->gpu_compat, g_settings.gpu_compat, sizeof r->gpu_compat);
     memcpy(r->gpu_name, g_settings.gpu_name, sizeof r->gpu_name);
-    r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode, r->shadow_res = g_settings.shadow_res;
+    r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode;
     r->language = g_settings.language, r->dx12 = g_settings.dx12;
     if (!detail_live()) r->full_detail = g_settings.full_detail;  // (else it acts at once: nothing pending)
     if (distances_live()) return;  // (these act at once: nothing pending, nothing to put back)
@@ -154,7 +154,7 @@ static void rs_take(RestartSnap *r) {
 static void rs_put(const RestartSnap *r) {
     memcpy(g_settings.gpu_compat, r->gpu_compat, sizeof r->gpu_compat);
     memcpy(g_settings.gpu_name, r->gpu_name, sizeof r->gpu_name);
-    g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode, g_settings.shadow_res = r->shadow_res;
+    g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode;
     g_settings.language = r->language, g_settings.dx12 = r->dx12;
     if (!detail_live()) g_settings.full_detail = r->full_detail;
     if (distances_live()) return;
@@ -1481,27 +1481,26 @@ static void tab_display(bool in_game) {
                   "Suaviza as bordas serrilhadas da imagem pronta. O SMAA só mexe nas bordas, então as texturas "
                   "continuam nítidas. Ajuda mais numa Resolução interna baixa. Não é necessário com DLSS, DLAA ou "
                   "FSR 2 e mais novos."));
-    {   // shadow map size (vulkan/textures.c tex_shadow_scale: taken at start) and filter width (vulkan/exec.c texture_info)
+    {   // shadow map size (vulkan/textures.c tex_shadow_scale) and filter width (vulkan/exec.c texture_info)
         const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
         int si = g_settings.shadow_res - 1;
         if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
                        TR("How detailed the sun's shadows are. Higher makes their edges smoother, without stair steps. "
-                          "Needs a game restart.\n"
+                          "Changes at once.\n"
                           "CPU: none. GPU: low. Video memory: 60 MB at 2x, 140 MB at 3x, 240 MB at 4x.",
                           "O quão detalhadas são as sombras do sol. Mais alto deixa as bordas mais lisas, sem "
-                          "degraus. Precisa reiniciar o jogo.\n"
+                          "degraus. Muda na hora.\n"
                           "CPU: nenhum. GPU: baixo. Memória de vídeo: 60 MB em 2x, 140 MB em 3x, 240 MB em 4x.")))
             g_settings.shadow_res = si + 1;
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
         const char *shd = TR("How sharp the edges of the sun's shadows are. Game's: soft, as on the Switch. 2x to 4x: "
-                             "sharper with each step. It can't go above Shadow resolution, so raise that first and restart the "
-                             "game.\n"
+                             "sharper with each step. It can't go above Shadow resolution, so raise that first.\n"
                              "CPU: none. GPU: none.",
                              "O quão nítidas são as bordas das sombras do sol. Do jogo: suaves, como no Switch. 2x a "
                              "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
-                             "aquela primeiro e reinicie o jogo.\n"
+                             "aquela primeiro.\n"
                              "CPU: nenhum. GPU: nenhum.");
         if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)

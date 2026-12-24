@@ -4939,7 +4939,7 @@ static bool host_import(uint64_t off, uint64_t size, VkBuffer *out_buf, VkDevice
 static bool whole_import_probe_oom(void) {
     const uint64_t size = HEAP_MAX, align = 64 << 10;  // (minImportedHostPointerAlignment: 4 KB here, 64 KB at most)
     const char *sim = getenv("LARECOMP_VK_SIM_HEAP_OOM");
-    rec_drain();  // (the queue below is the recorder's: idle and empty while this runs)
+    rec_idle();  // (the queue below is the recorder's: idle and empty while this runs)
     uint64_t t0 = plat_now_ns();
     VkResult r = VK_ERROR_OUT_OF_HOST_MEMORY;
     const char *step = "host memory";

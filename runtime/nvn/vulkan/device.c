@@ -1183,7 +1183,8 @@ static void create_device(void) {
     if (g_vk.fsr4) LOG("[vk] FSR 4.1.2: cooperative matrix and shader float8 enabled on this device\n");
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
     float prio[2] = {1.0f, 1.0f};
-    // frame generation's presents get a queue of their own where the family has one (fg_present.c)
+    // frame generation's presents get a queue of their own where the family has one (fg_present.c). Asked for with it off as
+    // well, since it can be turned on while playing and a device keeps the queues it was made with; nothing uses it until then
     uint32_t nq = !g_vk.dozen && g_vk.qfam_queues > 1 && !(ENV("LARECOMP_FG_QUEUE") && !atoi(ENV("LARECOMP_FG_QUEUE"))) &&
                   !(ENV("LARECOMP_FRAMEGEN") && !atoi(ENV("LARECOMP_FRAMEGEN"))) ? 2 : 1;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
@@ -1587,8 +1588,7 @@ static _Atomic uint64_t g_window_stalls;
 uint64_t vk_window_stalls(void) { return atomic_load(&g_window_stalls); }
 static void recreate_swapchain(void) {
     atomic_fetch_add(&g_window_stalls, 1);
-    rec_drain();  // (every queued present and submission made: the queue is idle for the wait)
-    vk_fg_flush();
+    rec_idle();  // (every queued present and submission made: the queue is idle for the wait)
     vkDeviceWaitIdle(g_vk.dev);
     create_swapchain();
 }
@@ -2833,8 +2833,7 @@ void backend_init(void) {
 void backend_reset(void) {
     if (!g_vk.dev) return;
     rq_drain();  // (the render thread: everything queued ran; it idles while the game is down)
-    rec_drain();  // (the recorder: everything the render thread queued is recorded and submitted)
-    vk_fg_flush();
+    rec_idle();  // (the recorder: everything the render thread queued is recorded, submitted and shown)
     vkDeviceWaitIdle(g_vk.dev);
     extern void vk_textures_reset(void);
     extern void vk_exec_reset(void);

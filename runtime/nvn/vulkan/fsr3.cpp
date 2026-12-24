@@ -77,11 +77,11 @@ int vk_fsr3_state(unsigned *error, bool *off) {
     return loaded;
 }
 
-extern "C" void rec_drain(void);  // (record.c)
+extern "C" void rec_idle(void);  // (record.c)
 
 static void destroy(VkDevice dev) {
     if (!have) return;
-    rec_drain();  // (the recorder idle first: it submits on its own thread, and the queue must be still for the wait)
+    rec_idle();  // (the recorder idle first: it submits on its own thread, and the queue must be still for the wait)
     vkDeviceWaitIdle(dev);
     p_destroy(&ctx, NULL);
     have = false;

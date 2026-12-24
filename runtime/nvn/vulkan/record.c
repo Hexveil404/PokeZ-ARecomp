@@ -28,7 +28,7 @@
 //                       packets); T only hands out indices (`rset_next`, T's alone). An index is reused only
 //                       RSETS allocations later, by which time every packet that named it was recorded, since
 //                       packets run in order
-//   the queue           R's alone (submissions, presents); T uses it only after rec_drain (vkDeviceWaitIdle,
+//   the queue           R's alone (submissions, presents); T uses it only after rec_idle (vkDeviceWaitIdle,
 //                       the heap import probe), when R is idle and nothing is queued
 //   Vulkan objects in   images, views, buffers, samplers, pipelines, layouts, query pools: created by T (or the build
 //   packets             workers) before the packet that names them; destroyed by T only once vkWaitSemaphores /
@@ -289,6 +289,10 @@ void rec_drain(void) {
     if (on <= 0) return;
     publish();
     drain_to(wpos, &st_t.drains, &st_t.drain_ns);
+}
+void rec_idle(void) {
+    rec_drain();
+    vk_fg_flush();
 }
 void rec_drain_published(void) {
     if (on <= 0 || pthread_equal(pthread_self(), rec_thread)) return;  // (an exit from the recorder itself: nothing to wait for)

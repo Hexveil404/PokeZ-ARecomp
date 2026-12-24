@@ -43,7 +43,7 @@ extern "C" bool vk_imgui_backend_init(void) {
     // its own, which its NewFrame would otherwise make at the first frame, while the recorder thread (record.c) may
     // be submitting. Here the recorder is drained first, so the queue is idle.
     if (ok) {
-        rec_drain();
+        rec_idle();
         ImGui_ImplVulkan_CreateFontsTexture();
     }
     return ok;
@@ -51,7 +51,7 @@ extern "C" bool vk_imgui_backend_init(void) {
 
 extern "C" void vk_imgui_backend_shutdown(void) {
     if (!ImGui::GetIO().BackendRendererUserData) return;
-    rec_drain();  // (the queue is the recorder's: idle for the wait below)
+    rec_idle();  // (the queue is the recorder's: idle for the wait below)
     vkDeviceWaitIdle(g_vk.dev);
     ImGui_ImplVulkan_Shutdown();
 }

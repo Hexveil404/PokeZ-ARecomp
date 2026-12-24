@@ -11604,8 +11604,8 @@ static Prog *contact_prog(Prog *pr) {
         const char *end = g1 ? strstr(g1, ", 0);") : NULL, *nl = g1 ? strchr(g1, '\n') : NULL, *mn = src ? strstr(src, "\nvoid main") : NULL;
         const NvnTexEntry *ed = td >= 0 ? gtao_tex_entry(pr->fi, td) : NULL, *em = tm >= 0 ? gtao_tex_entry(pr->fi, tm) : NULL;
         if (g1 && (!ed || !em)) return NULL;  // (nothing bound there now: asked again at the next lighting)
-        if (!g1 || strstr(g1 + 1, "textureGather(") || !end || !nl || end > nl || strncmp(g1 - 9, "vec4 t = ", 9) || !mn || mn > g0 || pr->fi->ntex >= 60 ||
-            !renderer_format_is_depth(ed->tex->format) || em->tex->format != 0x01) {
+        if (g1 && (!renderer_format_is_depth(ed->tex->format) || em->tex->format != 0x01)) return NULL;  // (a stand-in: the same)
+        if (!g1 || strstr(g1 + 1, "textureGather(") || !end || !nl || end > nl || strncmp(g1 - 9, "vec4 t = ", 9) || !mn || mn > g0 || pr->fi->ntex >= 60) {
             pr->contact_none = true;
             LOG("[contact] lighting fs %016llx: not the sun shadow mask it expects, no contact shadows with it\n", (unsigned long long)g_cur_fs_hash);
             return NULL;

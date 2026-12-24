@@ -329,7 +329,8 @@ uint64_t rt_za_action_clock(uint64_t ns) {
     g_rate.fps_i = (uint32_t)(fps + .5f);
     g_rate.f[0] = fps, g_rate.f[1] = s, g_rate.f[2] = fps / 30.f, g_rate.f[3] = (float)((double)ns / 1e9);
     g_rate.f[4] = .35f * s, g_rate.f[5] = .18f * s, g_rate.f[6] = .00025f * (s * s), g_rate.f[7] = fps > 60.01f ? 60.f / fps : 1.f;
-    return za_fps_target() && ns < 33000000ull ? 16666667ull : ns;
+    // (33.37 ms, frame generation on a 59.94 Hz display: rounded up as the game does, that would be its 20 fps class)
+    return !za_fps_target() ? ns : ns < 33000000ull ? 16666667ull : ns > 33333334ull && ns < 33800000ull ? 33333334ull : ns;
 }
 static __thread uint64_t t_timeline_ns;
 void rt_za_timeline_dur(uint64_t ns) { t_timeline_ns = ns; }

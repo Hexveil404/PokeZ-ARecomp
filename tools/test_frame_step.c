@@ -87,7 +87,7 @@ static void rate_frame(double work) {
     uint64_t d = rt_za_period(16666667);
     assert(mode == (d > 33000000ull));  // (the game's 30 fps mode at 30 fps only)
     uint64_t by_class = rt_za_action_clock(d);
-    assert(by_class == (d > 33000000ull ? d : 16666667));
+    assert(by_class == (d <= 33000000ull ? 16666667 : d > 33333334 && d < 33800000 ? 33333334 : d));
     if (prev && d != prev) rate_changes++;
     prev = d;
     int fps = (int)rt_za_rate_u(1);
@@ -205,9 +205,10 @@ int main(int argc, char **argv) {
         rate_start(60), assert(rt_za_period(1) == 16666667 && rt_za_rate_u(0) == 1 && !rt_za_rate_u(2) && rt_za_rate_f(1) == .5f);
         rate_start(30), assert(rt_za_period(1) == 33333334 && rt_za_rate_u(0) == 2 && !rt_za_rate_u(2) && rt_za_rate_f(1) == 1.f);
     } else if (which == 22) {  // frame generation's limit below the chosen rate: that rate, turned on and off as it runs too
-        // (a 165 Hz display at 2x, 3x and 4x, not waited for and waited for; 59.94 and 119.88 Hz at 2x)
+        // (a 165 Hz display at 2x, 3x and 4x, not waited for and waited for; 119.88 Hz at 2x; 59.94 Hz at 2x, waited for:
+        // a little below 30, at normal speed and still in the game's 30 fps class, see rate_frame)
         static const struct { int cap; double most; } c[] = {{1000, 78.72}, {1000, 82.5}, {120, 52.48}, {120, 55}, {60, 39.36}, {1000, 41.25},
-                                                              {60, 30}, {60, 59.94}, {60, 78.72}, {80, 82.5}, {30, 41.25}};
+                                                              {60, 30}, {60, 59.94}, {60, 78.72}, {80, 82.5}, {30, 41.25}, {60, 29.97}};
         for (size_t k = 0; k < sizeof c / sizeof c[0]; k++) {
             const uint64_t most = (uint64_t)ceil(1e9 / c[k].most), own = (1000000000ull + (uint64_t)c[k].cap - 1) / (uint64_t)c[k].cap;
             fg_period = 0, rate_start(c[k].cap);

@@ -59,11 +59,20 @@ int vk_fg_state(void) {
     if (g_vkc.render_pass || g_vkc.sync1 || env_off() || !vk_fg_gpu_ok()) return FG_GPU;
     return vk_fg_most() > 1 ? FG_READY : za_fps_fixed() > 30 ? FG_FIXED : FG_DISPLAY;
 }
-// Each of the game's frames takes n refreshes of the display, and the game isn't made to run below 30. Game versions without
-// the any-rate patches can't be slowed down for it: there the display must have room for n times their 60 (or 30)
+// The time n shown frames take, ns: n refreshes. Where they don't wait for the display, a little more, so that a G-SYNC or
+// FreeSync display stays the one that waits (the margin NVIDIA's own limiter leaves: 157 of 165, 224 of 240)
+static double shown_time(int n) {
+    double hz = g_display_any_mhz / 1000.0;
+    if (!g_display_mhz) hz -= hz * hz / 3600;
+    return 1e9 * n / hz;
+}
+// n is what leaves the game 30 frames a second, the least it is made for: 3x and not 4x on 120 Hz with the margin, and on
+// 119.88. 2x also on 60 Hz, where the choice is that or nothing: without the margin, which only G-SYNC has a use for, and at
+// 29.97 on a 59.94 Hz display that is waited for (at normal speed: framepace.c rt_za_action_clock). Game versions without
+// the any-rate patches can't be slowed down for the display: it must have room for n times their 60 (or 30)
 int vk_fg_most(void) {
     int hz = (int)((g_display_any_mhz + 500) / 1000), fixed = za_fps_fixed(), n = FG_MAX;
-    while (hz && n > 1 && n * (fixed ? fixed : 30) > hz) n--;
+    while (hz && n > 1 && (fixed || n == 2 ? n * (fixed ? fixed : 30) > hz : shown_time(n) > 33333400)) n--;
     return n;
 }
 int vk_fg_want(void) {
@@ -75,15 +84,12 @@ int vk_fg_n(void) { return atomic_load_explicit(&fg_n, memory_order_relaxed); }
 bool vk_fg_stale(void) { return vk_fg_want() != vk_fg_n(); }
 
 // More frames than the display shows would be made for nothing, and with the frames waiting for the display they would
-// queue up. Where they don't wait for it, a little below its rate, so that a G-SYNC or FreeSync display stays the one
-// that waits (the margin NVIDIA's own limiter leaves: 157 of 165, 224 of 240)
+// queue up: each picture too many stays as delay
 uint64_t vk_fg_period(void) {
     int n = vk_fg_n();
-    double hz = g_display_any_mhz / 1000.0;
-    if (n < 2 || hz < 1) return 0;
-    if (!g_display_mhz) hz -= hz * hz / 3600;
-    double p = 1e9 * n / hz;  // (as it is, not a whole number of frames a second: 59 for 59.94 would repeat a frame every second)
-    return p > 33333334 ? 33333334 : (uint64_t)ceil(p);
+    if (n < 2 || g_display_any_mhz < 1000) return 0;
+    double p = shown_time(n);  // (as it is, not a whole number of frames a second: 59 for 59.94 would repeat a frame every second)
+    return !g_display_mhz && p > 33333334 ? 33333334 : (uint64_t)ceil(p);
 }
 
 // One batch of window images waits to be shown, one is on the GPU, one is being recorded, and the display has one or two.

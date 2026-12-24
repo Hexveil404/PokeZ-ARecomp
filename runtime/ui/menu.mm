@@ -63,6 +63,8 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 #include "../paths.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
+extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
+extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
 #ifdef _WIN32
 #define DLSS_FILE "nvngx_dlss.dll"
 #else
@@ -903,7 +905,11 @@ static void tab_display(bool in_game) {
                               "temporal NVIDIA DLAA com outro upscaler. Não com a Resolução dinâmica.")))
                 if (r != r0) g_settings.dlss_render = pcts[r];
             ImGui::EndDisabled();
-            if (!vk_dlaa_available())
+            if (vk_dlaa_stopped() || vk_taa_up_stopped())
+                ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                               TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                                  "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+            else if (!vk_dlaa_available())
                 ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
                                    vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
                                                          "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
@@ -1067,6 +1073,10 @@ static void tab_display(bool in_game) {
             ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
                                TR("Upscaler NVIDIA DLSS does the temporal anti-aliasing while it is on.",
                                   "O upscaler NVIDIA DLSS faz o anti-aliasing temporal enquanto está ligado."));
+        else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
+            ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
+                               TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                                  "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
             ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s",
                                // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)

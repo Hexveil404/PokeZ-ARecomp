@@ -3701,8 +3701,27 @@ static float mv_vp[2][16];
 // resolved the frame before (a frame it doesn't resolve is never shown jittered: at most the first one)
 static float fsr2_jx, fsr2_jy;
 static uint64_t fsr2_jit_frame = ~0ull, fsr2_ok_frame = ~0ull;
+static uint64_t fsr2_hist_frame = ~0ull;  // (the last frame resolved: fsr2_ok_frame also counts one shown whole, fsr2_copy)
 static uint32_t fsr2_scene_w, fsr2_scene_h;  // (this frame's render size: fsr2_frame_jitter)
 static bool fsr2_up_broken;  // (fsr2_copy: the picture and its depth weren't drawn at the same size while upscaling)
+static int fsr2_uneven;      // (so many frames in a row)
+// What the upscalers' work depends on: after errors one is off until this changes (dlaa.c, fsr3.cpp, fsr4.cpp, fsr2_up_broken)
+unsigned vk_taa_settings_key(void) {
+    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.res_mode};
+    unsigned k = 2166136261u;
+    for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
+    return k;
+}
+// (test) LARECOMP_UPSCALE_FAIL=<n>[,<count>]: the upscalers' calls n to n + count - 1 fail
+bool vk_upscale_fail_test(void) {
+    static long at = -2, count = 1, calls;
+    if (at == -2) {
+        const char *e = getenv("LARECOMP_UPSCALE_FAIL");
+        at = -1;
+        if (e && sscanf(e, "%ld,%ld", &at, &count) < 1) at = -1;
+    }
+    return at >= 0 && calls++ >= at && calls <= at + count;
+}
 // The temporal anti-aliasing that runs (TAA_*): F1 > Video > Temporal anti-aliasing (LARECOMP_FSR2=0 / 1 overrides it:
 // the game's / FSR 2). DLAA when it came up at the start - chosen but not up, a change waiting for the restart or no
 // RTX GPU: the game's; FSR 3.1 while its DLL loads and its context works, else FSR 2.
@@ -3729,7 +3748,9 @@ static int taa_kind(void) {
 // game's own copy (stretched) for those 30 frames, then drawn whole. Not with Dynamic resolution (its own share of the
 // images), and off for the session once its picture and depth came out at different sizes (fsr2_up_broken, logged):
 // that would only flip between the two every 30 frames.
-float vk_taa_render_share(void) {
+static float taa_share_wanted(void) {
+    static unsigned key;
+    if (key != vk_taa_settings_key()) key = vk_taa_settings_key(), fsr2_up_broken = false, fsr2_uneven = 0;
     static int env = -2;
     if (env == -2) env = ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : -1;
     int pct = env > 0 ? env : g_settings.taa_render;
@@ -3744,9 +3765,32 @@ float vk_taa_render_share(void) {
     // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
     // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
-        g_settings.res_mode == RES_DYNAMIC || fsr2_ok_frame == ~0ull || fsr2_ok_frame + 30 < vk_frame_counter())
+        g_settings.res_mode == RES_DYNAMIC)
         return 1;
     return pct / 100.0f;
+}
+// (F1's note: upscaling is chosen, but off after picture and depth of different sizes)
+bool vk_taa_up_stopped(void) { return fsr2_up_broken; }
+// Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after
+// the choice changed (the last frames resolved are submitted by then; vk_fsr*_destroy waits for the GPU)
+static void upscalers_idle(void) {
+    static int last = -1;
+    static uint64_t since;
+    static bool done;
+    int kind = taa_kind();
+    uint64_t f = vk_frame_counter();
+    if (kind != last) last = kind, since = f, done = false;
+    vk_dlaa_idle(kind == TAA_DLAA);
+    if (done || f < since + 600) return;
+    done = true;
+    if (kind != TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
+    if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
+    if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+}
+float vk_taa_render_share(void) {
+    upscalers_idle();
+    float k = taa_share_wanted();
+    return fsr2_ok_frame == ~0ull || fsr2_ok_frame + 30 < vk_frame_counter() ? 1 : k;
 }
 static void fsr2_frame_jitter(void) {
     uint64_t f = vk_frame_counter();
@@ -10556,6 +10600,34 @@ static void inv4(const float *m, float *o) {  // (a 4x4 inverse; the same layout
     for (int i = 0; i < 16; i++) o[i] = a[i] * r;
 }
 
+// o = prev x inverse(cur) (by columns): this frame's clip space -> the last one's. In double precision, multiplied here
+// and not in the shader: Z-A's city lies a kilometre from the world's origin, where the way through world space in 32
+// bits was off by a quarter of a pixel with the camera still. A camera that didn't move: exactly the identity.
+static void reproject(const float *cur, const float *prev, float *o) {
+    double m[4][8];
+    bool ok = memcmp(cur, prev, 64) != 0;
+    for (int r = 0; r < 4; r++)
+        for (int c = 0; c < 4; c++) m[r][c] = cur[c * 4 + r], m[r][c + 4] = r == c;
+    for (int i = 0; i < 4 && ok; i++) {  // (Gauss-Jordan, the largest pivot)
+        int p = i;
+        for (int r = i + 1; r < 4; r++) if (fabs(m[r][i]) > fabs(m[p][i])) p = r;
+        if (m[p][i] == 0) { ok = false; break; }
+        for (int c = 0; c < 8; c++) { double t = m[i][c]; m[i][c] = m[p][c], m[p][c] = t; }
+        double d = 1 / m[i][i];
+        for (int c = 0; c < 8; c++) m[i][c] *= d;
+        for (int r = 0; r < 4; r++) {
+            double k = m[r][i];
+            if (r != i) for (int c = 0; c < 8; c++) m[r][c] -= k * m[i][c];
+        }
+    }
+    for (int c = 0; c < 4; c++)
+        for (int r = 0; r < 4; r++) {
+            double v = 0;
+            for (int k = 0; k < 4; k++) v += prev[k * 4 + r] * m[k][c + 4];
+            o[c * 4 + r] = ok ? (float)v : r == c;
+        }
+}
+
 // Called for each draw with its program: true when this draw was the game's copy into its shown image and FSR 2 did
 // it instead (the draw is then skipped)
 static bool fsr2_copy(Prog *pr) {
@@ -10578,11 +10650,21 @@ static bool fsr2_copy(Prog *pr) {
     if (db->scalable && (db->ax != db->sx || db->ay != db->sy)) return false;
     uint32_t w = (uint32_t)content_extent((int)sb->width, sb->scalable, sb->sx, sb->ax), h = (uint32_t)content_extent((int)sb->height, sb->scalable, sb->sy, sb->ay);
     if (w != (uint32_t)content_extent((int)zb->width, zb->scalable, zb->sx, zb->ax) || h != (uint32_t)content_extent((int)zb->height, zb->scalable, zb->sy, zb->ay)) {
-        if (!fsr2_up_broken && (w != sb->width || zb->sx != zb->ax))
+        if (!fsr2_up_broken && (w != sb->width || zb->sx != zb->ax) && ++fsr2_uneven >= 3)  // (one such frame: a change of size)
             fsr2_up_broken = true, LOG("[fsr2] picture %ux%u and depth drawn at different sizes: upscaling off\n", w, h);
         return false;
     }
     uint32_t ow = db->width, oh = db->height;
+    // The first scene after 30 frames without one (the map, a menu, loading) is drawn whole, the next ones small
+    // (vk_taa_render_share): that one is shown by the game's own copy. Resolved too, DLSS built a feature of the whole
+    // size for it and another for the next frame, each time the map was closed. (Twice in a row at most: a scene that
+    // stays whole is resolved as it is)
+    static int whole;
+    if (w < ow || h < oh) whole = 0;
+    else if (whole < 2 && taa_share_wanted() < 1) {
+        whole++, fsr2_ok_frame = f;
+        return false;
+    }
     vk_end_pass();
     TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
@@ -10637,7 +10719,7 @@ static bool fsr2_copy(Prog *pr) {
         VK_CHECK(vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipe));
     }
     // camera cuts (another view: a scene change, a cutscene's cut) start FSR 2's history again
-    bool reset = mv_frame[1] + 1 != f || fsr2_ok_frame + 1 != f;
+    bool reset = mv_frame[1] + 1 != f || fsr2_hist_frame + 1 != f;
     {
         const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's row of the projection x view)
         float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
@@ -10648,12 +10730,12 @@ static bool fsr2_copy(Prog *pr) {
         react[0] = ENV("LARECOMP_FSR2_REACT_CHAR") ? (float)atof(ENV("LARECOMP_FSR2_REACT_CHAR")) : 0.8f;
         react[1] = ENV("LARECOMP_FSR2_REACT_FOLIAGE") ? (float)atof(ENV("LARECOMP_FSR2_REACT_FOLIAGE")) : 0.2f;
     }
-    float u[40];
-    inv4(mv_vp[0], u);
-    memcpy(u + 16, reset ? mv_vp[0] : mv_vp[1], 64);
-    u[32] = fsr2_jx, u[33] = fsr2_jy, u[34] = 1.0f / w, u[35] = 1.0f / h;
-    u[36] = react[0], u[37] = react[1], u[38] = u[39] = 0;
+    float u[24];
+    reproject(mv_vp[0], reset ? mv_vp[0] : mv_vp[1], u);
+    u[16] = fsr2_jx, u[17] = fsr2_jy, u[18] = 1.0f / w, u[19] = 1.0f / h;
+    u[20] = react[0], u[21] = react[1], u[22] = u[23] = 0;
     VkCommandBuffer cb = vk_cmd();
+    if (g_gpuprof_frame) gp_mark(cb, "motion vectors %ux%u", w, h);
     vk_full_barrier(cb);
     VkDescriptorSet set = vk_alloc_set(dsl);
     VkSampler near = vk_default_sampler(false);
@@ -10718,6 +10800,7 @@ static bool fsr2_copy(Prog *pr) {
     renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
     if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
     rec_CmdExecuteCommands(cb, 1, &sec);
+    if (g_gpuprof_frame) gp_mark(cb, "upscaled picture's copy %ux%u", ow, oh);
     vk_full_barrier(cb);
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .extent = {ow, oh, 1}};
@@ -10740,7 +10823,7 @@ static bool fsr2_copy(Prog *pr) {
             kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
     last_w = w;
-    fsr2_ok_frame = f;
+    fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;
     return true;
 }
 
@@ -10846,12 +10929,11 @@ static void pv_resolve(void) {
         float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
         if (!(la > 0 && lb > 0) || (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f) reset = true;
     }
-    float u[36];
-    inv4(pv_cur.vp, u);
-    memcpy(u + 16, reset ? pv_cur.vp : pv_last_vp, 64);
+    float u[20];
+    reproject(pv_cur.vp, reset ? pv_cur.vp : pv_last_vp, u);
     bool jittered = pv_ok_frame + 1 == f;  // (pv_note: its draws took this frame's jitter)
     float jx = jittered ? fsr2_jx : 0, jy = jittered ? fsr2_jy : 0;
-    u[32] = jx, u[33] = jy, u[34] = 1.0f / w, u[35] = 1.0f / h;
+    u[16] = jx, u[17] = jy, u[18] = 1.0f / w, u[19] = 1.0f / h;
     memcpy(pv_last_vp, pv_cur.vp, 64);
     pv_last_frame = f;
     vk_end_pass();
@@ -10902,7 +10984,10 @@ static void pv_resolve(void) {
     fr.out = oa->image, fr.out_view = post_view(oa), fr.slot = 2;
     ok = ok && vk_dlaa_record(g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
-    if (!ok) return;  // (not resolved: its next frame takes no jitter)
+    if (!ok) {  // (not resolved: its next frame takes no jitter. A feature made just now was made in sec, which never runs)
+        vk_dlaa_drop(1), vk_dlaa_drop(2);
+        return;
+    }
     rec_CmdExecuteCommands(c, 1, &sec);
     vk_full_barrier(c);
     // ---- back into the character's image

@@ -39,6 +39,7 @@ static bool failed;  // (the context couldn't be made: not tried again until the
 static void message(FfxFsr2MsgType type, const wchar_t *m) { vk_fsr_message("fsr2", type == FFX_FSR2_MESSAGE_TYPE_ERROR, m); }
 
 extern "C" void rec_drain(void);  // (record.c)
+extern "C" bool vk_upscale_fail_test(void);  // (exec.c)
 
 void vk_fsr2_destroy(VkDevice dev) {
     if (!have) return;
@@ -56,7 +57,9 @@ void vk_fsr2_jitter(uint32_t index, uint32_t render_w, uint32_t out_w, float *jx
 }
 
 bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
+    static int bad;  // (failed dispatches in a row)
     bool sizes = f->ow != cur_ow || f->oh != cur_oh;
+    if (sizes) bad = 0;
     if (failed && !sizes) return false;
     if (!have || sizes) {
         vk_fsr2_destroy(dev);
@@ -100,11 +103,16 @@ bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     d.cameraFar = FLT_MAX;
     d.cameraFovAngleVertical = f->fov_y;
     d.viewSpaceToMetersFactor = 1;
-    FfxErrorCode e = ffxFsr2ContextDispatch(&ctx, &d);
+    FfxErrorCode e = vk_upscale_fail_test() ? FFX_ERROR_BACKEND_API_ERROR : ffxFsr2ContextDispatch(&ctx, &d);
     if (e != FFX_OK) {
         static int n;
         if (n++ < 10) LOG("[fsr2] dispatch failed: %d\n", (int)e);
+        // (its first commands - clearing its images - go with the command buffer the caller throws away: a new context
+        // for the next frame. Three in a row: off, until the size changes)
+        vk_fsr2_destroy(dev);
+        if (++bad >= 3) failed = true, LOG("[fsr2] off after %d failed frames\n", bad);
         return false;
     }
+    bad = 0;
     return true;
 }

@@ -27,15 +27,17 @@ typedef struct {
 bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // The jitter of frame `index` for this render / output width: FSR 2's own Halton sequence, in render pixels
 void vk_fsr2_jitter(uint32_t index, uint32_t render_w, uint32_t out_w, float *jx, float *jy);
-void vk_fsr2_destroy(VkDevice dev);
+void vk_fsr2_destroy(VkDevice dev);  // (its context and images; the next vk_fsr2_record makes them again - so FSR 3.1's and 4's)
 // AMD FSR 3.1's upscaler (fsr3.cpp), the same frame. available: its DLL loaded (Windows only) and its context hasn't
 // failed (logged; FSR 2 from then on)
 bool vk_fsr3_available(void);
+void vk_fsr3_destroy(VkDevice dev);
 bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // AMD FSR 4.1.2 on Linux, through a user-supplied libamd_fidelityfx_upscaler_vk.so (fsr4.cpp, FidelityFX SDK 2.4 ABI);
 // the device must expose cooperative matrix and shader float8 (device.c g_vk.fsr4). False: FSR 2/3 stays.
 bool vk_fsr4_wanted(void);
 bool vk_fsr4_available(void);
+void vk_fsr4_destroy(VkDevice dev);
 bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // (fsr2.cpp, for both) a log line as runtime/rt.h rt_log; an SDK's message as "[tag] error / warning: ..." (the first 50)
 void vk_fsr_log(const char *fmt, ...);

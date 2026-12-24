@@ -96,7 +96,14 @@ static bool load(void) {
 
 static void message(uint32_t type, const wchar_t *m) { vk_fsr_message("fsr4", type == FFX_API_MESSAGE_TYPE_ERROR, m); }
 
-bool vk_fsr4_available(void) { return g_vk.fsr4 && !failed && load(); }
+static int bad;  // (failed dispatches in a row)
+extern "C" unsigned vk_taa_settings_key(void);  // (exec.c)
+extern "C" bool vk_upscale_fail_test(void);
+bool vk_fsr4_available(void) {
+    static unsigned key;
+    if (key != vk_taa_settings_key()) key = vk_taa_settings_key(), failed = false, bad = 0;  // (another size: another chance)
+    return g_vk.fsr4 && !failed && load();
+}
 
 extern "C" void rec_drain(void);  // (record.c)
 
@@ -118,6 +125,8 @@ static FfxApiResource res(VkImage img, VkFormat fmt, uint32_t w, uint32_t h, uin
     d.usage = usage | (ffxApiIsDepthFormat(fmt) ? FFX_API_RESOURCE_USAGE_DEPTHTARGET : 0);
     return ffxApiGetResourceVK((void *)img, d, state);
 }
+
+void vk_fsr4_destroy(VkDevice dev) { destroy(dev); }
 
 bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     if (!vk_fsr4_available()) return false;
@@ -170,15 +179,21 @@ bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     d.cameraFar = FLT_MAX;
     d.cameraFovAngleVertical = f->fov_y;
     d.viewSpaceToMetersFactor = 1;
-    ffxReturnCode_t e = p_dispatch(&ctx, &d.header);
+    ffxReturnCode_t e = vk_upscale_fail_test() ? (ffxReturnCode_t)FFX_API_RETURN_ERROR : p_dispatch(&ctx, &d.header);
     if (e != FFX_API_RETURN_OK) {
         static int n;
         if (n++ < 10) LOG("[fsr4] dispatch failed: %u\n", e);
+        // (its first commands - clearing its images - go with the command buffer the caller throws away: a new context
+        // for the next frame. Three in a row: off, FSR 3.1 or 2 instead until the settings change)
+        destroy(dev);
+        if (++bad >= 3) failed = true, LOG("[fsr4] off after %d failed frames\n", bad);
         return false;
     }
+    bad = 0;
     return true;
 }
 #else
 bool vk_fsr4_available(void) { return false; }
+void vk_fsr4_destroy(VkDevice) {}
 bool vk_fsr4_record(VkPhysicalDevice, VkDevice, VkCommandBuffer, const VkFsr2Frame *) { return false; }
 #endif

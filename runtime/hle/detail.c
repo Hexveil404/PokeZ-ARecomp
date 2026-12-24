@@ -42,8 +42,9 @@ bool detail_live(void) {
     extern bool effects_supported(void);
     if (g_farthest) return true;
     if (!effects_supported() || ENV("LARECOMP_DETAIL_FILES")) return false;
+    extern bool codehooks_entry_ok(uint64_t addr);
     for (int i = 0; i < 4; i++)
-        if (memcmp((const void *)(uintptr_t)(g_modules[0].base + g_fn[i].at), g_fn[i].code, sizeof g_fn[i].code)) return false;
+        if (memcmp((const void *)(uintptr_t)(g_modules[0].base + g_fn[i].at), g_fn[i].code, sizeof g_fn[i].code) || !codehooks_entry_ok(g_modules[0].base + g_fn[i].at)) return false;
     return true;
 }
 // Each frame (runtime/hle/widescreen.c, the present): hooked the first time it is needed, until the next boot

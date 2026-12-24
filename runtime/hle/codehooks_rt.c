@@ -160,6 +160,12 @@ bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body) {
     return ok;
 }
 
+// Whether codehooks_entry_body can hook the function there: known before it is tried (an option's row and its files go by it)
+bool codehooks_entry_ok(uint64_t addr) {
+    const uint8_t *p = (const uint8_t *)(void *)dispatch_lookup(addr);
+    return p && !((uintptr_t)p & 7) && (!memcmp(p, PAD, ENTRY_PAD) || p[0] == 0xE9);
+}
+
 static bool blank(uint64_t a) { return *(const uint32_t *)(uintptr_t)a == 0; }  // (the image: views are copies)
 static const HookOps GAME_OPS = {identity, dispatch_lookup, mod_of, hle_name, hle_swap, patch_entry, override, rt_log, blank};
 

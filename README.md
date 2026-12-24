@@ -66,7 +66,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Optional AMD FSR 4.1.2 temporal upscaling on Linux with a user-supplied FidelityFX provider (RDNA4; see
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - HDR output (HDR10 / scRGB)
-- Ambient occlusion (GTAO), indirect light (screen-space GI) and water reflections
+- Ambient occlusion (GTAO), indirect light (screen-space GI), contact shadows and water reflections
 - Sharper shadows (higher shadow map resolution) and high-quality texture filtering
 - HD texture packs (`textures/hd/`)
 - Graphics API (Windows): Vulkan, or DirectX 12 for cards whose Vulkan driver crashes the game (see

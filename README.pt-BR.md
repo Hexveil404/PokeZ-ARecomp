@@ -64,7 +64,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - AMD FSR 4.1.2 temporal opcional no Linux com um provedor FidelityFX fornecido pelo usuário (RDNA4; veja
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - Saída HDR (HDR10 / scRGB)
-- Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela) e reflexos na água
+- Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela), sombras de contato e reflexos na água
 - Sombras mais nítidas (mapa de sombras em resolução maior) e filtragem de texturas de alta qualidade
 - Pacotes de texturas HD (`textures/hd/`)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas cujo driver Vulkan trava o jogo (veja

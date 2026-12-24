@@ -697,15 +697,19 @@ static void tab_display(bool in_game) {
                     if (wl == pcts[i]) li = i;
                 }
                 if (opt_choice(TR("Appear distance", "Distância de surgimento"), &ai, ds, 4, 0,
-                               TR("How far away people and Pokémon appear: about 50 m in the game, times this. Item balls "
-                                  "and field objects go up to 1.5x. Trainers and random items keep the game's distance.\n"
-                                  "CPU: medium at 2x, high at 3x. GPU: low.\n"
-                                  "Made from your game files in about ten seconds; applies from the next start.",
-                                  "A que distância pessoas e Pokémon surgem: cerca de 50 m no jogo, vezes este valor. "
-                                  "Itens e objetos de campo vão até 1.5x. Treinadores e itens aleatórios ficam com a do "
-                                  "jogo.\nCPU: médio em 2x, alto em 3x. GPU: baixo.\n"
-                                  "Feito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir da "
-                                  "próxima abertura.")))
+                               TR("How far away people and Pokémon appear, as a multiple of the original distance "
+                                  "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
+                                  "keep the original distance. More are shown at once too: up to 25, 30 or 40 instead of "
+                                  "20, the nearest first (game version 2.0.2 only). Made from your own game files in "
+                                  "about ten seconds. Needs a game restart.\n"
+                                  "CPU: medium at 2x, high at 3x. GPU: low.",
+                                  "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
+                                  "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
+                                  "itens aleatórios ficam na distância original. Também aparecem mais ao mesmo tempo: "
+                                  "até 25, 30 ou 40 em vez de 20, os mais próximos primeiro (só na versão 2.0.2 do "
+                                  "jogo). Feito a partir dos seus arquivos do jogo em cerca de dez segundos. Precisa "
+                                  "reiniciar o jogo.\n"
+                                  "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.appear_dist = pcts[ai];
                 if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 3, 0,
                                TR("How far away detailed parts of the city and the wild zones load: about 70 to 250 m in "

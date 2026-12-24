@@ -6,6 +6,9 @@
 // somebody nearer at the picture's edge, and turning the camera can swap them. Here, for the ones past that distance only: whoever is in view has the points of
 // the picture's middle, less the farther away, and whoever is shown already keeps the place until another has a clear
 // lead. The game's other points (near the player, near the camera, in view, its own priorities, another area) stay.
+// And more of them: 20 shown, 22 (25 with a group's others) with their models kept become LIMITS' numbers. They are plain
+// numbers of the object that chooses, read again each frame; the lists they fill grow by themselves, and the step that
+// thins out the animations by how many are shown stops counting at 25. The game's own come back with the option.
 // Log: LARECOMP_LOG_CHARACTERS=1 (a line a second, and one for each character shown or taken away; 2: every 20 frames
 // all of them in the order of their points too).
 #include "../hle.h"
@@ -17,9 +20,13 @@
 #include <string.h>
 
 enum { CHARA_POINTS = 0xb11b0, CHARA_IN_VIEW = 0xb1c98 };
+// The object of the characters (one, made with the game): how many are shown at most, the object that chooses
+enum { CHARACTERS = 0x610b780, CS_SHOWN = 0xf8, CS_CHOOSER = 0xd8 };
 // The object that chooses: the player's place, the camera's direction and place on the ground, its place, its view
 // (CHARA_IN_VIEW's), a camera is known, how many models are kept
 enum { CH_PLAYER = 0x320, CH_LOOK = 0x340, CH_EYE_GROUND = 0x350, CH_VIEW = 0x3c0, CH_CAMERA = 0x3b8, CH_KEPT = 0x260 };
+// ... how many keep their models (from the top, and never more than), how many are shown by the first weights
+enum { CH_KEEP = 0x240, CH_FIRST = 0x244, CH_KEEP_MOST = 0x310 };
 // A character: its model (several can have the same), shown now (2), to be shown (2; 4: not), what it is (a kind: 9 has
 // no place among the others)
 enum { C_MODEL = 0x2010, C_STATE = 0x2218, C_WANTED = 0x2219, WANTED = 2, C_BODY = 0x2038, BODY_KIND = 0x4d };
@@ -36,12 +43,39 @@ _Static_assert(sizeof(Weights) == 0x90 && sizeof(Place) == 32 && sizeof(Entry) =
 
 static GuestFn g_points;  // (its body: codehooks_entry)
 static bool g_tried;
-RT_ON_RESET(characters_reset) { g_points = NULL; g_tried = false; }
+typedef struct { int shown, first, keep, keep_most; } Limits;
+static Limits g_limits;  // (what is set now; shown 0: not looked at yet, -1: other numbers than 2.0.2's, left alone)
+RT_ON_RESET(characters_reset) { g_points = NULL; g_tried = false; g_limits.shown = 0; }
 
 #define AT(type, a) (*(type *)(uintptr_t)(a))
 extern int g_popin_appear;  // (runtime/services/fs.c: what this session plays with)
 static bool logging(void) { return ENV("LARECOMP_LOG_CHARACTERS") != NULL; }
 static bool choosing(void) { return g_popin_appear > 100 && !ENV("LARECOMP_CHARACTERS_GAME"); }
+
+static const Limits GAME_LIMITS = {20, 17, 22, 25};
+// (measured in a street with 54 of them, 720p: 30 cost 0.8 ms a frame and 40 1.7 ms, on two cores 0.9 and 2.7 ms)
+static Limits limits_wanted(void) {
+    int n = !choosing() ? 20 : g_popin_appear >= 300 ? 40 : g_popin_appear >= 200 ? 30 : 25;
+    if (choosing() && ENV("LARECOMP_CHARACTERS")) n = atoi(ENV("LARECOMP_CHARACTERS"));
+    return n == 20 ? GAME_LIMITS : (Limits){n, n - 3, n + 2, n + 5};
+}
+static void set_limits(uint64_t ch) {
+    uint64_t cs = g_modules[0].base + CHARACTERS;
+    if (g_limits.shown < 0 || AT(uint64_t, cs + CS_CHOOSER) != ch) return;
+    int *at[4] = {&AT(int, cs + CS_SHOWN), &AT(int, ch + CH_FIRST), &AT(int, ch + CH_KEEP), &AT(int, ch + CH_KEEP_MOST)};
+    if (!g_limits.shown) {
+        g_limits = (Limits){*at[0], *at[1], *at[2], *at[3]};
+        if (memcmp(&g_limits, &GAME_LIMITS, sizeof g_limits)) {
+            LOG("[characters] at most %d shown, not the known number: left alone\n", g_limits.shown);
+            g_limits.shown = -1;
+            return;
+        }
+    }
+    Limits w = limits_wanted();
+    if (!memcmp(&w, &g_limits, sizeof w)) return;
+    *at[0] = w.shown, *at[1] = w.first, *at[2] = w.keep, *at[3] = w.keep_most, g_limits = w;
+    LOG("[characters] at most %d shown\n", w.shown);
+}
 
 static float weigh(const Weight *w, float v) {  // (as the game does)
     if (fabsf(w->to - w->from) < 1.1920929e-7f) return v < w->to ? w->at_from : w->at_to;
@@ -146,6 +180,7 @@ static void characters_points(Cpu *c) {  // (the object, characters, their place
         log_characters(c, ch, who, n, place);
         memcpy(c->x, args, sizeof args);
     }
+    if (c->x[4] == ch && !c->x[5]) set_limits(ch);  // (from the next frame on)
     if (!choose) {
         g_points(c);
         if (order) log_order(c, ch, who, place, AT(const Entry *, out), AT(const Entry *, out + 8));

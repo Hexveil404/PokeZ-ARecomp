@@ -11621,6 +11621,9 @@ static Prog *contact_prog(Prog *pr) {
         for (int i = 0; i < 2; i++) t->code[i] = pr->code[i], t->cmax[i] = pr->cmax[i], t->hash[i] = pr->hash[i], t->fp[i] = pr->fp[i];
         t->vkey = pr->vkey, t->fkey = pr->fkey, t->prep_vh = pr->prep_vh, t->prep_fh = pr->prep_fh;
         t->vs_uses_vid = pr->vs_uses_vid;
+        // (a name of its own: a crash in the driver over it, or a GPU fault soon after its first use, puts both hashes in
+        // cache/gpu_bad_shaders - the game's own lighting must not be the one refused from then on)
+        t->hash[1] ^= 0x636f6e74616374;
         t->contact_twin = true;
         pr->contact = t, pr->contact_mask = tm;
         LOG("[contact] lighting fs %016llx: its sun shadow mask is texture %d\n", (unsigned long long)g_cur_fs_hash, tm);

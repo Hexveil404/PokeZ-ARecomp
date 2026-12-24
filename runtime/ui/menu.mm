@@ -580,16 +580,16 @@ static void dlss_model_choice(void) {
 
 #ifdef _WIN32
 // ---- options that can't run: the DLL, its folder and what is wrong with it, under the option (opt_note) and in the log
-enum { DLL_DLSS, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_N };
+enum { DLL_DLSS, DLL_DLSSG, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_N };
 static const char *const dll_files[DLL_N][2] = {  // (subfolder of the program's folder, name)
-    {"", "nvngx_dlss.dll"}, {"", "amd_fidelityfx_loader_vk.dll"}, {"", "amd_fidelityfx_upscaler_vk.dll"},
+    {"", "nvngx_dlss.dll"}, {"", "nvngx_dlssg.dll"}, {"", "amd_fidelityfx_loader_vk.dll"}, {"", "amd_fidelityfx_upscaler_vk.dll"},
     {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}};
 
 // dll_check's answer, asked again when F1 opens or one of these options changes (not every frame)
 static unsigned dll_error(int i) {
     static unsigned err[DLL_N];
-    static int at[4] = {-1, -1, -1, -1};
-    const int now[4] = {g_menu_opens.load(), g_settings.upscaler, g_settings.taa, g_settings.dx12};
+    static int at[5] = {-1, -1, -1, -1, -1};
+    const int now[5] = {g_menu_opens.load(), g_settings.upscaler, g_settings.taa, g_settings.dx12, g_settings.fg_engine};
     if (memcmp(at, now, sizeof at)) {
         memcpy(at, now, sizeof at);
         for (int k = 0; k < DLL_N; k++) {
@@ -614,8 +614,8 @@ static void file_note(const char *what, int i, unsigned err) {
     if (strlen(dll_folder()) <= 80) snprintf(dir, sizeof dir, "%s%s%s", dll_folder(), sub[0] ? "\\" : "", sub);
     else if (sub[0]) snprintf(dir, sizeof dir, TR("the %s folder next to lasrecomp.exe", "a pasta %s ao lado do lasrecomp.exe"), sub);
     else snprintf(dir, sizeof dir, "%s", TR("the folder of lasrecomp.exe", "a pasta do lasrecomp.exe"));
-    // (nvngx_dlss.dll is NVIDIA's, not shipped: README.md; the others are in the release, tools/za/dist.sh)
-    const char *from = i == DLL_DLSS ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
+    // (NVIDIA's two aren't shipped: README.md; the others are in the release, tools/za/dist.sh)
+    const char *from = i == DLL_DLSS || i == DLL_DLSSG ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
                                           "É um arquivo da NVIDIA e não vem com o ZA Recomp.")
                                      : TR("It comes with ZA Recomp: unzip the download again.",
                                           "Ele vem com o ZA Recomp: extraia o download de novo.");
@@ -666,6 +666,52 @@ static void dlss_note(bool aa) {
     } else
         say = TR("The card or driver doesn't offer DLSS, or nvngx_dlss.dll is not the right file.",
                  "A placa ou o driver não oferece DLSS, ou o nvngx_dlss.dll não é o arquivo certo.");
+    snprintf(text, sizeof text, "%s %s", what, say);
+    problem_note(text);
+}
+
+// Frame generation: DLSS chosen and not what makes the frames. With Auto (chosen false) only where somebody has put the
+// file there and it doesn't work
+static void dlssg_note(bool chosen) {
+    unsigned code;
+    bool old;
+    const int why = vk_dlssg_why(&code, &old);
+    const char *what = TR("DLSS isn't making the frames (the built-in engine does).",
+                          "O DLSS não está gerando os quadros (o motor embutido gera).");
+    char text[700];
+    const char *say = NULL;
+    const unsigned file = dll_error(DLL_DLSSG);
+    if (!chosen && file == DLL_MISSING) return;
+    if (vk_dlssg_stopped())
+        say = TR("It stopped after errors. Restart the game to start it again.", "Ele parou após erros. Reinicie o jogo para iniciá-lo de novo.");
+    else if (why == DLAA_WHY_CARD || why == DLAA_WHY_NO_DRIVER)
+        say = TR("It needs an NVIDIA RTX 40 card or newer and NVIDIA's driver.",
+                 "Ele precisa de uma placa NVIDIA RTX 40 ou mais nova e do driver da NVIDIA.");
+    else if (file) {
+        file_note(what, DLL_DLSSG, file);
+        return;
+    } else if (why == DLAA_WHY_DRIVER_DLL) {
+        snprintf(text, sizeof text, TR("%s The driver's _nvngx.dll can't be loaded (Windows error %u). Reinstall NVIDIA's driver.",
+                                       "%s O _nvngx.dll do driver não carrega (erro %u do Windows). Reinstale o driver da NVIDIA."),
+                 what, code);
+        problem_note(text);
+        return;
+    } else if (!vk_dlssg_wanted())
+        say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
+    else if (old)
+        say = TR("NVIDIA's driver is too old. Update it.", "O driver da NVIDIA é antigo demais. Atualize-o.");
+    else {
+        snprintf(text, sizeof text,
+                 why == DLSSG_WHY_CARD_OLD
+                     ? TR("%s NVIDIA's driver doesn't offer it here (error %08x). It needs an RTX 40 card or newer, and "
+                          "\"Hardware-accelerated GPU scheduling\" on in Windows' graphics settings.",
+                          "%s O driver da NVIDIA não o oferece aqui (erro %08x). Ele precisa de uma placa RTX 40 ou mais nova e do "
+                          "\"Agendamento de GPU acelerado por hardware\" ligado nas configurações de elementos gráficos do Windows.")
+                     : TR("%s NVIDIA's DLSS didn't start (error %08x). Update the driver.",
+                          "%s O DLSS da NVIDIA não iniciou (erro %08x). Atualize o driver."), what, code);
+        problem_note(text);
+        return;
+    }
     snprintf(text, sizeof text, "%s %s", what, say);
     problem_note(text);
 }
@@ -976,6 +1022,37 @@ static void tab_display(bool in_game) {
         int m = g_settings.frame_generation < 2 ? 0 : (g_settings.frame_generation < most ? g_settings.frame_generation : most) - 1;
         if (st != FG_READY) opt_disable_next();
         if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, most, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
+#ifdef _WIN32
+        if (m && st == FG_READY) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file next to the game
+            const bool dlss = vk_fg_dlss(m + 1) && !(vk_fg_n() == m + 1 && vk_fg_engine_now() == FG_ENGINE_BUILTIN);
+            const char *engines[] = {dlss ? TR("Auto (DLSS)", "Auto (DLSS)") : TR("Auto (built-in)", "Auto (embutido)"), "NVIDIA DLSS",
+                                     TR("Built-in", "Embutido")};
+            int e = g_settings.fg_engine;
+            if (opt_choice(TR("Frame generation engine", "Motor da geração de quadros"), &e, engines, 3, 0, TR("What makes the generated frames. NVIDIA DLSS: a little cleaner in motion, on RTX 40 cards and newer. "
+                              "Built-in: works on every graphics card. Auto: DLSS where it can run.\nCPU: low. GPU: medium with DLSS, "
+                              "low with the built-in one.",
+                              "O que gera os quadros. NVIDIA DLSS: um pouco mais limpo em movimento, em placas RTX 40 ou mais novas. "
+                              "Embutido: funciona em qualquer placa de vídeo. Auto: DLSS onde ele puder rodar.\nCPU: baixo. GPU: médio "
+                              "com DLSS, baixo com o embutido.")))
+                g_settings.fg_engine = e;
+            char note[300];
+            if (e != FG_ENGINE_BUILTIN && !vk_dlssg_most()) dlssg_note(e == FG_ENGINE_DLSS);
+            else if (e == FG_ENGINE_AUTO && m > vk_dlssg_most()) {
+                snprintf(note, sizeof note, TR("DLSS makes %dx at most on this card, so the built-in engine makes the %dx.",
+                                               "O DLSS faz no máximo %dx nesta placa, então o motor embutido faz os %dx."), vk_dlssg_most() + 1, m + 1);
+                opt_note(note);
+            } else if (e == FG_ENGINE_DLSS && vk_dlssg_most() < FG_MAX - 1) {
+                snprintf(note, sizeof note, TR("DLSS makes %dx at most on this card. For more, choose Auto or Built-in.",
+                                               "O DLSS faz no máximo %dx nesta placa. Para mais, escolha Auto ou Embutido."), vk_dlssg_most() + 1);
+                opt_note(note);
+            }
+            if (e != FG_ENGINE_BUILTIN && vk_dlssg_most() >= m && !dlss)
+                opt_note(TR("Right now the built-in engine makes the frames: DLSS needs the game drawn at a fixed size, so not with Dynamic "
+                            "resolution or in handheld mode.",
+                            "No momento o motor embutido gera os quadros: o DLSS precisa do jogo desenhado em tamanho fixo, então não com a "
+                            "resolução dinâmica nem no modo portátil."));
+        }
+#endif
     }
     if (!menu_la_rows()) {  // NVIDIA Reflex (runtime/nvn/vulkan/reflex.c): applies at once
         const char *modes[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("On + Boost", "Ligado + Boost")};

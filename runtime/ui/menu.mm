@@ -145,6 +145,7 @@ static void rs_take(RestartSnap *r) {
     memcpy(r->gpu_name, g_settings.gpu_name, sizeof r->gpu_name);
     r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode, r->shadow_res = g_settings.shadow_res;
     r->language = g_settings.language, r->dx12 = g_settings.dx12, r->full_detail = g_settings.full_detail;
+    if (distances_live()) return;  // (these act at once: nothing pending, nothing to put back)
     r->draw_dist = g_settings.draw_dist;
     r->appear_dist = g_settings.appear_dist, r->load_dist = g_settings.load_dist;
 }
@@ -153,6 +154,7 @@ static void rs_put(const RestartSnap *r) {
     memcpy(g_settings.gpu_name, r->gpu_name, sizeof r->gpu_name);
     g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode, g_settings.shadow_res = r->shadow_res;
     g_settings.language = r->language, g_settings.dx12 = r->dx12, g_settings.full_detail = r->full_detail;
+    if (distances_live()) return;
     g_settings.draw_dist = r->draw_dist;
     g_settings.appear_dist = r->appear_dist, g_settings.load_dist = r->load_dist;
 }

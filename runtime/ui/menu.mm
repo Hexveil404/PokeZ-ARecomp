@@ -71,6 +71,12 @@ extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
 #define DLSS_FILE "libnvidia-ngx-dlss.so.*"
 #endif
 extern "C" bool vk_fsr4_available(void);
+#ifdef _WIN32
+#include "../dll_check.h"
+#include "../nvn/vulkan/vk_dlaa.h"  // (vk_dlaa_why)
+#include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
+extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
+#endif
 }
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
@@ -161,6 +167,9 @@ extern "C" void menu_test_open(void) {
 }
 
 void menu_tabs_focus(bool first_tab);
+#ifdef _WIN32
+static std::atomic<int> g_menu_opens{0};  // (dll_error: looked again)
+#endif
 static void set_open(bool open) {
     if (open == g_open.load()) return;
     if (!open && rs_pending()) { g_rs_ask = true; return; }  // (F1 stays open: the question first)
@@ -168,6 +177,9 @@ static void set_open(bool open) {
     if (open && getenv("LARECOMP_TEST_RESTART_CHANGE"))  // (test: an option for the next start changed as F1 opens)
         g_settings.full_detail = !g_rs.full_detail;
     g_open.store(open);
+#ifdef _WIN32
+    if (open) g_menu_opens++, vk_fsr3_look_again();  // (the DLLs looked for again)
+#endif
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
     if (open) {
@@ -564,6 +576,150 @@ static void dlss_model_choice(void) {
 }
 #endif
 
+#ifdef _WIN32
+// ---- options that can't run: the DLL, its folder and what is wrong with it, under the option (opt_note) and in the log
+enum { DLL_DLSS, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_N };
+static const char *const dll_files[DLL_N][2] = {  // (subfolder of the program's folder, name)
+    {"", "nvngx_dlss.dll"}, {"", "amd_fidelityfx_loader_vk.dll"}, {"", "amd_fidelityfx_upscaler_vk.dll"},
+    {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}};
+
+// dll_check's answer, asked again when F1 opens or one of these options changes (not every frame)
+static unsigned dll_error(int i) {
+    static unsigned err[DLL_N];
+    static int at[4] = {-1, -1, -1, -1};
+    const int now[4] = {g_menu_opens.load(), g_settings.upscaler, g_settings.taa, g_settings.dx12};
+    if (memcmp(at, now, sizeof at)) {
+        memcpy(at, now, sizeof at);
+        for (int k = 0; k < DLL_N; k++) {
+            char rel[96];
+            snprintf(rel, sizeof rel, "%s%s%s", dll_files[k][0], dll_files[k][0][0] ? "\\" : "", dll_files[k][1]);
+            err[k] = dll_check(rel);
+        }
+    }
+    return err[i];
+}
+
+static void problem_note(const char *text) {
+    static std::vector<std::string> logged;  // (once each: this runs every frame)
+    if (std::find(logged.begin(), logged.end(), text) == logged.end()) logged.push_back(text), LOG("[menu] %s\n", text);
+    opt_note(text);
+}
+
+// "<what isn't running> <file> is missing from / can't be loaded in <folder> (error). <where it comes from>"
+static void file_note(const char *what, int i, unsigned err) {
+    const char *sub = dll_files[i][0], *name = dll_files[i][1];
+    char dir[1200], text[1800];
+    if (strlen(dll_folder()) <= 80) snprintf(dir, sizeof dir, "%s%s%s", dll_folder(), sub[0] ? "\\" : "", sub);
+    else if (sub[0]) snprintf(dir, sizeof dir, TR("the %s folder next to lasrecomp.exe", "a pasta %s ao lado do lasrecomp.exe"), sub);
+    else snprintf(dir, sizeof dir, "%s", TR("the folder of lasrecomp.exe", "a pasta do lasrecomp.exe"));
+    // (nvngx_dlss.dll is NVIDIA's, not shipped: README.md; the others are in the release, tools/za/dist.sh)
+    const char *from = i == DLL_DLSS ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
+                                          "É um arquivo da NVIDIA e não vem com o ZA Recomp.")
+                                     : TR("It comes with ZA Recomp: unzip the download again.",
+                                          "Ele vem com o ZA Recomp: extraia o download de novo.");
+    if (err == DLL_MISSING)
+        snprintf(text, sizeof text, TR("%s %s is missing. Put it in %s. %s", "%s Falta o %s. Coloque-o em %s. %s"), what, name,
+                 dir, from);
+    else
+        snprintf(text, sizeof text, TR("%s %s in %s can't be loaded (Windows error %u). Replace it. %s",
+                                       "%s O %s em %s não carrega (erro %u do Windows). Substitua-o. %s"), what, name, dir, err, from);
+    problem_note(text);
+}
+
+// DLSS (the Upscaler) or DLAA (aa: Temporal anti-aliasing) chosen and not running
+static void dlss_note(bool aa) {
+    unsigned code;
+    bool old;
+    const int why = vk_dlaa_why(&code, &old);
+    const char *what = aa ? TR("DLAA isn't running (the game's smoothing is used).", "O DLAA não está ativo (vale a suavização do jogo).")
+                          : TR("DLSS isn't running (bilinear scaling is used).", "O DLSS não está ativo (vale a ampliação bilinear).");
+    char text[600];
+    const char *say = NULL;
+    if (why == DLAA_WHY_DX12 || (!vk_dlaa_wanted() && g_settings.dx12))
+        // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
+        say = TR("It works only with Graphics API = Vulkan: DirectX 12 is on.", "Só funciona com API gráfica = Vulkan: o DirectX 12 está ligado.");
+    else if (why == DLAA_WHY_CARD || why == DLAA_WHY_NO_DRIVER)
+        say = TR("Not supported here: it needs an NVIDIA RTX card and NVIDIA's driver.",
+                 "Sem suporte aqui: precisa de uma placa NVIDIA RTX e do driver da NVIDIA.");
+    else if (dll_error(DLL_DLSS)) {
+        file_note(what, DLL_DLSS, dll_error(DLL_DLSS));
+        return;
+    } else if (why == DLAA_WHY_DRIVER_DLL) {
+        snprintf(text, sizeof text, TR("%s The driver's _nvngx.dll can't be loaded (Windows error %u). Reinstall NVIDIA's driver.",
+                                       "%s O _nvngx.dll do driver não carrega (erro %u do Windows). Reinstale o driver da NVIDIA."),
+                 what, code);
+        problem_note(text);
+        return;
+    } else if (!vk_dlaa_wanted())
+        say = TR("It starts with the next start of the game.", "Começa no próximo início do jogo.");
+    else if (why == DLAA_WHY_MODEL)
+        say = TR("nvngx_dlss.dll is there now: restart the game to use it.", "O nvngx_dlss.dll já está lá: reinicie o jogo para usá-lo.");
+    else if (old)
+        say = TR("NVIDIA's driver is too old for it: update the driver.", "O driver da NVIDIA é antigo demais: atualize o driver.");
+    else if (code) {
+        snprintf(text, sizeof text, TR("%s NVIDIA's DLSS refused to start (error %08x): update the driver.",
+                                       "%s O DLSS da NVIDIA não quis iniciar (erro %08x): atualize o driver."), what, code);
+        problem_note(text);
+        return;
+    } else
+        say = TR("The card or driver doesn't offer DLSS, or nvngx_dlss.dll is not the right file.",
+                 "A placa ou o driver não oferece DLSS, ou o nvngx_dlss.dll não é o arquivo certo.");
+    snprintf(text, sizeof text, "%s %s", what, say);
+    problem_note(text);
+}
+
+// AMD FSR 3.1 chosen: a note when FSR 2 runs in its place
+static void fsr3_note(void) {
+    unsigned err;
+    bool stopped;
+    const int state = vk_fsr3_state(&err, &stopped);
+    const char *what = TR("FSR 3.1 isn't running (FSR 2 is used).", "O FSR 3.1 não está ativo (vale o FSR 2).");
+    char text[600];
+    if (stopped)
+        snprintf(text, sizeof text, "%s %s", what, TR("It stopped after errors. Changing its settings starts it again.",
+                                                      "Parou após erros. Mudar as configurações o inicia de novo."));
+    else if (state > 0 && !err)
+        return;
+    else if (state > 0)
+        snprintf(text, sizeof text, TR("%s This card or driver didn't start it (error %u).",
+                                       "%s Esta placa ou driver não o iniciou (erro %u)."), what, err);
+    else {
+        for (int i = DLL_FFX_LOADER; i <= DLL_FFX_UPSCALER; i++)
+            if (dll_error(i)) {
+                file_note(what, i, dll_error(i));
+                return;
+            }
+        if (state < 0 && err) file_note(what, DLL_FFX_LOADER, err);
+        return;
+    }
+    problem_note(text);
+}
+
+// Graphics API = DirectX 12: its files (vulkan/device.c ui_window_init takes them at the start)
+static void dx12_note(void) {
+    const int state = vk_dx12_state();
+    const char *off = TR("DirectX 12 isn't running (Vulkan is used).", "O DirectX 12 não está ativo (vale o Vulkan).");
+    for (int i = DLL_DZN; i <= DLL_D3D12CORE; i++)
+        if (dll_error(i)) {
+            file_note(state != 1 && i == DLL_DZN ? off : TR("DirectX 12 may not work.", "O DirectX 12 pode não funcionar."), i,
+                      dll_error(i));
+            return;
+        }
+    if (state == 1) return;
+    char icd[1100], text[1800];
+    if (!rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd))
+        snprintf(text, sizeof text, TR("%s dx12\\dzn_icd.x86_64.json is missing from %s. It comes with ZA Recomp: unzip the "
+                                       "download again.",
+                                       "%s Falta o dx12\\dzn_icd.x86_64.json em %s. Ele vem com o ZA Recomp: extraia o download "
+                                       "de novo."), off, dll_folder());
+    else
+        snprintf(text, sizeof text, "%s %s", off,
+                 state < 0 ? TR("Its files are there now: restart the game to use it.", "Os arquivos já estão lá: reinicie o jogo para usá-lo.")
+                           : TR("It starts with the next start of the game.", "Começa no próximo início do jogo."));
+    problem_note(text);
+}
+#endif
+
 static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
     bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
@@ -599,6 +755,7 @@ static void tab_display(bool in_game) {
                           "driver DirectX 12 da placa - experimente se o jogo travar no Vulkan (algumas placas AMD). "
                           "Vale a partir do próximo início; se o DirectX 12 não iniciar, o próximo início usa Vulkan.")))
             g_settings.dx12 = a == 1;
+        if (g_settings.dx12) dx12_note();
     }
 #endif
     const char *aspects[] = {TR("Unlocked", "Livre"), TR("Original 16:9", "16:9 original")};
@@ -932,6 +1089,22 @@ static void tab_display(bool in_game) {
         if (opt_choice("Upscaler", &ui, ups, n_ups, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
             g_settings.upscaler = ui == 2 ? UPSCALE_DLSS : ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 #ifndef __APPLE__
+        if (g_settings.upscaler == UPSCALE_DLSS) {
+            if (vk_dlaa_stopped() || vk_taa_up_stopped())
+                opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
+                            "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+            else if (!vk_dlaa_available())
+#ifdef _WIN32
+                dlss_note(false);
+#else
+                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
+                                               "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
+                                          : TR("DLSS starts with the next start of the game.",
+                                               "O DLSS começa no próximo início do jogo."));
+#endif
+        }
+#endif
+#ifndef __APPLE__
         {
             static const int out_mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
             enum { NOUT = sizeof out_mode / sizeof out_mode[0] };
@@ -953,16 +1126,6 @@ static void tab_display(bool in_game) {
                               "GPU. Só é usada com o DLSS, ou com o FSR abaixo de 100%; sem eles, o que você vê é a "
                               "Resolução interna acima."), false))
                 g_settings.out_mode = out_mode[oi];
-        }
-        if (g_settings.upscaler == UPSCALE_DLSS) {
-            if (vk_dlaa_stopped() || vk_taa_up_stopped())
-                opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
-                            "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
-            else if (!vk_dlaa_available())
-                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: an NVIDIA RTX GPU and " DLSS_FILE " are needed.",
-                                               "O DLSS não está disponível: são necessários uma GPU NVIDIA RTX e o " DLSS_FILE ".")
-                                          : TR("DLSS starts with the next start of the game.",
-                                               "O DLSS começa no próximo início do jogo."));
         }
         {
             // NVIDIA's modes (Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra Performance 3x); an ini value between
@@ -1164,6 +1327,12 @@ static void tab_display(bool in_game) {
         } else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
             opt_note(TR("Stopped after an error (details in the log). Changing its settings starts it again.",
                         "Parou após um erro (detalhes no log). Mudar as configurações o inicia de novo."));
+#ifdef _WIN32
+        else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
+            dlss_note(true);
+        else if (t == TAA_FSR3)  // (t: an ini's FSR 4.1.2, Linux's, runs FSR 3.1 here)
+            fsr3_note();
+#else
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
             // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
             opt_note(vk_dlaa_wanted() && g_settings.dx12
@@ -1179,6 +1348,7 @@ static void tab_display(bool in_game) {
                         "O FSR 4.1.2 não está disponível: o libamd_fidelityfx_upscaler_vk.so e a pasta "
                         "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa de cooperative matrix "
                         "e shader float8."));
+#endif
         const bool fsr = !by_dlss && (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4);
         {   // (exec.c vk_taa_render_share: applies at once)
             // AMD's FSR modes (Native AA, Quality 1.5x, Balanced 1.7x, Performance 2x; not Ultra Performance's 3x:

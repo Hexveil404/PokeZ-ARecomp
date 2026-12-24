@@ -32,6 +32,11 @@ void vk_fsr2_destroy(VkDevice dev);  // (its context and images; the next vk_fsr
 // AMD FSR 3.1's upscaler (fsr3.cpp), the same frame. available: its DLL loaded (Windows only) and its context hasn't
 // failed (logged; FSR 2 from then on)
 bool vk_fsr3_available(void);
+// (F1: opened - DLLs that didn't load are tried again, on the thread that uses them)
+void vk_fsr3_look_again(void);
+// 0: not tried yet, 1: its DLLs are loaded, -1: they didn't load. *error: -1, Windows' error loading the loader (0: a file
+// was missing or damaged); else the error its context was refused with (0: none). *stopped: off after failed frames
+int vk_fsr3_state(unsigned *error, bool *stopped);
 void vk_fsr3_destroy(VkDevice dev);
 bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // AMD FSR 4.1.2 on Linux, through a user-supplied libamd_fidelityfx_upscaler_vk.so (fsr4.cpp, FidelityFX SDK 2.4 ABI);

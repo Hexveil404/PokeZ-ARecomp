@@ -4,9 +4,11 @@
 // vk_fsr3_available is false and exec.c uses FSR 2. The jitter is FSR 2's (the same Halton sequence and phase count).
 // The DLL picks the newest upscaler the GPU runs (FSR 4 on the Radeons that have it, FSR 3.1 elsewhere): logged.
 #include <float.h>
+#include <map>
 #include "vk_fsr2.h"
 #ifdef _WIN32
 #include <windows.h>
+#include "../../dll_check.h"
 #include "../../../third_party/ffx_api/ffx_api.h"
 #include "../../../third_party/ffx_api/ffx_api_vk.h"
 #include "../../../third_party/ffx_api/ffx_upscale.h"
@@ -17,21 +19,41 @@ static PfnFfxCreateContext p_create;
 static PfnFfxDestroyContext p_destroy;
 static PfnFfxQuery p_query;
 static PfnFfxDispatch p_dispatch;
-static int loaded;  // (0 not tried, 1 loaded, -1 missing: not tried again)
+static int loaded;  // (0 not tried, 1 loaded, -1 didn't load: tried again when F1 opens or the settings change)
+static unsigned refused;  // (the context's error)
+static unsigned load_error;  // (Windows', when the files looked fine but the loader didn't load)
+static bool stopped;      // (off after failed frames)
+static volatile LONG look_again;
 static ffxContext ctx;
 static bool have, failed;  // (failed: its context couldn't be made - FSR 2 for the rest of the session)
 static uint32_t cur_ow, cur_oh;
 
 static bool load(void) {
     if (loaded) return loaded > 0;
-    loaded = -1;
+    loaded = -1, load_error = 0;
+    // (both looked at before the loader is loaded: it loads the upscaler itself, at its context, and says nothing about
+    // the file - and once loaded it can't be asked to look again)
+    static const char *const files[] = {"amd_fidelityfx_loader_vk.dll", "amd_fidelityfx_upscaler_vk.dll"};
+    for (const char *f : files) {
+        unsigned err = dll_check(f);
+        static std::map<const char *, unsigned> said;  // (once: F1 asks for another try each time it opens)
+        if (err && said[f] == err) return false;
+        said[f] = err;
+        if (err == DLL_MISSING) LOG("[fsr3] %s is missing from %s: FSR 2 instead\n", f, dll_folder());
+        else if (err) LOG("[fsr3] %s in %s can't be loaded (error %u): FSR 2 instead\n", f, dll_folder(), err);
+        if (err) return false;
+    }
     HMODULE m = LoadLibraryW(L"amd_fidelityfx_loader_vk.dll");
-    if (!m) { LOG("[fsr3] amd_fidelityfx_loader_vk.dll not found: FSR 2 instead\n"); return false; }
+    if (!m) {
+        load_error = GetLastError();
+        LOG("[fsr3] amd_fidelityfx_loader_vk.dll can't be loaded (error %u): FSR 2 instead\n", load_error);
+        return false;
+    }
     p_create = (PfnFfxCreateContext)(void *)GetProcAddress(m, "ffxCreateContext");
     p_destroy = (PfnFfxDestroyContext)(void *)GetProcAddress(m, "ffxDestroyContext");
     p_query = (PfnFfxQuery)(void *)GetProcAddress(m, "ffxQuery");
     p_dispatch = (PfnFfxDispatch)(void *)GetProcAddress(m, "ffxDispatch");
-    if (!p_create || !p_destroy || !p_query || !p_dispatch) { LOG("[fsr3] the loader DLL lacks its functions\n"); return false; }
+    if (!p_create || !p_destroy || !p_query || !p_dispatch) { load_error = ERROR_PROC_NOT_FOUND; LOG("[fsr3] the loader DLL lacks its functions (too old?): FSR 2 instead\n"); return false; }
     loaded = 1;
     return true;
 }
@@ -43,8 +65,16 @@ extern "C" unsigned vk_taa_settings_key(void);  // (exec.c)
 extern "C" bool vk_upscale_fail_test(void);
 bool vk_fsr3_available(void) {
     static unsigned key;
-    if (key != vk_taa_settings_key()) key = vk_taa_settings_key(), failed = false, bad = 0;  // (another size: another chance)
+    bool look = InterlockedExchange(&look_again, 0) != 0;
+    if (key != vk_taa_settings_key())  // (another size: another chance)
+        key = vk_taa_settings_key(), failed = false, bad = 0, refused = 0, stopped = false, look = true;
+    if (look && loaded < 0) loaded = 0;
     return !failed && load();
+}
+void vk_fsr3_look_again(void) { InterlockedExchange(&look_again, 1); }
+int vk_fsr3_state(unsigned *error, bool *off) {
+    *error = loaded < 0 ? load_error : refused, *off = stopped;
+    return loaded;
 }
 
 extern "C" void rec_drain(void);  // (record.c)
@@ -87,7 +117,7 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
         d.maxUpscaleSize = {f->ow, f->oh};
         d.fpMessage = message;
         ffxReturnCode_t e = p_create(&ctx, &d.header, NULL);
-        if (e != FFX_API_RETURN_OK) { LOG("[fsr3] context failed: %u\n", e); return false; }
+        if (e != FFX_API_RETURN_OK) { refused = e; LOG("[fsr3] context failed: %u\n", e); return false; }
         have = true, failed = false;
         ffxQueryGetProviderVersion v = {};
         v.header.type = FFX_API_QUERY_DESC_TYPE_GET_PROVIDER_VERSION;
@@ -121,7 +151,7 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
         static int n;
         if (n++ < 10) LOG("[fsr3] dispatch failed: %u\n", e);
         // (the caller drops the context: the next frame makes a new one. Three in a row: off)
-        if (++bad >= 3) failed = true, LOG("[fsr3] off after %d failed frames\n", bad);
+        if (++bad >= 3) failed = true, stopped = true, LOG("[fsr3] off after %d failed frames\n", bad);
         return false;
     }
     bad = 0;
@@ -129,6 +159,8 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
 }
 #else
 bool vk_fsr3_available(void) { return false; }
+void vk_fsr3_look_again(void) {}
+int vk_fsr3_state(unsigned *error, bool *off) { *error = 0, *off = false; return 0; }
 void vk_fsr3_destroy(VkDevice) {}
 bool vk_fsr3_record(VkPhysicalDevice, VkDevice, VkCommandBuffer, const VkFsr2Frame *) { return false; }
 #endif

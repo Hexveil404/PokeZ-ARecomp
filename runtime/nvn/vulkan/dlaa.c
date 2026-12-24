@@ -16,6 +16,7 @@
 #include "vk.h"
 #include "../../rt.h"
 #include "../../settings.h"
+#include "../../dll_check.h"
 
 #if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
@@ -109,6 +110,9 @@ static struct {
     // "DLSS feature created", when the render scale changed on opening the map or the Pokédex app)
     struct { NgxHandle *h; uint64_t seq; } dead[8];
     int ndead;
+    int why;         // (vk_dlaa_why)
+    unsigned why_code;
+    bool driver_old;
 } N;
 
 static void reap(void) {
@@ -177,12 +181,15 @@ static bool core_load(void) {
     if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\NVIDIA Corporation\\Global\\NGXCore", "FullPath", RRF_RT_REG_SZ, NULL,
                      dir, &n) != ERROR_SUCCESS) {
         LOG("[dlaa] the driver has no NGX core (no NVIDIA RTX driver): DLAA off\n");
+        N.why = DLAA_WHY_NO_DRIVER;
         return false;
     }
     snprintf(path, sizeof path, "%s\\_nvngx.dll", dir);
     N.core = LoadLibraryA(path);
     if (!N.core) {
-        LOG("[dlaa] cannot load %s (error %lu): DLAA off\n", path, GetLastError());
+        DWORD err = GetLastError();
+        LOG("[dlaa] cannot load %s (error %lu): DLAA off\n", path, err);
+        N.why = DLAA_WHY_DRIVER_DLL, N.why_code = err;
         return false;
     }
 #define FN(f, name) N.f = (void *)GetProcAddress(N.core, name)
@@ -206,6 +213,7 @@ static bool core_load(void) {
 #undef FN
     if (!N.init || !N.req_ext || !N.caps || !N.alloc_params || !N.create || !N.evaluate || !N.release) {
         LOG("[dlaa] the NGX core %s lacks Vulkan entry points: DLAA off\n", path);
+        N.why = DLAA_WHY_REFUSED;
         return false;
     }
     N.loaded = true;
@@ -287,14 +295,21 @@ static bool vtable_ok(void) {
 }
 
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
-    if (!vk_dlaa_wanted()) return;
-    // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't run on it - #169; the F1 row says so)
+    // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't run on it - #169; the F1 row says so. Looked at
+    // even when not asked for: F1 says at once that choosing it won't do, not "from the next start")
     VkPhysicalDeviceProperties pp;
     vkGetPhysicalDeviceProperties(phys, &pp);
     if (!strncmp(pp.deviceName, "Microsoft Direct3D12", 20)) {
-        LOG("[dlaa] Graphics API DirectX 12 (%s): DLAA needs Vulkan, off\n", pp.deviceName);
+        N.why = DLAA_WHY_DX12;
+        if (vk_dlaa_wanted()) LOG("[dlaa] Graphics API DirectX 12 (%s): DLAA needs Vulkan, off\n", pp.deviceName);
         return;
     }
+    if (pp.vendorID != 0x10de) {
+        N.why = DLAA_WHY_CARD;
+        if (vk_dlaa_wanted()) LOG("[dlaa] %s is not an NVIDIA GPU: DLSS / DLAA off\n", pp.deviceName);
+        return;
+    }
+    if (!vk_dlaa_wanted()) return;
     if (!core_load()) return;
 #ifdef _WIN32
     wchar_t wdir[MAX_PATH];
@@ -332,9 +347,13 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
 #endif
     if (!NGX_OK(r)) {
         LOG("[dlaa] NGX init failed (%08x): DLAA off\n", (unsigned)r);
+        N.why = DLAA_WHY_REFUSED, N.why_code = (unsigned)r;
         return;
     }
-    if (!vtable_ok()) return;
+    if (!vtable_ok()) {
+        N.why = DLAA_WHY_REFUSED;
+        return;
+    }
     NgxParam *caps = NULL;
     int avail = 0, driver = 0;
     if (NGX_OK(N.caps(&caps)) && caps) {
@@ -342,10 +361,20 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
     }
     N.available = avail != 0;
+    N.why = DLAA_WHY_REFUSED, N.driver_old = driver != 0;
 #ifdef _WIN32
-#define DLSS_MODEL_HINT "is nvngx_dlss.dll next to lasrecomp.exe?"
+    unsigned missing = N.available ? 0 : dll_check("nvngx_dlss.dll");
+    if (missing) {
+        N.why = DLAA_WHY_MODEL;
+        if (missing == DLL_MISSING) LOG("[dlaa] nvngx_dlss.dll is missing from %s\n", dll_folder());
+        else LOG("[dlaa] nvngx_dlss.dll in %s can't be loaded (error %u)\n", dll_folder(), missing);
+    }
+#define DLSS_MODEL_HINT "NGX didn't accept nvngx_dlss.dll, or this GPU has no DLSS"
 #else
 #define DLSS_MODEL_HINT "is libnvidia-ngx-dlss.so.* in the data folder, or LARECOMP_DLSS_PATH set?"
+#endif
+#ifdef _WIN32
+    if (!missing)  // (said above)
 #endif
     LOG("[dlaa] NGX up; DLSS %s%s\n", avail ? "available" : "NOT available (" DLSS_MODEL_HINT ")",
         driver ? "; the driver needs an update" : "");
@@ -364,6 +393,10 @@ bool vk_dlaa_available(void) {
     return vk_dlaa_wanted() && N.available && !N.failed;
 }
 bool vk_dlaa_stopped(void) { return N.available && N.failed; }
+int vk_dlaa_why(unsigned *code, bool *driver_old) {
+    *code = N.why_code, *driver_old = N.driver_old;
+    return N.why;
+}
 
 void vk_dlaa_drop(int sl) {
     if (N.feat[sl]) retire(sl);
@@ -498,6 +531,7 @@ void vk_dlaa_device_exts(const VkExtensionProperties *have, uint32_t nhave, cons
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
 bool vk_dlaa_available(void) { return false; }
 bool vk_dlaa_stopped(void) { return false; }
+int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_NOT_STARTED; }
 void vk_dlaa_drop(int sl) { (void)sl; }
 void vk_dlaa_idle(bool scene) { (void)scene; }
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev, (void)cmd, (void)f; return false; }

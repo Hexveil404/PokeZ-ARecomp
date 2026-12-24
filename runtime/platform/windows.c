@@ -14,6 +14,7 @@
 #include <ctype.h>
 
 #include "../platform.h"
+#include "../dll_check.h"
 
 // The Direct3D 12 Agility SDK: with these two exported, d3d12.dll loads D3D12Core.dll from the D3D12 folder next to
 // the exe (Microsoft's redistributable, 1.620.1) when it's there, the system's when not. DirectX 12 through Mesa's
@@ -1624,4 +1625,29 @@ void plat_keep_crash_log(void) {
         snprintf(p, sizeof p, "logs/%s", names[i]);
         remove(p);
     }
+}
+
+// ---- dll_check.h
+const char *dll_folder(void) {
+    static char dir[1024];
+    if (!dir[0]) {
+        wchar_t w[1024];
+        DWORD n = GetModuleFileNameW(NULL, w, 1024);
+        while (n && w[n - 1] != L'\\') n--;
+        if (n) w[n - 1] = 0;
+        if (!n || !WideCharToMultiByte(CP_UTF8, 0, w, -1, dir, sizeof dir, NULL, NULL)) dir[0] = '.', dir[1] = 0;
+    }
+    return dir;
+}
+
+unsigned dll_check(const char *rel) {
+    wchar_t path[1400];
+    char u[1400];
+    snprintf(u, sizeof u, "%s\\%s", dll_folder(), rel);
+    if (!MultiByteToWideChar(CP_UTF8, 0, u, -1, path, 1400)) return DLL_MISSING;
+    if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES) return DLL_MISSING;
+    HMODULE m = LoadLibraryExW(path, NULL, LOAD_LIBRARY_AS_IMAGE_RESOURCE);
+    if (!m) return GetLastError();
+    FreeLibrary(m);
+    return 0;
 }

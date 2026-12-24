@@ -18,6 +18,14 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 bool vk_dlaa_available(void);
 // Off after three errors in a row, until the upscaling settings change (F1's note says so)
 bool vk_dlaa_stopped(void);
+// Why it isn't running (F1 says so under the option). *code: DLAA_WHY_DRIVER_DLL, Windows' error loading the driver's
+// _nvngx.dll; DLAA_WHY_REFUSED, NGX's result (0: it only says DLSS isn't available). *driver_old: NGX asks for an update
+enum {
+    DLAA_WHY_NOT_STARTED,  // not asked for at the start: from the next one
+    DLAA_WHY_DX12, DLAA_WHY_CARD /* not NVIDIA's */, DLAA_WHY_NO_DRIVER /* no NGX core */, DLAA_WHY_DRIVER_DLL,
+    DLAA_WHY_MODEL /* nvngx_dlss.dll was missing or damaged at the start */, DLAA_WHY_REFUSED
+};
+int vk_dlaa_why(unsigned *code, bool *driver_old);
 // The caller threw away the command buffer slot's last vk_dlaa_record went into: its feature is made again when needed
 void vk_dlaa_drop(int slot);
 // Once a frame; scene: DLSS is what resolves the scene now. Lets go of features not in use

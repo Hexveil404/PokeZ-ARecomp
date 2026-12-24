@@ -65,6 +65,7 @@ static struct {                    // the game's last picture (F.pic and so on [
     bool bare;                     // F.bare holds the frames made from it
     uint64_t frame;
     float sx, sy;
+    int crop[4];                   // the part of it that is the picture (Console mode: 1280x720 of 1920x1080, or all)
 } last;
 
 // ================================================================== what the GPU must have
@@ -397,6 +398,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     // The last picture must be of the frame just before, the same size and drawn at the same scale; both or neither without
     // their HUD; and the camera must not have jumped
     bool usable = last.have && last.frame + 1 == frame && last.scene == (scene != NULL) && last.sx == b->sx && last.sy == b->sy &&
+                  !memcmp(last.crop, t->crop, sizeof last.crop) &&
                   lp->width == b->width && lp->height == b->height && lp->format == raw(b->format) && !vk_camera_cut(frame);
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
@@ -440,5 +442,6 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
             "HUD included: no picture without it");
     }
     last.scene = scene != NULL, last.frame = frame, last.sx = b->sx, last.sy = b->sy;
+    memcpy(last.crop, t->crop, sizeof last.crop);
     return count;
 }

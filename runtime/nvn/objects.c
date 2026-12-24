@@ -139,7 +139,6 @@ static void exec_lock_give(void) { pthread_mutex_unlock(&exec_lock); }
 // What the game presents: the crop it set on the window (nvnWindowSetCrop: x, y, w, h in texels) and the size of the window texture, in the game's own
 // units (before the render scale). Handheld mode presents a 1280x720 part of a 1920x1080 texture; the backend shows only that part.
 int g_present_crop[4];
-int g_present_tex[2];
 
 NVN(nvnQueueSubmitCommands) {
 #ifndef __APPLE__
@@ -1071,8 +1070,7 @@ NVN(nvnQueuePresentTexture) {
                 LOG("[present] window texture %dx%d, crop %d,%d %dx%d, interval %d\n", lw, lh, lc[0], lc[1], lc[2], lc[3], (int)w->interval);
             }
             memcpy(g_present_crop, w->crop, sizeof g_present_crop);
-            g_present_tex[0] = pt ? (int)pt->width : 0;
-            g_present_tex[1] = pt ? (int)pt->height : 0;
+            if (pt) memcpy(pt->crop, w->crop, sizeof pt->crop);  // (the render thread may still show the one before)
         }
         pace_interval = w->interval;
 #ifndef __APPLE__

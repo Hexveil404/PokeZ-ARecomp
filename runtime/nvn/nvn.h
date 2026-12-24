@@ -32,6 +32,7 @@ typedef struct NvnTexture {
     void *backend;  // renderer-side texture
     uint64_t debug_id;
     uint32_t pool_refs;  // texture pool entries that name it (cleared when it is finalized: runtime/nvn/objects.c)
+    int crop[4];         // a window's texture: the part of it that is the picture, as it was last queued (0: all of it)
     bool format_views;   // named through a view in a format the backend can only give with a flag (Metal: PixelFormatView)
     char label[64];
 } NvnTexture;

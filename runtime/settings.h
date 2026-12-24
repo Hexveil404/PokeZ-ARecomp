@@ -4,6 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define POPIN_RULES 1  // (cache/popin: tools/za/pop_in.py REVISION)
 enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
@@ -161,6 +162,9 @@ typedef struct {
                       // launcher_drawdist_kick), layered by runtime/services/fs.c. From the next start. #190
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts
+    int appear_dist, load_dist;  // Pokémon Z-A: how near the player must be for people, Pokémon and items to appear, and
+                      // for pieces of the world to load, in percent (100: the game's; 150, 200, appear also 300): cache/popin,
+                      // made as cache/drawdist is (tools/za/pop_in.py). From the next start.
                           // --content: runtime/ui/launcher.mm launcher_content_kick; layered by runtime/services/fs.c).
                           // Off by default; from the next start
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's

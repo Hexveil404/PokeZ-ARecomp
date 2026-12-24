@@ -70,6 +70,7 @@ Settings g_settings = {
     .smooth_anim = true,  // (Pokémon Z-A 2.0.2: distant characters animate every frame)
     .draw_dist = 100,  // (the game's own draw distances: #190's option off)
     .frame_dt = true,    // (Pokémon Z-A: the world step from a wall-clock accumulator - the same speed at any frame rate)
+    .appear_dist = 100, .load_dist = 100,
     .tex_hd = true,
     .tex_hd_cache_mb = 512,
     .taa_render = 100,
@@ -336,6 +337,8 @@ void settings_load(void) {
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
         else if (!strcmp(key, "present_mode")) g_settings.present_fifo = !strcmp(val, "fifo");
+        else if (!strcmp(key, "appear_distance")) g_settings.appear_dist = atoi(val);
+        else if (!strcmp(key, "loading_distance")) g_settings.load_dist = atoi(val);
         else if (!strcmp(key, "graphics_card")) strlcpy(g_settings.gpu_name, val, sizeof g_settings.gpu_name);
         else if (!strcmp(key, "graphics_api")) g_settings.dx12 = !strcmp(val, "dx12");
         else if (!strncmp(key, "gpu_", 4)) {  // Compatibility: gpu_dynamic_vertex / gpu_overlap / ... = auto|on|off
@@ -472,6 +475,9 @@ void settings_load(void) {
     if (g_settings.rumble_strength < 25 || g_settings.rumble_strength > 100) g_settings.rumble_strength = 100;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
     settings_env_overrides();
+    for (int *p = &g_settings.appear_dist; p; p = p == &g_settings.appear_dist ? &g_settings.load_dist : NULL)
+        if (*p != 150 && *p != 200 && *p != 300) *p = 100;
+    if (g_settings.load_dist > 200) g_settings.load_dist = 200;
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
     {   // F1 > Compatibility choices that aren't Auto, and a chosen graphics card: a report's log shows them (#288 had
         // robust access 2 on, which Auto keeps off on AMD GPUs, and nothing in its log said so)
@@ -513,6 +519,7 @@ void settings_save(void) {
     fprintf(f, "present_mode = %s\n", g_settings.present_fifo ? "fifo" : "mailbox");
     fprintf(f, "graphics_card = %s\n", g_settings.gpu_name);  // (empty: Auto)
     fprintf(f, "graphics_api = %s\n", g_settings.dx12 ? "dx12" : "vulkan");
+    fprintf(f, "appear_distance = %d\nloading_distance = %d\n", g_settings.appear_dist, g_settings.load_dist);
     {
         static const char *const names[GPU_COMPAT_N] = {"gpu_dynamic_vertex", "gpu_overlap", "gpu_straight_shaders", "gpu_xfb_mirror",
             "gpu_robust_access", "gpu_texture_prefetch", "gpu_prepare_shaders", "gpu_pages_outside"};

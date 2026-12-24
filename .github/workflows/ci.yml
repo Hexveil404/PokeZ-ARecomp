@@ -90,6 +90,8 @@ jobs:
         run: python3 tools/test_pace.py
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
         run: python3 tools/test_frame_step.py
+      - name: Appear and loading distance, draw distance (made-up scene files)
+        run: python3 tools/test_pop_in.py
       - name: Update notes' game-code marker (the start screen's "compiled again" warning)
         run: |
           clang -std=gnu11 -O1 tools/test_update_marker.c -o build/test-update-marker

@@ -1507,6 +1507,48 @@ extern "C" void launcher_drawdist_kick(void) {
                     g_drawdist_proc ? "being made (cache/drawdist.log)" : "zaprompts didn't start");
 }
 
+// F1 > Appear distance, Loading distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
+// about ten seconds) when one isn't the game's and none was made for this data and choice (cache/popin.src). Log:
+// cache/popin.log.
+static PlatProc g_popin_proc;
+static int g_popin_making;  // (what g_popin_proc makes: appear * 1000 + load)
+static int popin_choice(void) { return g_settings.appear_dist * 1000 + g_settings.load_dist; }
+extern "C" int launcher_popin_state(void) {  // 0 nothing to do, 1 being made, 2 ready for the settings
+    if (g_popin_proc) {
+        if (plat_proc_wait(g_popin_proc, false) < 0) return 1;
+        g_popin_proc = 0;
+    }
+    int a = 0, l = 0, rules = 0;
+    FILE *f = fopen("cache/popin.new/.made", "rb");
+    if (!f) f = fopen("cache/popin/.made", "rb");
+    if (f) { if (fscanf(f, "%*s %d+%d+%d", &a, &l, &rules) != 3) a = 0; fclose(f); }
+    return a && rules == POPIN_RULES && a == g_settings.appear_dist && l == g_settings.load_dist ? 2 : 0;
+}
+extern "C" void launcher_popin_kick(void) {
+    char tool[1100], fa[32], fl[32];
+    if ((g_settings.appear_dist == 100 && g_settings.load_dist == 100) || g_root.empty() ||
+        helper_busy(&g_popin_proc, g_popin_making == popin_choice())) return;
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
+    char src[96] = "", had[96] = "";
+    struct stat sb;
+    if (stat(data.c_str(), &sb)) return;
+    snprintf(src, sizeof src, "%lld %lld %d+%d+%d", (long long)sb.st_size, (long long)sb.st_mtime, g_settings.appear_dist,
+             g_settings.load_dist, POPIN_RULES);
+    if (FILE *f = fopen("cache/popin.src", "rb")) { size_t n = fread(had, 1, sizeof had - 1, f); had[n] = 0; fclose(f); }
+    if (!strcmp(src, had) && launcher_popin_state() == 2) return;
+    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    mkdir("cache", 0755);
+    if (FILE *f = fopen("cache/popin.src", "wb")) fputs(src, f), fclose(f);
+    snprintf(fa, sizeof fa, "%g", g_settings.appear_dist / 100.0), snprintf(fl, sizeof fl, "%g", g_settings.load_dist / 100.0);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--popin", "cache/popin", "--appear", fa, "--load", fl, NULL};
+    g_popin_proc = plat_spawn(argv, "cache/popin.log", false);
+    g_popin_making = popin_choice();
+    rt_launcher_log("[launcher] appear + loading distance %d+%d%%: %s\n", g_settings.appear_dist, g_settings.load_dist,
+                    g_popin_proc ? "being made (cache/popin.log)" : "zaprompts didn't start");
+}
+
 // F1 > Content: cache/content made by zaprompts --content (tools/za/content_mod.py: the item, shop and evolution
 // tables, a second or two) when a choice is on and none was made for this data and choice (cache/content.src).
 // Log: cache/content.log.
@@ -1559,6 +1601,7 @@ extern "C" void launcher_prompts_kick(const char *root) {
     if (prompts_wanted()) make_prompts(false);
     launcher_maxlod_kick();
     launcher_drawdist_kick();
+    launcher_popin_kick();
     launcher_content_kick();
     launcher_verify_kick();
 }
@@ -3191,7 +3234,7 @@ static void shader_code_kick(void) {
 // failed on Windows ("being used by another process"): the old files couldn't be deleted nor written, and the
 // player's new package never took. Every helper that reads the game files is stopped before they're removed.
 static void stop_game_file_helpers(void) {
-    PlatProc *ps[] = {&g_verify_proc, &g_maxlod_proc, &g_drawdist_proc, &g_content_proc, &g_party_icons_proc,
+    PlatProc *ps[] = {&g_verify_proc, &g_maxlod_proc, &g_drawdist_proc, &g_popin_proc, &g_content_proc, &g_party_icons_proc,
                       &g_prompts_proc, &g_shader_code_proc};
     int n = 0;
     for (PlatProc *p : ps)
@@ -3325,6 +3368,7 @@ extern "C" void launcher_run(const char *root) {
     lang_update();
     launcher_maxlod_kick();  // (F1 > Full-detail models on and none made for this game yet: made now, in the background)
     launcher_drawdist_kick();  // (F1 > Draw distance: the same)
+    launcher_popin_kick();
     launcher_content_kick();   // (F1 > Content: the same)
     launcher_verify_kick();    // (the game files checked once for each copy: damaged_prompt)
     g_damaged_looked = false;

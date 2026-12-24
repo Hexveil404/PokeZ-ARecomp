@@ -285,7 +285,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[20][1100];  // seed + optional Xbox presentation + 15 user mods + full-detail models + draw distance + content
+static char layer_root[21][1100];  // seed + optional Xbox presentation + 15 user mods + full-detail models + draw distance + pop-in + content
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -405,6 +405,33 @@ static void drawdist_layer(void) {
     LOG("[fs] draw distance: %d%% (cache/drawdist)\n", pct);
 }
 
+// F1 > Appear distance, Loading distance: cache/popin/romfs, the world's scenes with their spawn triggers and streaming
+// distances scaled (tools/za/pop_in.py via zaprompts --popin). .made: the data.trpfs size and "<appear>+<load>" percent, "+" the rules it was made by
+int g_popin_appear = 100, g_popin_load = 100;  // (what this session plays with: F1)
+RT_ON_RESET(popin_reset) { g_popin_appear = g_popin_load = 100; }
+static void popin_layer(void) {
+    if (g_settings.appear_dist == 100 && g_settings.load_dist == 100) return;
+    char want[32], had[32] = "";
+    snprintf(want, sizeof want, "%d+%d+%d", g_settings.appear_dist, g_settings.load_dist, POPIN_RULES);
+    cache_take_new_for("cache/popin", want);
+    unsigned long long made = 0;
+    FILE *f = fopen("cache/popin/.made", "rb");
+    if (!f) { LOG("[fs] appear + loading distance %s%%: not made yet (cache/popin.log)\n", want); return; }
+    if (fscanf(f, "%llu %31s", &made, had) != 2) made = 0;
+    fclose(f);
+    RomFile *pack = NULL;
+    for (int i = 0; i < rom_nfiles && !pack; i++)
+        if (!strcmp(rom_files[i].path, "arc/data.trpfs")) pack = &rom_files[i];
+    if (!pack || pack->size != made || strcmp(had, want)) {
+        LOG("[fs] appear + loading distance %s%%: made for another game version or choice (%llu, %s): off until made again\n",
+            want, made, had);
+        return;
+    }
+    strlcpy(layer_root[nlayers++], "cache/popin/romfs", sizeof *layer_root);
+    g_popin_appear = g_settings.appear_dist, g_popin_load = g_settings.load_dist;
+    LOG("[fs] appear + loading distance: %s%% (cache/popin)\n", want);
+}
+
 // F1 > Content: cache/content/romfs, the item, shop and evolution tables with the Ranked Battle Mega Stones on sale for
 // Mega Shards and the trade evolutions that need no trade (tools/za/content_mod.py via zaprompts --content,
 // runtime/ui/launcher.mm launcher_content_kick). After the player's mods: a mod with the same table wins. Only for the
@@ -498,7 +525,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { maxlod_layer(); drawdist_layer(); content_layer(); return; }  // (no mods folder: ours still)
+    if (!d) { maxlod_layer(); drawdist_layer(); popin_layer(); content_layer(); return; }  // (no mods folder: ours still)
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -522,6 +549,7 @@ static void layer_init(void) {
     }
     maxlod_layer();
     drawdist_layer();
+    popin_layer();
     content_layer();
 }
 

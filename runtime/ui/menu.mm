@@ -25,6 +25,9 @@ extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
+extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
+extern "C" int launcher_popin_state(void);
+extern "C" int g_popin_appear, g_popin_load;
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
@@ -116,7 +119,7 @@ static void set_open(bool open);
 struct RestartSnap {
     int gpu_compat[GPU_COMPAT_N];
     char gpu_name[256];
-    int video_rec, opmode, shadow_res, language, draw_dist;
+    int video_rec, opmode, shadow_res, language, draw_dist, appear_dist, load_dist;
     bool dx12, full_detail;
 };
 static RestartSnap g_rs;      // (taken when F1 opens in game, and on Apply)
@@ -130,6 +133,7 @@ static void rs_take(RestartSnap *r) {
     r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode, r->shadow_res = g_settings.shadow_res;
     r->language = g_settings.language, r->dx12 = g_settings.dx12, r->full_detail = g_settings.full_detail;
     r->draw_dist = g_settings.draw_dist;
+    r->appear_dist = g_settings.appear_dist, r->load_dist = g_settings.load_dist;
 }
 static void rs_put(const RestartSnap *r) {
     memcpy(g_settings.gpu_compat, r->gpu_compat, sizeof r->gpu_compat);
@@ -137,6 +141,7 @@ static void rs_put(const RestartSnap *r) {
     g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode, g_settings.shadow_res = r->shadow_res;
     g_settings.language = r->language, g_settings.dx12 = r->dx12, g_settings.full_detail = r->full_detail;
     g_settings.draw_dist = r->draw_dist;
+    g_settings.appear_dist = r->appear_dist, g_settings.load_dist = r->load_dist;
 }
 static bool rs_pending(void) {
     if (!g_rs_taken) return false;
@@ -681,6 +686,43 @@ static void tab_display(bool in_game) {
                 if (g_settings.draw_dist != 100 && st == 1)
                     opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
                 else if (st == 2 && in_game && g_settings.draw_dist != g_drawdist_pct)
+                    opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
+            }
+            {   // cache/popin (runtime/ui/launcher.mm launcher_popin_kick), layered from the next start
+                static const int pcts[] = {100, 150, 200, 300};
+                const char *ds[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
+                int ai = 0, li = 0, wa = g_settings.appear_dist, wl = g_settings.load_dist;
+                for (int i = 1; i < 4; i++) {
+                    if (wa == pcts[i]) ai = i;
+                    if (wl == pcts[i]) li = i;
+                }
+                if (opt_choice(TR("Appear distance", "Distância de surgimento"), &ai, ds, 4, 0,
+                               TR("How far away people and Pokémon appear: about 50 m in the game, times this. Item balls "
+                                  "and field objects go up to 1.5x. Trainers and random items keep the game's distance.\n"
+                                  "CPU: medium at 2x, high at 3x. GPU: low.\n"
+                                  "Made from your game files in about ten seconds; applies from the next start.",
+                                  "A que distância pessoas e Pokémon surgem: cerca de 50 m no jogo, vezes este valor. "
+                                  "Itens e objetos de campo vão até 1.5x. Treinadores e itens aleatórios ficam com a do "
+                                  "jogo.\nCPU: médio em 2x, alto em 3x. GPU: baixo.\n"
+                                  "Feito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir da "
+                                  "próxima abertura.")))
+                    g_settings.appear_dist = pcts[ai];
+                if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 3, 0,
+                               TR("How far away detailed parts of the city and the wild zones load: about 70 to 250 m in "
+                                  "the game, times this.\nCPU: low. GPU: low to medium. Memory: medium.\n"
+                                  "Made from your game files in about ten seconds; applies from the next start.",
+                                  "A que distância partes detalhadas da cidade e das zonas selvagens são carregadas: cerca "
+                                  "de 70 a 250 m no jogo, vezes este valor.\nCPU: baixo. GPU: baixo a médio. Memória: "
+                                  "médio.\nFeito a partir dos seus arquivos do jogo em cerca de dez segundos; vale a partir "
+                                  "da próxima abertura.")))
+                    g_settings.load_dist = pcts[li];
+                if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
+                int st = launcher_popin_state();
+                bool own = g_settings.appear_dist == 100 && g_settings.load_dist == 100;
+                if (!own && st == 1)
+                    opt_note(TR("Preparing the distances...", "Preparando as distâncias..."));
+                else if (!own && st == 2 && in_game &&
+                         (g_settings.appear_dist != g_popin_appear || g_settings.load_dist != g_popin_load))
                     opt_note(TR("Ready: applies from the next start.", "Pronto: vale a partir da próxima abertura."));
             }
             if (in_game && g_settings.fps60 && g_fps60_fell_back)

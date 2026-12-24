@@ -138,8 +138,11 @@ def levels(nat, t):
 
 
 # ------------------------------------------------------------------ .dds files
-def dds_header(w, h, dxgi, n, top):
-    return struct.pack('<4s7I44x', b'DDS ', 124, 0xA1007 if dxgi not in (28, 29) else 0x2100F, h, w, top, 0, n) + \
+MARK = b'ZA Recomp HD pack'  # (in the unused bytes of each header here: made_by())
+
+
+def dds_header(w, h, dxgi, n, top, mark=b''):
+    return struct.pack('<4s7I44s', b'DDS ', 124, 0xA1007 if dxgi not in (28, 29) else 0x2100F, h, w, top, 0, n, mark) + \
         struct.pack('<2I4s5I', 32, 4, b'DX10', 0, 0, 0, 0, 0) + \
         struct.pack('<5I', 0x1000 | (0x400008 if n > 1 else 0), 0, 0, 0, 0) + struct.pack('<5I', dxgi, 3, 0, 1, 0)
 
@@ -159,6 +162,48 @@ def dds_info(path):
         return (w, h, dxgi, n) if n < 16 and os.path.getsize(path) == 148 + dds_size(w, h, dxgi, n) else None
     except OSError:
         return None
+
+
+def made_by(path):
+    """'ours', 'older' (without the mark, but with the header this file wrote before there was one: older() says if it is
+    ours) or None. A player's own texture can be in the pack's folder, under the same name: only ours are replaced or
+    deleted, and what is in doubt stays. runtime/ui/hdpack_files.h says more, and has to agree"""
+    try:
+        with open(path, 'rb') as f: d = f.read(148)
+    except OSError: return None
+    if not d.strip(b'\0'): return 'ours'  # (nothing in it: the power went off while it was written)
+    if len(d) < 148 or d[:4] != b'DDS ': return None
+    if d[32:].startswith(MARK): return 'ours'
+    (h, w), n, dxgi = struct.unpack_from('<2I', d, 12), *struct.unpack_from('<I', d, 28), *struct.unpack_from('<I', d, 128)
+    return 'older' if dxgi in DXGI_NAME and d == dds_header(w, h, dxgi, n, dds_size(w, h, dxgi, 1) & 0xffffffff) else None
+
+
+def older(folder):
+    """{hash: time} of the files without the mark that are ours all the same: made between .recipe and .made or .models.
+    Written down (.older) the first time, before this run changes those three"""
+    path = os.path.join(folder, '.older')
+    def when(f):
+        try: return os.stat(os.path.join(folder, f)).st_mtime
+        except OSError: return None
+    if os.path.exists(path):
+        with open(path, encoding='ascii', errors='replace') as f: return {l.split()[0]: int(l.split()[1]) for l in f if re.fullmatch(r'[0-9a-f]{16} \d+\n', l)}
+    first, last, got = when('.recipe'), max(filter(None, map(when, ('.made', '.models'))), default=None), {}
+    for f in os.listdir(folder) if first and last else ():
+        t = when(f) if re.fullmatch(r'[0-9a-f]{16}\.dds', f) else None
+        if t and first - 60 <= t <= last + 60 and made_by(os.path.join(folder, f)) == 'older': got[f[:16]] = int(t)
+    with open(path + '.part', 'w', encoding='ascii', newline='\n') as f: f.writelines(f'{h} {t}\n' for h, t in sorted(got.items()))
+    os.replace(path + '.part', path)
+    return got
+
+
+def fresh(path):
+    """an empty folder of this name, or of one like it while another program (an antivirus) holds a file in the old one"""
+    for i in range(1000):
+        p = f'{path}{i or ""}'
+        shutil.rmtree(p, ignore_errors=True)
+        try: os.makedirs(p); return p
+        except (FileExistsError, PermissionError) as e: why = e
+    raise why
 
 
 def decode(fmt, w, h, raw):
@@ -512,23 +557,23 @@ class Tools:
 
     def works(s, work, look=None, dxgi=None):
         """one small picture through the upscaler (look) or the encoder (dxgi): does it come out, and as it went in?"""
-        shutil.rmtree(os.path.join(work, 'try'), ignore_errors=True)
-        os.makedirs(os.path.join(work, 'try', 'in')), os.makedirs(os.path.join(work, 'try', 'out'))
+        t = os.path.basename(fresh(os.path.join(work, 'try')))
+        os.makedirs(os.path.join(work, t, 'in')), os.makedirs(os.path.join(work, t, 'out'))
         # (a ramp in each colour, all of the range: black, noise, grey and swapped colours are all far from it)
         up = np.broadcast_to(np.arange(0, 256, 4), (64, 64))
         pic = np.dstack([up, up.T, up[:, ::-1]]).astype(np.uint8)
         try:
             if look:
-                Image.fromarray(pic).save(os.path.join(work, 'try', 'in', 't.png'))
-                s.enlarge(look, work, 'try/in', 'try/out')
-                with Image.open(os.path.join(work, 'try', 'out', 't.png')) as im: got = np.asarray(im.convert('RGB'))
+                Image.fromarray(pic).save(os.path.join(work, t, 'in', 't.png'))
+                s.enlarge(look, work, t + '/in', t + '/out')
+                with Image.open(os.path.join(work, t, 'out', 't.png')) as im: got = np.asarray(im.convert('RGB'))
                 bad = got.shape != (64 * look.x, 64 * look.x, 3) or unlike(got, pic)
             else:
                 kind, srgb = next((k, dxgi != f[2]) for k, f in FMT.items() if dxgi in f[2:4])
-                with open(os.path.join(work, 'try', 'in', 't.dds'), 'wb') as f:
+                with open(os.path.join(work, t, 'in', 't.dds'), 'wb') as f:
                     f.write(dds_header(64, 64, 29 if srgb else 28, 1, 256) + np.dstack([pic, np.full((64, 64), 255, np.uint8)]).tobytes())
-                s.encode(work, ['try/in/t.dds'], dxgi, False, 'try/out')
-                out = os.path.join(work, 'try', 'out', 't.dds')
+                s.encode(work, [t + '/in/t.dds'], dxgi, False, t + '/out')
+                out = os.path.join(work, t, 'out', 't.dds')
                 if dds_info(out) != (64, 64, dxgi, 1): return False
                 with open(out, 'rb') as f: got = decode(kind << 8, 64, 64, f.read()[148:])[..., :3]
                 bad = unlike(got, pic[..., :got.shape[2]])
@@ -647,6 +692,7 @@ class Maker:
         s.failed, s.flat, s.made, s.holds, s.redo = [], 0, 0, 'part -', False
         s.blame = collections.Counter()  # (exit code -> textures that failed for it)
         s.models = {}  # (hash -> the model that made its file: .models)
+        s.older, s.stay = {}, set()  # (older(); the textures with a file that isn't ours: it stays)
         s.clock, s.at = collections.Counter(), time.time()
 
     def recipe(s): return json.dumps([REVISION, s.looks], sort_keys=True)
@@ -661,9 +707,20 @@ class Maker:
         """is its file known to be made with another model than this?"""
         return s.models.get('%016x' % pic.hash, look.model or 'none') != (look.model or 'none')
 
+    def ours(s, path):
+        by = made_by(path)
+        try: return by == 'ours' or (by == 'older' and abs(s.older.get(os.path.basename(path)[:16], -9) - os.stat(path).st_mtime) <= 2)
+        except OSError: return False
+
+    def theirs(s, pic):
+        """is there a file of the player's own for it, or one that may be?"""
+        return os.path.lexists(s.file(pic)) and not s.ours(s.file(pic))
+
     def missing(s, todo, again):
         def redo(p, c): return s.redo and s.looks[c] == s.want[c] and s.other_model(p, s.want[c])  # (never for a stand-in)
-        return [j for j in todo if again or not s.is_done(j[0], s.looks[j[1]]) or redo(j[0], j[1])]
+        left = [j for j in todo if again or not s.is_done(j[0], s.looks[j[1]]) or redo(j[0], j[1])]
+        s.stay = {j[0].hash for j in left if s.theirs(j[0])}
+        return [j for j in left if j[0].hash not in s.stay]
 
     def select(s, only=None, lang=None, name=None, sample=0, count=False):
         """[(Pic, class, Use)] to have in the pack; prints the counts"""
@@ -702,6 +759,7 @@ class Maker:
             if f.startswith(s.mine): shutil.rmtree(os.path.join(s.parent, f), ignore_errors=True)
         for d in (s.out, s.work): os.makedirs(d, exist_ok=True)
         try:
+            s.older = older(s.out)
             with open(os.path.join(s.out, '.models'), 'a+', encoding='ascii', errors='replace', buffering=1) as s.record:
                 s.record.seek(0)
                 lines = s.record.read().split('\n')
@@ -716,7 +774,8 @@ class Maker:
 
     def make(s, todo, again, rec, old, there):
         for f in there:  # (a file being written when an earlier run was stopped)
-            if re.fullmatch(r'[0-9a-f]{16}\.dds\.part', f): os.remove(os.path.join(s.out, f))
+            if re.fullmatch(r'\.[0-9a-f]{16}\.part', f) or (re.fullmatch(r'[0-9a-f]{16}\.dds\.part', f) and s.ours(os.path.join(s.out, f))):
+                os.remove(os.path.join(s.out, f))
         if os.path.exists(rec):
             with open(rec, encoding='utf-8') as f: old = f.read()
         left = s.missing(todo, again)
@@ -747,7 +806,8 @@ class Maker:
             with open(end) as f: was = f.read().split()
             if 'part' in was or was[:2] + was[4:6] != [str(s.game.size), REVISION, *s.holds.split()]: os.remove(end)
         if not old or again:
-            with open(rec, 'w', encoding='utf-8') as f: f.write(s.recipe())
+            with open(rec + '.part', 'w', encoding='utf-8') as f: f.write(s.recipe())
+            os.replace(rec + '.part', rec)
         log(f'{len(todo)} textures in the pack, {len(todo) - len(left)} there already, {need / 1e9:.2f} GB to write')
         cost = lambda j: j[0].w * j[0].h * COST.get(s.looks[j[1]].model, 1.0) + COST_EACH
         # (the percent is of the whole pack's work, so a run that goes on starts where the last one was)
@@ -766,7 +826,8 @@ class Maker:
         s.mostly(len(todo) - s.flat)
         log('time:', ', '.join(f'{k} {v:.0f} s' for k, v in s.clock.items()))
         for pic, why in s.failed: log(f'failed: {pic.hash:016x} {pic.name}: {why}')
-        other = sum(s.other_model(p, s.want[c]) and s.is_done(p, s.want[c]) for p, c, _ in todo)
+        if s.stay: log(f'{len(s.stay)} have a file that was not made here, or may not have been: it stays as it is')
+        other = sum(s.other_model(p, s.want[c]) and s.is_done(p, s.want[c]) and not s.theirs(p) for p, c, _ in todo)
         if other: log(f'{other} were made with another model than wanted (--redo makes them anew)')
         with open(end + '.part', 'w') as f:
             f.write(f'{s.game.size} {REVISION} {len(todo) - len(s.failed) - s.flat} {len(s.failed)} {s.holds} {other}\n')
@@ -830,11 +891,8 @@ class Maker:
 
     def batch(s, batch):
         look, s.at = s.looks[batch[0][1]], time.time()
-        dirs = [os.path.join(s.work, d) for d in ('in', 'up', 'raw', 'enc')]
-        for d in dirs:
-            shutil.rmtree(d, ignore_errors=True)
-            os.makedirs(d)
-        src, up, raw, enc = dirs
+        src, up, raw, enc = (fresh(os.path.join(s.work, d)) for d in ('in', 'up', 'raw', 'enc'))
+        base = os.path.basename  # (the tools run in the work folder)
         want = {(j[0].where, j[0].nth): j for j in batch}
         texs = []
         for where, _, d in s.game.files({j[0].where for j in batch}):
@@ -850,12 +908,14 @@ class Maker:
         if look.model and jobs:
             s.each(lambda j: Image.fromarray(j.rgb).save(png(j, src), compress_level=1), jobs)
             for go in range(3):  # (what is missing is asked for again: a driver reset or a crash ends a run half way)
-                s.tools.enlarge(look, s.work, 'in', 'up')
+                s.tools.enlarge(look, s.work, base(src), base(up))
                 left = [j for j in jobs if not os.path.exists(png(j, up))]
                 if len(left) == len(jobs) and go: why = str(s.tools.log); s.nothing(5, len(jobs), look=look); s.tools.log = why; break
                 if not left: break
                 for f in os.listdir(src):
-                    if os.path.exists(os.path.join(up, f)): os.remove(os.path.join(src, f))
+                    if os.path.exists(os.path.join(up, f)):
+                        try: os.remove(os.path.join(src, f))
+                        except OSError: pass  # (held: it is only enlarged again)
             for j in left: s.fail(j.pic, 'the upscaler made no picture: ' + str(s.tools.log), 5)
             jobs = [j for j in jobs if os.path.exists(png(j, up))]
         s.lap('enlarging')
@@ -876,7 +936,7 @@ class Maker:
         s.lap('finishing')
         for (dxgi, all_levels), g in groups.items():
             for go in range(2):
-                s.tools.encode(s.work, [f'raw/{name[id(j)]}.dds' for j, _, _ in g], dxgi, all_levels, 'enc')
+                s.tools.encode(s.work, [f'{base(raw)}/{name[id(j)]}.dds' for j, _, _ in g], dxgi, all_levels, base(enc))
                 if any(os.path.exists(os.path.join(enc, name[id(j)] + '.dds')) for j, _, _ in g): s.dry[6] = 0; break
             else: why = str(s.tools.log); s.nothing(6, len(g), dxgi=dxgi); s.tools.log = why
             s.lap('encoding')
@@ -891,10 +951,11 @@ class Maker:
             raise ValueError(f'the encoder made no whole file: {s.tools.log}')
         with open(path, 'rb') as f: d = f.read()[148:]
         if below == 'game': d, n = d + b''.join(j.levels), 1 + len(j.levels)
-        dst = s.file(j.pic)
-        with open(dst + '.part', 'wb') as f:
-            f.write(dds_header(w, h, dxgi, n, dds_size(w, h, dxgi, 1)) + d)
-        os.replace(dst + '.part', dst)
+        dst, part = s.file(j.pic), os.path.join(s.out, '.%016x.part' % j.pic.hash)
+        with open(part, 'wb') as f:
+            f.write(dds_header(w, h, dxgi, n, dds_size(w, h, dxgi, 1), MARK) + d)
+        if s.theirs(j.pic): s.stay.add(j.pic.hash); os.remove(part); return  # (put there since this run began)
+        os.replace(part, dst)
         s.models['%016x' % j.pic.hash] = look.model or 'none'
         s.record.write(f'{j.pic.hash:016x} {look.model or "none"}\n')
         s.made += 1

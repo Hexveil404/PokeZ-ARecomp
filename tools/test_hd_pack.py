@@ -1,10 +1,12 @@
 """The HD texture pack maker (tools/za/hd_pack.py) on synthetic textures and materials, no game data and without the
 real upscaler and encoder: what is taken and what isn't, colour under alpha 0 kept for opaque materials and filled from
 the edge for cut-outs, tiling textures without a seam, the files' formats and levels, and a run that is stopped, cut
-short, short of space or whose tools fail. Needs numpy, Pillow and a C compiler (hd_native)."""
+short, short of space or whose tools fail, and a player's own textures in the pack's folder, which stay, also when the
+pack is removed (runtime/ui/hdpack_files.h). Needs numpy, Pillow, a C compiler (hd_native) and a C++ one ($CXX)."""
 import os
 import shutil
 import struct
+import subprocess
 import sys
 import tempfile
 
@@ -285,7 +287,7 @@ try:
                 assert src in (28, 29)
                 n = max(w, h).bit_length() if arg('-m') == '0' else 1
                 d = H.dds_header(w, h, dxgi, n, 0) + b'\7' * H.dds_size(w, h, dxgi, n)
-                if f.endswith('try/in/t.dds') and not s.blank:
+                if f.endswith('in/t.dds') and not s.blank:
                     with open(f, 'rb') as o: d = d[:148] + bc7(np.frombuffer(o.read()[148:], np.uint8).reshape(h, w, 4))
                 with open(os.path.join(dst, os.path.basename(f)), 'wb') as o: o.write(d[:-1] if i in s.broken and len(files) > 1 else d)
 
@@ -319,12 +321,13 @@ try:
         'wall': (128, 128, 72, 8), 'icon1': (128, 64, 98, 8), 'icon2': (64, 64, 98, 7), 'shape': (64, 64, 80, 1), 'flat': None}
     d = open(name['wall'], 'rb').read()
     assert d.endswith(b''.join(bc1))  # (the game's own levels, as they are, under the new one)
-    assert not [f for f in os.listdir(out) if not f.endswith('.dds') and f not in ('.recipe', '.made', '.models')]
+    assert not [f for f in os.listdir(out) if not f.endswith('.dds') and f not in ('.recipe', '.made', '.models', '.older')]
 
     # (stopped half way: what is whole stays, what was cut or half written is made again)
     os.remove(name['icon1'])
     with open(name['shape'], 'r+b') as f: f.truncate(200)
-    open(name['icon2'] + '.part', 'wb').close()
+    cut = [name['icon2'] + '.part', os.path.join(out, '.' + os.path.basename(name['icon2'])[:16] + '.part')]
+    for f in cut: open(f, 'wb').close()
     before = os.stat(name['wall']).st_mtime_ns
     told, tell = [], H.Progress.__call__
     H.Progress.__call__ = lambda s, *a, **k: (told.append(a), tell(s, *a, **k))
@@ -333,7 +336,7 @@ try:
     first = next(a for a in told if a[0] == 'make')  # (the percent goes on where it was: two are there)
     assert first[1:4] == (2, 5, 0) and 30 < first[4] < 70, first
     assert rc == 0 and mk.made == 2 and H.dds_info(name['icon1']) and H.dds_info(name['shape'])
-    assert os.stat(name['wall']).st_mtime_ns == before and not os.path.exists(name['icon2'] + '.part')
+    assert os.stat(name['wall']).st_mtime_ns == before and not any(map(os.path.exists, cut))
 
     # (one picture the upscaler never makes, one file the encoder cuts: named, counted, and the rest is there)
     for f in name.values():
@@ -395,7 +398,7 @@ try:
     late = Tools()
     works = late.works
     late.works = lambda *a, **k: works(*a, **k) if not late.mute else False
-    enc, late.encode = late.encode, lambda work, files, *a: (setattr(late, 'mute', files != ['try/in/t.dds']), enc(work, files, *a))
+    enc, late.encode = late.encode, lambda work, files, *a: (setattr(late, 'mute', not files[0].endswith('in/t.dds')), enc(work, files, *a))
     assert os.path.exists(os.path.join(out, '.made'))
     stops(6, lambda: run(late, again=True))
     assert not os.path.exists(os.path.join(out, '.made'))  # (not finished: not said to be)
@@ -507,6 +510,95 @@ try:
     slow = [(60 * i, 10 * i) for i in range(11)] + [(600 + 60 * i, 100 + 5 * i) for i in range(1, 21)]
     assert H.time_left(slow, 1000) == 9600, H.time_left(slow, 1000)
 
+    # ---- a player's own textures in the pack's folder, under our names: neither replaced nor deleted
+    full = lambda again=False, t=None: run(t or Tools(), again)
+    def dds(w, h, depth=0): return bytearray(H.dds_header(w, h, 98, 1, H.dds_size(w, h, 98, 1)) + b'\5' * H.dds_size(w, h, 98, 1))
+    def put(path, data, t=None):
+        with open(path, 'wb') as f: f.write(data)
+        if t: os.utime(path, (t, t))
+    def get(path):
+        with open(path, 'rb') as f: return f.read()
+    shutil.rmtree(out)
+    assert full()[0] == 0
+    pack = {n: name[n] for n in ('wall', 'icon1', 'icon2', 'shape')}
+    assert {H.made_by(f) for f in pack.values()} == {'ours'} and not get(os.path.join(out, '.older'))
+    mine, conv = dds(32, 32), dds(256, 256)
+    conv[24] = 1  # (texconv's header: depth 1)
+    put(name['icon1'], mine), put(name['wall'], conv)
+    assert H.made_by(name['icon1']) == 'older' and H.made_by(name['wall']) is None
+    for again, made in ((False, 0), (True, 2)):
+        t = Tools()
+        rc, mk = full(again, t)
+        assert t.calls == bool(made)  # (icon2; nothing is enlarged for a file that stays)
+        assert rc == 0 and mk.made == made and len(mk.stay) == 2 and get(name['icon1']) == mine and get(name['wall']) == conv
+    # (put there while the pack is made; nothing but zeros, after a power cut, is nobody's)
+    put(name['shape'], bytes(500))
+    late = Tools()
+    late.enlarge = lambda look, work, *a: (put(name['icon2'], mine), H.Tools.enlarge(late, look, work, *a))
+    os.remove(name['icon2'])
+    rc, mk = full(t=late)
+    assert rc == 0 and mk.made == 1 and get(name['icon2']) == mine and H.made_by(name['shape']) == 'ours'
+
+    # (a pack of a version without the mark: known by header and time, once. The player's have the same header here)
+    def bare():
+        shutil.rmtree(out)
+        assert full()[0] == 0
+        for f in ('.models', '.older'): os.remove(os.path.join(out, f))
+        t = int(os.stat(os.path.join(out, '.made')).st_mtime) - 90000
+        for n, f in pack.items():
+            d = get(f)
+            put(f, d[:32] + bytes(44) + d[76:], t + 500)
+        put(name['icon1'], mine, t - 5000)  # (downloaded long ago)
+        put(name['wall'], get(name['wall'])[:-9], t + 600)  # (ours, cut)
+        for f, d in (('.recipe', 0), ('.made', 1000)): os.utime(os.path.join(out, f), (t + d, t + d))
+        return t
+    t = bare()
+    rc, mk = full()
+    listed = {l.split()[0]: int(l.split()[1]) for l in get(os.path.join(out, '.older')).decode().split('\n') if l}
+    assert listed == {os.path.basename(pack[n])[:16]: t + (600 if n == 'wall' else 500) for n in ('wall', 'icon2', 'shape')}, listed
+    assert rc == 0 and mk.made == 1 and H.made_by(name['wall']) == 'ours' and get(name['icon1']) == mine
+    put(name['icon2'], mine)  # (put there since: listed, but of another time)
+    assert full()[1].made == 0 and get(name['icon2']) == mine
+
+    # Remove, in the start screen: the same rule, in its own words
+    cxx = os.environ.get('CXX') or next(c for c in ('clang++', 'g++', 'c++') if shutil.which(c))
+    exe = os.path.join(tmp, 'remove.exe')
+    with open(os.path.join(tmp, 'remove.cpp'), 'w') as f:
+        f.write('#include "hdpack_files.h"\nint main(int n, char **) { if (n > 1) return hdpf_older("pack").empty(); '
+                'HdpfRemoved r = hdpf_remove("pack", [] { return false; }); printf("%d %lld", r.ok, r.left); }\n')
+    ui = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'runtime', 'ui')
+    subprocess.check_call([cxx, '-std=c++20', '-O1', '-Wall', '-I', ui, os.path.join(tmp, 'remove.cpp'), '-o', exe])
+    left = lambda: sorted(os.listdir(out)) if os.path.isdir(out) else None
+    def remove(): return subprocess.run([exe], cwd=home, stdout=subprocess.PIPE, text=True, check=True).stdout
+    shutil.rmtree(out)
+    assert full()[0] == 0 and remove() == '1 0' and left() is None and remove() == '0 0'
+    assert full()[0] == 0
+    put(name['icon1'], conv), put(name['shape'], bytes(9)), put(os.path.join(out, '.0123456789abcdef.part'), b'x'), put(os.path.join(out, 'a.PNG'), b'x')
+    assert remove() == '1 2' and left() == sorted(['a.PNG', os.path.basename(name['icon1'])]) and get(name['icon1']) == conv
+    stops(7, full)  # (what is left there is a player's folder now)
+    bare()
+    H.older(out)
+    ours = get(os.path.join(out, '.older'))
+    os.remove(os.path.join(out, '.older'))
+    assert subprocess.run([exe, 'older'], cwd=home).returncode == 0 and get(os.path.join(out, '.older')) == ours and ours
+    os.remove(os.path.join(out, '.made'))  # (as after a removal that was cut short: the list is there already)
+    put(name['icon2'], conv[:24] + bytes(1) + conv[25:])  # (put there since: our header and listed, but of another time)
+    assert remove() == '1 2' and left() == sorted(os.path.basename(name[n]) for n in ('icon1', 'icon2')) and get(name['icon1']) == mine
+    shutil.rmtree(out)
+
+    # (an antivirus that has a work file open, of the first tries and of each batch: they go on in a new folder)
+    held, holds = [], Tools()
+    def hold(work, d):
+        held.append(open(os.path.join(work, d, sorted(os.listdir(os.path.join(work, d)))[0]), 'rb'))
+    enl, enc = holds.enlarge, holds.encode
+    holds.enlarge = lambda look, work, src, dst: (hold(work, src), enl(look, work, src, dst))
+    holds.encode = lambda work, files, dxgi, lv, dst: (hold(work, os.path.dirname(files[0])), enc(work, files, dxgi, lv, dst))
+    try: rc, mk = full(t=holds)
+    finally:
+        for f in held: f.close()
+    assert rc == 0 and mk.made == 4 and len(held) > 6
+    assert full(True)[0] == 0 and os.listdir(work) == ['mine.txt']  # (what was held then is cleared by the next run)
+
     # (large pictures wait for each other)
     room, most, now, lock = H.Room(4 << 20), [0], [0], H.threading.Lock()
     def big(n):
@@ -518,4 +610,4 @@ try:
     assert most[0] == 9 << 20, most
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
-print('PASS: HD pack - selection, colour under alpha 0, cut-out edges, tiling, shapes, formats and levels, stopped and failed runs')
+print('PASS: HD pack - selection, colour under alpha 0, cut-out edges, tiling, shapes, formats and levels, stopped and failed runs, a player\'s own files')

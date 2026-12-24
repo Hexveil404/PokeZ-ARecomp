@@ -16,6 +16,7 @@
 // .made: there once a run finished, "<data size> <revision> <made> <failed> <ui|all|part> <languages> <made with another
 // model than the city's>". cache/hdpack.lock, textures/hd/made.lock: HdpLock.
 #include "../cache_sha256.h"
+#include "hdpack_files.h"
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
@@ -30,7 +31,7 @@
 #define HDP_NOMOS "4xNomosWebPhoto_esrgan_fp16"
 
 enum { HDP_IDLE, HDP_DOWNLOAD, HDP_UNPACK, HDP_SCAN, HDP_MAKE, HDP_REMOVE };  // what the thread does now
-enum { HDE_NONE, HDE_NET, HDE_SUM, HDE_UNPACK, HDE_GONE, HDE_SPACE, HDE_GPU, HDE_ENC, HDE_FOREIGN, HDE_HELPER, HDE_WRITE, HDE_REMOVE, HDE_NAME, HDE_BUSY, HDE_OTHER };
+enum { HDE_NONE, HDE_NET, HDE_SUM, HDE_UNPACK, HDE_GONE, HDE_SPACE, HDE_GPU, HDE_ENC, HDE_FOREIGN, HDE_HELPER, HDE_WRITE, HDE_REMOVE, HDE_NAME, HDE_BUSY, HDE_LEFT, HDE_OTHER };
 
 struct HdpStatus {
     int err;                  // HDE_*: how the last run ended
@@ -38,6 +39,7 @@ struct HdpStatus {
     long long need_mb, free_mb;  // (HDE_SPACE)
     int code;                 // (HDE_OTHER: zaprompts' exit code; HDE_NET: the server's answer, 404, or curl's exit code)
     long long done, total;    // textures, or bytes while downloading
+    long long stay;           // (HDE_LEFT: so many files)
     int pct;                  // of the whole pack
     long long left = -1;      // seconds to go (-1: not known yet)
     bool plain;               // (this run) the city's model could not be had: made with the upscaler's own
@@ -370,30 +372,6 @@ static void hdp_make(void) {
     throw HdpError{r == 5 ? HDE_GPU : r == 6 ? HDE_ENC : r == 7 ? HDE_FOREIGN : r == 8 ? HDE_NAME : r == 9 ? HDE_BUSY : HDE_OTHER, "", r};
 }
 
-// Only what the pack maker made, and only from a folder with its mark, which goes last: whatever else a player put there
-// stays, and a removal that was cut short can go on. -> false: some could not be deleted
-static bool hdp_remove(void) {
-    if (!file_exists(HDP_DIR "/.recipe")) return false;
-    std::error_code ec;
-    std::vector<fs::path> made;
-    for (auto it = fs::directory_iterator(HDP_DIR, ec); !ec && it != fs::directory_iterator(); it.increment(ec)) {
-        std::string n = it->path().filename().u8string();
-        size_t hex = strspn(n.c_str(), "0123456789abcdef");
-        if (hex == 16 && (n.substr(16) == ".dds" || n.substr(16) == ".dds.part")) made.push_back(it->path());
-    }
-    remove(HDP_DIR "/.made"), remove(HDP_DIR "/.made.part"), remove(HDP_DIR "/.models");
-    bool ok = !ec;
-    for (auto &p : made) {
-        if (g_hdp_stop) throw HdpStopped();
-        std::error_code e;
-        fs::remove(p, e);
-        ok = ok && !e;
-    }
-    if (!ok || remove(HDP_DIR "/.recipe")) return false;
-    fs::remove(HDP_DIR, ec);  // (not when something else is in it)
-    return true;
-}
-
 static pthread_t g_hdp_thread;
 static bool g_hdp_joinable;
 static void *hdp_thread(void *remove_it) {
@@ -410,8 +388,12 @@ static void *hdp_thread(void *remove_it) {
         rt_launcher_log("[hdpack] %s can't be written to\n", e.file.c_str());
     } else if (remove_it) {
         g_hdp_now = HDP_REMOVE;
-        try { if (!hdp_remove()) e.err = HDE_REMOVE; } catch (const HdpStopped &) {}
-        rt_launcher_log("[hdpack] " HDP_DIR " %s\n", e.err ? "could not be removed completely" : "removed");
+        const HdpfRemoved r = hdpf_remove(HDP_DIR, [] { return g_hdp_stop.load(); });
+        if (!r.stopped) e.err = !r.ok ? HDE_REMOVE : r.left ? HDE_LEFT : HDE_NONE;
+        rt_launcher_log("[hdpack] " HDP_DIR " %s, %lld files not made here stay\n", r.stopped ? "stopped" : r.ok ? "removed" : "could not be removed completely", r.left);
+        pthread_mutex_lock(&g_hdp_lock);
+        g_hdp.stay = r.left;
+        pthread_mutex_unlock(&g_hdp_lock);
     } else {
         try {
             hdp_tools();
@@ -581,6 +563,10 @@ static std::string hdp_trouble(const HdpStatus &s) {
     case HDE_REMOVE:
         snprintf(b, sizeof b, "%s", UI_TR("Some files in " HDP_DIR " could not be deleted. Close the programs that use them and try again.",
                                           "Alguns arquivos em " HDP_DIR " não puderam ser apagados. Feche os programas que usam eles e tente de novo."));
+        break;
+    case HDE_LEFT:
+        snprintf(b, sizeof b, UI_TR("The pack is removed. Files that stay in " HDP_DIR ": %lld. They were not made here, or that is not certain.",
+                                    "O pacote foi removido. Arquivos que ficam em " HDP_DIR ": %lld. Não foram feitos aqui, ou não há certeza."), s.stay);
         break;
     case HDE_NAME:
         snprintf(b, sizeof b, "%s", UI_TR("Real-ESRGAN cannot write to this folder, because Windows' own character set lacks letters in its "
@@ -763,7 +749,7 @@ void hdpack_rows(bool in_game) {
     const bool part = !st.ready && st.ours;
     const bool redo = have && g_hdp_want && st.other > 0;  // (some made with the stand-in for the city's model)
     HdpStatus say = st;
-    if (st.foreign) say.err = HDE_FOREIGN;
+    if (st.foreign && st.err != HDE_LEFT) say.err = HDE_FOREIGN;
     const std::string bad = busy ? "" : hdp_trouble(say);
     std::string value, label, note;
     char b[300];
@@ -772,7 +758,7 @@ void hdpack_rows(bool in_game) {
     else if (have && bad.empty()) label = UI_TR("Make the HD pack", "Fazer o pacote HD"), value = UI_TR("Ready", "Pronto");
     else if (part) snprintf(b, sizeof b, "%d%%", st.pct), label = UI_TR("Go on making the HD pack", "Continuar o pacote HD"), value = b;
     else snprintf(b, sizeof b, "%s", g_hdp_want ? "8 GB" : UI_TR("2.4 GB", "2,4 GB")), label = UI_TR("Make the HD pack", "Fazer o pacote HD"), value = b;
-    if (!bad.empty()) value = say.err == HDE_BUSY ? UI_TR("In use", "Em uso") : UI_TR("Failed", "Falhou"), opt_warn_next();
+    if (!bad.empty()) value = say.err == HDE_BUSY ? UI_TR("In use", "Em uso") : say.err == HDE_LEFT ? UI_TR("Removed", "Removido") : UI_TR("Failed", "Falhou"), opt_warn_next();
     if (busy)
         d = UI_TR("Stops it. What is made stays, and it goes on from there the next time. Play stops it as well.",
                   "Para agora. O que já foi feito fica, e da próxima vez continua daí. Jogar também para.");

@@ -3977,12 +3977,30 @@ static void mv_note_draw(Prog *pr) {
     mv_fx = part ? fx : 1, mv_fy = part ? fy : 1;
 }
 
-// (framegen.c) No made frames between the last frame's picture and this one's: no scene was drawn in one of them, or the
-// camera turned by more than 18 degrees
+// Where the camera of a view x projection stands: the point whose clip x, y and w are all 0 (Cramer's rule)
+static bool camera_at(const float m[16], float at[3]) {
+    const float *x = m, *y = m + 4, *z = m + 8, *t = m + 12;  // (what a step along each axis adds to the clip position)
+    #define DET(a, b, c) ((a)[0] * ((b)[1] * (c)[3] - (b)[3] * (c)[1]) - (b)[0] * ((a)[1] * (c)[3] - (a)[3] * (c)[1]) + \
+                          (c)[0] * ((a)[1] * (b)[3] - (a)[3] * (b)[1]))
+    float d = DET(x, y, z);
+    if (fabsf(d) < 1e-12f) return false;
+    at[0] = -DET(t, y, z) / d, at[1] = -DET(x, t, z) / d, at[2] = -DET(x, y, t) / d;
+    #undef DET
+    return true;
+}
+// (framegen.c) No made frames between the last frame's picture and this one's: no scene was drawn in one of them, the camera
+// turned by more than 18 degrees, or it jumped - by more than 1.5 m (the game's unit) and four times its last step. Running
+// with the camera swinging around is up to 0.35 m a frame at 35 fps; what is faster than that still speeds up over a few
 bool vk_camera_cut(uint64_t f) {
+    static uint64_t step_f;
+    static float step;
     if (mv_frame[0] != f || mv_frame[1] + 1 != f) return true;
-    const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's row of the projection x view)
+    const float *a = mv_vp[0], *b = mv_vp[1];  // (the view axis: w's column)
     float la = sqrtf(a[3] * a[3] + a[7] * a[7] + a[11] * a[11]), lb = sqrtf(b[3] * b[3] + b[7] * b[7] + b[11] * b[11]);
+    float p[3], q[3], last = step_f + 1 == f ? step : 0;
+    if (!camera_at(a, p) || !camera_at(b, q)) return true;
+    step = sqrtf((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2])), step_f = f;
+    if (step > 1.5f && step > 4 * last) return true;
     return la > 0 && lb > 0 && (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f;
 }
 

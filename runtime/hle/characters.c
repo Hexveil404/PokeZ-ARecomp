@@ -1,0 +1,189 @@
+// Pokémon Z-A 2.0.2, F1 > Appear distance: which people and Pokémon are shown when there are more than the game shows.
+// It shows 20 at most, however many there are (54 in one street at 3x). Each frame it gives every character points,
+// orders them and takes them from the top (0xaf150; the points: 0xb11b0, called for the ones whose models are kept and
+// for the ones shown, twice each, with other weights for the last few places). Past 25 m its points don't know how far
+// somebody is, only how far from the middle of the picture: somebody far down the street can take the place of
+// somebody nearer at the picture's edge, and turning the camera can swap them. Here, for the ones past that distance only: whoever is in view has the points of
+// the picture's middle, less the farther away, and whoever is shown already keeps the place until another has a clear
+// lead. The game's other points (near the player, near the camera, in view, its own priorities, another area) stay.
+// Log: LARECOMP_LOG_CHARACTERS=1 (a line a second, and one for each character shown or taken away; 2: every 20 frames
+// all of them in the order of their points too).
+#include "../hle.h"
+#include "../game_addresses.h"
+#include "../platform.h"
+#include "../settings.h"
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum { CHARA_POINTS = 0xb11b0, CHARA_IN_VIEW = 0xb1c98 };
+// The object that chooses: the player's place, the camera's direction and place on the ground, its place, its view
+// (CHARA_IN_VIEW's), a camera is known, how many models are kept
+enum { CH_PLAYER = 0x320, CH_LOOK = 0x340, CH_EYE_GROUND = 0x350, CH_VIEW = 0x3c0, CH_CAMERA = 0x3b8, CH_KEPT = 0x260 };
+// A character: its model (several can have the same), shown now (2), to be shown (2; 4: not), what it is (a kind: 9 has
+// no place among the others)
+enum { C_MODEL = 0x2010, C_STATE = 0x2218, C_WANTED = 0x2219, WANTED = 2, C_BODY = 0x2038, BODY_KIND = 0x4d };
+
+typedef struct { float from, to, at_from, at_to; uint8_t on, pad[3]; } Weight;  // (points by a value between two)
+typedef struct { Weight player, first, second, third, camera, view, angle; uint32_t mode; } Weights;
+typedef struct { float pos[4], first, second, radius; uint8_t same_area, left_out; uint16_t pad; } Place;
+typedef struct { uint64_t index, group; float points, group_points; } Entry;
+_Static_assert(sizeof(Weights) == 0x90 && sizeof(Place) == 32 && sizeof(Entry) == 24, "the game's structures");
+
+#define REACH 200.0f  // (m: past it distance no longer counts)
+#define FAR_PART 0.2f // (what is left there of the points of the picture's middle)
+#define KEEP 0.06f    // (the lead of whoever is shown already, a part of the same points: about 13 m)
+
+static GuestFn g_points;  // (its body: codehooks_entry)
+static bool g_tried;
+RT_ON_RESET(characters_reset) { g_points = NULL; g_tried = false; }
+
+#define AT(type, a) (*(type *)(uintptr_t)(a))
+extern int g_popin_appear;  // (runtime/services/fs.c: what this session plays with)
+static bool logging(void) { return ENV("LARECOMP_LOG_CHARACTERS") != NULL; }
+static bool choosing(void) { return g_popin_appear > 100 && !ENV("LARECOMP_CHARACTERS_GAME"); }
+
+static float weigh(const Weight *w, float v) {  // (as the game does)
+    if (fabsf(w->to - w->from) < 1.1920929e-7f) return v < w->to ? w->at_from : w->at_to;
+    v = v < w->from ? w->from : v > w->to ? w->to : v;
+    return w->at_from + (v - w->from) * (w->at_to - w->at_from) / (w->to - w->from);
+}
+
+static float angle_to(uint64_t ch, const float *pos) {  // (degrees from where the camera looks, on the ground)
+    const float *look = &AT(float, ch + CH_LOOK), *eye = &AT(float, ch + CH_EYE_GROUND);
+    float x = pos[0] - eye[0], z = pos[2] - eye[2], d = sqrtf(x * x + z * z);
+    float cosine = d > 0 ? (x * look[0] + z * look[2]) / d : 0;
+    return acosf(cosine > 1 ? 1 : cosine < -1 ? -1 : cosine) * (180 / 3.14159265f);
+}
+static float player_distance(uint64_t ch, const float *pos) {
+    const float *p = &AT(float, ch + CH_PLAYER);
+    float x = pos[0] - p[0], y = pos[1] - p[1], z = pos[2] - p[2];
+    return sqrtf(x * x + y * y + z * z);
+}
+static bool in_view(Cpu *c, uint64_t ch, const Place *p) {
+    struct { float pos[4], radius, pad[3]; } __attribute__((aligned(16))) ball = {.radius = fabsf(p->radius)};
+    memcpy(ball.pos, p->pos, sizeof ball.pos);
+    extern void guest_call(Cpu *, uint64_t);
+    c->x[0] = ch + CH_VIEW, c->x[1] = (uintptr_t)&ball, c->x[2] = 1;
+    guest_call(c, g_modules[0].base + CHARA_IN_VIEW);
+    return c->x[0] & 1;
+}
+
+static int by_group(const void *a, const void *b) {
+    const Entry *x = a, *y = b;
+    return x->group < y->group ? -1 : x->group > y->group;
+}
+static int by_points(const void *a, const void *b) {  // (the game's order: the most points first, a group together)
+    const Entry *x = a, *y = b;
+    if (x->group_points != y->group_points) return x->group_points > y->group_points ? -1 : 1;
+    return x->group > y->group ? -1 : x->group < y->group;
+}
+
+// What was shown a frame ago against now: who was taken away or brought back, where
+static void log_characters(Cpu *c, uint64_t ch, const uint64_t *who, size_t n, const Place *place) {
+    enum { SEEN = 1024 };
+    static struct { uint64_t who; bool shown; } was[SEEN];
+    static size_t nwas;
+    static uint64_t second;
+    static unsigned frames, gone_view, gone, back;
+    size_t there = 0, wanted = 0, shown = 0, view = 0, near = 0, m = 0;
+    static __typeof__(was) now;
+    for (size_t i = 0; i < n; i++) {
+        uint64_t body = who[i] ? AT(uint64_t, who[i] + C_BODY) : 0;
+        if (!body || AT(uint8_t, body + BODY_KIND) == 9) continue;
+        bool w = AT(uint8_t, who[i] + C_WANTED) == WANTED, had = false, known = false;
+        for (size_t k = 0; k < nwas && !known; k++) if (was[k].who == who[i]) known = true, had = was[k].shown;
+        float d = player_distance(ch, place[i].pos);
+        bool v = AT(uint8_t, ch + CH_CAMERA) && in_view(c, ch, &place[i]);
+        there++, wanted += w, shown += AT(uint8_t, who[i] + C_STATE) == WANTED, view += v, near += d < 25;
+        if (known && had != w) {
+            if (w) back++; else gone++, gone_view += v;
+            LOG("[characters] %s %llx: %.0f m, %.0f degrees, %s\n", w ? "shown" : "taken away", (unsigned long long)who[i], d,
+                angle_to(ch, place[i].pos), v ? "in view" : "not in view");
+        }
+        if (m < SEEN) now[m].who = who[i], now[m++].shown = w;
+    }
+    memcpy(was, now, m * sizeof *was), nwas = m, frames++;
+    uint64_t t = plat_now_ns() / 1000000000ull;
+    if (t == second) return;
+    second = t;
+    LOG("[characters] %zu there (%zu in view, %zu within 25 m), %zu to be shown, %zu shown, %llu models kept; in %u frames %u taken "
+        "away (%u in view), %u brought back\n", there, view, near, wanted, shown,
+        (unsigned long long)AT(uint64_t, ch + CH_KEPT), frames, gone, gone_view, back);
+    frames = gone = gone_view = back = 0;
+}
+
+// All of them, the most points first (as the game goes through them for the ones shown)
+static void log_order(Cpu *c, uint64_t ch, const uint64_t *who, const Place *place, const Entry *e, const Entry *end) {
+    extern uint64_t renderer_present_count(void);
+    static uint64_t last;
+    uint64_t f = renderer_present_count() / 20;
+    if (f == last || atoi(ENV("LARECOMP_LOG_CHARACTERS")) < 2) return;
+    last = f;
+    LOG("[characters] frame %llu:\n", (unsigned long long)f * 20);
+    for (const Entry *p = e; p < end; p++) {
+        const Place *at = &place[p->index];
+        uint64_t w = who[p->index];
+        LOG("[characters]  %2d %llx (model %llx) %6.0f points, %4.0f m, %4.0f degrees%s%s%s%s%s at %.0f %.0f %.0f\n", (int)(p - e) + 1,
+            (unsigned long long)w, (unsigned long long)AT(uint64_t, w + C_MODEL), p->group_points, player_distance(ch, at->pos), angle_to(ch, at->pos),
+            in_view(c, ch, at) ? ", in view" : "", at->first ? ", first" : at->second ? ", second" : "", at->left_out ? ", left out" : "",
+            AT(uint8_t, w + C_WANTED) == WANTED ? ", to be shown" : "", AT(uint8_t, w + C_STATE) == WANTED ? ", shown" : "",
+            at->pos[0], at->pos[1], at->pos[2]);
+    }
+}
+
+static void characters_points(Cpu *c) {  // (the object, characters, their places, entries out, weights, who has a place, ...)
+    uint64_t ch = c->x[0], out = c->x[3];
+    const uint64_t *who = AT(const uint64_t *, c->x[1]);
+    size_t n = AT(const uint64_t *, c->x[1] + 8) - who;
+    const Place *place = AT(const Place *, c->x[2]);
+    Weights w = AT(const Weights, c->x[4]);
+    bool order = logging() && c->x[4] == ch && !c->x[5];
+    bool choose = choosing() && AT(uint8_t, ch + CH_CAMERA) && w.angle.on && w.player.on;
+    if (order) {
+        uint64_t args[9];  // (the log calls the game's view test)
+        memcpy(args, c->x, sizeof args);
+        log_characters(c, ch, who, n, place);
+        memcpy(c->x, args, sizeof args);
+    }
+    if (!choose) {
+        g_points(c);
+        if (order) log_order(c, ch, who, place, AT(const Entry *, out), AT(const Entry *, out + 8));
+        return;
+    }
+    Weight angle = w.angle;
+    float near = w.player.to, middle = angle.at_from;
+    w.angle.on = 0;
+    c->x[4] = (uintptr_t)&w;
+    g_points(c);
+    Entry *e = AT(Entry *, out), *end = AT(Entry *, out + 8);
+    for (Entry *p = e; p < end; p++) {
+        const Place *at = &place[p->index];
+        float d = player_distance(ch, at->pos), a = weigh(&angle, angle_to(ch, at->pos));
+        if (d > near) {
+            float far = d < REACH ? (d - near) / (REACH - near) : 1;
+            a = (in_view(c, ch, at) ? middle : a) * (1 - (1 - FAR_PART) * far);
+        }
+        p->points += a + (AT(uint8_t, who[p->index] + C_WANTED) == WANTED ? KEEP * middle : 0);
+    }
+    qsort(e, end - e, sizeof *e, by_group);
+    for (Entry *p = e, *q; p < end; p = q) {
+        float most = p->points;
+        for (q = p + 1; q < end && q->group == p->group; q++) if (q->points > most) most = q->points;
+        for (Entry *r = p; r < q; r++) r->group_points = most;
+    }
+    qsort(e, end - e, sizeof *e, by_points);
+    if (order) log_order(c, ch, who, place, e, end);
+}
+
+// Each frame (runtime/hle/widescreen.c, the present): hooked the first time it is needed, until the next boot
+void characters_frame(void) {
+    static const uint8_t b202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};  // (game version 2.0.2)
+    if (g_tried || !(choosing() || logging()) || !g_nmodules || memcmp(g_main_build_id, b202, 8)) return;
+    g_tried = true;
+    static const uint32_t code[6] = {0xd10483ff, 0x6d083bef, 0x6d0933ed, 0x6d0a2beb, 0x6d0b23e9, 0xa90c7bfd};
+    uint64_t at = g_modules[0].base + CHARA_POINTS;
+    extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
+    bool ok = !memcmp((const void *)(uintptr_t)at, code, sizeof code) && codehooks_entry_body(at, characters_points, &g_points);
+    LOG("[characters] who is shown past 25 m: %s\n", !ok ? "the game's choice (its code not recognised)" : choosing() ? "by distance" : "the game's choice");
+}

@@ -472,7 +472,8 @@ static void content_layer(void) {
 
 bool g_maxlod_on;  // (this session serves cache/maxlod: F1 says so)
 static void maxlod_layer(void) {
-    if (!g_settings.full_detail) return;
+    extern bool detail_live(void);
+    if (!g_settings.full_detail || detail_live()) return;  // (runtime/hle/detail.c picks the full meshes instead)
     cache_take_new("cache/maxlod");
     unsigned long long made = 0;
     FILE *f = fopen("cache/maxlod/.made", "rb");

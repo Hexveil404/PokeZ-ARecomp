@@ -26,6 +26,7 @@ extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
+extern "C" bool detail_live(void);  // runtime/hle/detail.c: Full-detail models acts at once
 extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
@@ -144,7 +145,8 @@ static void rs_take(RestartSnap *r) {
     memcpy(r->gpu_compat, g_settings.gpu_compat, sizeof r->gpu_compat);
     memcpy(r->gpu_name, g_settings.gpu_name, sizeof r->gpu_name);
     r->video_rec = g_settings.video_rec, r->opmode = g_settings.opmode, r->shadow_res = g_settings.shadow_res;
-    r->language = g_settings.language, r->dx12 = g_settings.dx12, r->full_detail = g_settings.full_detail;
+    r->language = g_settings.language, r->dx12 = g_settings.dx12;
+    if (!detail_live()) r->full_detail = g_settings.full_detail;  // (else it acts at once: nothing pending)
     if (distances_live()) return;  // (these act at once: nothing pending, nothing to put back)
     r->draw_dist = g_settings.draw_dist;
     r->appear_dist = g_settings.appear_dist, r->load_dist = g_settings.load_dist;
@@ -153,7 +155,8 @@ static void rs_put(const RestartSnap *r) {
     memcpy(g_settings.gpu_compat, r->gpu_compat, sizeof r->gpu_compat);
     memcpy(g_settings.gpu_name, r->gpu_name, sizeof r->gpu_name);
     g_settings.video_rec = r->video_rec, g_settings.opmode = r->opmode, g_settings.shadow_res = r->shadow_res;
-    g_settings.language = r->language, g_settings.dx12 = r->dx12, g_settings.full_detail = r->full_detail;
+    g_settings.language = r->language, g_settings.dx12 = r->dx12;
+    if (!detail_live()) g_settings.full_detail = r->full_detail;
     if (distances_live()) return;
     g_settings.draw_dist = r->draw_dist;
     g_settings.appear_dist = r->appear_dist, g_settings.load_dist = r->load_dist;
@@ -187,7 +190,7 @@ static void set_open(bool open) {
     if (!open && rs_pending()) { g_rs_ask = true; return; }  // (F1 stays open: the question first)
     if (open && !g_rs_taken) rs_take(&g_rs), g_rs_taken = true;
     if (open && getenv("LARECOMP_TEST_RESTART_CHANGE"))  // (test: an option for the next start changed as F1 opens)
-        g_settings.full_detail = !g_rs.full_detail;
+        g_settings.dx12 = !g_rs.dx12;
     g_open.store(open);
 #ifdef _WIN32
     if (open) g_menu_opens++, vk_fsr3_look_again();  // (the DLLs looked for again)
@@ -941,23 +944,24 @@ static void tab_display(bool in_game) {
                           "Desligue se o FPS cair em lugares cheios por causa de uma CPU fraca. Só na versão 2.0.2 "
                           "do jogo.\n"
                           "CPU: baixo."));
-            {   // #190: cache/maxlod (runtime/ui/launcher.mm launcher_maxlod_kick), layered from the next start
+            {   // #190: runtime/hle/detail.c; before 2.0.2 cache/maxlod (launcher_maxlod_kick), from the next start
                 bool was = g_settings.full_detail;
                 opt_toggle(TR("Full-detail models", "Modelos sempre detalhados"), &g_settings.full_detail, false,
                            TR("Characters, Pokémon and buildings always use their most detailed models. Normally the "
-                              "game swaps in simpler ones far away, and you can see them change as you walk. The first "
-                              "time, they are made from your own game files (about 2 minutes, in the background). Needs "
-                              "a game restart.\n"
+                              "game swaps in simpler ones far away, and you can see them change as you walk. Changes "
+                              "at once. Before game version 2.0.2: made from your own game files the first time (about "
+                              "2 minutes, in the background), and needs a game restart.\n"
                               "CPU: none. GPU: low.",
                               "Personagens, Pokémon e prédios usam sempre os modelos mais detalhados. Normalmente o "
                               "jogo troca por versões mais simples de longe, e dá para ver a troca enquanto você "
-                              "anda. Na primeira vez, são feitos a partir dos seus arquivos do jogo (cerca de 2 "
-                              "minutos, em segundo plano). Precisa reiniciar o jogo.\n"
+                              "anda. Muda na hora. Antes da versão 2.0.2 do jogo: na primeira vez, são feitos a "
+                              "partir dos seus arquivos do jogo (cerca de 2 minutos, em segundo plano), e precisa "
+                              "reiniciar o jogo.\n"
                               "CPU: nenhum. GPU: baixo."));
                 if (g_settings.full_detail && !was) launcher_maxlod_kick();
                 int st = g_settings.full_detail ? launcher_maxlod_state() : 0;
                 if (st == 1) opt_note(TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
-                else if (st == 2 && in_game && !g_maxlod_on)
+                else if (st == 2 && in_game && !g_maxlod_on && !detail_live())
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
             {   // #190: runtime/hle/distances.c; before 2.0.2 cache/drawdist (launcher_drawdist_kick), from the next start

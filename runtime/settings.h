@@ -169,7 +169,8 @@ typedef struct {
                       // rt_za_smooth_anim). On by default; LARECOMP_SMOOTH_ANIM=0 / 1 overrides it at load.
     bool full_detail; // Pokémon Z-A: every model at its full detail at any distance (cache/maxlod, made from the
                       // player's game files by zaprompts --maxlod: runtime/ui/launcher.mm launcher_maxlod_kick;
-                      // layered by runtime/services/fs.c). Off by default (GPU time); from the next start. #190
+                      // layered by runtime/services/fs.c, from the next start). 2.0.2: at once, without files
+                      // (runtime/hle/detail.c). Off by default (GPU time). #190
     int draw_dist;    // Pokémon Z-A: the world's LOD / culling distances in percent (100: the game's; 150, 200, 300):
                       // cache/drawdist, made from the player's files by zaprompts --drawdist (runtime/ui/launcher.mm
                       // launcher_drawdist_kick), layered by runtime/services/fs.c, from the next start. 2.0.2: at once,

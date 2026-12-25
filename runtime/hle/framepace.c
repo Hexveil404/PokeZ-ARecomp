@@ -901,8 +901,10 @@ static void test_slow_pc(void) {
 // LARECOMP_FRAME_MODE_DYN=0: off (the 60 fps mode on every frame); =2 keeps the game's interval on those frames (a
 // frame that moved the world two ticks stays on screen two vsyncs; no visible difference on the Deck).
 bool g_za_mode_dyn, g_za_mode_dyn_interval;
+static void anim_frame(uint64_t dur);  // (below: how often distant characters are animated)
 int32_t rt_za_frame_cfg(int32_t cfg) {
     g_za_frame_hook = true;
+    anim_frame(g_rate_dur);
     test_slow_pc();
     if (g_rate_dur) {
         extern uint64_t g_game_vsyncs;
@@ -986,6 +988,42 @@ uint64_t g_game_vsyncs;  // (see rt_za_frame_cfg)
 // and approach from MonZaMac by @lucabravi (lucabravi/MonZaMac#178, a Totodile's head). The four policies are found by
 // their code (2.0.2 only); not recognised, the old flag forcing stays. LARECOMP_SMOOTH_POLICY=0: the old flag forcing,
 // for comparison.
+// On a processor with few threads (up to 4) every frame is too much: two cores, a street with Appear distance at 3x:
+// 117 fps, 126 at the game's own rate. There the option gives a distant character 60 updates a second at least, and one
+// so far away that the game would skip three frames or more for it 30 (its own rate on the Switch: 7 or fewer), 124 fps:
+// at 60 fps those are every frame and every second one, at 120 every second and every fourth. With 4 cores or more it
+// made no difference: every frame. Which of the frames goes by the character, so that each has its share of them (all in
+// the same one would make that a long one); the policies add up the time between, so nothing slows down. Both channels
+// ask within one frame and get the same answer: the frame's number and the rates are set by the game thread before the
+// updates start (anim_frame). LARECOMP_SMOOTH_HZ=<updates a second>[,<far away>] for any processor, 0: every frame.
+#define ANIM_FAR 3  // (frames the game skips)
+static uint32_t g_anim_every[2] = {1, 1}, g_anim_frame;
+static void anim_frame(uint64_t dur) {  // (dur: this frame's length in ns; 0: the game's own 60 or 30 fps)
+    static double mean;
+    static int hz[2] = {-1, -1};
+    if (hz[0] < 0) {
+        const char *e = ENV("LARECOMP_SMOOTH_HZ");
+        int n = plat_cpu_count();
+        bool few = n && n <= 4;
+        hz[0] = few ? 60 : 0, hz[1] = few ? 30 : 0;
+        if (e && sscanf(e, "%d,%d", &hz[0], &hz[1]) == 1) hz[1] = hz[0];
+    }
+    if (!hz[0] && !hz[1]) return;
+    __atomic_store_n(&g_anim_frame, g_anim_frame + 1, __ATOMIC_RELAXED);
+    if (!dur || dur > 100000000ull) return;
+    mean = mean > 0 ? mean + ((double)dur - mean) / 32 : (double)dur;
+    for (int i = 0; i < 2; i++) {
+        uint32_t every = g_anim_every[i];
+        // (up as soon as the rate is reached, a hair of slack for caps of 119.88 fps; down only when clearly below it)
+        while (hz[i] > 0 && every < 8 && 1e9 / mean >= (double)hz[i] * (every + 1) * 0.995) every++;
+        while (every > 1 && 1e9 / mean < (double)hz[i] * every * 0.92) every--;
+        __atomic_store_n(&g_anim_every[i], hz[i] > 0 ? every : 1, __ATOMIC_RELAXED);
+    }
+}
+static bool anim_turn(uint64_t who, uint32_t rank) {  // (who: an address of the character's own; rank: the frames the game skips)
+    uint32_t every = __atomic_load_n(&g_anim_every[rank >= ANIM_FAR], __ATOMIC_RELAXED);
+    return every < 2 || (__atomic_load_n(&g_anim_frame, __ATOMIC_RELAXED) + (uint32_t)((who >> 4) * 0x9e3779b97f4a7c15ull >> 40)) % every == 0;
+}
 static GuestFn g_anim_policy_orig[4];
 static bool g_anim_policies;  // (the four policies are overridden: the flag read below stays the game's)
 static void anim_policy(Cpu *c, int i) {
@@ -1000,7 +1038,7 @@ static void anim_policy(Cpu *c, int i) {
         if (limit_p >> 36 == 7 && !(limit_p & 3)) {
             rank = *(const uint32_t *)(uintptr_t)rank_p;
             int32_t limit = *(const int32_t *)(uintptr_t)limit_p;
-            if ((int32_t)rank > limit) {  // (the rank is a stack local of the caller, read by the policy synchronously)
+            if ((int32_t)rank > limit && anim_turn(limit_p, rank)) {  // (the rank is a stack local of the caller, read by the policy synchronously)
                 *(int32_t *)(uintptr_t)rank_p = limit;
                 lowered = true;
             }

@@ -8785,9 +8785,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 // F1 > HUD width: over the world (not a frame laid out whole), a piece on the left / right side
                 // (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it; a taller window: up and down), never
                 // stretched: the minimap, the party, the battle panels reach the corners (and markers over the world there).
-                extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis);
+                extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame);
                 float side = widescreen_ui_hud_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, za_pane, b_lo,
-                                                    b_hi, taller) * (float)g_settings.hud_width / 100.0f;
+                                                    b_hi, taller, fr) * (float)g_settings.hud_width / 100.0f;
                 if (taller) vp_oy -= side * vp_oy;
                 else vp_ox += side * vp_ox;
             }

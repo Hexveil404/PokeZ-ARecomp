@@ -607,7 +607,7 @@ static void gw_explain(uint64_t pa) {
     LOG("\n");
 }
 
-static char gp_label[512][112];
+static char gp_label[512][200];
 static uint32_t gp_draws[512];
 static uint64_t gp_cs[512];  // (a dispatch's row: its shader's content hash - the compute sweep)
 // LARECOMP_VK_DEVLOST_TRACE=1: the last 64 GPU operations, dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
@@ -773,6 +773,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     s->ts_skip = wait != VK_NULL_HANDLE;
     if (s->ts_win && !s->ts_skip) s->ts_win = false;  // (not the window image's after all: counted as game work)
     if (s->ts) rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, prof_qp, (uint32_t)cur_sub * 3 + 1);
+    if (g_gpuprof_frame) gp_mark(s->main, "(between submissions: the GPU waits for the next one)");
     rec_EndCommandBuffer(s->main);
     cbs[n++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->main};
     VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_vk.timeline,
@@ -1984,6 +1985,12 @@ static void begin_pass(void) {
         gp_mark(cb, "pass: %d color %ux%u (drawn %.0fx%.0f) fmt %#x, depth %s", st.rt.ncolor, t0 ? t0->width : 0,
                 t0 ? t0->height : 0, t0 ? t0->width * dsx : 0, t0 ? t0->height * dsy : 0, t0 ? t0->format : 0,
                 st.rt.depth ? "yes" : "no");
+        if (!t0 && st.rt.depth && gp_n) {  // (depth only: shadow maps and the depth prepass, told apart by their size)
+            const TexBackend *db = st.rt.depth->backend;
+            size_t l = strlen(gp_label[gp_n - 1]);
+            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, " %ux%u (image %ux%u) layer %d", st.rt.depth->width, st.rt.depth->height,
+                     db ? db->width : 0, db ? db->height : 0, st.rt.has_dview && (st.rt.dview.setmask & 2) ? (int)st.rt.dview.min_layer : 0);
+        }
     }
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     uint32_t w = 0, minw = UINT32_MAX, minh = UINT32_MAX;  // w: first attachment seen
@@ -9081,6 +9088,19 @@ static void draw_(CmdRec *r, bool indexed) {
             snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx", (unsigned long long)g_cur_fs_hash);
         }
         gp_draws[gp_n - 1]++;
+        // LARECOMP_GPUPROF_EACH=<fragment shader hash>: a row for every draw of the passes that start with it
+        static uint64_t each = 1;
+        static int each_pass = -1;
+        if (each == 1) each = ENV("LARECOMP_GPUPROF_EACH") ? strtoull(ENV("LARECOMP_GPUPROF_EACH"), NULL, 16) : 0;
+        if (each && g_cur_fs_hash == each && strncmp(gp_label[gp_n - 1], "pass", 4) == 0) each_pass = 1;
+        else if (strncmp(gp_label[gp_n - 1], "  ", 2)) each_pass = 0;
+        if (each && each_pass == 1) {
+            const uint32_t *a = g_ind_gpu && ind_ok ? (const uint32_t *)(uintptr_t)g_ind_pa : NULL;
+            size_t l = strlen(gp_label[gp_n - 1]);
+            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, " vs %llx fs %llx %s n %u x %u", (unsigned long long)st.program->stages[0].code_addr,
+                     (unsigned long long)st.program->stages[1].code_addr, a ? "ind" : "dir", a ? a[0] : use_index ? icount : count, a ? a[1] : (uint32_t)inst);
+            gp_mark(cb, "  ");
+        }
     }
 }
 

@@ -253,7 +253,7 @@ vem de uma versão anterior recebe uma pergunta única na tela inicial. Com 60 f
 |---|---|
 | F1 / Esc | Menu de configurações |
 | F11 / Alt+Enter | Tela cheia |
-| F10 | Captura de tela (`screenshots/`) |
+| F10 | Captura de tela (`screenshots/`; as fotos tiradas no modo de foto do Z-A também vão para lá) |
 
 Todos os comandos podem ser trocados em **Configurações > Controles > Configurar comandos**.
 

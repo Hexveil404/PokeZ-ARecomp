@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "../../paths.h"
@@ -1816,6 +1817,7 @@ static void save_window_image(VkCommandBuffer cb, VkSpan *out) {
 }
 
 typedef struct { uint32_t w, h; bool bgr; char path[256]; uint8_t *px; } ShotJob;
+static _Atomic int shot_jobs;  // (being written: backend_quit waits for them)
 static int shot_thread(void *arg) {
     ShotJob *j = arg;
     uint64_t n = (uint64_t)j->w * j->h;
@@ -1824,7 +1826,22 @@ static int shot_thread(void *arg) {
     vk_save_png(j->path, j->px, j->w, j->h);
     free(j->px);
     free(j);
+    atomic_fetch_sub(&shot_jobs, 1);
     return 0;
+}
+
+// A picture written to path on a thread of its own (rgba is copied): the frame doesn't wait for the PNG's compression
+void vk_save_png_later(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h, bool bgr) {
+    ShotJob *j = malloc(sizeof *j);
+    uint8_t *px = malloc((size_t)w * h * 4);
+    if (!j || !px) { free(j), free(px); LOG("[vk] no memory to save %s\n", path); return; }
+    j->w = w, j->h = h, j->bgr = bgr, j->px = px;
+    snprintf(j->path, sizeof j->path, "%s", path);
+    memcpy(px, rgba, (size_t)w * h * 4);
+    atomic_fetch_add(&shot_jobs, 1);
+    SDL_Thread *t = SDL_CreateThread(shot_thread, "png", j);
+    if (t) SDL_DetachThread(t);
+    else shot_thread(j);
 }
 
 // The window stopped showing the frames: a new swapchain, and if that happens again within a minute, FIFO presents
@@ -2130,15 +2147,8 @@ void vk_frame_end(const char *shot_path) {
         // (the PNG is encoded on a thread of its own: done here it held the frame ~250 ms - a periodic hitch with
         // LARECOMP_SCREENSHOT_EVERY at 60 fps)
         vk_wait_seq(seq);
-        ShotJob *j = malloc(sizeof *j);
-        j->w = g_vk.sc_extent.width, j->h = g_vk.sc_extent.height;
-        j->bgr = g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB;
-        snprintf(j->path, sizeof j->path, "%s", shot_path);
-        j->px = malloc((size_t)j->w * j->h * 4);
-        memcpy(j->px, shot.ptr, (size_t)j->w * j->h * 4);
-        SDL_Thread *t = SDL_CreateThread(shot_thread, "png", j);
-        if (t) SDL_DetachThread(t);
-        else shot_thread(j);
+        vk_save_png_later(shot_path, shot.ptr, g_vk.sc_extent.width, g_vk.sc_extent.height,
+                          g_vk.sc_format == VK_FORMAT_B8G8R8A8_UNORM || g_vk.sc_format == VK_FORMAT_B8G8R8A8_SRGB);
     }
 }
 
@@ -2170,6 +2180,7 @@ static NvnTexture *g_last_presented;
 void vk_device_texture_destroyed(NvnTexture *t) { if (g_last_presented == t) g_last_presented = NULL; }  // (textures.c)
 
 const float *vk_shot_crop(void) { return g_shot_crop; }
+extern volatile int g_photo_request;  // (runtime/services/am.c)
 
 void backend_present(NvnTexture *t);
 void *backend_pool_push(void) { return NULL; }
@@ -2471,6 +2482,25 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         renderer_save_texture_tex(b, path);
         LOG("[shot] frame %llu -> %s\n", (unsigned long long)frame, path);
     }
+    if (g_photo_request) {  // a photo taken in the game (runtime/services/am.c SaveCurrentScreenshot)
+        g_photo_request = 0;
+        time_t now = time(NULL);
+        struct tm *tm = localtime(&now);
+        char day[32], path[256];
+        static char last[32];
+        static int nth;
+        strftime(day, sizeof day, "%Y-%m-%d_%H-%M-%S", tm);
+        mkdir("screenshots", 0755);
+        nth = strcmp(day, last) ? 1 : nth + 1;  // (a second one in this second: the first may not be on the disk yet)
+        strcpy(last, day);
+        for (;; nth++) {
+            if (nth < 2) snprintf(path, sizeof path, "screenshots/photo_%s.png", day);
+            else snprintf(path, sizeof path, "screenshots/photo_%s_%d.png", day, nth);
+            if (nth >= 100 || access(path, F_OK)) break;
+        }
+        renderer_save_texture_tex(b, path);
+        LOG("[shot] a photo from the game -> %s\n", path);
+    }
     static long shot_from = -1;
     if (shot_from < 0) { const char *e = getenv("LARECOMP_SCREENSHOT_FROM"); shot_from = e ? atol(e) : 0; }
     if (shot_every && frame % shot_every == 0 && (long)frame >= shot_from) {
@@ -2638,6 +2668,7 @@ void backend_quit(void) {
     rq_stop();
     if (trace) LOG("[vk] quit: stopping the recorder\n");
     rec_quit();  // (what it still had is dropped, not run: no submission or present after this; the queue idle for the wait)
+    for (int i = 0; i < 1000 && atomic_load(&shot_jobs); i++) SDL_Delay(10);  // (a photo taken just before: its file whole)
     if (!g_vk.dev) return;
     if (trace) LOG("[vk] quit: waiting for the GPU\n");
     vkDeviceWaitIdle(g_vk.dev);

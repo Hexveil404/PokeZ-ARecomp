@@ -255,7 +255,7 @@ when needed** (off by default) goes back to 30 fps when your PC can't keep 60, i
 |---|---|
 | F1 / Esc | Settings menu |
 | F11 / Alt+Enter | Fullscreen |
-| F10 | Screenshot (`screenshots/`) |
+| F10 | Screenshot (`screenshots/`; photos taken in Z-A's photo mode go there too) |
 
 All bindings can be changed in **Settings > Controls > Configure inputs**.
 

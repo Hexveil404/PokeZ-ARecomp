@@ -2401,6 +2401,7 @@ typedef struct {
     bool vs_uses_vid;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
+    uint64_t bin_fs, bin_hash;  // (render thread) draw_'s hash of the fragment shader's first bytes, and the address it was taken at
     uint64_t hash[2];           // the stages' code hashes (a compiler crash names them: device.c vk_compile_crash_note)
     ShaderFp fp[2];             // (stale-program detector, shader_prep.h; compute: [0]; touched by the replay only)
     struct PipeMemo *pmemo;     // (render thread) draw_'s pipeline key memo for this program
@@ -7846,14 +7847,21 @@ static int slot_kind(const NvnTexEntry *e) {
     if (!renderer_format_has_stencil(e->tex->format)) return vk_view_int_kind(e->tex, &e->view, e->has_view);
     return (e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode) == 1;
 }
+// And only the slots bound since the last draw (tex_dirty) are looked at again: the masks of the others stand while the
+// pool and the submission are the same.
+static uint32_t tex_dirty[6];  // (exec_list, CMD_BIND_TEXTURES; a new submission looks at all of them)
 static uint32_t stencil_slots(int stage, uint32_t *sint) {
-    uint32_t m = 0;
+    static struct { const NvnDescPool *pool; uint32_t gen, m, sint; } last[6];
     *sint = 0;
     if (!st.tpool) return 0;
     static int nomemo = -1;
     if (nomemo < 0) nomemo = ENV("LARECOMP_VK_NO_SLOT_MEMO") != NULL;
     static struct { const NvnDescPool *pool; uint32_t tic, gen; int kind; } memo[4096];
-    for (int s = 0; s < 32; s++) {
+    __typeof__(last[0]) *l = &last[stage];
+    if (nomemo || l->pool != st.tpool || l->gen != exec_gen) *l = (__typeof__(*l)){st.tpool, exec_gen, 0, 0}, tex_dirty[stage] = ~0u;
+    uint32_t m = l->m & ~tex_dirty[stage], si = l->sint & ~tex_dirty[stage];
+    for (uint32_t d = tex_dirty[stage]; d; d &= d - 1) {
+        int s = __builtin_ctz(d);
         uint64_t h = st.tex[stage][s];
         uint32_t tic = h & 0xFFFFF;
         if (!h || tic >= (uint32_t)st.tpool->count) continue;
@@ -7866,9 +7874,11 @@ static uint32_t stencil_slots(int stage, uint32_t *sint) {
             *c = (__typeof__(*c)){st.tpool, tic, exec_gen, k};
         }
         if (k == 1) m |= 1u << s;
-        if (k == 2) *sint |= 1u << s;
+        if (k == 2) si |= 1u << s;
     }
-    return m;
+    tex_dirty[stage] = 0;
+    *sint = l->sint = si;
+    return l->m = m;
 }
 
 
@@ -8389,11 +8399,12 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_apply(0, pr->vi->ssbo_read);  // (overlap) the storage slots the shaders read: a copy where the CPU rewrites the range
     snap_apply(1, pr->fi->ssbo_read);
     {   // fragment-shader hash: interior backdrop detection (widescreen), skip lists, item twinkle (renderer.m)
-        static uint64_t last_fs, last_hash;
-        uint64_t fs = st.program->stages[1].code_addr;
-        if (fs != last_fs) {
-            last_fs = fs;
-            last_hash = fs ? hmix(1469598103934665603ull, (const void *)(uintptr_t)(fs + 0x30), 0x200) : 0;
+        // (kept with the program: hashed again at every change of shader, 1000 times a frame in a busy street, it was 5 %
+        // of this thread)
+        uint64_t fs = st.program->stages[1].code_addr, last_hash = 0;
+        if (fs) {
+            if (pr->bin_fs != fs) pr->bin_fs = fs, pr->bin_hash = hmix(1469598103934665603ull, (const void *)(uintptr_t)(fs + 0x30), 0x200);
+            last_hash = pr->bin_hash;
         }
         static uint64_t skip[16];
         static int nskip = -1;
@@ -12877,19 +12888,34 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
 }
 
 // ================================================================== executor (renderer.m exec_list)
+// The records come from the threads that wrote them, a cache line at a time: waiting for the next one was a tenth of this
+// thread's time in a busy street (83000 records a frame in 4700 lists there). They lie one after another, and an address
+// past the end is only a hint, never read.
+static void rec_ahead(uint64_t p, int from, int to) {
+    for (int o = from; o < to; o += 64) __builtin_prefetch((const uint8_t *)(uintptr_t)p + o);
+}
 static void exec_list(uint64_t handle, int depth) {
     uint64_t p = handle;
+    rec_ahead(p, 0, 512);
     for (int guard = 0; guard < 10000000; guard++) {
         CmdRec *r = (CmdRec *)(uintptr_t)p;
         void *x = r->extra;
+        rec_ahead(p, 512, 640);
         if (r->op < CMD_COUNT) op_counts[r->op]++;
         switch (r->op) {
         case CMD_END: return;
-        case CMD_JUMP: p = r->x[0]; continue;
+        case CMD_JUMP:
+            p = r->x[0];
+            rec_ahead(p, 0, 512);
+            continue;
         case CMD_CALL: {
             vs_hist_add(r, depth);
             const uint64_t *h = x;
-            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) exec_list(h[i], depth + 1);
+            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) {
+                if (i + 1 < r->x[0]) rec_ahead(h[i + 1], 0, 512);
+                if (i + 2 < r->x[0]) rec_ahead(h[i + 2], 0, 256);
+                exec_list(h[i], depth + 1);
+            }
             break;
         }
         case CMD_BIND_PROGRAM: {  // (program, NVNshaderStageBits): a game may bind its stages from several programs
@@ -12944,7 +12970,7 @@ static void exec_list(uint64_t handle, int depth) {
             break;
         case CMD_BIND_TEXTURES:
             for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 32 && r->x[0] < 6; i++)
-                memcpy(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8);
+                memcpy(&st.tex[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 8, 8), tex_dirty[r->x[0]] |= 1u << (r->x[1] + i);
             break;
         case CMD_BIND_IMAGES:
             for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 8 && r->x[0] < 6; i++)

@@ -38,6 +38,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - [Multiplayer (test)](#multiplayer-test)
 - [Mystery Gift](#mystery-gift)
 - [Online-only content](#online-only-content)
+- [DirectX 12](#directx-12)
 - [Troubleshooting](#troubleshooting)
 - [Building from source](#building-from-source)
 - [Developer tools](#developer-tools)
@@ -58,36 +59,51 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
-- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native
-- Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
-- NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
+- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native, scaled to the window with AMD FSR 1
+- Upscaling with AMD FSR 2 or 3.1 (any card) or NVIDIA DLSS (RTX cards), from Native AA to Ultra Performance. DLSS needs
+  NVIDIA's `nvngx_dlss.dll` (not included) next to `lasrecomp.exe` (Linux: see
+  [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). Optional AMD FSR 4.1.2 on Linux with a user-supplied FidelityFX provider (RDNA4; see
+  [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
   card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
-  to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md))
-
-**Graphics** (all optional, off by default)
-- Upscaling with AMD FSR 1, anti-aliasing with SMAA or AMD FSR 2 (temporal), sharpening
-- AMD FSR 3.1 (temporal), on Windows and Linux
-- Optional AMD FSR 4.1.2 temporal upscaling on Linux with a user-supplied FidelityFX provider (RDNA4; see
-  [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
-- HDR output (HDR10 / scRGB)
-- Ambient occlusion (GTAO), indirect light (screen-space GI), soft sun shadows, contact shadows and water
-  reflections
-- Sharper shadows (higher shadow map resolution) and high-quality texture filtering
-- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Advanced, Windows and Linux)
-- Graphics API (Windows): Vulkan, or DirectX 12 for cards whose Vulkan driver crashes the game (see
+  to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
+- NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
+- Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
+- Graphics API (Windows): Vulkan, or DirectX 12 for AMD cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
+
+**Screen**
+- Wide and tall pictures without stretching: Auto fills your display (32:9 too), or choose 4:3, 16:10, 16:9 or 21:9, with a
+  HUD that can move out to the edges
+- Field of view from 60° to 110° (the game's is 66°)
+- Photos taken in the game's photo mode are saved as PNG files in `screenshots/`
+- HDR output (HDR10 / scRGB)
+
+**Graphics** (all optional; most are off by default)
+- One **Graphics preset** for most of the options below: Original, Medium, High or Ultra
+- View distance up to 3x: buildings, people and Pokémon are drawn, appear and load farther away, with up to 40 people
+  and Pokémon at once instead of 20 (game version 2.0.2). Full-detail models at any distance
+- Sharper and softer sun shadows, contact shadows, ambient occlusion (GTAO) and indirect light (screen-space GI)
+- Water reflections, depth and caustics, and a more vivid colour
+- High-quality texture filtering, SMAA and sharpening; the game's depth of field and bloom can be turned off
+- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Advanced, Windows and Linux)
 
 **Controls**
 - Any SDL3 controller: Xbox, PlayStation (DualShock 4 / DualSense), Switch Pro, Steam Deck and more
-- Keyboard and mouse, with a mouse-driven camera
+- Keyboard and mouse, with a mouse-driven camera; **Direct camera** turns it exactly as far as the mouse moves (game
+  version 2.0.2)
 - Every button and key can be rebound; button icons match your controller (Xbox, PlayStation, Nintendo, Steam Deck,
   keyboard)
-- Battle moves by position, right stick snap to axis
+- Battle moves by position, right stick snap to axis; a flick of the right stick changes the target
+- A faster first step (game version 2.0.2, off by default): the player moves in the same frame that reads the stick. Set
+  `first_step = 1` in `larecomp.ini`
 
 **Start screen**
 - Sets the game up from your own files and compiles it once on your PC
-- Mods manager (romfs mods), save import / export and backups
+- Picks video settings for your PC on the first start
+- Mods manager (romfs mods), save import / export and backups, profiles with their own saves and settings
+- Makes the HD texture pack and records a session for a bug report. On Windows it also updates ZA Recomp or goes back to
+  an older version
 - English and Portuguese (Brazil)
 
 ## Requirements
@@ -109,7 +125,8 @@ On a Mac, use [MonZaMac](https://github.com/lucabravi/MonZaMac) by
 
 **How this was measured:** from the `play.log` files players attached to this repository's issues (December 2026: 310
 logs, 45 different PCs that played at least 5 minutes in the game's world). Each log records the PC's CPU, RAM, GPU and
-driver, and the frame rate every 2 seconds; menus and loading screens are left out. Many PCs show exactly 30 fps because
+driver, and the frame rate every 2 seconds; menus and loading screens are left out. The logs are from versions before
+v0.1.34, which made the game and several graphics options faster. Many PCs show exactly 30 fps because
 their frame rate was capped at 30 (by the player or by the recommended settings), so 30 there is what they were asked
 for, not necessarily their limit.
 
@@ -127,8 +144,7 @@ Below 30 fps in the logs: integrated Radeon Vega with little video memory reserv
 5700G: 26-27 fps), Ryzen 5 7520U (~24 fps), Intel HD Graphics 620 (~16 fps), and the DirectX 12 option on integrated
 AMD graphics (~9 fps).
 
-Known issues on some of this hardware: the frame rate falling over long sessions on AMD GPUs (#340), a dark world on
-Intel HD Graphics 520 / 530 (#291), and a GPU hang in Wild Zone 4 on Intel Iris Plus (#378).
+Known issues on some of this hardware: a dark world on Intel HD Graphics 520 / 530 (#291), and a GPU hang in Wild Zone 4 on Intel Iris Plus (#378).
 
 ## Installation
 
@@ -141,7 +157,7 @@ Intel HD Graphics 520 / 530 (#291), and a GPU hang in Wild Zone 4 on Intel Iris 
 3. Run `lasrecomp.exe`. On the start screen, choose that folder (or drag it onto the window) and click
    **Set up the game**.
 4. The game's files are read and its code is compiled for your PC. This takes 10 to 30 minutes depending on your CPU
-   and happens **only once**. After an update of ZA Recomp, only what changed is compiled again.
+   and happens **only once**. An update of ZA Recomp that changes the game code compiles it again; the start screen says so.
 5. Click **Play**.
 
 Your own files are never changed. Optionally, import your console's fonts on the start screen (**Settings > Files**)
@@ -190,9 +206,15 @@ ZA Recomp runs natively on Linux x86-64, without Wine or Proton. When a release 
 (unpack it anywhere and start `./zarecomp`), then set up your game as in step 3 below. Otherwise you build it once on your
 machine (the scripts do everything).
 
-**Tested so far:** Linux Mint 22.3 with an Intel UHD integrated GPU and 8 GB of RAM, Pokémon Legends: Z-A 2.0.2. Cutscenes,
-audio and walking around work; on that integrated GPU 3D scenes run at about 15-26 fps (menus at 60). Controllers,
-saves, mods, other GPUs and long sessions have not been tested yet - reports are welcome.
+**Tested so far** (Pokémon Legends: Z-A 2.0.2):
+- **Steam Deck OLED** (SteamOS, Mesa's RADV driver): with a 45 FPS limit at the screen's own 1280x800, walking, battles
+  and turning the camera averaged about 45 FPS, with a few seconds at 42 to 43. See
+  [docs/linux.md](docs/linux.md#steam-deck-steamos-pokémon-legends-z-a).
+- **Linux Mint 22.3** with an Intel UHD integrated GPU and 8 GB of RAM: cutscenes, audio and walking around work; 3D
+  scenes run at about 15-26 fps (menus at 60).
+- **A laptop with an NVIDIA RTX 3060** (NVIDIA's driver): walking in the city and DLSS upscaling work.
+
+Reports from other graphics cards and of long sessions are welcome.
 
 **Needs:** a 64-bit distribution with glibc 2.35 or newer (Ubuntu 22.04+, Linux Mint 21+, Debian 12, Fedora, Arch...),
 a Vulkan 1.3 driver (Mesa or NVIDIA's), a CPU with AVX2, 8 GB of RAM and about 12 GB free. The commands below are for
@@ -413,12 +435,13 @@ game itself; both options are off by default and apply from the next start.
 ZA Recomp normally runs on your graphics card's **Vulkan** driver. On Windows it can also run the same renderer on the
 card's **DirectX 12** driver, which helps where the Vulkan driver crashes or misdraws the game (some AMD cards).
 
-- **Turn it on**: **F1 > Display > Graphics API: DirectX 12** in game. It applies from the next start. If DirectX 12 fails to start, the next start uses Vulkan again by itself.
+- **Turn it on**: **F1 > Display > Graphics API: DirectX 12** in game. It applies from the next start. If DirectX 12 can't start, the game goes back to Vulkan by itself.
 - **How it works**: it uses [Mesa](https://mesa3d.org)'s Dozen (a Vulkan implementation on top of Direct3D 12), built
   with this game's fixes and shipped in the `dx12` folder, plus the Direct3D 12 Agility SDK in the `D3D12` folder. Keep
   both folders next to `lasrecomp.exe`.
-- **Status**: new and experimental. On an RTX 4060 Ti it draws the same picture as Vulkan at the same speed; it has
-  not been tested on AMD or Intel cards yet - please report how it runs on yours.
+- **Status**: experimental, and meant for AMD cards - please report how it runs on yours. On NVIDIA and Intel cards the
+  game goes back to Vulkan by itself: DirectX 12 froze on an RTX 4050 Laptop and drew the models wrong on an Intel
+  Arc. `LARECOMP_DX12=1` in the environment keeps DirectX 12 anyway. DLSS and frame generation need Vulkan.
 - **First start**: the first start on DirectX 12 prepares the shaders you have already seen in the game once (it can take a few minutes); after that it takes under a second.
 - **Logs**: `logs/play.log` has a `graphics API: DirectX 12 (Dozen, ...)` line when it is on.
 
@@ -436,8 +459,10 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: lower the Resolution or set it to Dynamic, and turn off the optional graphics
-  features.
+- **Low frame rate**: turn on **Upscaling** (F1 > Display) or lower the Resolution, and set **Graphics preset** (F1 >
+  Graphics) to Original or Medium.
+- **DLSS or its frame generation doesn't run**: the F1 menu says which file is missing or why the card can't do it.
+  Put the file next to `lasrecomp.exe` and start the game again.
 - **Mystery Gift says "We aren't able to retrieve that gift right now"** or lists nothing: check
   **F1 > Online > Mystery Gift** is on and look at the `[mystery-gift]` lines in `logs/play.log` (the gifts listed, or
   why a download failed; curl's own messages are in `cache/mystery_gift/curl.log`). Offline, the gifts downloaded

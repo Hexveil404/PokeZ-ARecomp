@@ -906,6 +906,8 @@ static void create_device(void) {
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    bool ngx_bda = false;  // (NGX asks for the extension; using it, as DLSS does, takes the feature too: f12 below)
+    for (uint32_t i = 0; i < n_ext; i++) ngx_bda |= !strcmp(ext[i], VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
@@ -1112,7 +1114,8 @@ static void create_device(void) {
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .timelineSemaphore = VK_TRUE, .shaderInt8 = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
                                             .uniformAndStorageBuffer8BitAccess = VK_TRUE, .storageBuffer8BitAccess = VK_TRUE,
-                                            .scalarBlockLayout = VK_TRUE, .bufferDeviceAddress = g_vk.bda,
+                                            .scalarBlockLayout = VK_TRUE,
+                                            .bufferDeviceAddress = g_vk.bda || (ngx_bda && have12.bufferDeviceAddress),
                                             .shaderFloat16 = (g_vk.fsr4 || g_vk.fp16) && have12.shaderFloat16,
                                             .vulkanMemoryModel = g_vk.fsr4 && have12.vulkanMemoryModel,
                                             .vulkanMemoryModelDeviceScope = g_vk.fsr4 && have12.vulkanMemoryModelDeviceScope,

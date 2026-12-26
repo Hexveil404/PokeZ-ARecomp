@@ -176,7 +176,8 @@ typedef struct {
                       // launcher_drawdist_kick), layered by runtime/services/fs.c, from the next start. 2.0.2: at once,
                       // without files (runtime/hle/distances.c). #190
     int appear_dist, load_dist;  // Pokémon Z-A: how near the player must be for people, Pokémon and items to appear, and
-                      // for pieces of the world to load, in percent (100: the game's; 150, 200, appear also 300): cache/popin,
+                      // for pieces of the world to load, in percent (100: the game's; 150, 200, 300: load's only for Lumiose's
+                      // buildings, the rest stops at 200): cache/popin,
                       // made as cache/drawdist is (tools/za/pop_in.py), from the next start. 2.0.2: at once, as above
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts

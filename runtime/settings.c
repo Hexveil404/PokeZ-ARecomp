@@ -497,7 +497,6 @@ void settings_load(void) {
     if (g_settings.fov < 60 || g_settings.fov > 110) g_settings.fov = FOV_GAME;
     for (int *p = &g_settings.appear_dist; p; p = p == &g_settings.appear_dist ? &g_settings.load_dist : NULL)
         if (*p != 150 && *p != 200 && *p != 300) *p = 100;
-    if (g_settings.load_dist > 200) g_settings.load_dist = 200;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
     // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
     // output, 1x and the shares were what kept a 4K display at 1080p)

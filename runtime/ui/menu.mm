@@ -1017,18 +1017,24 @@ static void tab_display(bool in_game) {
                                   "segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.appear_dist = pcts[ai];
-                if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 3, 0,
+                if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 4, 0,
                                TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
-                                  "of the original distances (about 70 to 250 m). Higher means less of the city popping "
-                                  "in as you walk, for a little more memory. Changes at once. Before game version 2.0.2: "
-                                  "made from your own game files in about ten seconds, and needs a game restart.\n"
-                                  "CPU: low. GPU: low.",
+                                  "of the original distances (about 70 to 250 m). Higher means sharper buildings far away "
+                                  "and less of the city popping in as you walk, for some more memory. The game shows "
+                                  "only the nearest 4 of Lumiose's 25 blocks in detail, and simple models for the "
+                                  "others: 1.5x shows up to 9, 2x up to 16, 3x up to all of them (everything else "
+                                  "stops at 2x). Changes at once. Before game version 2.0.2: made from your own game "
+                                  "files in about ten seconds, and needs a game restart.\n"
+                                  "CPU: low at 1.5x, medium at 2x, high at 3x. GPU: low.",
                                   "A que distância as partes detalhadas da cidade e das zonas selvagens são "
                                   "carregadas, em múltiplos das distâncias originais (cerca de 70 a 250 m). Mais "
-                                  "alto, menos partes da cidade surgem do nada enquanto você anda, em troca de um pouco "
-                                  "mais de memória. Muda na hora. Antes da versão 2.0.2 do jogo: feito a partir dos seus "
-                                  "arquivos do jogo em cerca de dez segundos, e precisa reiniciar o jogo.\n"
-                                  "CPU: baixo. GPU: baixo.")))
+                                  "alto, os prédios ao longe ficam mais nítidos e menos partes da cidade surgem do nada "
+                                  "enquanto você anda, em troca de mais memória. O jogo mostra em detalhe só "
+                                  "os 4 quarteirões mais próximos dos 25 de Lumiose, e modelos simples no lugar dos "
+                                  "outros: 1.5x mostra até 9, 2x até 16, 3x até todos (o resto para em 2x). Muda na "
+                                  "hora. Antes da versão 2.0.2 do jogo: feito a partir dos seus arquivos do jogo em "
+                                  "cerca de dez segundos, e precisa reiniciar o jogo.\n"
+                                  "CPU: baixo em 1.5x, médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.load_dist = pcts[li];
                 if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
                 int st = launcher_popin_state();

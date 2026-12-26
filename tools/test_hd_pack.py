@@ -135,6 +135,20 @@ raw = solid_bc1(64, 64, 7)
 t = next(H.trinity.bntx_textures(bntx('x', 0x1a06, 64, 64, raw)))
 assert H.levels(nat, t) == raw
 
+# ---- a frozen zaprompts hands the player's own library path to the tools, not that of its own libraries
+if os.name != 'nt':
+    kept = dict(os.environ)
+    try:
+        sys.frozen = True
+        os.environ.update(LD_LIBRARY_PATH='/ours', LD_LIBRARY_PATH_ORIG='/theirs')
+        assert H.outside().get('LD_LIBRARY_PATH') == '/theirs' and 'LD_LIBRARY_PATH_ORIG' not in H.outside()
+        del os.environ['LD_LIBRARY_PATH_ORIG']
+        assert 'LD_LIBRARY_PATH' not in H.outside()
+        del sys.frozen
+        assert H.outside()['LD_LIBRARY_PATH'] == '/ours'
+    finally:
+        os.environ.clear(), os.environ.update(kept)
+        if hasattr(sys, 'frozen'): del sys.frozen
 # ---- our own encoder, where there is no texconv: every format, sizes that aren't whole blocks, all levels (in linear light
 # for colour), and a file that isn't one ends it with an error
 if os.name != 'nt':

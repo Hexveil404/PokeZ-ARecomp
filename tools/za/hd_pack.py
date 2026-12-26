@@ -520,6 +520,18 @@ def plan(pic, look, holes=False):
 
 
 # ------------------------------------------------------------------ the tools
+def outside():
+    """the environment for a program that isn't ours. PyInstaller has LD_LIBRARY_PATH point at the libraries that came with
+    zaprompts, and keeps the player's own in _ORIG: with our older libstdc++ the system's Vulkan driver may not load, and the
+    upscaler finds no graphics card"""
+    env = dict(os.environ)
+    if getattr(sys, 'frozen', False) and os.name != 'nt':
+        own = env.pop('LD_LIBRARY_PATH_ORIG', None)
+        env.pop('LD_LIBRARY_PATH', None)
+        if own is not None: env['LD_LIBRARY_PATH'] = own
+    return env
+
+
 class Tools:
     """realesrgan-ncnn-vulkan and, on Windows, texconv (DirectXTex) in --tools; elsewhere our own hd_encode"""
     def __init__(s, folder, models=None, gpu=None):
@@ -555,7 +567,7 @@ class Tools:
 
     def run(s, cmd, cwd):
         r = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, cwd=cwd,
-                           creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
+                           env=outside(), creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0))
         s.log = f'exit code {r.returncode}: ' + ' | '.join(r.stdout.decode('utf-8', 'replace').split('\n')[-6:])
         return r.returncode
 

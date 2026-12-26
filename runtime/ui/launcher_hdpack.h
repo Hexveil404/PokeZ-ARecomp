@@ -324,7 +324,9 @@ static void hdp_download(const char *base, const char *name, const std::string &
         struct stat st;
         hdp_count(before + (stat(to.c_str(), &st) ? 0 : (long long)st.st_size), all);
     });
+#ifndef _WIN32  // (part of Windows)
     if (r < 0) throw HdpError{HDE_CURL};  // (it didn't start: not installed)
+#endif
     if (r == 23) throw hdp_full() ? HdpError{HDE_SPACE} : HdpError{HDE_WRITE, HDP_TOOLS, r};  // (it couldn't write the file)
     if (r) throw HdpError{HDE_NET, name, r == 22 ? hdp_http() : r};
 }

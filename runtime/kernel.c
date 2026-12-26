@@ -1066,6 +1066,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         }
         region_add(x[1], x[2], 6, 3);
         pthread_mutex_unlock(&g_mlock);
+        if (getenv("LARECOMP_TEST_ASLR")) LOG("[kernel] shared memory at %llx+%llx\n", (unsigned long long)x[1], (unsigned long long)x[2]);
         memset((void *)x[1], 0, x[2]);
         s->guest_addr = x[1];  // HLE services write straight into the guest's mapping
         if (s->on_map) s->on_map(s);
@@ -1165,8 +1166,13 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         case 8: v = 0; break;
         case 9: v = 0; break;
         case 11: v = ((uint64_t)arc4random() << 32) | arc4random(); break;
-        case 12: v = GUEST_LO; break;
-        case 13: v = GUEST_HI - GUEST_LO; break;
+        // (LARECOMP_TEST_ASLR=<start>:<size>, hex, test: the SDK picks its random addresses in this range alone)
+        case 12: v = getenv("LARECOMP_TEST_ASLR") ? strtoull(getenv("LARECOMP_TEST_ASLR"), NULL, 16) : GUEST_LO; break;
+        case 13: {
+            const char *e = getenv("LARECOMP_TEST_ASLR");
+            v = e && strchr(e, ':') ? strtoull(strchr(e, ':') + 1, NULL, 16) : GUEST_HI - GUEST_LO;
+            break;
+        }
         case 14: v = STACK_BASE; break;
         case 15: v = STACK_SIZE; break;
         case 16: v = g_system_resource_size; break;
@@ -1487,14 +1493,14 @@ void kernel_init(void) {
     }
     // Reserve the heap, alias, stack, and TLS regions.
     region_add(TLS_BASE, TLS_SIZE, 0xC, 3);
-    // The runtime's own guest ranges, never Free to QueryMemory: Hakkun (a code mod) maps its writable views at random
-    // pages it finds Free in the ASLR region (GetInfo 12/13: the whole guest window). Not committed here: HLE_HEAP is
-    // hle_alloc's, the stub range holds fake addresses.
-    // Only with code mods: the game alone keeps the map it always had.
-    if (g_nmodules > 2) {
-        region_insert(HLE_BASE, HLE_SIZE, 0x3, 5);
-        region_insert(HLE_HEAP, HLE_HEAP_SIZE, 0xC, 3);  // (0xC: left out of kernel_data_regions' scans, as TLS)
-    }
+    // The runtime's own guest ranges, never Free to QueryMemory: the SDK maps shared memory (hid's, time's), and Hakkun (a
+    // code mod) its writable views, at random pages they find Free in the ASLR region (GetInfo 12/13: the whole guest
+    // window). Free, a start in a few hundred put hid's shared memory over what the runtime keeps in HLE_HEAP: the
+    // mapping wiped it, and what was written there later was read back as controller state - the odd start that still
+    // stopped in nn::hid::GetNpadJoyAssignment. Not committed here: HLE_HEAP is hle_alloc's, the stub range holds fake
+    // addresses.
+    region_insert(HLE_BASE, HLE_SIZE, 0x3, 5);
+    region_insert(HLE_HEAP, HLE_HEAP_SIZE, 0xC, 3);  // (0xC: left out of kernel_data_regions' scans, as TLS)
     for (int i = 0; i < g_nmodules; i++) {
         Module *m = &g_modules[i];
         region_add(m->base + m->text_off, m->ro_off - m->text_off, 3, 5);

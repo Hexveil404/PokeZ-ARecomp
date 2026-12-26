@@ -2,15 +2,15 @@
 
 Usage: gen.py <name> <nso> <base> <outdir> [--hle hle_symbols.txt] [--chunk N] [--simd asm|c]
 
---simd: FP/SIMD/CRC32 as AArch64 inline asm (default on arm64 hosts) or portable C (default elsewhere).
+--simd: FP/SIMD/CRC32 as AArch64 inline asm (default when this Python is an arm64 build) or portable C (default elsewhere).
 """
 import argparse
 import bisect
 import os
-import platform
 import re
 import struct
 import sys
+import sysconfig
 import time
 from collections import Counter
 
@@ -722,8 +722,10 @@ def main():
     ap.add_argument('--chunk-bytes', type=int, default=1500000)  # and about this much C (even compile times)
     ap.add_argument('--big-fn', type=int, default=100000)  # bytes of C from which a function gets its own file
     ap.add_argument('--limit', type=int, default=0)
+    # (the default follows what this Python was built for, not the machine: an x64 lasgen under emulation on Windows on
+    # ARM sees an ARM64 machine but its zig cc targets x86-64 and rejects AArch64 asm - "unknown register name 'v0'", #389)
     ap.add_argument('--simd', choices=('asm', 'c'),
-                    default='asm' if platform.machine().lower() in ('arm64', 'aarch64') else 'c')
+                    default='asm' if {'arm64', 'aarch64'} & set(re.split(r'[-_.]', sysconfig.get_platform().lower())) else 'c')
     args = ap.parse_args()
 
     t0 = time.time()

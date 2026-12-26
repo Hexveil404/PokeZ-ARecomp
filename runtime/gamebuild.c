@@ -300,6 +300,15 @@ bool gamebuild_available(void) {
 #define ZIG_TARGET ""
 #endif
 
+// The generator's FP/SIMD lowering: AArch64 inline asm only when this runtime (and so the compiler it drives) is AArch64,
+// never from the machine the generator sees - an x64 lasgen under emulation on Windows on ARM reports ARM64 and emitted
+// asm the x86-64 zig cc rejects ("unknown register name 'v0' in asm", #389)
+#if defined(__aarch64__) || defined(_M_ARM64)
+#define GEN_SIMD "asm"
+#else
+#define GEN_SIMD "c"
+#endif
+
 static void compiler(Args *a, const Tools *t) {
     add(a, t->cc);
     if (t->zig) add(a, "cc");
@@ -329,6 +338,7 @@ static PlatProc gen_start(const Tools *t, const Gen *g, int i, const char *game_
     add(&a, base[i]);
     add(&a, g->out);
     if (i == 1) { add(&a, "--hle"); add(&a, t->hle); }
+    add(&a, "--simd"); add(&a, GEN_SIMD);
     char patches[MAX_PATCH_FILES][1100];
     for (int k = 0, n = i == 0 ? gamelib_patch_files(game_dir, patches, MAX_PATCH_FILES) : 0; k < n; k++) {
         add(&a, "--patch");
@@ -924,6 +934,7 @@ bool modbuild_run(const char *game_dir, const char *nso, uint64_t base, char *ou
     add(&a, t.gen);
     if (t.gen_script[0]) add(&a, t.gen_script);
     add(&a, "mod"); add(&a, nso); add(&a, hex); add(&a, gen_out); add(&a, "--main"); add(&a, main_nso);
+    add(&a, "--simd"); add(&a, GEN_SIMD);
     PlatProc p = spawn_proc(a.v, gen_log, true);  // (the generator: Control Flow Guard off, as gen_start)
     args_free(&a);
     int r = p ? -1 : 255;

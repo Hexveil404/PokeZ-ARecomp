@@ -1,6 +1,8 @@
 // The block compressor of tools/za/hd_pack.py where there is no texconv (Linux, macOS: Microsoft's is a Windows program
 // built on WIC and Direct3D). Run the same way, with the part of texconv's command line hd_pack.py uses:
-//   hd_encode [-nologo] [-y] [-dx10] -m <0|1> -f <BCn_UNORM[_SRGB]> -o <folder> -flist <file>
+//   hd_encode [-nologo] [-y] [-dx10] -m <0|1> -f <BCn_UNORM[_SRGB]> -o <folder> -flist <file> [-bc q]
+// -bc q: quick BC7: mode 6 alone, but for blocks with alpha 5 and 7 too, as 6 has one set of steps for colour and alpha
+// together (hd_pack.py --quality good).
 // Reads uncompressed RGBA8 .dds files with a DX10 header (DXGI 28 / 29), one name a line in the list, and writes
 // <folder>/<name>.dds with every level (-m 0) or the top one (-m 1). The compressors are Rich Geldreich's rgbcx (BC1 to
 // BC5) and bc7enc (BC7): third_party/bc7enc. A name with a problem is said and skipped, as texconv does, and hd_pack.py
@@ -137,6 +139,7 @@ int main(int argc, char **argv) {
     const char *list = nullptr, *folder = nullptr;
     const Format *f = nullptr;
     int levels = 0, bad = 0;
+    bool quick = false;
     for (int i = 1; i < argc; i++) {
         std::string a = argv[i];
         if (a == "-nologo" || a == "-y" || a == "-dx10") continue;
@@ -144,6 +147,7 @@ int main(int argc, char **argv) {
         if (v && a == "-m") levels = atoi(v);
         else if (v && a == "-o") folder = v;
         else if (v && a == "-flist") list = v;
+        else if (v && a == "-bc" && !strcmp(v, "q")) quick = true;
         else if (v && a == "-f") {
             for (auto &k : k_formats) if (!strcmp(k.name, v)) f = &k;
             if (!f) { printf("hd_encode: no format %s\n", v); return 1; }
@@ -158,6 +162,7 @@ int main(int argc, char **argv) {
     bc7enc_compress_block_params_init(&g_bc7);
     bc7enc_compress_block_params_init_linear_weights(&g_bc7);  // (as texconv: every channel counts alike)
     g_bc7.m_uber_level = 1;
+    if (quick) g_bc7.m_max_partitions = 0;  // (no mode 1, which is most of the time. m_mode_mask stays: 5 and 7 are for alpha)
     std::ifstream in(list);
     for (std::string l; std::getline(in, l);) {
         if (!l.empty() && l.back() == '\r') l.pop_back();

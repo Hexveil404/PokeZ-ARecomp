@@ -1,7 +1,7 @@
 """The HD texture pack maker (tools/za/hd_pack.py) on synthetic textures and materials, no game data and without the
 real upscaler and Windows' encoder (our own, hd_encode.cpp, is the real one here except on Windows): what is taken and what isn't, colour under alpha 0 kept for opaque materials and filled from
 the edge for cut-outs, tiling textures without a seam, the files' formats and levels, and a run that is stopped, cut
-short, short of space or whose tools fail, and a player's own textures in the pack's folder, which stay, also when the
+short, short of space or whose tools fail, the two qualities and changing between them, and a player's own textures in the pack's folder, which stay, also when the
 pack is removed (runtime/ui/hdpack_files.h). Needs numpy, Pillow, a C compiler (hd_native) and a C++ one ($CXX)."""
 import os
 import shutil
@@ -161,7 +161,7 @@ if os.name != 'nt':
             pic = np.dstack([x * 200 // w + 20, x * 100 // w + 60, 230 - x * 200 // w, 255 - y * 120 // h]).astype(np.uint8)
             for kind, (bw, _, unorm, srgb) in H.FMT.items():
                 if bw == 1: continue
-                for dxgi in {unorm, srgb}:
+                for dxgi, tools.quick in [(d, q) for d in {unorm, srgb} for q in (False, True)]:  # (quick: --quality good)
                     n = max(w, h).bit_length()
                     with open(os.path.join(box, 'in', 't.dds'), 'wb') as f:
                         f.write(H.dds_header(w, h, 29 if dxgi == srgb != unorm else 28, 1, w * 4) + pic.tobytes())
@@ -237,6 +237,19 @@ try:
         except ValueError: pass
         else: raise AssertionError('a wrong picture was taken')
 
+    # (--quality good: the grain the model smoothed away comes back where it is missing, and only there)
+    p = np.full((64, 64, 4), 128, np.uint8)
+    p[..., :3] += np.random.default_rng(3).integers(0, 40, (64, 64, 1), np.uint8)
+    p[..., 3] = 255
+    def smooth(b): b = b.copy(); b[:, :64] = b[:, :64].mean((0, 1)); return b
+    grain = lambda a: float((a[..., :3].astype(np.float32) - np.asarray(Image.fromarray(a[..., :3]).filter(H.ImageFilter.GaussianBlur(1.5)), np.float32)).std())
+    all_of_it = job(p, 'city', use(False), change=smooth)[1]
+    kept, H.LOOKS['city'] = H.LOOKS['city'], H.GOOD['city']
+    by_area, whole = job(p, 'city', use(False), change=smooth)[1], job(p, 'city', use(False))[1]
+    H.LOOKS['city'] = kept
+    assert grain(by_area[:, 8:48]) > 0.8 * grain(whole[:, 8:48]) and grain(by_area[:, 8:48]) > 1.3 * grain(all_of_it[:, 8:48])
+    assert abs(grain(by_area[:, 80:120]) / grain(whole[:, 80:120]) - 1) < 0.1
+
     # ---- tiling: the model sees the other side; one whose edges don't meet, or that is clamped, is left alone
     yy, xx = np.mgrid[:64, :64] * (2 * np.pi / 64)
     p = np.dstack([128 + 90 * np.sin(xx * 2 + 1), 128 + 90 * np.cos(yy), 128 + 60 * np.sin(xx + yy), 0 * xx + 255]).astype(np.uint8)
@@ -304,7 +317,7 @@ try:
     class Tools(H.Tools):
         """what the two programs do with their command lines, as they are given (texconv's list too), from the folder
         they run in. Both with Windows' code page: texconv reads its list in it, and the upscaler writes to no other"""
-        calls, lost, broken, none, mute, gone, crash, used = 0, (), (), False, False, (), (), ()
+        calls, lost, broken, none, mute, gone, crash, used, bc, once = 0, (), (), False, False, (), (), (), set(), ()
         black, small_ok, blank = 0, False, False  # (only one picture in every <black> comes out right, the others black; the first try all the same)
 
         def __init__(s): s.log, s.up, s.enc, s.models, s.gpu = 'stand-in', ['up'], ['enc'], 'models', None
@@ -332,16 +345,19 @@ try:
                 return
             with open(os.path.join(cwd, arg('-flist')), 'rb') as f: files = f.read().decode('cp1252').split()
             dxgi = {v: k for k, v in H.DXGI_NAME.items()}[arg('-f')]
-            for i, f in enumerate(files):
+            s.bc = s.bc | {arg('-bc') if '-bc' in cmd else ''}
+            for f in files:
                 f = os.path.join(cwd, f)
                 if s.mute or not os.path.exists(f): continue
+                if os.path.basename(f) in s.once: s.once = (); continue
                 w, h, src, _ = H.dds_info(f)
                 assert src in (28, 29)
                 n = max(w, h).bit_length() if arg('-m') == '0' else 1
-                d = H.dds_header(w, h, dxgi, n, 0) + b'\7' * H.dds_size(w, h, dxgi, n)
+                quick = '-bc' in cmd and dxgi in (98, 99)  # (another file than the normal one)
+                d = H.dds_header(w, h, dxgi, n, 0) + (b'\6' if quick else b'\7') * H.dds_size(w, h, dxgi, n)
                 if f.endswith('in/t.dds') and not s.blank:
                     with open(f, 'rb') as o: d = d[:148] + bc7(np.frombuffer(o.read()[148:], np.uint8).reshape(h, w, 4))
-                with open(os.path.join(dst, os.path.basename(f)), 'wb') as o: o.write(d[:-1] if i in s.broken and len(files) > 1 else d)
+                with open(os.path.join(dst, os.path.basename(f)), 'wb') as o: o.write(d[:-1] if os.path.basename(f) in s.broken else d)
 
     bc1, grey = solid_bc1(64, 64, 7), blocks(0x1d, 32, 32, 1)
     game = Game([(0, trmtr(('Opaque', False, [('BaseColorMap', 'wall', 1, 1), ('BaseColorMap', 'flat', 1, 1), ('NormalMap', 'n', 1, 1)]))),
@@ -366,7 +382,7 @@ try:
         return mk.run(todo, again), mk
     rc, mk = run(Tools())
     assert open(prog).read().split() == ['done', '5', '5', '0', '100']
-    assert open(os.path.join(out, '.made')).read().split() == ['1234', H.REVISION, '4', '0', 'part', '-', '0']
+    assert open(os.path.join(out, '.made')).read().split() == ['1234', H.REVISION, '4', '0', 'part', '-', '0', 'great']
     name = {j[0].name: mk.file(j[0]) for j in mk.select()}
     assert rc == 0 and mk.made == 4 and mk.flat == 1 and not mk.failed and not os.path.exists(work)
     assert {n: H.dds_info(f) for n, f in name.items()} == {
@@ -400,11 +416,15 @@ try:
     assert mk.run(todo) == 2 and len(mk.failed) == 1 and mk.made == 2 and bad.calls == 3
     assert open(prog).read().split() == ['done', '2', '3', '1', '100']
     bad = Tools()
-    bad.broken = (0,)
+    bad.broken = ('t00001.dds',)  # (the second of the icons)
     rc, mk = run(bad, again=True)
     assert rc == 2 and mk.failed and all('no whole file' in w for _, w in mk.failed)
     rc, mk = run(Tools())
     assert rc == 0 and all(H.dds_info(f) for n, f in name.items() if n != 'flat')
+    once = Tools()
+    once.once = ('t00001.dds',)  # (one of the encoders that run at once made nothing: its files are asked for again)
+    rc, mk = run(once, again=True)
+    assert rc == 0 and mk.made == 4 and not once.once
     # (one the upscaler never makes, alone in its batch: it is that texture's fault, the tool works)
     wall = [j for j in mk.select() if j[0].name == 'wall']
     bad = Tools()
@@ -490,18 +510,48 @@ try:
         mk = maker(t)
         assert mk.run(wall, again=True) == 0 and set(t.used) == {H.PLUS if kw else H.NOMOS}, (kw, t.used)
         assert (H.NOMOS in open(os.path.join(out, '.recipe')).read()) == (not kw) and H.LOOKS['city'].model == H.NOMOS
-        assert open(os.path.join(out, '.made')).read().split()[-1] == ('1' if kw else '0')
+        assert open(os.path.join(out, '.made')).read().split()[6] == ('1' if kw else '0')
     # (a later run leaves it at that; asked to, and with the model there, it makes only that one again)
     def again(redo, **kw):
         t = Tools()
         t.__dict__.update(kw)
         mk = maker(t)
         mk.redo = redo
-        return mk.run(mk.select()), mk.made, open(os.path.join(out, '.made')).read().split()[-1]
+        return mk.run(mk.select()), mk.made, open(os.path.join(out, '.made')).read().split()[6]
     run(Tools())
     assert again(False) == (0, 0, '1') and again(True, gone=(H.NOMOS,)) == (0, 0, '1')
     assert again(True) == (0, 1, '0') and again(True) == (0, 0, '0')
     assert again(True, gone=(H.NOMOS,)) == (0, 0, '0')  # (and never the other way round)
+    # (--quality: "good" makes the city with the fast model and quick BC7, and the folder says so, for the next run)
+    real, tools = (H.Game, H.Tools), []
+    H.Game, H.Tools = lambda *a: game, lambda *a: tools.append(Tools()) or tools[-1]
+    def quality(*args):
+        """of a run: how often the upscaler worked, the BC7 asked for ("": the normal one), and then the city's model, .made's end"""
+        assert H.main('', out, None, lambda p: (b'', b''), None, [*args, '--work', work]) == 0
+        with open(os.path.join(out, '.models')) as f: models = dict(l.split() for l in f)
+        with open(os.path.join(out, '.made')) as f: made = f.read().split()
+        return tools[-1].calls, *tools[-1].bc, models[os.path.basename(name['wall'])[:16]], made[6:]
+    shutil.rmtree(out)
+    fast = H.FAST + '/good'
+    assert quality('--quality', 'good') == (2, 'q', fast, ['0', 'good']) and H.begun_with(out) == 'good'
+    os.remove(name['wall'])
+    assert quality() == (1, 'q', fast, ['0', 'good'])  # (stopped and gone on with: as it was begun)
+    # (the other one chosen: what is there stays; with --redo the city is made again, and what quick BC7 encoded; that is
+    # all but the shapes. It takes the place of what is there: no more space is asked for than the work files', and for 'flat',
+    # which is never written, 5.7 kB)
+    was = {n: os.stat(name[n]).st_mtime_ns for n in ('wall', 'icon1', 'icon2', 'shape')}
+    assert quality('--quality', 'great') == (0, '', fast, ['3', 'great']) and H.begun_with(out) == 'great'
+    usage, H.shutil.disk_usage = H.shutil.disk_usage, lambda d: usage(d)._replace(free=H.Maker.WORK + 6000)
+    try: assert quality('--quality', 'great', '--redo') == (2, '', H.NOMOS, ['0', 'great'])
+    finally: H.shutil.disk_usage = usage
+    assert [n for n in was if os.stat(name[n]).st_mtime_ns != was[n]] == ['wall', 'icon1', 'icon2']
+    # (from great to good: the better one stays, what is missing is made as good)
+    os.remove(name['icon1'])
+    assert quality('--quality', 'good') == (1, 'q', H.NOMOS, ['1', 'good'])
+    assert quality('--quality', 'great', '--redo') == (1, '', H.NOMOS, ['0', 'great'])
+    assert H.main('', out, None, None, None, ['--quality', 'best']) == 1
+    H.Game, H.Tools = real
+
     # (the weights come alone: described by x4plus's file, and nobody else's is written over)
     models = os.path.join(home, 'models')
     os.makedirs(models)
@@ -616,7 +666,9 @@ try:
     cxx = os.environ.get('CXX') or next(c for c in ('clang++', 'g++', 'c++') if shutil.which(c))
     exe = os.path.join(tmp, 'remove.exe')
     with open(os.path.join(tmp, 'remove.cpp'), 'w') as f:
-        f.write('#include "hdpack_files.h"\nint main(int n, char **) { if (n > 1) return hdpf_older("pack").empty(); '
+        f.write('#include "hdpack_files.h"\nint main(int n, char **v) { if (n == 2) return hdpf_older("pack").empty(); if (n > 2) { '
+                'const HdpfPack p = hdpf_look("pack", v[1], false); const HdpfPlan q = hdpf_plan(p, *v[2] == 49, *v[3] == 49, v[4]); '
+                'printf("%d%d%d %.2f", q.have, q.part, q.redo, hdpf_left(p, 7.9, atof(v[5]), v[4])); return 0; } '
                 'HdpfRemoved r = hdpf_remove("pack", [] { return false; }); printf("%d %lld", r.ok, r.left); }\n')
     ui = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'runtime', 'ui')
     subprocess.check_call([cxx, '-std=c++20', '-O1', '-Wall', '-I', ui, os.path.join(tmp, 'remove.cpp'), '-o', exe])
@@ -638,6 +690,48 @@ try:
     assert remove() == '1 2' and left() == sorted(os.path.basename(name[n]) for n in ('icon1', 'icon2')) and get(name['icon1']) == mine
     shutil.rmtree(out)
 
+    # What it offers to do with a pack, and what comes of it. Great asked for gives the great pack, whatever was made before
+    def offer(all, good, lang='eng', have=0):
+        r = subprocess.run([exe, H.REVISION, str(int(all)), str(int(good)), lang, str(have)], cwd=home, stdout=subprocess.PIPE, text=True, check=True).stdout.split()
+        return ''.join(w for w, x in zip(('have ', 'part ', 'redo '), r[0]) if x == '1').strip(), float(r[1])
+    def press(all, good, lang='eng'):
+        """the button, as launcher_hdpack.h hdp_make() starts the maker"""
+        redo = 'redo' in offer(all, good, lang)[0]
+        args = ['--lang', lang] + (['--quality', 'good' if good else 'great'] if all else ['--only', 'ui']) + ['--redo'] * redo
+        assert H.main('', out, None, lambda p: (b'', b''), None, [*args, '--work', work]) == 0
+    real, H.Game, H.Tools = (H.Game, H.Tools), lambda *a: game, lambda *a: Tools()
+    assert offer(True, False) == ('', 7.9)
+    press(True, False)
+    def files():
+        """the pack's textures, and what .models says of them"""
+        with open(os.path.join(out, '.models')) as f: how = dict(l.split() for l in f)
+        return {n: (get(f), how[os.path.basename(f)[:16]]) for n, f in pack.items()}
+    great = files()
+    assert offer(True, False)[0] == offer(True, True)[0] == offer(False, False)[0] == 'have' and offer(True, False, 'ger')[0] == ''
+    shutil.rmtree(out)
+    press(True, True)
+    assert offer(True, True)[0] == 'have' and offer(True, False)[0] == 'have redo' and offer(False, False)[0] == 'have'
+    assert offer(True, False, 'ger')[0] == 'redo' and [n for n, f in files().items() if f == great[n]] == ['shape']
+    # (everything as good, stopped; the menus alone, to the end; everything as great: .made says only what the menus' run did)
+    os.remove(os.path.join(out, '.made')), os.remove(name['icon1'])
+    assert offer(True, False)[0] == 'part redo' and offer(True, True)[0] == offer(False, False)[0] == 'part'
+    press(False, False)
+    assert offer(False, False)[0] == 'have' and offer(True, True)[0] == '' and offer(True, False)[0] == 'redo'
+    # (a texture of another game language, made as good: this pack is whole without it, and doesn't ask for ever)
+    put(os.path.join(out, '00000000000000aa.dds'), get(name['icon1']))
+    with open(os.path.join(out, '.models'), 'a') as f: f.write(f'{"aa":0>16} {H.FAST}/good\n')
+    press(True, False)
+    assert files() == great and offer(True, False)[0] == 'have' and offer(True, False, 'ger')[0] == 'redo'
+    # (one of the player's own in the place of one made as good is not made again either)
+    put(os.path.join(out, '00000000000000aa.dds'), conv)
+    assert offer(True, False, 'ger')[0] == ''
+    # (space: the whole less what is there; other languages' lettering comes on top)
+    assert offer(True, False, 'eng', 7.93)[1] == 0.1 and offer(True, False, 'fre', 7.93)[1] == 0.25 and offer(True, False, 'eng', 1.4)[1] == 6.5
+    press(True, False, 'ger')
+    assert offer(True, False, 'fre', 8.4)[1] == 0.25 and offer(True, False, 'ger', 8.16)[1] == 0.1
+    H.Game, H.Tools = real
+    shutil.rmtree(out)
+
     # (an antivirus that has a work file open, of the first tries and of each batch: they go on in a new folder)
     held, holds = [], Tools()
     def hold(work, d):
@@ -645,11 +739,32 @@ try:
     enl, enc = holds.enlarge, holds.encode
     holds.enlarge = lambda look, work, src, dst: (hold(work, src), enl(look, work, src, dst))
     holds.encode = lambda work, files, dxgi, lv, dst: (hold(work, os.path.dirname(files[0])), enc(work, files, dxgi, lv, dst))
+    ran = holds.run
+    holds.run = lambda cmd, cwd: ('-flist' in cmd and held.append(open(os.path.join(cwd, cmd[cmd.index('-flist') + 1]), 'rb')), ran(cmd, cwd))
     try: rc, mk = full(t=holds)
     finally:
         for f in held: f.close()
     assert rc == 0 and mk.made == 4 and len(held) > 6
     assert full(True)[0] == 0 and os.listdir(work) == ['mine.txt']  # (what was held then is cleared by the next run)
+
+    # (the steps of a run: each on its own thread and all in order, never more on their way than there are steps. One that
+    # fails ends the run, and what the others wait for with it)
+    seen, on, most = [], [0], [0]
+    def first(i, _): on[0] += 1; most[0] = max(most[0], on[0]); return [i]
+    def then(i, l): H.time.sleep(0.002 * (i % 3)); return l + [H.threading.get_ident()]
+    for i, l in H.through([first, then, then], range(20), None): seen.append(i); on[0] -= 1; assert l[0] == i and len(set(l[1:])) == 2
+    assert seen == list(range(20)) and most[0] == 3 and list(H.through([first], [], None)) == []
+    real = object.__new__(H.Tools)  # (the real one's own run() and end(), with a program that would go on for a minute)
+    real.running = set()
+    def wait(i, _): real.run([sys.executable, '-c', 'import time; time.sleep(60)'], tmp)
+    def fail(i, _):
+        while not real.running: H.time.sleep(0.01)
+        raise H.Stop(3, 'full')
+    began = H.time.time()
+    pools = [lambda i, _: wait(i, _) if i else None, lambda i, _: fail(i, _) if not i else None]
+    stops(3, lambda: list(H.through(pools, range(4), real.end)))
+    assert H.time.time() - began < 30 and not real.running
+    stops(1, lambda: real.run([sys.executable, '-c', ''], tmp))
 
     # (large pictures wait for each other)
     room, most, now, lock = H.Room(4 << 20), [0], [0], H.threading.Lock()
@@ -662,4 +777,4 @@ try:
     assert most[0] == 9 << 20, most
 finally:
     shutil.rmtree(tmp, ignore_errors=True)
-print('PASS: HD pack - selection, colour under alpha 0, cut-out edges, tiling, shapes, formats and levels, stopped and failed runs, a player\'s own files')
+print('PASS: HD pack - selection, colour under alpha 0, cut-out edges, tiling, shapes, formats and levels, stopped and failed runs, the two qualities, a player\'s own files')

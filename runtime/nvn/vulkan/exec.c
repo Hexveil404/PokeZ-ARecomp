@@ -10845,11 +10845,14 @@ static bool fsr2_copy(Prog *pr) {
     last_ns = now;
     const float *m = mv_vp[0];
     float p11 = sqrtf(m[1] * m[1] + m[5] * m[5] + m[9] * m[9]);  // (the projection's y scale: the y row's length)
+    // the near plane: z = pa * w + pb, and there z = w. (m[14] alone has the camera's position in it: 0.094 to 0.118 for 0.1)
+    float ww = m[3] * m[3] + m[7] * m[7] + m[11] * m[11];
+    float pa = ww > 0 ? (m[2] * m[3] + m[6] * m[7] + m[10] * m[11]) / ww : 0, pb = m[14] - pa * m[15];
     VkFsr2Frame fr = {.color = sb->image, .depth = zb->image, .mv = mvb->image, .reactive = rb->image, .out = ob->image,
                       .color_view = cv, .depth_view = zv, .mv_view = post_view(mvb), .reactive_view = post_view(rb), .out_view = post_view(ob),
                       .color_format = sb->format, .depth_format = zb->format, .out_format = VK_FORMAT_R8G8B8A8_UNORM,
                       .w = w, .h = h, .ow = ow, .oh = oh, .cw = sb->width, .ch = sb->height, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
-                      .near_z = m[14] > 0 ? m[14] : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset};
+                      .near_z = pa < 1 && pb > 0 ? pb / (1 - pa) : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset};
     // DLAA, FSR 3.1 when chosen and its DLL loads, else FSR 2; a switch between them starts the history again (each has its own)
     int kind = taa_kind();
     static int last_kind;

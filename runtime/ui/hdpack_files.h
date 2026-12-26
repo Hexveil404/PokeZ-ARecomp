@@ -7,6 +7,7 @@
 //   written after the last. Which ones is written down once (.older: "<hash> <time>"), before those three files change.
 // - A file with nothing in it but zeros (the power went off while it was written) is nobody's.
 // What is in doubt stays.
+// And what the pack there is, and what the start screen offers to do with it (hdpf_look, hdpf_plan).
 #pragma once
 #include <sys/stat.h>
 #include <algorithm>
@@ -114,4 +115,81 @@ static HdpfRemoved hdpf_remove(const std::string &dir, const std::function<bool(
     if (remove((dir + "/.recipe").c_str())) return {false, false, left};
     std::filesystem::remove(std::filesystem::path(dir), ec);  // (not when something else is in it)
     return {true, false, left};
+}
+
+// Is a texture there as only --quality good makes it? Asked of the files (.models: "<hash> <model>", with "/good" after it
+// for those; a texture's last line counts), as .made only knows the last run: that may have been one of the menus alone
+static bool hdpf_lower(const std::string &dir) {
+    std::map<std::string, bool> good;
+    if (FILE *f = fopen((dir + "/.models").c_str(), "rb")) {
+        char line[256], h[17], how[200];
+        while (fgets(line, sizeof line, f))
+            if (sscanf(line, "%16s %199s", h, how) == 2) {
+                const size_t n = strlen(how);
+                good[h] = n > 5 && !strcmp(how + n - 5, "/good");
+            }
+        fclose(f);
+    }
+    for (auto &e : good)  // (not one that is gone, or that a player has replaced: it is never made again)
+        if (e.second && hdpf_made_by(dir + "/" + e.first + ".dds") == HDPF_OURS) return true;
+    return false;
+}
+
+struct HdpfPack {
+    bool ours = false;   // the folder has our mark (.recipe)
+    bool good = false;   // it was begun, or gone on with, as "good" (else "great")
+    bool lower = false;  // hdpf_lower
+    bool ready = false;  // a run finished (.made). It made so many textures, of what (0 menus, 1 everything), in which languages
+    bool great = false;  // that run was one as "great"
+    long long made = 0, failed = 0, other = 0;  // (other: made with another model than that run wanted)
+    int what = 0;
+    std::string langs;
+};
+static HdpfPack hdpf_look(const std::string &dir, const char *revision, bool parts) {  // (parts: one of --sample counts too)
+    HdpfPack p;
+    if (FILE *f = fopen((dir + "/.recipe").c_str(), "rb")) {  // (["hd2", {...}], or with a third: "good")
+        char r[4096];
+        r[fread(r, 1, sizeof r - 1, f)] = 0;
+        p.ours = true, p.good = strstr(r, "}, \"good\"]") != NULL;
+        fclose(f);
+    }
+    if (p.ours) p.lower = hdpf_lower(dir);
+    if (FILE *f = fopen((dir + "/.made").c_str(), "rb")) {
+        char rev[16] = "", what[16] = "", langs[64] = "", quality[16] = "great";  // (versions before "good" don't say)
+        long long size, made = 0, failed = 0, other = 0;
+        if (fscanf(f, "%lld %15s %lld %lld %15s %63s %lld %15s", &size, rev, &made, &failed, what, langs, &other, quality) >= 6 &&
+            !strcmp(rev, revision) && made && made >= failed &&  // (a run with most of them failed once counted as finished; as hd_pack.py mostly())
+            (!strcmp(what, "ui") || !strcmp(what, "all") || (!strcmp(what, "part") && parts)))  // (a part made by hand isn't a whole one)
+            p.ready = true, p.made = made, p.failed = failed, p.other = other, p.what = !strcmp(what, "all"), p.langs = langs, p.great = !strcmp(quality, "great");
+        fclose(f);
+    }
+    return p;
+}
+
+// GB still to be written for a pack of <whole> GB (in English), when the textures there take <have>. As hd_pack.py counts it
+// (make()): one made again takes the place of the one there. Each other language's lettering is up to 0.23 GB more, and
+// what is there of a third one is not a part of this pack
+static double hdpf_left(const HdpfPack &p, double whole, double have, const char *lang) {
+    const auto more = [](const std::string &l) { return l == "eng" || l == "-" || l.empty() ? 0 : 0.25; };
+    double left = whole + more(lang) - have;
+    for (size_t i = 0; i < p.langs.size(); i = p.langs.find(',', i) == std::string::npos ? p.langs.size() : p.langs.find(',', i) + 1) {
+        const std::string l = p.langs.substr(i, p.langs.find(',', i) - i);
+        if (l != lang) left += more(l);
+    }
+    // (.made names the last run's languages only: with more there, what is missing is still all of this one's)
+    return std::max(left, p.ready && !strstr(p.langs.c_str(), lang) ? more(lang) : 0.1);
+}
+
+struct HdpfPlan {
+    bool have;  // all that is asked for is there
+    bool part;  // begun and not finished
+    bool redo;  // hd_pack.py --redo: some of what is there is made again, better
+};
+static HdpfPlan hdpf_plan(const HdpfPack &p, bool all, bool good, const char *lang) {
+    // (a pack of everything holds the menus as well; another game language has other lettering)
+    const bool have = p.ready && p.what >= all && strstr(p.langs.c_str(), lang);
+    // A run for just this, as "great", counted what it left in lower quality. (The files alone would ask for ever: those of
+    // another game language stay as they are.) After any other run the files say it
+    const bool redo = have && p.great ? p.other > 0 : p.lower;
+    return {have, !p.ready && p.ours, all && !good && redo};
 }

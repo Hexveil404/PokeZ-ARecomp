@@ -339,6 +339,7 @@ void settings_load(void) {
         else if (!strcmp(key, "fps_target")) { int n = atoi(val); g_settings.fps_target = n <= 0 ? 0 : n < 30 ? 30 : n > 1000 ? 1000 : n; }
         else if (!strcmp(key, "frame_dt")) g_settings.frame_dt = atoi(val) != 0;
         else if (!strcmp(key, "smooth_anim")) g_settings.smooth_anim = atoi(val) != 0;
+        else if (!strcmp(key, "first_step")) g_settings.first_step = atoi(val) != 0;
         else if (!strcmp(key, "full_detail_models")) g_settings.full_detail = atoi(val) != 0;
         else if (!strcmp(key, "draw_distance")) g_settings.draw_dist = atoi(val);
         else if (!strcmp(key, "appear_distance")) g_settings.appear_dist = atoi(val);
@@ -540,6 +541,7 @@ void settings_save(void) {
     fprintf(f, "fps_target = %d\n", g_settings.fps_target);
     fprintf(f, "frame_dt = %d\n", g_settings.frame_dt);
     fprintf(f, "smooth_anim = %d\n", g_settings.smooth_anim);
+    fprintf(f, "first_step = %d\n", g_settings.first_step);
     fprintf(f, "full_detail_models = %d\n", g_settings.full_detail);
     fprintf(f, "draw_distance = %d\n", g_settings.draw_dist);
     fprintf(f, "appear_distance = %d\nloading_distance = %d\n", g_settings.appear_dist, g_settings.load_dist);

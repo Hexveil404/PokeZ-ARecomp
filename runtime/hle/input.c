@@ -1244,6 +1244,7 @@ static void fill_state(Cpu *c) {
     *(int32_t *)(s + 24) = rx;
     *(int32_t *)(s + 28) = ry;
     *(uint32_t *)(s + 32) = 1;  // IsConnected
+    { extern void first_step_read(uint64_t buttons, int32_t lx, int32_t ly); first_step_read(b, lx, ly); }  // (runtime/hle/firststep.c)
 }
 
 // With code mods: GetNpadState(state, id) goes through detail::GetNpadStates(&count, state, 1, id), as the console's

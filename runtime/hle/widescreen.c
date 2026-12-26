@@ -270,6 +270,8 @@ void widescreen_frame_end(uint64_t frame) {
     characters_frame();
     extern void distances_frame(void);
     distances_frame();
+    extern void first_step_frame(void);  // runtime/hle/firststep.c
+    first_step_frame();
     extern void detail_frame(void);  // runtime/hle/detail.c
     detail_frame();
     extern void mouse_cam_frame(void);  // runtime/hle/mouse_cam.c

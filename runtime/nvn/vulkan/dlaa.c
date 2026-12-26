@@ -22,6 +22,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <dirent.h>
 #include <dlfcn.h>
 #include <limits.h>
 #include "../../paths.h"
@@ -35,7 +36,11 @@
 typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
-#define DLSSG_FILE "nvngx_dlssg.dll"
+#ifdef _WIN32
+#define DLSSG_THERE (!dll_check("nvngx_dlssg.dll"))
+#else
+#define DLSSG_THERE vk_dlaa_file_there(DLSSG_SO)
+#endif
 #define NGX_APP 231313132ull  // (the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id)
 #define NGX_FEATURE_SUPERSAMPLING 1
 #define NGX_FEATURE_FRAME_GENERATION 11
@@ -200,17 +205,73 @@ bool vk_dlaa_wanted(void) {
     return wanted;
 }
 
+#ifndef _WIN32
+// UTF-8 -> wchar_t (UTF-32 here), as NGX takes its paths; false: too long or not UTF-8
+static bool widen(const char *s, wchar_t *out, size_t n) {
+    size_t k = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        unsigned c = *p++, more = c < 0x80 ? 0 : c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 9;
+        if (more == 9) return false;
+        if (more) c &= 0x3Fu >> more;
+        for (unsigned i = 0; i < more; i++) {
+            if ((*p & 0xC0) != 0x80) return false;
+            c = c << 6 | (*p++ & 0x3Fu);
+        }
+        if (k + 1 >= n) return false;
+        out[k++] = (wchar_t)c;
+    }
+    out[k] = 0;
+    return true;
+}
+
+// Where NVIDIA's libraries are looked for: LARECOMP_DLSS_PATH (its folder, if a .so file), the data folder, then
+// lasrecomp's (read-only inside the AppImage)
+static unsigned model_dirs(const char *dirs[3]) {
+    static char env[PATH_MAX];
+    unsigned n = 0;
+    const char *e = getenv("LARECOMP_DLSS_PATH");
+    if (e && *e) {
+        snprintf(env, sizeof env, "%s", e);
+        char *sl = strrchr(env, '/');
+        if (sl && strstr(sl, ".so")) *sl = 0;
+        dirs[n++] = env;
+    }
+    dirs[n++] = rt_data_root();
+    if (rt_exe_dir()) dirs[n++] = rt_exe_dir();
+    return n;
+}
+static NgxCommonInfo model_info(void) {  // (the same, as NGX takes them)
+    static wchar_t w[3][PATH_MAX];
+    static const wchar_t *out[3];
+    const char *dirs[3];
+    NgxCommonInfo info;
+    memset(&info, 0, sizeof info);
+    for (unsigned i = 0, n = model_dirs(dirs); i < n; i++)
+        if (widen(dirs[i], w[i], PATH_MAX)) out[info.paths.n++] = w[i];
+    info.paths.path = out;
+    return info;
+}
+bool vk_dlaa_file_there(const char *name) {
+    const char *dirs[3];
+    bool there = false;
+    for (unsigned i = 0, n = model_dirs(dirs); i < n && !there; i++) {
+        DIR *d = opendir(dirs[i]);
+        if (!d) continue;
+        for (struct dirent *f; !there && (f = readdir(d));) there = !strncmp(f->d_name, name, strlen(name));
+        closedir(d);
+    }
+    return there;
+}
+#endif
+
 bool vk_dlssg_wanted(void) {
-#ifdef _WIN32
     static int wanted = -1;
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLSSG");
-        wanted = !(e && !atoi(e)) && g_settings.fg_engine != FG_ENGINE_BUILTIN && !dll_check(DLSSG_FILE);
+        wanted = !(e && !atoi(e)) && g_settings.fg_engine != FG_ENGINE_BUILTIN && DLSSG_THERE;
     }
     return wanted;
-#else
-    return false;
-#endif
 }
 static bool ngx_wanted(void) { return vk_dlaa_wanted() || vk_dlssg_wanted(); }
 
@@ -240,6 +301,7 @@ static bool core_load(void) {
     N.core = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     if (!N.core) {
         LOG("[dlaa] the driver has no NGX core (%s: %s; NVIDIA's proprietary driver needed): DLAA off\n", path, dlerror());
+        N.why = DLAA_WHY_NO_DRIVER;
         return false;
     }
 #define FN(f, name) N.f = (void *)dlsym(N.core, name)
@@ -280,9 +342,15 @@ static unsigned dlssg_exts(VkInstance inst, VkPhysicalDevice phys, VkExtensionPr
     DWORD len = GetModuleFileNameW(NULL, dir, 1024);
     while (len && dir[len - 1] != L'\\') len--;
     dir[len] = 0;
+#else
+    widen(rt_data_root(), dir, 1024);
 #endif
     NgxDiscovery d;
     memset(&d, 0, sizeof d);
+#ifndef _WIN32
+    NgxCommonInfo info = model_info();  // (or NGX looks for the library beside the program alone)
+    d.info = &info;
+#endif
     d.sdk = NGX_VERSION_API, d.feature = NGX_FEATURE_FRAME_GENERATION, d.id.v.app = NGX_APP, d.path = dir;
     uint32_t n = 0;
     VkExtensionProperties *p = NULL;
@@ -338,28 +406,6 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
         if (i >= nd && !listed(ext, *n, e)) dlssg_lacks = true;
     }
 }
-
-#ifndef _WIN32
-// UTF-8 -> wchar_t (UTF-32 here), as NGX takes its paths; false: too long or not UTF-8
-static bool widen(const char *s, wchar_t *out, size_t n) {
-    size_t k = 0;
-    const unsigned char *p = (const unsigned char *)s;
-    while (*p) {
-        unsigned c = *p++, more = c < 0x80 ? 0 : c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 9;
-        if (more == 9) return false;
-        if (more) c &= 0x3Fu >> more;
-        for (unsigned i = 0; i < more; i++) {
-            if ((*p & 0xC0) != 0x80) return false;
-            c = c << 6 | (*p++ & 0x3Fu);
-        }
-        if (k + 1 >= n) return false;
-        out[k++] = (wchar_t)c;
-    }
-    out[k] = 0;
-    return true;
-}
-
-#endif
 
 // NGX's own log lines (LARECOMP_NGX_LOG=1)
 static void ngx_log(const char *msg, int level, int feature) {
@@ -417,27 +463,11 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     const char *lg = getenv("LARECOMP_NGX_LOG");
     NgxResult r = N.init(NGX_APP, wdir, inst, phys, dev, vkGetInstanceProcAddr, vkGetDeviceProcAddr, NGX_VERSION_API, lg && atoi(lg) ? &info : NULL);
 #else
-    // NGX writes into the data folder; the model is looked for in LARECOMP_DLSS_PATH (its folder, if a .so file), the
-    // data folder, then lasrecomp's (read-only inside the AppImage)
-    static wchar_t wdata[PATH_MAX], wenv[PATH_MAX], wexe[PATH_MAX];
-    const wchar_t *dirs[3];
-    unsigned nd = 0;
-    const char *e = getenv("LARECOMP_DLSS_PATH");
-    if (e && *e) {
-        char env[PATH_MAX];
-        snprintf(env, sizeof env, "%s", e);
-        char *sl = strrchr(env, '/');
-        if (sl && strstr(sl, ".so")) *sl = 0;  // (a file: its folder)
-        if (widen(env, wenv, PATH_MAX)) dirs[nd++] = wenv;
-    }
-    if (widen(rt_data_root(), wdata, PATH_MAX)) dirs[nd++] = wdata;
-    if (rt_exe_dir() && widen(rt_exe_dir(), wexe, PATH_MAX)) dirs[nd++] = wexe;
+    static wchar_t wdata[PATH_MAX];  // (NGX writes there)
+    widen(rt_data_root(), wdata, PATH_MAX);
     const char *lg = getenv("LARECOMP_NGX_LOG");
     bool verbose = lg && atoi(lg) != 0;
-    NgxCommonInfo info;
-    memset(&info, 0, sizeof info);
-    info.paths.path = dirs;
-    info.paths.n = nd;
+    NgxCommonInfo info = model_info();
     info.log.callback = ngx_log;
     info.log.min_level = verbose ? 1 : 0;  // (NVSDK_NGX_LOGGING_LEVEL_ON / _OFF)
     info.log.other_sinks_off = !verbose;    // (otherwise NGX writes log files of its own)
@@ -471,6 +501,7 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     }
 #define DLSS_MODEL_HINT "NGX didn't accept nvngx_dlss.dll, or this GPU has no DLSS"
 #else
+    if (!N.available && !vk_dlaa_file_there(DLSS_SO)) N.why = DLAA_WHY_MODEL;
 #define DLSS_MODEL_HINT "is libnvidia-ngx-dlss.so.* in the data folder, or LARECOMP_DLSS_PATH set?"
 #endif
 #ifdef _WIN32

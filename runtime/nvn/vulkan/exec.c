@@ -2414,6 +2414,7 @@ typedef struct {
     bool reuse;                 // set reuse (stage_set): some uniform buffers are dynamic, sets are kept while their contents repeat
     struct SetCache *scache[2]; // (render thread) stage_set's last set per set index
     struct PrepPipe *prep_wait; // (shader preparation, under prep_lock) its records' pipelines, queued once it is built
+    void *mv_prev;              // (render thread) the program whose vertex set holds last frame's buffers (objmv_prev), a Prog; mostly this one
 } Prog;
 static void fullcap_draw(Prog *pr, CmdRec *r, bool indexed, uint32_t inst, int ndraw, bool gpu_params);  // (full capture)
 static void fullcap_before(void);  // (full capture: the targets just before a draw)
@@ -12048,7 +12049,9 @@ static void planar_emit(VkCommandBuffer cb, const PlDraw *d, float s, uint32_t w
 // scene's constants (buffer 4) move along. The mesh and its instances stay as they are, so last frame's blade is the same
 // draw with last frame's buffers 4 (wind), 5 (camera) and 6, one copy for all of them. With the camera's motion alone,
 // blades next to the player were up to 10 pixels off at 4K from one frame to the next, and Frame generation's own engine
-// drew them twice. Only for that engine (DLSS wasn't tried with it); LARECOMP_WINDMV=0: off, 2: wherever the characters' is.
+// drew them twice. Only while that engine makes frames (DLSS Frame Generation wasn't tried with it) - but with DLSS or DLAA
+// the upscaler reads the same motion image, so the game's own frames get the plants' motion then too.
+// LARECOMP_WINDMV=0: off, 2: wherever the characters' is.
 // With DLAA only; LARECOMP_OBJMV=0: off. LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
 typedef struct {
     Prog *pr;
@@ -12126,12 +12129,42 @@ static bool objmv_sways(const Prog *pr) {
     return seen[h].yes;
 }
 
+// It is drawn with the camera the motion is made for (mv_note_draw's of this frame): all plants share one copy of their
+// constants, so a draw of another view mustn't be the one that sets it
+static bool objmv_main_view(void) {
+    extern uint64_t vk_frame_counter(void);
+    Range c = st.ubuf[0][2];
+    return mv_frame[0] == vk_frame_counter() && c.addr && c.size >= sizeof mv_vp[0] && !memcmp((const void *)(uintptr_t)c.addr, mv_vp[0], sizeof mv_vp[0]);
+}
+
+// The program that writes and lays out a variant's second vertex set, last frame's: pr itself, as long as its dynamic
+// uniform buffers fit twice in the device's limit for a pipeline layout (mark_dynamic: NVIDIA 15, AMD 16). Else a copy
+// of it with none in that set: a new set for each such draw instead of one bound again.
+static Prog *objmv_prev(Prog *pr) {
+    if (pr->mv_prev) return pr->mv_prev;
+    uint32_t n = 0, lim = g_vk.props.limits.maxDescriptorSetUniformBuffersDynamic;
+    for (int i = 0; i < pr->nbinds; i++) n += pr->binds[i].set == 0 && pr->binds[i].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC;
+    Prog *q = pr;
+    if (n * 2 > lim) {
+        if (!(q = malloc(sizeof *q))) return NULL;
+        memcpy(q, pr, sizeof *q);
+        q->reuse = false, q->scache[0] = q->scache[1] = NULL;
+        for (int i = 0; i < q->nbinds; i++)
+            if (q->binds[i].set == 0 && q->binds[i].type == VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC) q->binds[i].type = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+        q->set_layout[0] = vk_set_layout(q->binds, q->nbinds, 0, VK_SHADER_STAGE_VERTEX_BIT);
+        static int nl;
+        if (nl++ < 4) LOG("[objmv] vertex shader %llx: %u dynamic uniform buffers, twice is over the device's %u: none in last frame's set\n",
+                          (unsigned long long)pr->hash[0], n, lim);
+    }
+    return pr->mv_prev = q;
+}
+
 static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn,
                           uint32_t nv_dyn, bool gmem, const PlDrawCall *dc) {
     if (!objmv_on() || gmem || !xm_buf || !fsr2_scene_pass() || raster_discard) return;
     if (!pr->vi || !pr->vi->msl || pp->k.samples != 1) return;
     const bool wind = !objmv_skinned(pr);
-    if (wind && !objmv_sways(pr)) return;
+    if (wind && (!objmv_sways(pr) || !objmv_main_view())) return;
     Range v0 = st.vbuf[0];
     extern uint64_t renderer_exec_frame(void);
     uint64_t f = renderer_exec_frame();
@@ -12156,7 +12189,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     // (constant buffer k is the state's slot k - 3, as cbuf_info finds it; 0-2 are the driver's own: not the game's)
     uint32_t mask = pr->vi->cbuf_mask & (wind ? WIND_CBUFS : 0x3FFF8u);
     int cur = (int)(f & 1), prv = !cur;
-    static uint64_t wind_at[3];  // (this frame's: a plant drawn with others isn't one of this scene)
+    static uint64_t wind_at[3];  // (this frame's: a plant drawn with others can't use that copy)
     bool copied = wind && e->frame[cur] == f;
     for (int i = 0; wind && i < 3; i++) {
         if (copied && wind_at[i] != st.ubuf[0][i + 1].addr) return;
@@ -12181,6 +12214,8 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     if (!have_prev) { mo.no_prev++; return; }
     if (!mv_pin) mv_pin = vk_pending_seq(), mv_pin_frame = f, mo.seq = submit_seq;  // (its copies stay until objmv_replay)
     // the vertex set again around last frame's copies
+    Prog *pq = objmv_prev(pr);
+    if (!pq) return;
     Range keep[18];
     memcpy(keep, st.ubuf[0], sizeof keep);
     for (int i = 0; i < 18; i++) {
@@ -12188,9 +12223,9 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
         st.ubuf[0][i - 3].addr = (uint64_t)(uintptr_t)e->data[prv][i], st.ubuf[0][i - 3].size = e->len[prv][i];
     }
     uint32_t pdyn[2 * MAX_BIND], pn = 0;
-    VkDescriptorSet pset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, pdyn, &pn);
+    VkDescriptorSet pset = stage_set(pq, pq->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, pdyn, &pn);
     memcpy(st.ubuf[0], keep, sizeof keep);
-    if (!pset || pn != nv_dyn || nv_dyn + pn > 4 * MAX_BIND) return;
+    if (!pset || pn != (pq == pr ? nv_dyn : 0) || nv_dyn + pn > 4 * MAX_BIND) return;
     if (mo.n == mo.cap) {
         int cap = mo.cap ? mo.cap * 2 : 512;
         MvDraw *d = realloc(mo.d, (size_t)cap * sizeof *d);
@@ -12346,7 +12381,7 @@ static void *mo_build_prog(void *arg) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nw * 4, .pCode = spv};
     VkResult r = vkCreateShaderModule(g_vk.dev, &mi, NULL, &mp->vs);
     free(spv);
-    VkDescriptorSetLayout sl[3] = {pr->set_layout[0], pr->set_layout[0], mo_set_layout};
+    VkDescriptorSetLayout sl[3] = {pr->set_layout[0], ((Prog *)pr->mv_prev)->set_layout[0], mo_set_layout};  // (set by the capture)
     VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
     VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 3, .pSetLayouts = sl,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};

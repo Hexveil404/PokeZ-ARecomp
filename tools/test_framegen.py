@@ -3,8 +3,9 @@ vk_fg_period), when its frames are shown (batch_start) for games at the cap, bel
 camera's jumps (exec.c vk_camera_cut). No GPU, no game data.
 
 Then the wait for a window image (device.c acquire_image, framepace.c za_pace_wait): one that isn't free, and the lock.
+And what the built-in engine carries to a made frame (framegen_glsl.h fg_carry): the nearest is kept, whatever the order.
 
-Takes the functions out of the two files, compiles them with a made-up clock and display, and simulates frames."""
+Takes the functions out of the files, compiles them with a made-up clock and display, and simulates frames."""
 import os
 from pathlib import Path
 import shlex
@@ -16,6 +17,7 @@ present = (ROOT / 'runtime/nvn/vulkan/fg_present.c').read_text(encoding='utf-8')
 pacing = (ROOT / 'runtime/hle/framepace.c').read_text(encoding='utf-8')
 device = (ROOT / 'runtime/nvn/vulkan/device.c').read_text(encoding='utf-8')
 execc = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
+glsl = (ROOT / 'runtime/nvn/vulkan/framegen_glsl.h').read_text(encoding='utf-8')
 
 
 def cut(s, start, end):
@@ -210,11 +212,48 @@ int main(void) {
 }
 '''
 
+
+def expression(start):  # (of a shader, as C)
+    return cut(glsl, start, ';')[len(start):-1].replace('uint(', '(unsigned)(').replace(' int(', ' (int)(')
+
+
+carry = r'''
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+typedef struct { int x, y; } ivec2;
+static float clamp(float x, float lo, float hi) { return fminf(fmaxf(x, lo), hi); }
+static unsigned key(float z, ivec2 blk, ivec2 cells) {
+    struct { float z; } m = {z};
+    return ''' + expression('uint key =') + r''';
+}
+static ivec2 block(unsigned most, ivec2 cells) {
+    int blk = ''' + expression('int blk =') + r''';
+    return (ivec2){blk % (cells.x * 2), blk / (cells.x * 2)};
+}
+int main(void) {
+    static const int sizes[][2] = {{960, 540}, {1920, 1080}, {3840, 2160}, {5120, 2160}, {7680, 4320}};
+    for (int s = 0; s < 5; s++) {
+        ivec2 cells = {(sizes[s][0] + 7) / 8, (sizes[s][1] + 7) / 8}, first = {0, 0}, last = {cells.x * 2 - 1, cells.y * 2 - 1};
+        for (float z = 1.6e-5f; z < .98f; z *= 1.012f) {  // (0.1 / z: from 10 cm to 6 km away)
+            assert(key(z, first, cells) > 0 && key(z * 1.012f, first, cells) > key(z, last, cells));
+            for (int i = 0; i < 1000; i++) {
+                ivec2 at = {i * 7919 % (cells.x * 2), i * 104729 % (cells.y * 2)}, b = block(key(z, at, cells), cells);
+                assert(b.x == at.x && b.y == at.y);
+            }
+        }
+        assert(block(key(1, last, cells), cells).x == last.x && block(key(1, last, cells), cells).y == last.y);
+    }
+    printf("the nearest of what is carried to a made frame is kept, up to 7680x4320\nok\n");
+    return 0;
+}
+'''
+
 with tempfile.TemporaryDirectory() as d:
-    for name, text in (('framegen', harness), ('images', images)):
+    for name, text in (('framegen', harness), ('images', images), ('carry', carry)):
         src = Path(d) / (name + '.c')
         src.write_text(text, encoding='utf-8')
         exe = Path(d) / (name + ('.exe' if os.name == 'nt' else ''))
         subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', str(src), '-lm', '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS: room for the display, frame rates, pacing, camera cuts and window images of frame generation')
+print('PASS: room for the display, frame rates, pacing, camera cuts, window images and carried motion of frame generation')

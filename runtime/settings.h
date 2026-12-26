@@ -116,6 +116,7 @@ typedef struct {
     bool xbox_attack_layout;    // opt-in battle pane presentation overlay; applied on next boot, never remaps input
     int mouse_camera;    // MOUSE_CAM_*: how the mouse turns the camera (runtime/hle/input.c)
     float mouse_sens;    // mouse camera speed, 1 = default
+    bool mouse_direct;   // the mouse turns the camera itself instead of pushing the right stick: runtime/hle/mouse_cam.c
     int rstick_snap;     // degrees: a right stick this close to an axis is put on it (0 = off): runtime/hle/input.c
     int lstick_deadzone; // percent of the left stick's travel read as rest (0 = off, the stick goes raw): runtime/hle/input.c
     int rstick_deadzone; // percent of the right stick's travel read as rest (0 = off, the default): camera drift, #275

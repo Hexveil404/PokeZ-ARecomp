@@ -31,6 +31,7 @@ Uint64 SDL_GetTicks(void) { return ticks; }
 SDL_Window *SDL_GetKeyboardFocus(void) { return focus ? (SDL_Window *)1 : NULL; }
 bool menu_is_open(void) { return menu; }
 bool menu_cursor_needed(void) { return false; }  // (ZA Recomp's input.c: the mouse cursor for F1 / the start screen)
+bool mouse_cam_takes(void) { return false; }  // (runtime/hle/mouse_cam.c: the mouse is the right stick)
 bool bugrec_active(void) { return false; }  // (bug-report recording: F8 marks only while recording)
 int settings_on_steam_deck(void) { return 0; }  // (a Steam Deck: trackpads aren't keyboard and mouse, #398)
 void bugrec_mark(void) { abort(); }

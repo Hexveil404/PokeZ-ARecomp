@@ -18,6 +18,7 @@
 #include "../hle.h"
 #include "../settings.h"
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -89,7 +90,9 @@ static void player_update(Cpu *c) {
 
 static void models_update(Cpu *c) {
     if (!g_on || !g_settings.first_step || !g_player || AT(uint64_t, c->x[0] + OWNER) != g_player) { g_models(c); return; }
-    g_now.by = c, g_now.decided = g_now.go = false, g_now.step = 0;
+    Cpu *none = NULL;  // (one at a time, should two ever have the player's name)
+    if (!atomic_compare_exchange_strong(&g_now.by, &none, c)) { g_models(c); return; }
+    g_now.decided = g_now.go = false, g_now.step = 0;
     g_models(c);
     g_now.by = NULL;
     if (g_now.step > 0) g_ran = true;

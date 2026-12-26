@@ -61,7 +61,12 @@ static void second_updates(void) {
 static void here(int at) { if (!second && second_at == at) second_at = NOBODY, second_updates(), second_at = at; }
 static void f_player(Cpu *c) { (void)c; }
 static void f_change(Cpu *c) { (void)c; if (second) return; walking = true, clip = 0, here(IN_CHANGE); }
+enum { STATES = 0x51a7e, OTHERS_STATES = 0x0bad };  // (what the states of the player and of the second one are called with)
 static void f_states(Cpu *c) {
+    // (each its own, also in the extra step: with the other's registers the game calls into nowhere)
+    float s;
+    memcpy(&s, &c->v[0], 4);
+    if (c->x[0] != (second ? OTHERS_STATES : STATES) || c->x[1] != 1 || s != step_now) { fprintf(stderr, "states called with another's registers: %llx\n", (unsigned long long)c->x[0]); exit(1); }
     if (second) {
         second_did[0]++;
         if (second_at == AROUND) second = false, players(), second = true;
@@ -81,7 +86,7 @@ static void f_animator(Cpu *c) {
     Cpu k = *c;
     bool body = second || c->x[0] == (uint64_t)(uintptr_t)animator;
     here(IN_ANIMATOR);
-    if (body) c->x[0] = 0x51a7e, c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), call(STATES_UPDATE, c);
+    if (body) c->x[0] = second ? OTHERS_STATES : STATES, c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), call(STATES_UPDATE, c);
     back(c, &k), call(CLIPS_SAMPLE, c);
     if (body && !second) place += movement()[0];
     back(c, &k);
@@ -269,6 +274,12 @@ int main(int argc, char **argv) {
         hold[0][H_COUNT / 8] = ~0u, still_for(30), assert(tick(32767, 0, true, s) == 0), hold[0][H_COUNT / 8] = 1;
         hold[0][H_CHARACTER / 8] = 0, still_for(30), assert(tick(32767, 0, true, s) == 0), hold[0][H_CHARACTER / 8] = (uint64_t)(uintptr_t)chara[0];
         still_for(30), assert(tick(32767, 0, true, s) == one && extra == 2);
+    } else if (n == 12) {  // two with the player's name at once: the one that comes second has the game's own tick
+        on(), chara[1][CHARA_NAME / 8] = PLAYER_NAME;
+        for (int at = IN_MODELS; at <= IN_MAKE; at++) {
+            second_at = at, still_for(30);
+            assert(tick(32767, 0, true, s) == one && extra == 2 && made == 2 && asked == 2);
+        }
     }
     printf("case %d ok\n", n);
     return 0;

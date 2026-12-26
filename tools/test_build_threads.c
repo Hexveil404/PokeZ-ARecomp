@@ -4,7 +4,9 @@
 //  2. that thread's build "crashing" (as the crash handler does: build_thread_leave, then the thread stays put for good)
 //     leaves the draw's thread going, with the build failed;
 //  3. the render thread itself is no build thread (build_thread_leave: false - the crash report, not a silent hang);
-//  4. a worker crashing gets a new worker in its slot: every queued build still gets built.
+//  4. a worker crashing gets a new worker in its slot: every queued build still gets built;
+//  5. while the shaders are prepared (run_job_all_cores) there is a worker for every core, in play again four fewer, and
+//     no queued build is left lying by a resting worker being woken for it.
 // Build: clang -std=gnu11 -O1 -pthread -Iruntime tools/test_build_threads.c -o build/test-build-threads
 #include <assert.h>
 #include <stdint.h>
@@ -19,7 +21,8 @@ static uint64_t SDL_GetTicksNS(void) {
     return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
 }
 static int SDL_GetNumLogicalCPUCores(void) { return 4; }
-static int plat_cpu_count(void) { return 8; }  // (8 - 4: 4 workers)
+static int SDL_GetSystemRAM(void) { return 16000; }
+static int plat_cpu_count(void) { return 8; }  // (8 - 4: 4 workers, 8 while preparing)
 #define ENV(x) getenv(x)
 #include "nvn/vulkan/build_threads.h"
 
@@ -48,12 +51,21 @@ static void build(void *a) {
 
 int main(void) {
     pthread_t render = pthread_self();
+    // 5. how many: 2 and 4 cores as before, every core from 5 on, 16 at most; with little memory never more than in play
+    static const int want[][3] = {{1, 4, 4}, {2, 4, 4}, {4, 4, 4}, {6, 4, 6}, {8, 4, 8}, {12, 8, 12}, {16, 12, 16}, {32, 16, 16}};
+    for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
+        int play = 0, prep = worker_counts(want[i][0], 16000, &play);
+        assert(play == want[i][1] && prep == want[i][2]);
+        assert(worker_counts(want[i][0], 4000, &play) == want[i][1] && play == want[i][1]);
+    }
+
     // 3. this thread (the render thread's role) is no build thread
     assert(!build_thread_leave());
 
     for (int i = 0; i < 4; i++) run_job(hold, NULL, NULL);
     for (int i = 0; i < 2000 && atomic_load(&held) < 4; i++) sleep_ms(1);
-    assert(atomic_load(&nworkers) == 4 && atomic_load(&held) == 4);
+    sleep_ms(20);  // (the resting workers: none may take one more)
+    assert(atomic_load(&nworkers) == 8 && play_workers == 4 && atomic_load(&held) == 4);
 
     // 1. a waiting draw's build: off the render thread
     _Atomic int s1 = 0;
@@ -89,6 +101,27 @@ int main(void) {
     }
     for (int i = 0; i < 16; i++) assert(wait_for(&later[i], 1, 2000));
     printf("worker crashing: replaced, 16 later builds built\n");
+
+    // 5. every core for the preparation, then the play workers again
+    for (int round = 0; round < 200; round++) {
+        const bool all = round & 1;
+        const int want = all ? 8 : 4;
+        run_job_all_cores(all);
+        atomic_store(&gate_open, 0), atomic_store(&held, 0);
+        for (int i = 0; i < want + 2; i++) run_job(hold, NULL, NULL);
+        for (int i = 0; i < 2000 && atomic_load(&held) < want; i++) sleep_ms(1);
+        if (round < 20) sleep_ms(5);
+        assert(atomic_load(&held) == want);
+        if (all) run_job_all_cores(false);  // (switched off with builds running and queued: they still get built)
+        atomic_store(&gate_open, 1);
+        for (int i = 0; i < 2000 && atomic_load(&held) < want + 2; i++) sleep_ms(1);
+        assert(atomic_load(&held) == want + 2);
+        for (bool busy = true; busy;) {
+            busy = false;
+            for (int i = 0; i < atomic_load(&nworkers); i++) busy |= atomic_load(&worker_t0[i]) != 0;
+        }
+    }
+    printf("workers: 8 while preparing, 4 in play, 200 switches without a lost build\n");
     printf("ok\n");
     return 0;
 }

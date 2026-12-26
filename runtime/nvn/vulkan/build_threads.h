@@ -1,6 +1,6 @@
 // Build threads for shaders and pipelines (runtime/nvn/vulkan/exec.c includes this; tools/test_build_threads.c tests it
 // alone, #251): the workers' queue, the translator's, and the urgent builds a waiting draw hands to a thread of its own.
-// Needs from its includer: SDL_GetTicksNS, SDL_GetNumLogicalCPUCores, plat_cpu_count, ENV.
+// Needs from its includer: SDL_GetTicksNS, SDL_GetNumLogicalCPUCores, SDL_GetSystemRAM, plat_cpu_count, ENV.
 #pragma once
 #include <pthread.h>
 #include <stdatomic.h>
@@ -29,6 +29,27 @@ uint64_t renderer_shader_builds(void) {
     return n;
 }
 
+// In play the workers leave four cores to the game (four workers at least). While its shaders are prepared the game waits
+// for them (its first start, an update, a new driver), and four of eight cores had nothing to do: then there is a worker
+// for every core (run_job_all_cores(true)), and the ones past play_workers rest again before the game goes on. Each one
+// more takes memory for the driver's compiler: not with less than PREP_RAM_MB.
+#define PREP_RAM_MB 7000
+static int worker_counts(int cores, int ram_mb, int *play) {  // -> the workers while preparing; *play: in play
+    int n = cores - 4;
+    *play = n < 4 ? 4 : n > MAX_WORKERS ? MAX_WORKERS : n;
+    if (ram_mb < PREP_RAM_MB || cores < *play) return *play;
+    return cores > MAX_WORKERS ? MAX_WORKERS : cores;
+}
+static int play_workers = MAX_WORKERS;
+static bool all_cores;  // (under jobs_lock)
+static pthread_cond_t rest_cond = PTHREAD_COND_INITIALIZER;
+static void run_job_all_cores(bool on) {
+    pthread_mutex_lock(&jobs_lock);
+    all_cores = on;
+    pthread_cond_broadcast(on ? &rest_cond : &jobs_cond);  // (off: a resting worker must not be the one a new job wakes)
+    pthread_mutex_unlock(&jobs_lock);
+}
+
 static __thread int t_worker = -1;   // (this thread's worker slot; -1: not a worker. vk_compile_abandon)
 static __thread bool t_prep_job;     // (a shader preparation job: counted in prep_pending)
 static __thread _Atomic int *t_build_state;  // (the Pipe being built: its state)
@@ -38,7 +59,11 @@ static void *worker(void *a) {
     t_worker = me;
     for (;;) {
         pthread_mutex_lock(&jobs_lock);
-        while (!jobs_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
+        for (;;) {
+            if (me >= play_workers && !all_cores) pthread_cond_wait(&rest_cond, &jobs_lock);
+            else if (!jobs_head) pthread_cond_wait(&jobs_cond, &jobs_lock);
+            else break;
+        }
         Job *j = jobs_head;
         jobs_head = j->next;
         if (!jobs_head) jobs_tail = NULL;
@@ -102,9 +127,7 @@ static void run_job(void (*fn)(void *), void *arg, _Atomic int *state) {
         // first entry into an area builds dozens of pipelines at once: use most of the CPU (draws wait for them)
         int n = plat_cpu_count();  // (the process's affinity mask: a process held to a few cores, few workers)
         if (n <= 0) n = SDL_GetNumLogicalCPUCores();
-        n -= 4;
-        if (n < 4) n = 4;
-        if (n > MAX_WORKERS) n = MAX_WORKERS;
+        n = worker_counts(n, SDL_GetSystemRAM(), &play_workers);
         nworkers = n;
         for (int i = 0; i < n; i++) { pthread_t t; pthread_create(&t, NULL, worker, (void *)(intptr_t)i); }
     }

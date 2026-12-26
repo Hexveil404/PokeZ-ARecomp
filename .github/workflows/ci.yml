@@ -78,6 +78,10 @@ jobs:
         run: |
           clang -std=gnu11 -O1 -pthread -Iruntime tools/test_build_threads.c -o build/test-build-threads
           timeout 60 build/test-build-threads
+      - name: Shader preparation keys (programs that differ only in textures they don't sample are one)
+        run: |
+          clang -std=gnu11 -O1 -pthread -Iruntime tools/test_shader_slots.c -o build/test-shader-slots
+          build/test-shader-slots
       - name: Settings regression tests
         run: DEPS="$HOME/sdl3" python3 tools/test_settings.py
       - name: Game-files delete guard (links, outside the data folder)
@@ -159,6 +163,10 @@ jobs:
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics
         run: tools/test_translate_ops.sh
+      - name: Shader translator control flow (nested blocks, the state machine)
+        run: tools/test_translate_flow.sh
+      - name: Shader translator zeros (the game's instruction chains for 0 / d)
+        run: tools/test_translate_zero.sh
       # (the generator's flag fusion and x19..x28 promotion: every player's compiled game code goes through them; synthetic
       # functions compiled with runtime/cpu.h, no game files)
       - name: Generator passes (flag fusion, register promotion)
@@ -222,6 +230,10 @@ jobs:
         run: |
           clang -std=gnu11 -O1 -pthread -Iruntime tools/test_build_threads.c -o build/test-build-threads.exe
           timeout 60 build/test-build-threads.exe
+      - name: Shader preparation keys (programs that differ only in textures they don't sample are one)
+        run: |
+          clang -std=gnu11 -O1 -pthread -Iruntime tools/test_shader_slots.c -o build/test-shader-slots.exe
+          build/test-shader-slots.exe
       - name: Controller rumble (HID bridge to SDL, fake gamepad)
         run: |
           clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_rumble.c $(pkg-config --libs sdl3) -o build/test-rumble.exe

@@ -1,9 +1,16 @@
 // GLSL -> SPIR-V (shaderc), descriptor layouts from the SPIR-V itself, translated NVN programs, built-in shaders.
+#include <dirent.h>
 #include <pthread.h>
 #include <shaderc/shaderc.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#ifdef _WIN32
+#include <sys/utime.h>
+#else
+#include <utime.h>
+#endif
 
 #include "shaders.h"
 #include "../screen_filter.h"
@@ -28,7 +35,45 @@ static uint64_t src_hash(const char *src, int stage) {
     return h;
 }
 
+// Another translator writes other sources, and nothing asks for most of the files of the one before again (they stayed for
+// good, up to 1 GB after a few updates). So the first start with another translator removes the files that were last read a
+// month before the newest one; cache/spirv/build says who was last. By age, because two builds may take turns in one data
+// folder: a file's time is when it was written or last read (cache_load, to a week). Not by the clock alone: it may be wrong.
+#ifndef SHADER_TRANSLATOR_ID
+#define SHADER_TRANSLATOR_ID "dev"
+#endif
+enum { CACHE_DAY = 24 * 60 * 60, CACHE_SEEN = 7 * CACHE_DAY, CACHE_KEEP = 30 * CACHE_DAY };
+static void cache_open(void) {
+    static const char build[] = SHADER_TRANSLATOR_ID;
+    char had[sizeof build] = {0};
+    mkdir("cache", 0755), mkdir("cache/spirv", 0755);
+    FILE *f = fopen("cache/spirv/build", "rb");
+    if (f) { if (fread(had, 1, sizeof had, f) != sizeof had) had[0] = 0; fclose(f); }
+    if (!memcmp(had, build, sizeof had)) return;
+    f = fopen("cache/spirv/build", "wb");
+    bool marked = f && fwrite(build, 1, sizeof build, f) == sizeof build;
+    if (f && fclose(f) != 0) marked = false;
+    if (!marked) return;  // (or every start would look through the folder)
+    int n = 0;
+    time_t newest = 0, now = time(NULL);
+    for (int pass = 0; pass < 2; pass++) {  // (the newest file's time, then the old ones)
+        DIR *d = opendir("cache/spirv");
+        for (struct dirent *e; d && (e = readdir(d));) {
+            char path[300];
+            struct stat st;
+            snprintf(path, sizeof path, "cache/spirv/%s", e->d_name);
+            if (!strstr(e->d_name, ".spv") || stat(path, &st) != 0) continue;
+            if (pass == 0 && st.st_mtime > newest && st.st_mtime <= now) newest = st.st_mtime;
+            if (pass == 1 && newest - st.st_mtime > CACHE_KEEP && remove(path) == 0) n++;
+        }
+        if (d) closedir(d);
+    }
+    if (n) LOG("[shader] %d compiled shaders removed that weren't used for a month\n", n);
+}
+static pthread_once_t cache_once = PTHREAD_ONCE_INIT;
+
 static uint32_t *cache_load(uint64_t h, size_t *nwords) {
+    pthread_once(&cache_once, cache_open);
     char path[64];
     snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);
     FILE *f = fopen(path, "rb");
@@ -38,15 +83,18 @@ static uint32_t *cache_load(uint64_t h, size_t *nwords) {
     fseek(f, 0, SEEK_SET);
     uint32_t *d = n > 20 && n % 4 == 0 ? malloc((size_t)n) : NULL;
     if (d && fread(d, 1, (size_t)n, f) != (size_t)n) { free(d); d = NULL; }
+    struct stat st;
+    const bool old = fstat(fileno(f), &st) == 0 && time(NULL) - st.st_mtime > CACHE_SEEN;
     fclose(f);
+    if (old) utime(path, NULL);  // (still in use: cache_open)
     if (d && d[0] != 0x07230203) { free(d); d = NULL; }
     if (d) *nwords = (size_t)n / 4;
     return d;
 }
 
 static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
-    static int made;
-    if (!made) { made = 1; mkdir("cache", 0755); mkdir("cache/spirv", 0755); }
+    static int made;  // (its address: this process's temporary names)
+    pthread_once(&cache_once, cache_open);
     char path[64], tmp[80];
     snprintf(path, sizeof path, "cache/spirv/%016llx.spv", (unsigned long long)h);
     snprintf(tmp, sizeof tmp, "%s.%llx", path, (unsigned long long)(uintptr_t)&made ^ (unsigned long long)(uintptr_t)spv);

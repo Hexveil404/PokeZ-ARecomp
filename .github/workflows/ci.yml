@@ -180,6 +180,8 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends glslc spirv-tools
           tools/test_spirv_val.sh
+      - name: Shader translator image writes
+        run: tools/test_translate_images.sh
       # (blocking again: the FZ fast path's host bits now follow every FPCR write - runtime/simd.h simd_fpcr_sync)
       - name: FP/SIMD lowering vs a CPU emulator (a sample)
         run: |

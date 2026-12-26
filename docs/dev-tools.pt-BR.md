@@ -128,6 +128,7 @@ python -I tools/devtools/analysis/cells.py tools/devtools/analysis build/fullcap
 | `LARECOMP_INPUT=<frame:BOTÃO:frames,...>` | Entrada de controle por script. |
 | `LARECOMP_SHOT_AT=<frames>` | Salva a imagem do jogo nesses frames em `build/frames/`. |
 | `LARECOMP_SHADER_FLAT=0/1` | Forma de shader em linha reta desligada / ligada. |
+| `LARECOMP_SHADER_IMAGES=0` | Imagens escritas por fragment shaders descartadas (os reflexos na água do próprio Z-A). |
 | `LARECOMP_SHADER_QUAD=0` | Derivadas por IDs de subgroup em vez de operações de quad. |
 | `LARECOMP_VK_INTEL_RENDER_PASSES=0/1` | Render passes em vez de dynamic rendering. |
 | `LARECOMP_POOL_WATCH=<end>:<tam>` | Registra o que muda uma faixa da memória do jogo. |

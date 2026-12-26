@@ -967,6 +967,12 @@ static void create_device(void) {
     if (rfx_rev) ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
     maxwell_output_layer = have12.shaderOutputLayer;  // (translate.c: without it, those writes are dropped)
     if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer: layer 0)\n");
+    {   // Images written by fragment shaders (translate.c emit_image: Z-A's own water reflections). LARECOMP_SHADER_IMAGES=0:
+        // dropped, as on a device that can't (for comparing)
+        const char *e = getenv("LARECOMP_SHADER_IMAGES");
+        maxwell_image_stores = have.features.fragmentStoresAndAtomics && (!e || atoi(e) != 0);
+        if (!maxwell_image_stores) LOG("[vk] fragment shaders' image writes off: the water lacks the game's own reflections\n");
+    }
     {   // what the driver offers for building pipelines (one line, for #92 reports)
         VkPhysicalDeviceDriverProperties drv = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
         VkPhysicalDeviceProperties2 pr = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &drv};

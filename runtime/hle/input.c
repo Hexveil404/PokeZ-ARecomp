@@ -470,6 +470,8 @@ static void mouse_stick(int32_t *rx, int32_t *ry) {
         floor_ = getenv("LARECOMP_MOUSE_FLOOR") ? atof(getenv("LARECOMP_MOUSE_FLOOR")) : 0.2;  // (the stick's dead zone)
     }
     uint64_t now = SDL_GetTicksNS();
+    extern bool mouse_cam_takes(void);  // (mouse_direct: its way goes to the camera itself, input_mouse_way)
+    if (mouse_cam_takes()) { last = 0; *rx = *ry = 0; return; }
     double dt = last ? (double)(now - last) / 1e9 : 0;
     if (!last || dt > 0.25) { last = now; atomic_exchange(&mouse_acc_x, 0); atomic_exchange(&mouse_acc_y, 0); vx = vy = 0; }
     else if (dt >= 0.004) {  // (the game reads several times a frame: speeds over at least 4 ms)
@@ -483,6 +485,10 @@ static void mouse_stick(int32_t *rx, int32_t *ry) {
     double m = v * g_settings.mouse_sens / full;
     double d = (floor_ + (1 - floor_) * (m > 1 ? 1 : m)) * 32767 / v;
     *rx = (int32_t)(vx * d), *ry = (int32_t)(-vy * d);
+}
+// How far the mouse was moved since the last call, in its own counts (runtime/hle/mouse_cam.c, once a frame)
+void input_mouse_way(float *dx, float *dy) {
+    *dx = atomic_exchange(&mouse_acc_x, 0) / 16.0f, *dy = atomic_exchange(&mouse_acc_y, 0) / 16.0f;
 }
 // mouse buttons through g_bind_mouse (Switch button bits), counted only while the cursor is held: a click that brings
 // the window to the front, or one meant for the menu, is not a ball thrown

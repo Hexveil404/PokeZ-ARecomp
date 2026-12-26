@@ -425,6 +425,7 @@ void settings_load(void) {
         else if (!strcmp(key, "xbox_attack_layout")) g_settings.xbox_attack_layout = atoi(val) != 0;
         else if (!strcmp(key, "mouse_camera")) g_settings.mouse_camera = !strcmp(val, "off") ? MOUSE_CAM_OFF : !strcmp(val, "hold") ? MOUSE_CAM_HOLD : MOUSE_CAM_CAPTURED;
         else if (!strcmp(key, "mouse_sens")) g_settings.mouse_sens = (float)atof(val);
+        else if (!strcmp(key, "mouse_direct")) g_settings.mouse_direct = atoi(val) != 0;
         else if (!strcmp(key, "rstick_snap")) { int d = atoi(val); g_settings.rstick_snap = d < 0 ? 0 : d > 30 ? 30 : d; }
         else if (!strcmp(key, "lstick_deadzone")) g_settings.lstick_deadzone = atoi(val);
         else if (!strcmp(key, "lstick_outer")) g_settings.lstick_outer = atoi(val);
@@ -592,6 +593,7 @@ void settings_save(void) {
     static const char *const mouse_cam[] = {"off", "hold", "captured"};
     fprintf(f, "mouse_camera = %s\nmouse_sens = %.2f\n", mouse_cam[g_settings.mouse_camera <= 2 ? g_settings.mouse_camera : 2],
             g_settings.mouse_sens);
+    fprintf(f, "mouse_direct = %d\n", g_settings.mouse_direct);
     fprintf(f, "rumble = %d\n", g_settings.rumble);
     fprintf(f, "rumble_strength = %d\n", g_settings.rumble_strength);
     fprintf(f, "controller_light = %d\n", g_settings.controller_light);

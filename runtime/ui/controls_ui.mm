@@ -15,6 +15,7 @@
 extern "C" {
 #include "../input_bind.h"
 #include "../settings.h"
+bool mouse_cam_possible(void);  // runtime/hle/mouse_cam.c
 void launcher_prompts_refresh(void);  // runtime/ui/launcher.mm
 int input_pad_family(void);              // runtime/hle/input.c
 int settings_on_steam_deck(void);        // runtime/settings.c
@@ -132,6 +133,15 @@ static void stick_mouse_rows() {
                               false);
         changed |= opt_slider(TR("Camera speed", "Velocidade da câmera"), &g_settings.mouse_sens, 0.1f, 5.0f, 0.05f, 1.0f,
                               "%.2f", TR("How fast the mouse turns the camera.", "O quanto o mouse gira a câmera."));
+        if (!menu_la_rows() && !mouse_cam_possible()) opt_disable_next();  // (else it would be the next row's)
+        changed |= !menu_la_rows() && opt_toggle(TR("Direct camera", "Câmera direta"), &g_settings.mouse_direct, false,
+                              TR("The camera turns exactly as far as you move the mouse, at once and at any speed. Off: the "
+                                 "mouse works like the right stick, with the stick's top speed. With a target in focus (ZL) it "
+                                 "always works like the stick, to change the target. Game version 2.0.2 only.",
+                                 "A câmera gira exatamente o quanto você move o mouse, na hora e em qualquer velocidade. "
+                                 "Desligado: o mouse funciona como o analógico direito, com a velocidade máxima dele. Com um alvo "
+                                 "em foco (ZL) ele sempre funciona como o analógico, para trocar de alvo. Só na versão 2.0.2 do "
+                                 "jogo."));
         // the Switch buttons a mouse button can press (as in Configure inputs)
         static const int opts[] = {-1, BIND_A, BIND_B, BIND_X, BIND_Y, BIND_L, BIND_R, BIND_ZL, BIND_ZR, BIND_PLUS, BIND_MINUS,
                                    BIND_UP, BIND_DOWN, BIND_LEFT, BIND_RIGHT, BIND_LSTICK, BIND_RSTICK};

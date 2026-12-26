@@ -1,7 +1,8 @@
 """F1 > Appear distance, Loading distance's generator (tools/za/pop_in.py) on a synthetic scene, no game data: only the
 OuterPlayerTrigger cylinders, the streaming groups' two distances and the city blocks' areas are scaled - an
-InnerPlayerTrigger, the short distances of single sounds, the "always there" 10000 and the opening's wider areas stay, and so does every other byte; a scene's path comes back
-from its pack's name, and another's from the name the first one gives it."""
+InnerPlayerTrigger, the short distances of single sounds, the "always there" 10000 and the opening's wider areas stay,
+and so does every other byte; a scene's path comes back from its pack's name, another's from the name the first one gives
+it, and a city block's from its own."""
 import os
 import struct
 import sys
@@ -38,8 +39,8 @@ def block(load, unload):  # (as in the game's files: shape, centre, half the siz
             ('tvec', [[('str', 'trinity_ConditionalStreamingArea'), ('bytes', b), None]])]
 
 
-def scene(objects, extra=''):
-    return FB().finish([('u32', 1), None, None, ('str', extra), ('tvec', objects)])
+def scene(objects, extra='', name='a_scene'):
+    return FB().finish([('str', name), None, None, ('str', extra), ('tvec', objects)])
 
 
 def main():
@@ -67,6 +68,10 @@ def main():
     pack = 'arc/' + main_path.replace('/', '') + '.trpak'
     known = pop_in.scene_paths(scenes, [(pack, {h, o})], log=lambda *a: None)
     assert known == {h: main_path, o: other}, known
+    night = 'world/ik_scene/parts/t1_nb1_bk03_/t1_nb1_bk03_0.trscn'
+    scenes[lod_mod.fnv(night)] = scene([block(200, 205)], name='t1_nb1_bk03')
+    known = pop_in.scene_paths(scenes, [(pack, set(scenes))], log=lambda *a: None)
+    assert known == {h: main_path, o: other, lod_mod.fnv(night): night}, known
 
     f = lambda name: pop_in.limits(f'world/x_/{name}_0.trscn', 2, 3)
     assert f('t1_1_placement_npc_spawner_') == (2, 2, 3) and f('t1_1_pokemon_streaming_') == (2, 2, 3)

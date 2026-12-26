@@ -132,6 +132,9 @@ def scene_paths(scenes, packs, log=print):
         for x in set(re.findall(rb'[A-Za-z0-9_./]+\.trs(?:cn|og)', d)):
             stem, ext = posixpath.splitext(re.sub(r'/+', '/', x.decode()).split('../')[-1].lstrip('./'))
             tails.update(f'{stem}{s}{ext}' for s in ('', '_0', '_1', '_2', '_3'))
+        if BLOCK in d:  # (the blocks' other versions, t1_nb*: in another scene's pack and named by none, but by themselves)
+            s = trinity.FB(d)
+            if at := s.table(s.u32(0))[0]: tails.add('{0}_/{0}_0.trscn'.format(text(d, s, at).decode('utf-8', 'replace')))
     want, tried = np.array(sorted(scenes), dtype=np.uint64), set()
     prime = np.uint64(PRIME)
     with np.errstate(over='ignore'):

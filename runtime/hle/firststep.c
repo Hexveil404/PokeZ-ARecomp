@@ -8,6 +8,9 @@
 // functions and the tick's own step: what the next tick would have shown, now. Everything after it is the game's own,
 // one tick sooner. Only the first step: standing or just stopped to walking or running, the stick was let go before, no button was
 // pressed or let go just now (a roll, an attack and the like keep the game's timing), and once a push.
+// The animators' other parts at the end of a tick (the legs on the ground, timed blends, hair, cloth) go by the tick's time, not
+// by the clips', and run once a tick as ever: not repeated, or hair and cloth would move twice. The sounds of the steps, counted
+// with the option and without: the same ones, each one tick sooner.
 // Log: LARECOMP_LOG_FIRST_STEP=1.
 #include "../hle.h"
 #include "../settings.h"
@@ -34,7 +37,7 @@ static float g_push_s, g_press_s = 1;  // since the push, since the last button 
 static bool g_ran;                  // the player's models had a step since the last read
 static uint64_t g_buttons;
 // The player's models being updated: by which guest thread, the animator in work, its states' call
-static struct { Cpu *by; uint64_t animator; bool changed, decided, go; Cpu states; } g_now;
+static struct { Cpu *by; uint64_t animator; float step; bool changed, decided, go; Cpu states; } g_now;
 RT_ON_RESET(first_step_reset) {
     g_player_update = g_models = g_animator = g_states = g_change = g_sample = g_advance = g_make = NULL;
     g_tried = g_on = g_pushed = g_answered = g_ran = false, g_player = 0, g_buttons = 0;
@@ -72,24 +75,21 @@ static void player_update(Cpu *c) {
 
 static void models_update(Cpu *c) {
     if (!g_on || !g_settings.first_step || !g_player || AT(uint64_t, c->x[0] + OWNER) != g_player) { g_models(c); return; }
-    g_now.by = c, g_now.decided = g_now.go = false;
-    float s = 0;
-    g_now.states.v[0] = 0;
+    g_now.by = c, g_now.decided = g_now.go = false, g_now.step = 0;
     g_models(c);
-    memcpy(&s, &g_now.states.v[0], sizeof s);
     g_now.by = NULL;
-    if (s > 0) g_ran = true;
-    if (g_pushed) g_push_s += s;
-    g_press_s += s;
+    if (g_now.step > 0) g_ran = true;
+    if (g_pushed) g_push_s += g_now.step;
+    g_press_s += g_now.step;
 }
 
 static void animator_update(Cpu *c) {
-    if (mine(c)) g_now.animator = c->x[0];
+    if (mine(c)) g_now.animator = c->x[0], g_now.states.v[0] = 0;  // (one without states has no step here)
     g_animator(c);
 }
 
 static void states_update(Cpu *c) {
-    if (mine(c)) g_now.states = *c, g_now.changed = false;
+    if (mine(c)) g_now.states = *c, g_now.changed = false, memcpy(&g_now.step, &c->v[0], sizeof g_now.step);
     g_states(c);
 }
 
@@ -116,6 +116,12 @@ static bool still(uint64_t make) {
     return fabsf(t[0]) + fabsf(t[1]) + fabsf(t[2]) < 1e-4f && fabsf(m[0]) + fabsf(m[1]) + fabsf(m[2]) < 1e-4f;
 }
 
+// A call's registers. The rest of a Cpu is the thread's (its identity, the float modes) and stays as it is now: a job that waits
+// inside one of the calls below can go on on another thread (runtime/hle/fiber.c)
+static void registers(Cpu *to, const Cpu *from) {
+    memcpy(to->x, from->x, sizeof to->x), to->sp = from->sp, to->nzcv = from->nzcv, memcpy(to->v, from->v, sizeof to->v);
+}
+
 static void step_sooner(Cpu *c) {
     uint64_t make = 0, late = g_modules[0].base + MOVE_MAKE;
     for (uint64_t p = AT(uint64_t, g_now.animator + LATE_FIRST); p < AT(uint64_t, g_now.animator + LATE_END); p += 8) {
@@ -138,12 +144,12 @@ static void step_sooner(Cpu *c) {
     Cpu keep = *c;
     c->x[1] = g_now.states.x[1], c->v[0] = g_now.states.v[0];
     g_advance(c);  // (x0: the clips, as in the call this is in)
-    *c = keep;
+    registers(c, &keep);
     c->x[0] = make, c->x[1] = g_now.states.x[1], c->v[0] = g_now.states.v[0];
     g_make(c);
-    *c = g_now.states;
+    registers(c, &g_now.states);
     g_states(c);
-    *c = keep;
+    registers(c, &keep);
 }
 
 static void clips_sample(Cpu *c) {

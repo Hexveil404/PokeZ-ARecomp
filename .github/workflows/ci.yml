@@ -90,6 +90,8 @@ jobs:
         run: python3 tools/test_pace.py
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
         run: python3 tools/test_frame_step.py
+      - name: Faster first step (a stand-in for the game's animators)
+        run: python3 tools/test_first_step.py
       - name: Appear and loading distance, draw distance (made-up scene files)
         run: python3 tools/test_pop_in.py
       - name: Loading distance on the city's blocks (made-up groups)
@@ -224,6 +226,8 @@ jobs:
           build/test-rumble.exe
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
         run: python tools/test_frame_step.py
+      - name: Faster first step (a stand-in for the game's animators)
+        run: python tools/test_first_step.py
       - name: Frame generation (rates, pacing, camera cuts)
         run: python tools/test_framegen.py
       - name: Update notes' game-code marker (the start screen's "compiled again" warning)

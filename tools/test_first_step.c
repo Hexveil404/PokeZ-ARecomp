@@ -17,7 +17,8 @@ bool codehooks_entry_ok(uint64_t a) { (void)a; return true; }
 
 // ---- the stand-in
 enum { CODE = 0x1f00000, NHOOK = 6 };
-static uint64_t player_c[64], models_c[64], other_c[64], animator[64], part[64], vt[64], parts[2];
+static uint64_t player_c[64], models_c[64], other_c[64], animator[64], bare[64], part[64], vt[64], parts[2];
+static bool with_bare;         // the player has one more animator after the body's: with clips and a movement, but no states
 static float place;            // where the character is, from where the tick began
 static float clip, step_now;   // the walk clip's clock; this tick's step
 static bool walking, want;     // the state; a change of it asked for in this tick
@@ -34,7 +35,10 @@ static void states_in(void) {
         state[i][0] = g_modules[0].base + STATE_VTABLE, state[i][1] = (uint64_t)(uintptr_t)state_def[i], state_def[i][3] = h;
     }
 }
-static int extra, made;        // how often the clips went on, and movements were made, in this tick
+static int extra, made, asked; // how often the clips went on, movements were made and the states ran, in this tick
+static int moves_in;           // the job goes on on another thread in this call (1 clips, 2 movement, 3 states; each tick's first of the first two)
+static void moves(Cpu *c, int in) { if (moves_in == in) c->thread = &moves_in, c->tpidr = c->tpidrro = 2, c->fpcr = 2; }
+static void back(Cpu *c, const Cpu *k) { memcpy(c->x, k->x, sizeof c->x), memcpy(c->v, k->v, sizeof c->v); }  // (a call's end)
 static float *movement(void) { return (float *)((char *)part + MADE_MOVE); }
 static struct { uint64_t at; GuestFn to; } hook[NHOOK];
 static int nhook;
@@ -42,26 +46,29 @@ static void call(uint32_t at, Cpu *c);
 static void f_player(Cpu *c) { (void)c; }
 static void f_change(Cpu *c) { (void)c; walking = true, clip = 0; }
 static void f_states(Cpu *c) {
+    if (asked++) moves(c, 3);
     if (!want) return;
     want = false;
     c->x[1] = (uint64_t)(uintptr_t)state[from], c->x[2] = (uint64_t)(uintptr_t)state[to], call(STATE_CHANGE, c);
 }
 static void f_sample(Cpu *c) { (void)c; }
-static void f_advance(Cpu *c) { float s; memcpy(&s, &c->v[0], 4); if (walking) clip += s; extra++; }
-static void f_make(Cpu *c) { float s; memcpy(&s, &c->v[0], 4); movement()[0] = walking ? s * 1.7f : 0, made++; }
+static void f_advance(Cpu *c) { float s; memcpy(&s, &c->v[0], 4); if (walking) clip += s; if (!extra++) moves(c, 1); }
+static void f_make(Cpu *c) { float s; memcpy(&s, &c->v[0], 4); movement()[0] = walking ? s * 1.7f : 0; if (!made++) moves(c, 2); }
 static void f_animator(Cpu *c) {
     Cpu k = *c;
-    c->x[0] = 0x51a7e, c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), call(STATES_UPDATE, c);
-    *c = k, call(CLIPS_SAMPLE, c);
-    place += movement()[0];
-    *c = k;
+    bool body = c->x[0] == (uint64_t)(uintptr_t)animator;
+    if (body) c->x[0] = 0x51a7e, c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), call(STATES_UPDATE, c);
+    back(c, &k), call(CLIPS_SAMPLE, c);
+    if (body) place += movement()[0];
+    back(c, &k);
 }
 static void f_models(Cpu *c) {
     if (c->x[0] != (uint64_t)(uintptr_t)models_c) return;
     Cpu k = *c;
     c->x[0] = (uint64_t)(uintptr_t)animator, call(ANIMATOR_UPDATE, c);
+    if (with_bare) c->x[0] = (uint64_t)(uintptr_t)bare, call(ANIMATOR_UPDATE, c);
     c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), f_advance(c), f_make(c);  // (the end of the tick)
-    *c = k;
+    back(c, &k);
 }
 static const struct { uint32_t at; GuestFn f; } GAME[] = {
     {PLAYER_UPDATE, f_player}, {MODELS_UPDATE, f_models}, {ANIMATOR_UPDATE, f_animator}, {STATES_UPDATE, f_states},
@@ -91,11 +98,11 @@ bool codehooks_entry_body(uint64_t at, GuestFn to, GuestFn *body) {
     return true;
 }
 // One tick of the game; `change`: the state changes in it. How far the character moved
+static Cpu c;
 static float tick(int32_t ly, uint64_t buttons, bool change, float step) {
-    static Cpu c;
     place = 0;
     first_step_read(buttons, 0, ly);
-    want = change, step_now = step, extra = made = 0;
+    want = change, step_now = step, extra = made = asked = 0;
     c.x[0] = (uint64_t)(uintptr_t)player_c, call(PLAYER_UPDATE, &c);
     c.x[0] = (uint64_t)(uintptr_t)other_c, call(MODELS_UPDATE, &c);
     c.x[0] = (uint64_t)(uintptr_t)models_c, call(MODELS_UPDATE, &c);
@@ -123,7 +130,7 @@ int main(int argc, char **argv) {
     player_c[OWNER / 8] = models_c[OWNER / 8] = 0x1234, other_c[OWNER / 8] = 0x5678;
     states_in();
     vt[V_LATE / 8] = g_modules[0].base + MOVE_MAKE, part[0] = (uint64_t)(uintptr_t)vt, parts[0] = (uint64_t)(uintptr_t)part;
-    animator[LATE_FIRST / 8] = (uint64_t)(uintptr_t)parts, animator[LATE_END / 8] = (uint64_t)(uintptr_t)(parts + 1);
+    animator[LATE_FIRST / 8] = (uint64_t)(uintptr_t)parts, animator[LATE_END / 8] = (uint64_t)(uintptr_t)(parts + 1), memcpy(bare, animator, sizeof bare);
     g_settings.first_step = n != 1;
     if (n == 1) {         // off: no hook, and the game's own tick later
         first_step_frame(), assert(!nhook);
@@ -190,6 +197,21 @@ int main(int argc, char **argv) {
         }
         from = WAIT, to = WALK_START, state[to][0] = 0, still_for(30);  // (an object of another kind, none at all)
         assert(tick(32767, 0, true, s) == 0);
+    } else if (n == 8) {  // an animator without states: the body's are not run for it once more, and the push's age is the body's
+        on(), with_bare = true, still_for(30);
+        assert(tick(32767, 0, true, s) == one && asked == 2 && extra == 2 && made == 2);
+        for (int i = 0; i < 5; i++) assert(tick(32767, 0, false, s) == one && asked == 1 && extra == 1);
+        still_for(30);
+        for (int i = 0; i < 12; i++) tick(32767, 0, false, s);
+        assert(tick(32767, 0, true, s) == 0 && asked == 1);
+    } else if (n == 9) {  // the job goes on on another thread inside one of the extra calls: it stays that thread's
+        on();
+        for (int in = 1; in <= 3; in++) {
+            still_for(30), c.thread = &nhook, c.tpidr = c.tpidrro = c.fpcr = 1, c.x[20] = 0x20, moves_in = in;
+            assert(tick(32767, 0, true, s) == one && asked == 2);
+            assert(c.thread == &moves_in && c.tpidr == 2 && c.tpidrro == 2 && c.fpcr == 2 && c.x[20] == 0x20);
+            moves_in = 0;
+        }
     }
     printf("case %d ok\n", n);
     return 0;

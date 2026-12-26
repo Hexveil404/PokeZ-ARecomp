@@ -43,30 +43,60 @@ static float *movement(void) { return (float *)((char *)part + MADE_MOVE); }
 static struct { uint64_t at; GuestFn to; } hook[NHOOK];
 static int nhook;
 static void call(uint32_t at, Cpu *c);
+// The components' hold on their characters: the player's, and a second one's with the same component (an opponent, another player's character),
+// whose whole update comes at any point of the player's, as on a thread beside it, or the player's whole update inside its states
+enum { NOBODY, BEFORE, BEFORE_MODELS, IN_MODELS, IN_ANIMATOR, IN_STATES, IN_CHANGE, IN_SAMPLE, IN_ADVANCE, IN_MAKE, AFTER, AROUND, NPOINT };
+static uint64_t hold[2][16], chara[2][96], second_c[64], second_models[64], second_animator[64], second_part[64], second_parts[2];
+static int second_at, second_did[3];
+static bool second;            // (its update is running)
+static Cpu c2;
+static void players(void);
+static void second_updates(void) {
+    second = true, c2.thread = &second, memset(second_did, 0, sizeof second_did);
+    c2.x[0] = (uint64_t)(uintptr_t)second_c, call(PLAYER_UPDATE, &c2);
+    c2.x[0] = (uint64_t)(uintptr_t)second_models, call(MODELS_UPDATE, &c2);
+    second = false;
+    assert(c2.thread == &second && second_did[0] == 1 && second_did[1] == 1 && second_did[2] == 1);  // (once a tick, as ever)
+}
+static void here(int at) { if (!second && second_at == at) second_at = NOBODY, second_updates(), second_at = at; }
 static void f_player(Cpu *c) { (void)c; }
-static void f_change(Cpu *c) { (void)c; walking = true, clip = 0; }
+static void f_change(Cpu *c) { (void)c; if (second) return; walking = true, clip = 0, here(IN_CHANGE); }
+enum { STATES = 0x51a7e, OTHERS_STATES = 0x0bad };  // (what the states of the player and of the second one are called with)
 static void f_states(Cpu *c) {
+    // (each its own, also in the extra step: with the other's registers the game calls into nowhere)
+    float s;
+    memcpy(&s, &c->v[0], 4);
+    if (c->x[0] != (second ? OTHERS_STATES : STATES) || c->x[1] != 1 || s != step_now) { fprintf(stderr, "states called with another's registers: %llx\n", (unsigned long long)c->x[0]); exit(1); }
+    if (second) {
+        second_did[0]++;
+        if (second_at == AROUND) second = false, players(), second = true;
+        c->x[1] = (uint64_t)(uintptr_t)state[from], c->x[2] = (uint64_t)(uintptr_t)state[to], call(STATE_CHANGE, c);
+        return;
+    }
+    here(IN_STATES);
     if (asked++) moves(c, 3);
     if (!want) return;
     want = false;
     c->x[1] = (uint64_t)(uintptr_t)state[from], c->x[2] = (uint64_t)(uintptr_t)state[to], call(STATE_CHANGE, c);
 }
-static void f_sample(Cpu *c) { (void)c; }
-static void f_advance(Cpu *c) { float s; memcpy(&s, &c->v[0], 4); if (walking) clip += s; if (!extra++) moves(c, 1); }
-static void f_make(Cpu *c) { float s; memcpy(&s, &c->v[0], 4); movement()[0] = walking ? s * 1.7f : 0; if (!made++) moves(c, 2); }
+static void f_sample(Cpu *c) { (void)c; here(IN_SAMPLE); }
+static void f_advance(Cpu *c) { if (second) { second_did[1]++; return; } here(IN_ADVANCE); float s; memcpy(&s, &c->v[0], 4); if (walking) clip += s; if (!extra++) moves(c, 1); }
+static void f_make(Cpu *c) { if (second) { second_did[2]++; return; } here(IN_MAKE); float s; memcpy(&s, &c->v[0], 4); movement()[0] = walking ? s * 1.7f : 0; if (!made++) moves(c, 2); }
 static void f_animator(Cpu *c) {
     Cpu k = *c;
-    bool body = c->x[0] == (uint64_t)(uintptr_t)animator;
-    if (body) c->x[0] = 0x51a7e, c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), call(STATES_UPDATE, c);
+    bool body = second || c->x[0] == (uint64_t)(uintptr_t)animator;
+    here(IN_ANIMATOR);
+    if (body) c->x[0] = second ? OTHERS_STATES : STATES, c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), call(STATES_UPDATE, c);
     back(c, &k), call(CLIPS_SAMPLE, c);
-    if (body) place += movement()[0];
+    if (body && !second) place += movement()[0];
     back(c, &k);
 }
 static void f_models(Cpu *c) {
-    if (c->x[0] != (uint64_t)(uintptr_t)models_c) return;
+    if (c->x[0] != (uint64_t)(uintptr_t)(second ? second_models : models_c)) return;
     Cpu k = *c;
-    c->x[0] = (uint64_t)(uintptr_t)animator, call(ANIMATOR_UPDATE, c);
-    if (with_bare) c->x[0] = (uint64_t)(uintptr_t)bare, call(ANIMATOR_UPDATE, c);
+    here(IN_MODELS);
+    c->x[0] = (uint64_t)(uintptr_t)(second ? second_animator : animator), call(ANIMATOR_UPDATE, c);
+    if (with_bare && !second) c->x[0] = (uint64_t)(uintptr_t)bare, call(ANIMATOR_UPDATE, c);
     c->x[1] = 1, memcpy(&c->v[0], &step_now, 4), f_advance(c), f_make(c);  // (the end of the tick)
     back(c, &k);
 }
@@ -99,13 +129,20 @@ bool codehooks_entry_body(uint64_t at, GuestFn to, GuestFn *body) {
 }
 // One tick of the game; `change`: the state changes in it. How far the character moved
 static Cpu c;
+static void players(void) {
+    here(BEFORE);
+    c.x[0] = (uint64_t)(uintptr_t)player_c, call(PLAYER_UPDATE, &c);
+    c.x[0] = (uint64_t)(uintptr_t)other_c, call(MODELS_UPDATE, &c);
+    here(BEFORE_MODELS);
+    c.x[0] = (uint64_t)(uintptr_t)models_c, call(MODELS_UPDATE, &c);
+    here(AFTER);
+}
 static float tick(int32_t ly, uint64_t buttons, bool change, float step) {
     place = 0;
     first_step_read(buttons, 0, ly);
     want = change, step_now = step, extra = made = asked = 0;
-    c.x[0] = (uint64_t)(uintptr_t)player_c, call(PLAYER_UPDATE, &c);
-    c.x[0] = (uint64_t)(uintptr_t)other_c, call(MODELS_UPDATE, &c);
-    c.x[0] = (uint64_t)(uintptr_t)models_c, call(MODELS_UPDATE, &c);
+    if (second_at == AROUND) second_updates();
+    else players();
     return place;
 }
 static void still_for(int n) { walking = false, movement()[0] = 0; while (n--) assert(tick(0, 0, false, 1 / 60.f) == 0); }
@@ -121,6 +158,14 @@ static void code_in(void) {
         {CLIPS_SAMPLE, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4, 0x910003fd, 0xa944d414, 0xeb15029f}};
     for (int i = 0; i < 8; i++) memcpy((char *)(uintptr_t)g_modules[0].base + code[i][0], code[i] + 1, 24);
 }
+// The two characters and their names
+static void characters_in(void) {
+    for (int i = 0; i < 2; i++)
+        chara[i][CHARA_NAME / 8] = i ? 0x1234567 : PLAYER_NAME, hold[i][H_CHARACTER / 8] = (uint64_t)(uintptr_t)chara[i], hold[i][H_COUNT / 8] = 1;
+    player_c[HOLDER / 8] = (uint64_t)(uintptr_t)hold[0], second_c[HOLDER / 8] = (uint64_t)(uintptr_t)hold[1];
+    second_c[OWNER / 8] = second_models[OWNER / 8] = 0x9abc, second_part[0] = part[0], second_parts[0] = (uint64_t)(uintptr_t)second_part;
+    second_animator[LATE_FIRST / 8] = (uint64_t)(uintptr_t)second_parts, second_animator[LATE_END / 8] = (uint64_t)(uintptr_t)(second_parts + 1);
+}
 static void on(void) { code_in(), first_step_frame(), assert(nhook == NHOOK); }
 
 int main(int argc, char **argv) {
@@ -131,6 +176,7 @@ int main(int argc, char **argv) {
     states_in();
     vt[V_LATE / 8] = g_modules[0].base + MOVE_MAKE, part[0] = (uint64_t)(uintptr_t)vt, parts[0] = (uint64_t)(uintptr_t)part;
     animator[LATE_FIRST / 8] = (uint64_t)(uintptr_t)parts, animator[LATE_END / 8] = (uint64_t)(uintptr_t)(parts + 1), memcpy(bare, animator, sizeof bare);
+    characters_in();
     g_settings.first_step = n != 1;
     if (n == 1) {         // off: no hook, and the game's own tick later
         first_step_frame(), assert(!nhook);
@@ -211,6 +257,28 @@ int main(int argc, char **argv) {
             assert(tick(32767, 0, true, s) == one && asked == 2);
             assert(c.thread == &moves_in && c.tpidr == 2 && c.tpidrro == 2 && c.fpcr == 2 && c.x[20] == 0x20);
             moves_in = 0;
+        }
+    } else if (n == 10) {  // a second character with the component, in motion or not, at every point: the player's step is the same
+        on();
+        for (int at = BEFORE; at < NPOINT; at++) for (int moving = 0; moving < 2; moving++) {
+            *(float *)((char *)second_part + MADE_MOVE) = moving, second_at = at;
+            still_for(30);
+            float way = tick(32767, 0, true, s);
+            if (way != one || extra != 2 || made != 2 || asked != 2) { fprintf(stderr, "the second one at point %d, moving %d: %.4f of %.4f\n", at, moving, way, one); return 1; }
+            for (int i = 0; i < 20; i++) assert(tick(32767, 0, i == 5, s) > 0 && extra == 1 && made == 1);
+        }
+    } else if (n == 11) {  // only the character with the player's name, and only while there is one
+        on(), still_for(30);
+        chara[0][CHARA_NAME / 8]++, still_for(30), assert(tick(32767, 0, true, s) == 0 && extra == 1), chara[0][CHARA_NAME / 8]--;
+        player_c[HOLDER / 8] = 0, still_for(30), assert(tick(32767, 0, true, s) == 0), player_c[HOLDER / 8] = (uint64_t)(uintptr_t)hold[0];
+        hold[0][H_COUNT / 8] = ~0u, still_for(30), assert(tick(32767, 0, true, s) == 0), hold[0][H_COUNT / 8] = 1;
+        hold[0][H_CHARACTER / 8] = 0, still_for(30), assert(tick(32767, 0, true, s) == 0), hold[0][H_CHARACTER / 8] = (uint64_t)(uintptr_t)chara[0];
+        still_for(30), assert(tick(32767, 0, true, s) == one && extra == 2);
+    } else if (n == 12) {  // two with the player's name at once: the one that comes second has the game's own tick
+        on(), chara[1][CHARA_NAME / 8] = PLAYER_NAME;
+        for (int at = IN_MODELS; at <= IN_MAKE; at++) {
+            second_at = at, still_for(30);
+            assert(tick(32767, 0, true, s) == one && extra == 2 && made == 2 && asked == 2);
         }
     }
     printf("case %d ok\n", n);

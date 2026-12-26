@@ -1150,6 +1150,7 @@ static bool ib_guard_on(void) {  // (LARECOMP_IB_GUARD=0: draws with parameters 
 
 // ================================================================== worker threads (shader / pipeline builds)
 #include "build_threads.h"
+#include "shader_slots.h"
 
 // ================================================================== state
 typedef struct {
@@ -2388,9 +2389,11 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
 
 // ================================================================== programs
 #define MAX_BIND 96
-typedef struct {
+typedef struct Prog {
     ShaderInfo *vi, *fi;
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
+    uint8_t *copy[2];           // (until it is translated; a draw's program) the code as it was when the program got its key
+    bool own;                   // (render thread) in own_progs: draws with the same code at other addresses share it
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
@@ -2401,6 +2404,7 @@ typedef struct {
     bool vs_uses_vid;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
+    struct Prog *prep_same;     // (shader preparation, under prep_lock) the program its records' pipelines are for: this one isn't built
     uint64_t hash[2];           // the stages' code hashes (a compiler crash names them: device.c vk_compile_crash_note)
     ShaderFp fp[2];             // (stale-program detector, shader_prep.h; compute: [0]; touched by the replay only)
     struct PipeMemo *pmemo;     // (render thread) draw_'s pipeline key memo for this program
@@ -2608,10 +2612,12 @@ static void translate_globals_set(void) {
 // Translates both stages (false: failed, logged)
 static bool translate_program_now(Prog *p) {
     translate_globals_set();
-    p->vi = maxwell_translate((const uint8_t *)(uintptr_t)p->code[0], p->cmax[0], STAGE_VERTEX, &p->vkey);
+    const uint8_t *src[2];
+    for (int i = 0; i < 2; i++) src[i] = p->copy[i] ? p->copy[i] : (const uint8_t *)(uintptr_t)p->code[i];
+    p->vi = maxwell_translate(src[0], p->cmax[0], STAGE_VERTEX, &p->vkey);
     if (p->vi->msl) {
         p->fkey.vs_out_mask = p->vi->out_mask;
-        p->fi = p->code[1] ? maxwell_translate((const uint8_t *)(uintptr_t)p->code[1], p->cmax[1], STAGE_FRAGMENT, &p->fkey)
+        p->fi = src[1] ? maxwell_translate(src[1], p->cmax[1], STAGE_FRAGMENT, &p->fkey)
                            : maxwell_empty_fragment();
     }
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.{vert,frag}[.asm]: source and disassembly
@@ -2641,6 +2647,7 @@ static bool translate_program_now(Prog *p) {
         return false;
     }
     p->vs_uses_vid = strstr(p->vi->msl, "gl_VertexIndex") != NULL;
+    slots_note(p->hash[0], p->vi), slots_note(p->hash[1], p->fi);
     return true;
 }
 
@@ -2649,6 +2656,7 @@ static void translate_program(void *arg) {
     pthread_mutex_lock(&translate_lock);  // (the render thread translates as well - run_queued_now)
     bool ok = translate_program_now(p);
     pthread_mutex_unlock(&translate_lock);
+    for (int i = 0; i < 2; i++) free(p->copy[i]), p->copy[i] = NULL;
     if (!ok) return;
     save_glsl(p->vi->msl, p->code[0], "vs");
     save_glsl(p->fi->msl, p->code[1], "fs");
@@ -2736,6 +2744,26 @@ static uint64_t prog_content_key(uint64_t vh, uint64_t fh, const ShaderKey *vkey
     b = (const uint8_t *)sl;
     for (size_t i = 0; i < sizeof sl; i++) { h ^= b[i]; h *= 0x100000001B3ull; }
     return h;
+}
+
+static PrepEnt *own_progs;  // (render thread) the programs the draws made, by content; emptied at a reboot (vk_exec_reset)
+static size_t own_progs_cap, own_progs_n;
+static Prog *own_new[256];  // (render thread) of these, the ones made before their shaders' slots were known
+static int own_new_n;
+static void own_settle(void) {  // the ones translated since: under the key a later draw looks for
+    for (int i = 0; i < own_new_n;) {
+        Prog *p = own_new[i];
+        if (atomic_load(&p->state) == 0) { i++; continue; }
+        ShaderKey v = p->vkey, f = p->fkey;
+        key_slots_mask(&v, p->hash[0]), key_slots_mask(&f, p->hash[1]);
+        const uint64_t ck = prog_content_key(p->hash[0], p->hash[1], &v, &f);
+        if (!prep_get(own_progs, own_progs_cap, ck)) prep_put(&own_progs, &own_progs_cap, &own_progs_n, ck, p);
+        own_new[i] = own_new[--own_new_n];
+    }
+}
+// p was made for the same code at another address, and it failed: np tries for itself, as each address did before
+static bool own_failed(const Prog *p, const NvnProgram *np) {
+    return p->own && atomic_load(&p->state) == 2 && (p->code[0] != np->stages[0].code_addr || p->code[1] != np->stages[1].code_addr);
 }
 
 // The caches of programs and pipelines by key (get_program_, draw_): open addressing, doubled at half full. They were
@@ -2828,12 +2856,16 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     for (int k = 0; k < 4; k++) { h ^= (fkey->sint_slots >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
     if (!h) h = 1;
     KvEnt *slot = kv_find(&prog_kv, h);
-    if (slot->key) {
+    if (slot->key && !own_failed(slot->val, np)) {
         prog_fp_check(slot->val, np);
         return slot->val;
     }
+    ShaderKey vk1 = *vkey, fk1 = *fkey;
+    uint64_t own = 0;
+    const uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
     {   // prepared before the game (the same code and keys)
-        uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
+        key_slots_mask(&vk1, vh), key_slots_mask(&fk1, fh);
+        vkey = &vk1, fkey = &fk1;
         uint64_t ck = prog_content_key(vh, fh, vkey, fkey);
         Prog *pp = vh && fh && prep_progs_n ? PREP_GET(prep_progs, ck) : NULL;
         if (!pp && vh && fh && prep_progs_n && (fkey->stencil_slots || fkey->sint_slots)) {
@@ -2849,10 +2881,29 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
             prog_fp_check(pp, np);
             return pp;
         }
+        if (vh && fh) {  // or made by a draw that differs only in what the shaders don't sample
+            own = ck;
+            own_settle();
+            if ((pp = prep_get(own_progs, own_progs_cap, own)) && !own_failed(pp, np)) {
+                kv_set(&prog_kv, slot, h, pp);
+                prog_fp_check(pp, np);
+                return pp;
+            }
+        }
         shader_first_visit("program", vh, fh, ck);
     }
     Prog *p = calloc(1, sizeof *p);
-    p->hash[0] = shader_stage_hash(&np->stages[0]), p->hash[1] = shader_stage_hash(&np->stages[1]);
+    // The translator reads the code later, and by then the game may have loaded other code there. It gets a copy from now:
+    // the program is then what its hash says, and only such a one is shared.
+    for (int i = 0; i < 2; i++) {
+        const NvnShaderStage *s = &np->stages[i];
+        if (!s->code_addr || !s->const_offset) continue;
+        const size_t n = (size_t)s->const_offset + s->const_size;
+        p->copy[i] = calloc(1, n + 0x100);  // (zeros behind it, as the preparation's)
+        memcpy(p->copy[i], (const void *)(uintptr_t)s->code_addr, n);
+        p->hash[i] = shader_code_hash(p->copy[i], n);
+    }
+    if (p->hash[0] != vh || p->hash[1] != fh) own = 0;  // (changed just now)
     prog_fp_check(p, np);  // (takes the fingerprint)
     kv_set(&prog_kv, slot, h, p);
     note_code(&np->stages[0], fp[0], "vs");
@@ -2863,6 +2914,9 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     }
     p->vkey = *vkey;
     p->fkey = *fkey;
+    p->own = own != 0;
+    if (own) prep_put(&own_progs, &own_progs_cap, &own_progs_n, own, p);
+    if (own && own_new_n < 256 && (vkey->stencil_slots | vkey->sint_slots | fkey->stencil_slots | fkey->sint_slots)) own_new[own_new_n++] = p;
     run_translate(translate_program, p, &p->state);
     return p;
 }
@@ -6657,6 +6711,8 @@ static KvTab cs_kv, cs_content_kv;  // (compute programs by code address / by co
 // programs, shared copies - and the heap import: its pages are replaced (re-imported on first use).
 void vk_exec_reset(void) {
     kv_clear(&prog_kv);
+    if (own_progs) memset(own_progs, 0, own_progs_cap * sizeof *own_progs), own_progs_n = 0;
+    own_new_n = 0;
     kv_clear(&pipe_kv);
     key_gen++;  // (the key memo: the tables' answers are gone)
     ds_gen++;   // (set reuse: the heap import below is destroyed at once)
@@ -7421,6 +7477,38 @@ static void prep_pipeline(void *arg) {
     free(a);
 }
 
+// A prepared program just translated whose record names integer textures its shaders don't sample (key_slots_mask; the
+// lists from before that hold most programs twice): the draws ask for it by the key without them. Another program has
+// that key: true, p isn't built and its records' pipelines are that one's. None has: p takes it, and an empty program
+// that points to p takes p's old key (every program is in the table once: prep_release). No draw can hold p yet: the
+// game waits for the preparation (shader_prep_boot).
+static bool prep_same_prog(Prog *p) {
+    const uint64_t was = prog_content_key(p->prep_vh, p->prep_fh, &p->vkey, &p->fkey);
+    if (!key_slots_mask(&p->fkey, p->prep_fh)) return false;
+    const uint64_t is = prog_content_key(p->prep_vh, p->prep_fh, &p->vkey, &p->fkey);
+    Prog *stub = calloc(1, sizeof *stub);
+    pthread_mutex_lock(&prep_lock);
+    Prog *q = prep_get(prep_progs, prep_progs_cap, is);
+    PrepPipe *w = NULL;
+    if (q) {
+        p->prep_same = q;
+        w = p->prep_wait, p->prep_wait = NULL;
+        if (atomic_load(&q->state) == 0)  // (q's own turn queues them)
+            for (PrepPipe *n; w; w = n) n = w->next, w->pp->k.prog = q, w->next = q->prep_wait, q->prep_wait = w;
+        atomic_store(&p->state, 1);
+    } else {
+        stub->prep_same = p, stub->prep_vh = p->prep_vh, stub->prep_fh = p->prep_fh;
+        atomic_store(&stub->state, 1);
+        prep_put(&prep_progs, &prep_progs_cap, &prep_progs_n, was, stub);
+        prep_put(&prep_progs, &prep_progs_cap, &prep_progs_n, is, p);
+        stub = NULL;
+    }
+    pthread_mutex_unlock(&prep_lock);
+    free(stub);
+    for (PrepPipe *n; w; w = n) n = w->next, w->pp->k.prog = q, prep_job(prep_pipeline, w);
+    return q != NULL;
+}
+
 // A prepared program translated and compiled on a worker - on the preparing thread alone, a first start after a
 // translator update took 100-124 s behind the logos (#297 #298; 18.0 -> 7.1 s on an i7-9700K). Its records' pipelines
 // wait on it (prep_wait) and are queued once it is built: a worker waiting for it held up the translations.
@@ -7429,6 +7517,7 @@ static void prep_translate(void *arg) {
     bool ok = translate_program_now(p);
     free((void *)(uintptr_t)p->code[0]), free((void *)(uintptr_t)p->code[1]);
     p->code[0] = p->code[1] = 0;
+    if (ok && prep_same_prog(p)) return;
     if (ok) compile_program(p);
     else atomic_fetch_add(&prep_tr_failed, 1);
     pthread_mutex_lock(&prep_lock);  // (its state is set: renderer_prepare queues later records itself)
@@ -7476,16 +7565,21 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
             void *d = b->code ? malloc(b->size + 0x100) : NULL;
             if (d) p->code[s] = (uintptr_t)memcpy(d, b->code, b->size + 0x100);
         }
-        PREP_PUT(prep_progs, ck, p);  // (failed ones too: the game then skips them as it would its own)
-        prep_job(prep_translate, p);
+        pthread_mutex_lock(&prep_lock);  // (a worker may have given another program this key since: prep_same_prog)
+        Prog *q = prep_get(prep_progs, prep_progs_cap, ck);
+        if (!q) prep_put(&prep_progs, &prep_progs_cap, &prep_progs_n, ck, p);  // (failed ones too: the game then skips them as it would its own)
+        pthread_mutex_unlock(&prep_lock);
+        if (q) free((void *)(uintptr_t)p->code[0]), free((void *)(uintptr_t)p->code[1]), free(p), p = q;
+        else prep_job(prep_translate, p);
     }
     // (a translation that fails later counts as prepared here: renderer_prepare_end logs those)
     if (atomic_load(&p->state) == 2) return false;
     PrepPipe *a = calloc(1, sizeof *a);
     a->pp = calloc(1, sizeof *a->pp);
-    a->pp->k.prog = p;
     a->r = *r;
     pthread_mutex_lock(&prep_lock);
+    if (p->prep_same) p = p->prep_same;  // (prep_same_prog)
+    a->pp->k.prog = p;
     bool wait = atomic_load(&p->state) == 0;  // (still translating or compiling: prep_translate queues it)
     if (wait) a->next = p->prep_wait, p->prep_wait = a;
     pthread_mutex_unlock(&prep_lock);
@@ -7900,6 +7994,8 @@ static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
     r->vs = shader_stage_hash(&st.program->stages[0]);
     r->fs = shader_stage_hash(&st.program->stages[1]);
     r->fstencil = stencil_slots(1, &r->fsint);
+    const uint32_t sampled = slots_sampled(r->fs);  // (known: a pipeline is asked for once its program is built)
+    r->fstencil &= sampled, r->fsint &= sampled;
     r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);

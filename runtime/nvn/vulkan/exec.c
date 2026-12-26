@@ -11280,7 +11280,7 @@ void vk_lightmap_smooth_pass(TexBackend *src, TexBackend *dst, float sigma_s, fl
 // 2 the normals, 3 distance bands).
 // (fx / fy: the part of the images the lighting draws - its viewport -, as fractions of them: gtao_content)
 // (ready: the frame, + 1, whose main view these are of; dtex, cam: that view - its depth and its camera's rows 12 to 15)
-static struct { bool pending, half_depth; NvnTexture *target, *dtex; VkImageView ao, depth, hdep; uint64_t frame, ready; float pc[32], fx, fy, cam[16]; } gtao;
+static struct { bool pending, half_depth, lean; float view[32]; NvnTexture *target, *dtex; VkImageView ao, depth, hdep; uint64_t frame, ready; float pc[32], fx, fy, cam[16]; } gtao;
 
 // The part of an image of the scene's size (tb) that holds the picture, in texels: its top-left part under DLSS, FSR or
 // Dynamic resolution (the render scale), and in handheld mode, where Z-A draws 1280x720 into its 1920x1080 targets (the
@@ -11327,6 +11327,38 @@ static void pyr_area(uint32_t hw, uint32_t hh) { post_area_w = hw + (hw + 1) / 2
 static float gtao_env(const char *name, float def) {
     const char *v = getenv(name);  // (not ENV(): its cache is per call site, and this one serves several names)
     return v ? (float)atof(v) : def;
+}
+
+// The effects' passes in the camera's own axes (shaders.c view_common). LARECOMP_FX_LEAN=<bits>: which of them, the ones
+// before for the rest
+enum { FX_AO = 1 };
+static bool fx_lean(int b) {
+    static int on = -2;
+    if (on == -2) on = ENV("LARECOMP_FX_LEAN") ? atoi(ENV("LARECOMP_FX_LEAN")) : -1;
+    return on >> b & 1;
+}
+// Their constants (x, y, z, ray, sz) from gtao.pc's rows, for a picture of cw x ch. false: a camera whose axes aren't at
+// right angles, or one without a far plane (no distance for the sky) - the passes of before
+static bool view_camera(float *v, const float *m, uint32_t cw, uint32_t ch) {
+    double ax[3][3], len[3], c[3], cx = 0, cy = 0, xy = 0;
+    if (!(m[15] >= 1e-7f)) return false;
+    for (int i = 0; i < 3; i++) ax[0][i] = m[i], ax[1][i] = m[22] * m[4 + i], c[i] = (double)m[12 + i] - (double)m[16 + i] * m[15];
+    for (int k = 0; k < 2; k++) {
+        len[k] = sqrt(ax[k][0] * ax[k][0] + ax[k][1] * ax[k][1] + ax[k][2] * ax[k][2]);
+        if (!(len[k] > 1e-6)) return false;
+        for (int i = 0; i < 3; i++) ax[k][i] /= len[k];
+    }
+    for (int i = 0; i < 3; i++) cx += c[i] * ax[0][i], cy += c[i] * ax[1][i], xy += ax[0][i] * ax[1][i];
+    for (int i = 0; i < 3; i++) ax[2][i] = c[i] - cx * ax[0][i] - cy * ax[1][i];
+    len[2] = sqrt(ax[2][0] * ax[2][0] + ax[2][1] * ax[2][1] + ax[2][2] * ax[2][2]);
+    if (!(fabs(len[2] - 1) < 1e-3) || !(fabs(xy) < 1e-3)) return false;
+    memset(v, 0, 32 * sizeof *v);
+    for (int k = 0; k < 3; k++)
+        for (int i = 0; i < 3; i++) v[k * 4 + i] = (float)(ax[k][i] / (k == 2 ? len[2] : 1));
+    v[3] = (float)(2 * len[0] / cw), v[7] = (float)(2 * len[1] / ch);
+    v[12] = (float)(cx - len[0]), v[13] = (float)(cy - len[1]), v[14] = m[11], v[15] = m[15];
+    v[16] = (float)cw, v[17] = (float)ch, v[18] = (float)((cw + 1) / 2), v[19] = (float)((ch + 1) / 2);
+    return true;
 }
 
 // F1 > Ambient occlusion (ambient_occlusion: 0 off, 1 low, 2 medium, 3 high; LARECOMP_GTAO=<0-3> overrides it)
@@ -11448,6 +11480,7 @@ static void gtao_before_lighting(Prog *pr) {
     if (pc[28] <= 0 || pc[29] <= 0) return;
     gtao.depth = dv, gtao.hdep = VK_NULL_HANDLE;
     gtao.dtex = de->tex, gtao.ready = frame + 1;
+    gtao.lean = pyr_on() && pc[30] == 0 && view_camera(gtao.view, pc, cw, ch);
     memcpy(gtao.cam, c + 12 * 4, sizeof gtao.cam);
     if (ssgi_on()) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
         ssgi.albedo = ssgi.normals = VK_NULL_HANDLE;
@@ -11508,7 +11541,14 @@ static void gtao_before_lighting(Prog *pr) {
         post_area_w = aw, post_area_h = ah;
         gtao.half_depth = true;  // (this frame's: SSGI's taps read it too)
         in[2] = gtao.hdep = post_view(hd);
-        post_pass(cb, pyr ? "gtao_p.frag" : "gtao_h.frag", in, 3, raw, NULL, false);
+        if (gtao.lean && fx_lean(FX_AO)) {
+            float v[32];
+            memcpy(v, gtao.view, sizeof v);
+            v[20] = pc[20], v[21] = pc[19], v[22] = floorf(pc[31]), v[23] = floorf((pc[31] - v[22]) * 100 + 0.5f), v[24] = pc[23];
+            post_pc_big = v;
+            post_pass(cb, "gtao_v.frag", in, 3, raw, NULL, false);
+            post_pc_big = pc;
+        } else post_pass(cb, pyr ? "gtao_p.frag" : "gtao_h.frag", in, 3, raw, NULL, false);
     } else post_pass(cb, "gtao.frag", in, 2, raw, NULL, false);
     VkImageView bin[2] = {post_view(raw), dv};
     post_pass(cb, "gtao_blur.frag", bin, 2, filt, NULL, false);

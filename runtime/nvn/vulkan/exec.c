@@ -607,7 +607,7 @@ static void gw_explain(uint64_t pa) {
     LOG("\n");
 }
 
-static char gp_label[512][112];
+static char gp_label[512][200];
 static uint32_t gp_draws[512];
 static uint64_t gp_cs[512];  // (a dispatch's row: its shader's content hash - the compute sweep)
 // LARECOMP_VK_DEVLOST_TRACE=1: the last 64 GPU operations, dumped on device loss (with LARECOMP_SYNC_SUBMIT=1 the
@@ -715,6 +715,11 @@ void vk_gpuprof_report(void) {
     uint64_t t[512];
     if (vkGetQueryPoolResults(g_vk.dev, gp_qp, 0, (uint32_t)gp_n, sizeof t, t, 8, VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
         double per = g_vk.props.limits.timestampPeriod / 1e6, total = (t[gp_n - 1] - t[0]) * per;
+        if (!gp_auto && ENV("LARECOMP_CS_SWEEP")) {  // (a frame of LARECOMP_GPUPROF_AT starts the compute sweep too)
+            static double rms[512];
+            for (int i = 0; i + 1 < gp_n; i++) rms[i] = (t[i + 1] - t[i]) * per;
+            csw_start(rms, gp_cs, gp_n - 1);
+        }
         if (gp_auto) {  // (the heaviest rows, heaviest first)
             static double rows[512][2], rms[512];
             static uint64_t rcs[512];
@@ -773,6 +778,7 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     s->ts_skip = wait != VK_NULL_HANDLE;
     if (s->ts_win && !s->ts_skip) s->ts_win = false;  // (not the window image's after all: counted as game work)
     if (s->ts) rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, prof_qp, (uint32_t)cur_sub * 3 + 1);
+    if (g_gpuprof_frame) gp_mark(s->main, "(between submissions: the GPU waits for the next one)");
     rec_EndCommandBuffer(s->main);
     cbs[n++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->main};
     VkSemaphoreSubmitInfo sig[2] = {{.sType = VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO, .semaphore = g_vk.timeline,
@@ -1984,6 +1990,12 @@ static void begin_pass(void) {
         gp_mark(cb, "pass: %d color %ux%u (drawn %.0fx%.0f) fmt %#x, depth %s", st.rt.ncolor, t0 ? t0->width : 0,
                 t0 ? t0->height : 0, t0 ? t0->width * dsx : 0, t0 ? t0->height * dsy : 0, t0 ? t0->format : 0,
                 st.rt.depth ? "yes" : "no");
+        if (!t0 && st.rt.depth && gp_n) {  // (depth only: shadow maps and the depth prepass, told apart by their size)
+            const TexBackend *db = st.rt.depth->backend;
+            size_t l = strlen(gp_label[gp_n - 1]);
+            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, " %ux%u (image %ux%u) layer %d", st.rt.depth->width, st.rt.depth->height,
+                     db ? db->width : 0, db ? db->height : 0, st.rt.has_dview && (st.rt.dview.setmask & 2) ? (int)st.rt.dview.min_layer : 0);
+        }
     }
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     uint32_t w = 0, minw = UINT32_MAX, minh = UINT32_MAX;  // w: first attachment seen
@@ -7158,6 +7170,16 @@ static uint64_t cs_content_key(uint64_t code_hash, const uint32_t local[3], uint
     return (h ^ shared) * 0x100000001B3ull;
 }
 
+// The storage slots of a compute shader whose ranges are copied to video memory for it (gfast_prepare).
+// LARECOMP_GFAST_ALL=1: every bound slot, =0 / unset: the slots the shader reads (si->ssbo_read). (#315: a compute shader's
+// slots sit at 0x310 in its driver constants, which ssbo_read doesn't count, so compute dispatches get none copied.
+// Copying all of them on AMD was tried (8a2f62a8): an RX 580's crowd dispatches stayed at 33-40 ms - the heap across PCIe
+// wasn't what made them slow - so it's off again.)
+static uint32_t gfast_slots(const ShaderInfo *si) {
+    static _Atomic int all = -1;
+    if (all < 0) { const char *e = getenv("LARECOMP_GFAST_ALL"); all = e && atoi(e) != 0; }
+    return all ? 0xFFFF : si->ssbo_read;
+}
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint64_t addr) {
     ShaderKey k = {0};
     k.glsl = 1;
@@ -7171,6 +7193,13 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     maxwell_cs_no_gfast = cp->variant & 1;  // (the compute sweep: heap only)
     maxwell_cs_uniform_pc = (cp->variant & 2) != 0;  // (... and one pc a turn)
     cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
+    // Nothing of its buffers is ever copied to video memory (gfast_slots): built again without the search for a copy at
+    // every access. Pokemon Z-A's three culling shaders in a street: 0.83 -> 0.70 ms a frame, 129 -> 131 fps (RTX, 4K DLSS).
+    if (cp->si->uses_gmem_map && !maxwell_cs_no_gfast && !gfast_slots(cp->si)) {
+        maxwell_free(cp->si);
+        maxwell_cs_no_gfast = true;
+        cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
+    }
     maxwell_cs_no_gfast = maxwell_cs_uniform_pc = false;
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.comp
         mkdir("build/glsl", 0755);
@@ -7920,15 +7949,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
         }
     }
     gfast_stores = cp->si->uses_gmem_store;
-    {
-        // LARECOMP_GFAST_ALL=1: every bound slot, =0 / unset: the slots the shader reads (si->ssbo_read). (#315: a
-        // compute shader's slots sit at 0x310 in its driver constants, which ssbo_read doesn't count, so compute
-        // dispatches get none copied. Copying all of them on AMD was tried (8a2f62a8): an RX 580's crowd dispatches
-        // stayed at 33-40 ms - the heap across PCIe wasn't what made them slow - so it's off again.)
-        static int all = -1;
-        if (all < 0) { const char *e = getenv("LARECOMP_GFAST_ALL"); all = e && atoi(e) != 0; }
-        gfast_mask = all ? 0xFFFF : cp->si->ssbo_read;
-    }
+    gfast_mask = gfast_slots(cp->si);
     if (cp->si->uses_gmem_map) gfast_prepare(cb);
     VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL);
     if (!atomic_load_explicit(&cp->used, memory_order_relaxed)) first_use(&cp->used, cp->gh, 0x6373);
@@ -9225,6 +9246,19 @@ static void draw_(CmdRec *r, bool indexed) {
             snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, ", first fs %016llx", (unsigned long long)g_cur_fs_hash);
         }
         gp_draws[gp_n - 1]++;
+        // LARECOMP_GPUPROF_EACH=<fragment shader hash>: a row for every draw of the passes that start with it
+        static uint64_t each = 1;
+        static int each_pass = -1;
+        if (each == 1) each = ENV("LARECOMP_GPUPROF_EACH") ? strtoull(ENV("LARECOMP_GPUPROF_EACH"), NULL, 16) : 0;
+        if (each && g_cur_fs_hash == each && strncmp(gp_label[gp_n - 1], "pass", 4) == 0) each_pass = 1;
+        else if (strncmp(gp_label[gp_n - 1], "  ", 2)) each_pass = 0;
+        if (each && each_pass == 1) {
+            const uint32_t *a = g_ind_gpu && ind_ok ? (const uint32_t *)(uintptr_t)g_ind_pa : NULL;
+            size_t l = strlen(gp_label[gp_n - 1]);
+            snprintf(gp_label[gp_n - 1] + l, sizeof gp_label[0] - l, " vs %llx fs %llx %s n %u x %u", (unsigned long long)st.program->stages[0].code_addr,
+                     (unsigned long long)st.program->stages[1].code_addr, a ? "ind" : "dir", a ? a[0] : use_index ? icount : count, a ? a[1] : (uint32_t)inst);
+            gp_mark(cb, "  ");
+        }
     }
 }
 

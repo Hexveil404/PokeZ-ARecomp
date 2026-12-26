@@ -2595,6 +2595,7 @@ static uint64_t gwin_want(void) { return gwin()->phys ? gwin_.max : kernel_heap_
 static void gmem_window_get(uint64_t *lo, uint64_t *len);  // (the guest-heap import window, below)
 // The translator's window for this thread's next translations (translate.c: per thread)
 static void translate_globals_set(void) {
+    maxwell_tint = g_game_is_la;  // (Z-A translates nothing before its boot has set it: renderer_prepare_begin)
     uint64_t wl, wn;
     gmem_window_get(&wl, &wn);
     maxwell_gmem_base = gwin_base + wl, maxwell_gmem_size = wn;

@@ -129,6 +129,9 @@ extern __thread uint32_t maxwell_shared_bytes;
 // The straight-line form of forward-only branches (glsl_flatten) unless LARECOMP_SHADER_FLAT says otherwise: the
 // runtime sets it before the first translation (Vulkan: off on AMD GPUs, exec.c vk_exec_init).
 extern bool maxwell_flat_default;
+// The per-draw tint in the fragment shaders (uses_tint). Only Link's Awakening's features set one (pots, hearts, bottles,
+// the Cosmetics tab's colours): for another game the runtime leaves it out, with the constant buffer and its upload.
+extern bool maxwell_tint;
 extern bool maxwell_quad_ops;
 // The fragment shaders' own derivatives (SHFL xor 1 / 2 into FSWZADD) from the hardware's (dFdxFine / dFdyFine)
 // instead of quad swaps, unless LARECOMP_SHADER_QUAD_DERIV says otherwise (exec.c vk_exec_init: on for AMD GPUs)

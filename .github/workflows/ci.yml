@@ -148,6 +148,8 @@ jobs:
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics
         run: tools/test_translate_ops.sh
+      - name: Shader translator control flow (nested blocks, the state machine)
+        run: tools/test_translate_flow.sh
       # (the generator's flag fusion and x19..x28 promotion: every player's compiled game code goes through them; synthetic
       # functions compiled with runtime/cpu.h, no game files)
       - name: Generator passes (flag fusion, register promotion)

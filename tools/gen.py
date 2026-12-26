@@ -18,6 +18,7 @@ import unicorn as uc
 from unicorn import arm64_const as A
 
 import flagfuse
+import localregs
 import regpromote
 from analyze import eh_frame_functions
 from lifter import Insn, Lifter, Unsupported, bits, emit_asm_batch, hx, sext
@@ -138,7 +139,59 @@ class Module:
             r = self._jump_table_taken(br_pc, entry, end)
         if r is None:
             r = self._jump_table_masked(br_pc, entry, end)
+        if r is None:
+            r = self._jump_table_unbounded(br_pc, entry, end)
         return r
+
+    def _jump_table_unbounded(self, br_pc, entry, end):
+        """Form: adrp xT ; add xT ; adr xB ; ldrb/ldrh wO, [xT, xI] ; add xN, xB, wO, lsl #2 ; br xN, with nothing that
+        bounds the index nearby (a value the compiler knew the range of: Pokémon Z-A's collision solver, twice per
+        iteration). The table is read as it lies there, up to the function's next one, at most 32 entries: one too many
+        costs a label, one missed goes on in the function's second copy (tools/localregs.py)."""
+        def writer(reg, a):  # the last instruction before a that writes xreg, in address order
+            while a > entry:
+                a -= 4
+                w = self.word(a)
+                if w & 31 != reg or self.lift(a).kind not in ('op', 'asm') or (w >> 25) & 7 == 7:  # (7: FP / SIMD)
+                    continue
+                if (w >> 25) & 5 == 4 and (w & 0x04000000 or not bits(w, 22, 1 if (w >> 27) & 7 == 5 else 2)):
+                    continue  # (a vector load, or a store)
+                return a, w
+            return None, 0
+
+        def address(reg, a):
+            a, w = writer(reg, a)
+            if a is None:
+                return None
+            if (w & 0x9F000000) == 0x10000000:  # ADR
+                return a + sext(bits(w, 5, 19) << 2 | bits(w, 29, 2), 21)
+            if (w & 0xFFC00000) == 0x91000000:  # ADD (imm) of an ADRP
+                p, q = writer(bits(w, 5, 5), a)
+                if p is not None and (q & 0x9F000000) == 0x90000000:
+                    return (p & ~0xFFF) + (sext(bits(q, 5, 19) << 2 | bits(q, 29, 2), 21) << 12) + bits(w, 10, 12)
+            return None
+
+        a, w = writer(bits(self.word(br_pc), 5, 5), br_pc)
+        if a is None or (w & 0xFFE0FC00) != 0x8B000800:  # ADD xN, xB, xO, LSL #2
+            return None
+        base = address(bits(w, 5, 5), a)
+        a, w = writer(bits(w, 16, 5), a)
+        if a is None or base is None or (w & 0xBFE00C00) != 0x38600800:  # LDRB / LDRH (register)
+            return None
+        size, table = 1 + bits(w, 30, 1), address(bits(w, 5, 5), a)
+        if table is None:
+            return None
+        near = [t for t in (address(self.word(b) & 31, b + 4) for b in range(entry, end, 4)
+                            if (self.word(b) & 0xFFC00000) == 0x91000000) if t is not None and t > table]
+        n = min([32] + [(t - table) // size for t in near])
+        off, img = table - self.base, self.nso.image
+        targets = set()
+        for i in range(n):
+            t = base + 4 * int.from_bytes(img[off + i * size:off + (i + 1) * size], 'little')
+            if not entry <= t < end:
+                break
+            targets.add(t)
+        return sorted(targets) or None
 
     def _jump_table_masked(self, br_pc, entry, end):
         """Form: and wIdx, wX, #(2^k - 1) ; <table lookup> ; add xN, xBase, xOff, lsl #2 ; br xN
@@ -549,7 +602,7 @@ class Module:
                 t = ins.target
                 if t in self.setjmp_stubs and a + 4 < end:
                     refs.add(t)
-                    out.append(f'    c->x[30] = {hx(a + 4)}; if (setjmp(rt_setjmp_site(c, {hx(a + 4)})->host)) goto L_{a + 4:x}; '
+                    out.append(f'    c->x[30] = {hx(a + 4)}; if (setjmp(rt_setjmp_site(c, {hx(a + 4)})->host)) {{ rt_host_fpcr(c); goto L_{a + 4:x}; }} '
                                f'{fname(t)}(c);')
                 elif self.in_text(t):
                     refs.add(t)
@@ -582,11 +635,17 @@ class Module:
             out.append('    __attribute__((musttail)) return rt_dispatch(c);')
         out.append('}')
         self._refs = refs
-        # x19..x28 as C locals (tools/regpromote.py): not where runtime code or a longjmp reaches the struct directly
+        # the registers in a local copy (tools/localregs.py), or at least x19..x28 as C locals (tools/regpromote.py): not
+        # where runtime code or a longjmp reaches the struct directly
         setjmp_site = any(self.lift(a).kind == 'bl' and self.lift(a).target in self.setjmp_stubs for a in range(entry, end, 4))
-        if not (all_labels or rando_here or hooks_here or setjmp_site or any(a in PATCHES for a in range(entry, end, 4))):
-            out = regpromote.promote(out)
-            self.stats['reg_promoted'] += 1
+        if not (rando_here or hooks_here or setjmp_site):
+            local = localregs.promote(out, fname(entry)) if self.lifter.sc else None
+            if local:
+                out = local
+                self.stats['local_regs'] += 1
+            elif not (all_labels or any(a in PATCHES for a in range(entry, end, 4))):
+                out = regpromote.promote(out)
+                self.stats['reg_promoted'] += 1
         return out
 
 
@@ -795,7 +854,8 @@ def main():
             if n > args.big_fn:
                 break
         path = os.path.join(args.outdir, f'{args.name}_{nchunks:03d}.c')
-        text = ['#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
+        # (GUEST_VOLATILE: with the registers in local copies a loop that polls guest memory must read it every time)
+        text = ['#ifndef GUEST_VOLATILE\n#define GUEST_VOLATILE\n#endif\n#include "cpu.h"\n' + ('#include "simd.h"\n' if m.lifter.sc else '')]
         text += [f'void {fname(r)}(Cpu *c);\n' for r in sorted(refs)]
         text += [f'void {sanitize(hle[a])}(Cpu *c);\n' for a in sorted(set(hle) & set(fns))]
         text += ['\n'.join(body), '\n']
@@ -803,8 +863,8 @@ def main():
         nchunks += 1
         # (the start screen's setup reads these for its progress bar: runtime/gamebuild.c)
         print(f'{args.name}: progress {ci}/{len(order)} files {nchunks}', file=sys.stderr, flush=True)
-    for fn in os.listdir(args.outdir):  # an earlier run's extra chunks
-        mm = re.fullmatch(re.escape(args.name) + r'_(\d{3})\.c', fn)
+    for fn in os.listdir(args.outdir):  # an earlier run's extra chunks (Z-A has more than 1000)
+        mm = re.fullmatch(re.escape(args.name) + r'_(\d{3,})\.c', fn)
         if mm and int(mm.group(1)) >= nchunks:
             os.remove(os.path.join(args.outdir, fn))
     import io

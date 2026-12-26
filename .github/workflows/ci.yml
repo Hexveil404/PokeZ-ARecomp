@@ -173,6 +173,7 @@ jobs:
         run: |
           python3 tools/test_flagfuse.py
           python3 tools/test_regpromote.py
+          python3 tools/test_localregs.py
       # (the same programs as vertex / fragment / compute GLSL -> glslc -> spirv-val, Vulkan 1.3; the shipped shader
       # list is only hashes of the game's shaders, so these synthetic programs stand in for it)
       - name: Shader translator SPIR-V validation (Vulkan 1.3)
@@ -299,6 +300,7 @@ jobs:
         run: |
           python tools/test_flagfuse.py
           python tools/test_regpromote.py
+          python tools/test_localregs.py
       # (GLSL only: the script's MSL comparison needs a reference commit that isn't in the history any more; REF=HEAD
       # just satisfies it. The GLSL half - every fuzzed translation compiles and validates - is the check)
       - name: Shader translator fuzz (GLSL)

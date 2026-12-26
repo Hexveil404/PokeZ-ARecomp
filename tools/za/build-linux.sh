@@ -17,7 +17,7 @@ ARCH=x86_64
 L=$PWD/build/linux/$ARCH
 P=$L/deps
 B=$L/za
-GENOPT="-O1 -DGUEST_VOLATILE"  # (the Windows release's game code flags, tools/za/dist.sh: part of the library id)
+GENOPT="-O2 -Xclang -O3 -DGUEST_VOLATILE"  # (the Windows release's game code flags, tools/za/dist.sh: part of the library id)
 JOBS=${JOBS:-$(nproc)}
 
 [ "$(uname -m)" = $ARCH ] || { echo "build-linux: x86-64 only (aarch64: tools/linux/appimage.sh aarch64)"; exit 1; }
@@ -67,20 +67,6 @@ if [ ! -f tools/venv/.ok ]; then
     touch tools/venv/.ok
 fi
 [ -f generated/main/main_build_id.txt ] || make gen
-# Giant functions at -O0 first, as the start screen's build does (runtime/gamebuild.c cold_giant: a file of one
-# function with over 1000 labels, unless it is in HOT_GIANTS, read from there): clang -O1 takes up to an hour on some.
-# make then finds those objects up to date. JOBS lower on machines with little RAM (each clang can take ~1 GB).
-FLAGS=$(make -s --eval='pv: ; @echo $(GENFLAGS)' GENOPT="$GENOPT" pv)
-HOT=$(sed -n '/HOT_GIANTS\[\] = {/,/};/p' runtime/gamebuild.c | grep -o 'f_[0-9a-f]*' | sort -u)
-giants=()
-for f in generated/main/*.c generated/sdk/*.c; do
-    # (definitions start with gen.py's FN_ATTR, older ones with "void")
-    name=$(awk '/^(__attribute__.*\) )?void f_.*\(Cpu \*c\) \{/ {n++; match($0, /f_[0-9a-f]+/); s=substr($0, RSTART, RLENGTH)}
-        /^L_/ {l++} END {if (n == 1 && l > 1000) print s}' "$f")
-    [ -n "$name" ] && ! grep -qx "$name" <<<"$HOT" && giants+=("$f")
-done
-echo "build-linux: ${#giants[@]} giant functions at -O0"
-printf '%s\n' "${giants[@]}" | xargs -P "$JOBS" -I{} sh -c 'o="$1/obj/${2#generated/}"; o="${o%.c}.o"; [ "$o" -nt "$2" ] ||
-    { mkdir -p "$(dirname "$o")" && clang $3 -O0 -c "$2" -o "$o"; }' _ "$B" {} "$FLAGS"
+# (JOBS lower on machines with little RAM)
 make -j"$JOBS" B="$B" DEPS="$P" SHADERC=-lshaderc_shared GENOPT="$GENOPT" "$B/lasgame.so"
 echo "build-linux: $B/lasgame.so"

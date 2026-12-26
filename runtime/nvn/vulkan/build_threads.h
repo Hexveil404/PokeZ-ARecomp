@@ -50,6 +50,13 @@ static void run_job_all_cores(bool on) {
     pthread_mutex_unlock(&jobs_lock);
 }
 
+static bool prep_all_cores(void) {  // (the game waits for the preparation now)
+    pthread_mutex_lock(&jobs_lock);
+    bool on = all_cores;
+    pthread_mutex_unlock(&jobs_lock);
+    return on;
+}
+
 static __thread int t_worker = -1;   // (this thread's worker slot; -1: not a worker. vk_compile_abandon)
 static __thread bool t_prep_job;     // (a shader preparation job: counted in prep_pending)
 static __thread _Atomic int *t_build_state;  // (the Pipe being built: its state)

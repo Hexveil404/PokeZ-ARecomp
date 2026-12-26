@@ -27,6 +27,7 @@ uint64_t rq_fence_seq(void);  // the item a fence placed now belongs to (the las
 // (LARECOMP_LOG_PACE) item q's place: items queued after it, not translated yet; true: in the frame being recorded
 bool rq_fence_info(uint64_t q, uint64_t *behind, bool *untranslated);
 extern void (*rq_submit_hook)(uint64_t q);  // (exec.c ia_snap_submit) on the game's thread, each list item queued
+extern void (*rq_presubmit_hook)(uint64_t queued);  // (exec.c mr_scan) the same, before it is queued
 uint64_t rq_queued_relaxed(void);            // items queued (no lock: diagnostics)
 uint64_t rq_current_item(void);  // on the render thread: the item being run; elsewhere 0
 // On the render thread: the number of the frame whose work it runs (the presents it has done), as the game thread's

@@ -409,6 +409,9 @@ static void prescan(uint64_t handle, Fences *f, int depth) {
 // its lists are queued, before nvnQueueSubmitCommands returns: what the game wrote for them, before it goes on to the
 // next frame (under the GPU overlap it rewrites them while the render thread may be items behind)
 void (*rq_submit_hook)(uint64_t q);
+// (exec.c: Z-A's mesh records, mr_scan) The same, before they are queued, with the number of the last item queued: the render thread
+// may start on them at once
+void (*rq_presubmit_hook)(uint64_t queued);
 uint64_t rq_queued_relaxed(void) { return __atomic_load_n(&q_enq, __ATOMIC_RELAXED); }  // (diagnostics: no lock)
 
 uint64_t rq_submit_lists(const uint64_t *handles, int n) {
@@ -418,6 +421,7 @@ uint64_t rq_submit_lists(const uint64_t *handles, int n) {
     for (int i = 0; i < n; i++) prescan(handles[i], &f, 0);
     Item it = {.kind = IT_EXEC, .lists = malloc(sizeof *it.lists * (size_t)n), .nlists = n};
     memcpy(it.lists, handles, sizeof *it.lists * (size_t)n);
+    if (rq_presubmit_hook) rq_presubmit_hook(rq_queued_relaxed());
     uint64_t q = enqueue(&it, f.p, f.n);
     if (f.p != f.v) free(f.p);
     if (rq_submit_hook) rq_submit_hook(q);
@@ -429,6 +433,7 @@ uint64_t rq_submit(uint64_t handle) {
     f.p = f.v;
     prescan(handle, &f, 0);
     Item it = {.kind = IT_EXEC, .handle = handle};
+    if (rq_presubmit_hook) rq_presubmit_hook(rq_queued_relaxed());
     uint64_t q = enqueue(&it, f.p, f.n);
     if (f.p != f.v) free(f.p);
     if (rq_submit_hook) rq_submit_hook(q);

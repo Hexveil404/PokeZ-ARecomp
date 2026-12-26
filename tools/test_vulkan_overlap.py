@@ -128,12 +128,13 @@ static GWin gwin_;
 static const GWin *gwin(void) { gwin_.base = HEAP_BASE, gwin_.max = HEAP_MAX; return &gwin_; }
 #define gwin_base (gwin()->base)
 #define gwin_max (gwin()->max)
-#define GWIN_RING (64ull << 20)
+#define GWIN_RING (65ull << 20)
+static void mr_reset(void) {}  // (Z-A's mesh records: exec.c)
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 static uint64_t heap_size = 48ull << 20;  // (the test ranges below sit under 24 MB; the ring follows at 48 MB)
 static uint64_t kernel_heap_size(void) { return heap_size; }
 static unsigned commits;
-static void plat_commit(uint64_t addr, uint64_t size) { assert(addr == HEAP_BASE + heap_size && size == (64ull << 20)); commits++; }
+static void plat_commit(uint64_t addr, uint64_t size) { assert(addr == HEAP_BASE + heap_size && size == GWIN_RING); commits++; }
 // The OS's page write tracking (exec.c pages_cpu_written over plat_written_pages): 4 KB dirty bits the test sets
 // as "the CPU wrote here", reset by a look, and the shared page generations a look stamps
 static int track_off;  // (no tracking: -1)

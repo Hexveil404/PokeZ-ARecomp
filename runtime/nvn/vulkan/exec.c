@@ -2394,6 +2394,7 @@ typedef struct Prog {
     uint64_t code[2], cmax[2];  // translation inputs (copied: translated on the translator thread)
     uint8_t *copy[2];           // (until it is translated; a draw's program) the code as it was when the program got its key
     bool own;                   // (render thread) in own_progs: draws with the same code at other addresses share it
+    struct Prog *prep_same;     // (shader preparation, under prep_lock) the program its records' pipelines are for: this one isn't built
     ShaderKey vkey, fkey;
     VkShaderModule vs, fs;
     VkShaderModule fs_late;  // (lazy chunks) fs without early fragment tests, for alpha to coverage pipelines; or NULL
@@ -2404,7 +2405,6 @@ typedef struct Prog {
     bool vs_uses_vid;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
-    struct Prog *prep_same;     // (shader preparation, under prep_lock) the program its records' pipelines are for: this one isn't built
     uint64_t hash[2];           // the stages' code hashes (a compiler crash names them: device.c vk_compile_crash_note)
     ShaderFp fp[2];             // (stale-program detector, shader_prep.h; compute: [0]; touched by the replay only)
     struct PipeMemo *pmemo;     // (render thread) draw_'s pipeline key memo for this program

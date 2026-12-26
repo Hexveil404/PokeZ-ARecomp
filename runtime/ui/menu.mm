@@ -1691,11 +1691,11 @@ static void rows_compat(bool in_game, bool la) {
              "por precaução, onde Ligado pode aumentar o FPS, e no driver antigo da Intel no Windows, que mostra a "
              "tela preta com isso."},
             {"The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
-             "turns it off on AMD cards as a precaution, where On may raise the FPS, and on systems that can't track "
-             "changes in the game's memory.",
-             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha o atual, o que aumenta o FPS. Auto desliga "
-             "em placas AMD por precaução, onde Ligado pode aumentar o FPS, e em sistemas que não conseguem "
-             "acompanhar as mudanças na memória do jogo."},
+             "turns it on where it is known to work with your graphics card and system. Where Auto leaves it off, On may "
+             "still raise the FPS.",
+             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha o atual, o que aumenta o FPS. Auto liga "
+             "onde se sabe que funciona com a sua placa de vídeo e o seu sistema. Onde Auto deixa desligado, Ligado "
+             "ainda pode aumentar o FPS."},
             {"Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
              "Auto turns it on for every GPU.",
              "Reescreve os shaders do jogo de uma forma mais simples. Sem isso, alguns drivers desenham pontos sobre "

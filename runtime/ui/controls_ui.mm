@@ -436,9 +436,11 @@ extern "C" void controls_tab_draw(float scale) {
     }
     opt_toggle(TR("Battle moves by position", "Golpes por posição"), &g_settings.battle_abxy_position, false,
                TR("While ZL is held, the controller's A / B / X / Y go by position (the Switch's A on the right), so each "
-                  "move is on the button where the game draws it. The rest of the game keeps your bindings.",
+                  "move is on the button where the game draws it. Also in the story fight that takes moves without ZL. The "
+                  "rest of the game keeps your bindings.",
                   "Com ZL segurado, o A / B / X / Y do controle valem pela posição (o A do Switch fica à direita), então cada "
-                  "golpe fica no botão onde o jogo desenha ele. O resto do jogo mantém os seus comandos."));
+                  "golpe fica no botão onde o jogo desenha ele. Também na luta da história que usa golpes sem ZL. O resto do "
+                  "jogo mantém os seus comandos."));
     opt_toggle(TR("Xbox attack layout", "Layout de golpes Xbox"), &g_settings.xbox_attack_layout, false,
                TR("Place battle moves at their bound controller buttons without changing controls. Prepared automatically. "
                   "Leave Battle moves by position off. Restart after changing this option or bindings.",

@@ -194,6 +194,25 @@ static void recompute_keyboard(void) {
     key_ry = (held_key(g_bind_key[BIND_RS_UP]) - held_key(g_bind_key[BIND_RS_DOWN])) * 32767;
 }
 
+// The one fight that takes moves without ZL (#459: a story fight played as the Pokémon itself; runtime/hle/move_page.c
+// says when the game waits for a move there). A press made while it waits goes by position (battle_abxy_position), and
+// each button keeps the mapping it was pressed with until its next press: one held as the wait begins or ends doesn't
+// turn into another button for the game. It ends by itself a second after the game last asked, so it can't stay on.
+static _Atomic uint64_t move_wait_until;  // (SDL_GetTicks; 0: not waiting)
+void input_move_wait(bool on) { move_wait_until = on ? SDL_GetTicks() + 1000 : 0; }
+static uint32_t pad_down, pad_moves;  // host buttons: down at the last look / last pressed while the game waited
+static void pad_look(uint32_t host) {  // the ones down now
+    uint32_t fresh = host & ~pad_down;
+    bool wait = g_settings.battle_abxy_position && SDL_GetTicks() < move_wait_until;
+    pad_moves = wait ? pad_moves | fresh : pad_moves & ~fresh;
+    pad_down = host;
+}
+static void pad_press(int host) {  // a press's event: a new press, also when the menu had its last release
+    pad_down &= ~(1u << host);
+    pad_look(pad_down | 1u << host);
+}
+static uint64_t pad_bits(int host);
+
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
 static bool pad_by_pos;  // (battle_abxy_position: ZL held at the last recompute_pad)
 static int pad_host(int i, bool by_pos) { return by_pos && i <= BIND_Y ? bind_pad_default(i) : g_bind_pad[i]; }
@@ -207,19 +226,16 @@ static void recompute_pad(void) {
     }
     // battle_abxy_position: Pokémon Z-A's moves are used only with ZL held and sit where the Switch's A/B/X/Y are,
     // so with A/B/X/Y bound by letter (Xbox A = the Switch's A) they read swapped. While ZL is held those four go by
-    // position, as in the defaults; the rest of the game keeps the player's bindings (#26).
+    // position, as in the defaults; the rest of the game keeps the player's bindings (#26). (Moves without ZL: above.)
     // Not with ZR held too: ZL aims at a Pokémon and ZR holds the ball ready to throw, outside battles - cancelling
     // that throw (the Switch's B) then sat on the wrong button, B doing nothing and A cancelling (#224: B cancelled
     // with RT alone and not with LT + RT). Moves are never used with ZR held.
     int zl = g_bind_pad[BIND_ZL], zr = g_bind_pad[BIND_ZR];
     bool zr_held = zr >= 0 && zr < PADB_HOST_COUNT && (host >> zr & 1);
-    bool by_pos = pad_by_pos = g_settings.battle_abxy_position && zl >= 0 && zl < PADB_HOST_COUNT && (host >> zl & 1) &&
-                               !zr_held;
+    pad_by_pos = g_settings.battle_abxy_position && zl >= 0 && zl < PADB_HOST_COUNT && (host >> zl & 1) && !zr_held;
+    pad_look(host);
     uint64_t b = 0;
-    for (int i = 0; i < BIND_PAD_COUNT; i++) {
-        int h = pad_host(i, by_pos);
-        if (h >= 0 && h < PADB_HOST_COUNT && (host >> h & 1)) b |= 1ull << i;
-    }
+    for (int h = 0; h < PADB_HOST_COUNT; h++) if (host >> h & 1) b |= pad_bits(h);
     pad_buttons = b;
     int32_t rx, ry;
     if (!pad || host_test) pad_lx = test_lx, pad_ly = test_ly, rx = test_rx, ry = test_ry;
@@ -285,8 +301,9 @@ static _Atomic uint64_t tap_buttons;   // released while unseen: the game's next
 // pressed one was cooling down (#42)
 static uint64_t pad_bits(int host) {   // the game buttons bound to host button `host` (SDL button / PADB_*TRIGGER)
     uint64_t b = 0;
+    bool by_pos = pad_by_pos || (pad_moves >> host & 1);
     for (int i = 0; i < BIND_PAD_COUNT; i++)
-        if (pad_host(i, pad_by_pos) == host) b |= 1ull << i;
+        if (pad_host(i, by_pos) == host) b |= 1ull << i;
     return b;
 }
 static void note_press(uint64_t down, uint64_t up) {
@@ -625,6 +642,7 @@ void input_handle_event(const SDL_Event *e) {
         }
         if (pad && e->gbutton.which != TEST_DEVICE && e->gbutton.which != SDL_GetGamepadID(pad)) break;  // (another pad)
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
+            if (e->gbutton.down) pad_press(e->gbutton.button);
             uint64_t b = pad_bits(e->gbutton.button);
             note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
         }
@@ -640,6 +658,7 @@ void input_handle_event(const SDL_Event *e) {
             int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
             bool on = e->gaxis.value > 16000;
             if (on != trig[t]) {
+                if (on) pad_press(PADB_LTRIGGER + t);
                 uint64_t b = pad_bits(PADB_LTRIGGER + t);
                 note_press(on ? b : 0, on ? 0 : b);
                 trig[t] = on;

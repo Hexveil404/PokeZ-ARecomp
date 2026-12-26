@@ -64,13 +64,41 @@ static bool place_mark(float v) { return fabsf(v * 4 - floorf(v * 4) - PLACE_MAR
 // the battle's eye meter, +-35%, stays whole); one bigger than the screen (the minimap's map) and text (a 128-byte
 // transform, anchored at its text box: the battle panel's "Lv. 42", -0.71) by their origin, past 40% from the middle
 // (centred messages stay).
-int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis) {
+// A row along the lower edge that starts at a side goes with that side as a whole: photo mode's button help runs from the
+// right edge past the middle, and by its pieces' own places it was torn apart, buttons here and their names there (21:9).
+// Only pieces that follow each other without a gap from the screen's edge on (the last frame's: g_row), and only those
+// that would have stayed in the middle.
+#define ROW_Y -0.8f
+#define ROW_GAP 0.03f
+static struct { uint64_t frame; int n; float x[96][2], left, right; } g_row = {.left = -2, .right = 2};
+static int row_cmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+static int row_side(float lo, float hi, uint64_t frame) {  // (render thread)
+    if (g_row.frame != frame) {  // the last frame's pieces: how far the rows at the two edges reach
+        int n = g_row.n;
+        g_row.left = -2, g_row.right = 2;
+        qsort(g_row.x, (size_t)n, sizeof g_row.x[0], row_cmp);  // (by their left edge)
+        for (int i = 0; i < n;) {
+            float a = g_row.x[i][0], b = g_row.x[i][1];
+            for (i++; i < n && g_row.x[i][0] < b + ROW_GAP; i++) b = fmaxf(b, g_row.x[i][1]);
+            if (a < -0.9f && b < 0.9f) g_row.left = b;
+            if (b > 0.9f && a > -0.9f) g_row.right = a;
+        }
+        g_row.frame = frame, g_row.n = 0;
+    }
+    if (lo < 1 && hi > -1 && g_row.n < (int)(sizeof g_row.x / sizeof g_row.x[0]))  // (not one that waits outside the screen)
+        g_row.x[g_row.n][0] = lo, g_row.x[g_row.n++][1] = hi;
+    return hi <= g_row.left + 0.001f ? -1 : lo >= g_row.right - 0.001f ? 1 : 0;
+}
+int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame) {
     float o;
     if (pane ? place_mark(u[19]) && place_mark(u[23]) : u && size == 128 && ortho(u) && place_mark(u[3] * 960) && place_mark(u[7] * 540))
         return 0;  // (drawn at a place in the world)
     const float *p = u + 4 * axis;  // (the projection's row)
     if (pane && hi[axis] - lo[axis] > 2.0f) o = p[0] * u[19] + p[1] * u[23] + p[2] * u[27] + p[3];
-    else if (pane) return lo[axis] < -0.4f && hi[axis] <= 0.1f ? -1 : hi[axis] > 0.4f && lo[axis] >= -0.1f ? 1 : 0;
+    else if (pane) {
+        int row = !axis && hi[1] < ROW_Y && lo[1] > -1.1f && hi[0] - lo[0] < 0.6f ? row_side(lo[0], hi[0], frame) : 0;
+        return lo[axis] < -0.4f && hi[axis] <= 0.1f ? -1 : hi[axis] > 0.4f && lo[axis] >= -0.1f ? 1 : row;
+    }
     else if (u && size == 128 && ortho(u)) o = p[3];
     else return 0;
     return o < -0.4f ? -1 : o > 0.4f ? 1 : 0;

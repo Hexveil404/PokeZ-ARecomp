@@ -907,11 +907,11 @@ static void row_gpu(bool in_game, bool la) {
         int a = g_settings.dx12 ? 1 : 0;
         if (opt_choice(TR("Graphics API", "API gráfica"), &a, apis, 2, 0,
                        TR("Which driver of your graphics card draws the game. Vulkan is the normal choice. Try DirectX "
-                          "12 if the game crashes on Vulkan, as it does on some AMD cards. On NVIDIA cards, or if "
-                          "DirectX 12 can't start, the game goes back to Vulkan by itself. Needs a game restart.",
+                          "12 if the game crashes on Vulkan, as it does on some AMD cards. On NVIDIA and Intel cards, "
+                          "or if DirectX 12 can't start, the game goes back to Vulkan by itself. Needs a game restart.",
                           "Qual driver da placa de vídeo desenha o jogo. Vulkan é a escolha normal. Experimente "
                           "DirectX 12 se o jogo travar no Vulkan, como acontece em algumas placas AMD. Em placas "
-                          "NVIDIA, ou se o DirectX 12 não iniciar, o jogo volta sozinho para o Vulkan. Precisa "
+                          "NVIDIA e Intel, ou se o DirectX 12 não iniciar, o jogo volta sozinho para o Vulkan. Precisa "
                           "reiniciar o jogo.")))
             g_settings.dx12 = a == 1;
         if (g_settings.dx12) dx12_note();

@@ -1215,18 +1215,27 @@ static void create_device(void) {
     // driver crashes the game; on NVIDIA, Vulkan is the right path, and Dozen there crashed in its own layer at the
     // first frames (#172, RTX 4050 Laptop, v0.1.17) and, on v0.1.18, froze on the start screen (a fence waited 2 s and
     // more, nothing drawn) - no crash, so e380c58's switch never came.
-    bool dzn_nvidia = created == VK_SUCCESS && g_vk.dozen && !ENV("LARECOMP_DX12") &&
-                      (g_vk.props.vendorID == 0x10de || strstr(g_vk.props.deviceName, "NVIDIA"));
-    if ((created != VK_SUCCESS || dzn_nvidia) && g_vk.dozen && !ENV("LARECOMP_DX12_NO_FALLBACK")) {
-        if (dzn_nvidia) {
-            LOG("[vk] DirectX 12 (Dozen) on an NVIDIA GPU (%s): starting again on Vulkan, this GPU's own driver "
-                "(LARECOMP_DX12=1 keeps DirectX 12)\n", g_vk.props.deviceName);
-            launcher_log_file("[vk] DirectX 12 on an NVIDIA GPU: started again on Vulkan\n");
+    // DirectX 12 on an Intel GPU: the same (#324, Arc Pro 140T, v0.1.25). Intel ships a full Vulkan driver, and on
+    // Intel's Direct3D 12 driver Dozen's game ran at 30 fps with no error in the log while the models came out as
+    // long spikes across the screen (wrong vertex data). Not the 8-bit features the log warns about: Dozen offers
+    // none of them on any GPU (AMD's included, where it works), and the translated game shaders use no 8-bit types.
+    const char *dzn_vendor = NULL;
+    if (created == VK_SUCCESS && g_vk.dozen && !ENV("LARECOMP_DX12")) {
+        if (g_vk.props.vendorID == 0x10de || strstr(g_vk.props.deviceName, "NVIDIA")) dzn_vendor = "NVIDIA";
+        else if (g_vk.props.vendorID == 0x8086 || strstr(g_vk.props.deviceName, "Intel")) dzn_vendor = "Intel";
+    }
+    if ((created != VK_SUCCESS || dzn_vendor) && g_vk.dozen && !ENV("LARECOMP_DX12_NO_FALLBACK")) {
+        if (dzn_vendor) {
+            LOG("[vk] DirectX 12 (Dozen) on an %s GPU (%s): starting again on Vulkan, this GPU's own driver "
+                "(LARECOMP_DX12=1 keeps DirectX 12)\n", dzn_vendor, g_vk.props.deviceName);
+            launcher_log_file("[vk] DirectX 12 on an %s GPU: started again on Vulkan\n", dzn_vendor);
             vkDestroyDevice(g_vk.dev, NULL), g_vk.dev = VK_NULL_HANDLE;
+            _putenv_s("LARECOMP_DX12_SWITCHED", dzn_vendor);  // (the next start's notice: ui_window_init)
         } else {
             LOG("[vk] DirectX 12 (Dozen) could not create its device (%d: %s): starting again on Vulkan\n", created,
                 created == VK_ERROR_DEVICE_LOST ? "Direct3D 12 reports the GPU removed or reset" : "Direct3D 12 refused");
             launcher_log_file("[vk] DirectX 12 could not create its device (%d): started again on Vulkan\n", created);
+            _putenv_s("LARECOMP_DX12_SWITCHED", "device");
         }
         g_settings.dx12 = false;
         settings_save();
@@ -1530,6 +1539,7 @@ static void create_swapchain(void) {
         if (sr != VK_SUCCESS && g_vk.dozen && !ENV("LARECOMP_DX12_NO_FALLBACK")) {
             LOG("[vk] DirectX 12 (Dozen) could not make the window's swapchain (%d): starting again on Vulkan\n", sr);
             launcher_log_file("[vk] DirectX 12 could not make the window's swapchain (%d): started again on Vulkan\n", sr);
+            _putenv_s("LARECOMP_DX12_SWITCHED", "swapchain");
             g_settings.dx12 = false;
             settings_save();
             _putenv_s("VK_DRIVER_FILES", "");
@@ -2876,6 +2886,31 @@ void ui_window_init(void) {
     vk_exec_init();
     vk_shaders_init();
     if (chosen[0] || dx12_chosen) settings_save();
+#ifdef _WIN32
+    {   // started again on Vulkan by create_device / create_swapchain above, in the run before this one: tell the player
+        // why (the F1 setting now says Vulkan, which they didn't pick). Once: a later restart has nothing to say
+        const char *why = getenv("LARECOMP_DX12_SWITCHED");
+        if (why && *why) {
+            extern void menu_notice(const char *text, int seconds);  // (runtime/ui/menu.mm)
+            bool nv = !strcmp(why, "NVIDIA"), in = !strcmp(why, "Intel");
+            LOG("[vk] graphics API: Vulkan, switched from DirectX 12 (%s)\n", why);
+            menu_notice(nv || in ? (in ? UI_TR("DirectX 12 draws this game wrong on Intel GPUs: Vulkan is used instead "
+                                                "(F1 > Graphics API).",
+                                                "O DirectX 12 desenha este jogo errado em GPUs Intel: o Vulkan é usado no "
+                                                "lugar (F1 > API gráfica).")
+                                         : UI_TR("DirectX 12 doesn't work for this game on NVIDIA GPUs: Vulkan is used "
+                                                 "instead (F1 > Graphics API).",
+                                                 "O DirectX 12 não funciona com este jogo em GPUs NVIDIA: o Vulkan é "
+                                                 "usado no lugar (F1 > API gráfica)."))
+                                   : UI_TR("DirectX 12 couldn't start on this PC: Vulkan is used instead (F1 > Graphics "
+                                           "API).",
+                                           "O DirectX 12 não conseguiu iniciar neste PC: o Vulkan é usado no lugar (F1 > "
+                                           "API gráfica)."),
+                        15);
+            _putenv_s("LARECOMP_DX12_SWITCHED", "");
+        }
+    }
+#endif
 }
 
 SDL_Window *ui_window(void) { return window; }

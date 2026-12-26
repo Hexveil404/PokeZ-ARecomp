@@ -3331,7 +3331,9 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
             memcpy(k->blend[i], in->blend[i], 8);
         }
     }
-    k->a2c = in->a2c;
+    // (Alpha to coverage takes the alpha of output 0. A fragment shader that doesn't write it - Z-A has such, writing target 1
+    // alone - leaves it undefined in Vulkan, and a driver may drop pixels. NVIDIA keeps them all, as with it off: so off)
+    k->a2c = in->a2c && (pr->fi->out_mask & 0x8);
     k->topo_class = in->topo_class;
     k->poly_fill = in->poly_fill;
 }
@@ -13931,7 +13933,7 @@ static void mo_put(MoStr *o, const char *p, size_t n) {
 static void mo_puts(MoStr *o, const char *p) { mo_put(o, p, strlen(p)); }
 
 static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {  // (wind: the mesh itself is last frame's too)
-    if (strstr(src, "push_constant") || strstr(src, "location = 30)") || strstr(src, "location = 31)")) return NULL;
+    if (strstr(src, "push_constant") || strstr(src, "location = 26)") || strstr(src, "location = 27)")) return NULL;
     const char *m = strstr(src, "\nvoid main()");
     if (!m) return NULL;
     m++;
@@ -13950,10 +13952,12 @@ static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {  // (wind: 
         }
         l = e + (e < m);
     }
+    // (the locations: 30 and 31 are past what the limits leave beside the built-in outputs, 128 components on most GPUs, and
+    // past the 116 a fragment shader may read with Intel's Mesa driver; 27 is the last that fits both. The game's known ones end at 10)
     mo_puts(&o, "layout(std430, set = 2, binding = 0) readonly buffer MvPrevPos { float mvpp_[]; };\n"
                 "layout(push_constant) uniform MvPc { uint off; float w, h, eps; } mvpc;\n"
-                "layout(location = 30) out vec4 mv_prev_;\n"
-                "layout(location = 31) out vec4 mv_cur_;\n"
+                "layout(location = 26) out vec4 mv_prev_;\n"
+                "layout(location = 27) out vec4 mv_cur_;\n"
                 "vec4 pa0;\n");
     // this frame's: main as it was
     const char *body = m + strlen("void main()");
@@ -13997,8 +14001,8 @@ static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {  // (wind: 
 
 static const char *objmv_frag_src =
     "#version 450\n"
-    "layout(location = 30) in vec4 mp;\n"
-    "layout(location = 31) in vec4 mc;\n"
+    "layout(location = 26) in vec4 mp;\n"
+    "layout(location = 27) in vec4 mc;\n"
     "layout(set = 2, binding = 1) uniform sampler2D sdepth;\n"
     "layout(push_constant) uniform MvPc { uint off; float w, h, eps; mat4 to_prev; float own; } mvpc;\n"
     "layout(location = 0) out vec2 mv;\n"

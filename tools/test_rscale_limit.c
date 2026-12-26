@@ -27,6 +27,7 @@ static bool untouched(int t) { uint32_t u[4]; memcpy(u, rows[t], 16); return u[0
 static void one_side(uint32_t size, uint32_t drawn) {  // drawn: texels
     const float part = (float)drawn / (float)size, lim = rscale_limit(part, size);
     CHECK(lim > 0 && lim < part, "size %u, drawn %u: limit %g", size, drawn, lim);
+    CHECK((double)lim * size > drawn - 0.51, "size %u, drawn %u: the limit %g cuts off more than half a texel", size, drawn, lim);
     // the coordinate 1 and one far past it end at the last drawn texel, neither before nor behind it
     for (int k = 0; k < 2; k++) {
         const float c = uvs(k ? 7.5f : 1.0f, part, lim, 1);

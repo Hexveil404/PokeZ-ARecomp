@@ -34,7 +34,7 @@ If the AppImage won't start with a FUSE error, install your distribution's `fuse
 
 ### FSR 3.1 (Linux)
 
-F1 > Video > Temporal anti-aliasing > **AMD FSR 3.1** works without any file: AMD's FSR 3.1.4 source is built in
+F1 > Display > Upscaling > **AMD FSR 3.1** works without any file: AMD's FSR 3.1.4 source is built in
 (`third_party/fsr3`, from the FidelityFX SDK 1.1.4). If it can't start, FSR 2 is used and the log says why. On AMD cards FSR
 2 and 3.1 run their shaders in 16 bits where AMD's code has them: `LARECOMP_FSR_FP16=0` turns that off, `=1` turns it on for
 other cards.
@@ -167,6 +167,14 @@ The aarch64 AppImage is experimental: built on x86-64, only its start screen has
    the `handle` line; a real crash still ends in the backtrace. Attach `gdb.txt`.)
 
 ## Steam Deck (SteamOS, Pokémon Legends: Z-A)
+**Now** (December 2026, v0.1.34's code, Steam Deck OLED, Z-A 2.0.2, 1280x800, no upscaling): with **Frame limit** at 45 FPS,
+walking, battles and turning the camera averaged about 45 FPS, with a few seconds at 42 to 43. That was
+a build made on the Deck as below, with some of the graphics options on; the release AppImage hasn't been measured there.
+With Mesa's RADV driver, **CPU / GPU overlap** and **Prepare shaders at start** (F1 > Advanced > Compatibility) are on by
+themselves: the first took the city from 35 to 48 FPS standing and from 31 to 41 walking.
+
+**History**, from the first run on the Deck:
+
 Measured 2026-10-24 on a Steam Deck (Van Gogh APU, 14 GB RAM, SteamOS kernel 6.18, Mesa 25.2.8 RADV, Vulkan 1.4), Z-A 2.0.0
 from the player's own dump, built from this repository on x86-64 Linux. Nothing from the game is in this document.
 

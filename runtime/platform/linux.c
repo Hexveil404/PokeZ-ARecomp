@@ -307,10 +307,33 @@ void plat_system_info(PlatSysInfo *si) {
     si->package = getenv("APPIMAGE") ? "AppImage" : NULL;  // (set by the AppImage runtime; its value is a path: not logged)
 }
 
+// Steam's Game Mode names a file with its Half Rate Shading setting in RADV_FORCE_VRS_CONFIG_FILE ("1x1": off). Where that
+// file exists, AMD's Linux driver (RADV) builds every graphics pipeline for a rate that can change, so none of those in our
+// pipeline cache or its own fits, and all that was prepared on the desktop is compiled again in play. Off, it does nothing
+// for the player: taken out before anything loads Vulkan. On, it stays (LARECOMP_KEEP_VRS_FILE=1: always).
+static const char *vrs_file_said;
+static void drop_idle_vrs_file(void) {
+    const char *path = getenv("RADV_FORCE_VRS_CONFIG_FILE"), *keep = getenv("LARECOMP_KEEP_VRS_FILE");
+    FILE *f = path && *path ? fopen(path, "r") : NULL;
+    if (!f) return;  // (no file: the driver doesn't use it either)
+    char rate[16] = "";
+    if (!fgets(rate, sizeof rate, f)) rate[0] = 0;
+    fclose(f);
+    rate[strcspn(rate, "\r\n")] = 0;
+    if ((keep && atoi(keep)) || (*rate && strcmp(rate, "1x1"))) {
+        vrs_file_said = "kept: the shaders are compiled for it in play";
+        return;
+    }
+    unsetenv("RADV_FORCE_VRS_CONFIG_FILE");
+    vrs_file_said = "off: left out, so that the prepared shaders fit";
+}
+
 void plat_init(void) {
     log_to_file_without_terminal();
     raise_open_file_limit();
     require_cpu();
+    drop_idle_vrs_file();
+    if (vrs_file_said) fprintf(stderr, "[boot] Steam's Half Rate Shading %s\n", vrs_file_said);
 }
 
 // (inside an AppImage: the binary in its mount, which stays mounted while this process lives - re-exec included)

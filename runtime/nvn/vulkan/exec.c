@@ -3203,7 +3203,10 @@ static void planar_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescrip
                            uint32_t nv_dyn, bool gmem, const PlDrawCall *dc);
 static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn,
                            uint32_t nv_dyn, bool gmem, const PlDrawCall *dc);
-static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h);
+static int objmv_plants(void);
+static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev);
+static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout);
+static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageView sv, const float *u, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
 static void objmv_check(TexBackend *sb, TexBackend *mvb, uint32_t w, uint32_t h, bool cam);
 static void planar_light(Prog *pr, Pipe *pp, const VkDescriptorImageInfo *fii, VkDescriptorSet vset, const uint32_t *dyn,
                          uint32_t nv_dyn, const float rs0[4], const float *tint, uint32_t streams, const PlDrawCall *dc);
@@ -11481,9 +11484,10 @@ static VkImageView post_view(TexBackend *d) {
 // resolution, vk_taa_render_share): FSR 2 then upscales it to the whole shown image.
 
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8);
-// 3-6 pv_resolve's; 7 the motion for DLSS Frame Generation, where the upscaler gets less than it wants
+// 3-6 pv_resolve's; 7 the motion for DLSS Frame Generation, where the upscaler gets less than it wants; 8 what the plants
+// do of their own, for it (fg_plants)
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[8];
+    static TexBackend img[9];
     TexBackend *d = &img[i];
     if (d->image && (d->width != w || d->height != h)) {
         vk_views_forget(d);
@@ -11769,16 +11773,26 @@ static bool fsr2_copy(Prog *pr) {
                          .extent = {w, h, 1}};
         if (full) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, full->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
     }
-    if (full) objmv_replay(full, zv, w, h);  // (DLAA: the characters' own motion over the camera's)
+    TexBackend *own = fg && full && !reset && objmv_plants() == 2 ? fsr2_image(8, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) : NULL;
+    if (own) fg_plants_pipe(NULL, NULL);  // (built with the engine's first ones, not at the first plant)
+    TexBackend *to = full;  // DLSS Frame Generation's: with the plants', which the upscaler and the built-in engine go on without
+    const bool plants = full && objmv_replay(full, zv, w, h, own, u);  // (DLAA: the characters' own motion over the camera's)
+    if (plants && full == mvb && !only) {
+        to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .extent = {w, h, 1}};
+        if (to) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
+    }
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, false);
     if (fg && full) {
-        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .w = w, .h = h, .ow = ow, .oh = oh, .vp = mv_vp[0], .jx = fsr2_jx, .jy = fsr2_jy,
-                        .reset = reset};
+        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .w = w, .h = h, .ow = ow, .oh = oh,
+                        .vp = mv_vp[0], .jx = fsr2_jx, .jy = fsr2_jy, .reset = reset};
         // (a cut's motion is left at none, as FSR's)
         memcpy(m.to_prev, u, sizeof m.to_prev);
         reproject(reset ? mv_vp[0] : mv_vp[1], mv_vp[0], m.to_cur);
         vk_fg_motion(&m);
+        if (plants && to) fg_plants(to, own, zv, sv, u, w, h, ow, oh);  // (after it: it has read mv by now, which can be the same image)
         fg_frame = f;
         ss_forget();  // (a compute pass: the next draw sets its own again)
     }
@@ -11892,13 +11906,13 @@ static VkPipeline pv_pipeline(const char *frag, int nimg, bool ubo, const VkForm
     return p;
 }
 
-// draws pipe's full-screen triangle into the w x h targets
+// draws pipe's full-screen triangle into the w x h targets (keep: over what they hold)
 static void pv_draw(VkCommandBuffer cb, VkPipeline pipe, VkPipelineLayout layout, VkDescriptorSet set, const VkImageView *views, int n,
-                    uint32_t w, uint32_t h) {
+                    uint32_t w, uint32_t h, bool keep) {
     VkRenderingAttachmentInfo ca[2];
     for (int i = 0; i < n; i++)
         ca[i] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = views[i],
-                                            .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE,
+                                            .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = keep ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                                             .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo rinfo = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
                              .colorAttachmentCount = (uint32_t)n, .pColorAttachments = ca};
@@ -11987,7 +12001,7 @@ static void pv_resolve(void) {
     VkDescriptorBufferInfo bi = ubo_span(vk_transient_copy(u, sizeof u, 256), sizeof u);
     VkImageView in1[2] = {zv, cv}, out1[2] = {post_view(mvb), post_view(alb)};
     pv_set_images(s1, in1, 2, &bi);
-    pv_draw(c, prep, prep_l, s1, out1, 2, w, h);
+    pv_draw(c, prep, prep_l, s1, out1, 2, w, h, false);
     vk_full_barrier(c);
     // ---- DLSS: the colour, then the alpha (features 1 and 2: histories of their own)
     static uint64_t last_ns;
@@ -12015,7 +12029,7 @@ static void pv_resolve(void) {
     VkDescriptorSet s2 = vk_alloc_set(comb_d);
     VkImageView in2[2] = {post_view(oc), post_view(oa)};
     pv_set_images(s2, in2, 2, NULL);
-    pv_draw(c, comb, comb_l, s2, &cv, 1, w, h);
+    pv_draw(c, comb, comb_l, s2, &cv, 1, w, h, false);
     vk_full_barrier(c);
     pv_ok_frame = f;
     static int nlog;
@@ -13674,11 +13688,10 @@ static void planar_emit(VkCommandBuffer cb, const PlDraw *d, float s, uint32_t w
 // And the grass and other plants in the wind (objmv_sways): their vertex shaders bend the blades by a wind texture that the
 // scene's constants (buffer 4) move along. The mesh and its instances stay as they are, so last frame's blade is the same
 // draw with last frame's buffers 4 (wind), 5 (camera) and 6, one copy for all of them. With the camera's motion alone,
-// blades next to the player were up to 10 pixels off at 4K from one frame to the next, and Frame generation's own engine
-// drew them twice. Only while that engine makes frames - but with DLSS or DLAA the upscaler reads the same motion image,
-// so the game's own frames get the plants' motion then too. Not with DLSS Frame Generation: made from every second frame at
-// 4K and held against the frame in between, the grass pixels off by over 60 of 255 went from 0.32 to 0.30 % with DLSS as the
-// upscaler, but from 0.50 to 0.70 % with the game's own anti-aliasing. LARECOMP_WINDMV=0: off, 2: wherever the characters' is.
+// blades next to the player were up to 10 pixels off at 4K from one frame to the next, and Frame generation drew them twice.
+// Only while it makes frames. The built-in engine takes the motion as it is - with DLSS or DLAA the upscaler reads the same
+// motion image, so the game's own frames get the plants' motion then too. DLSS Frame Generation gets it calmed, in an image of
+// its own (fg_plants), and the upscaler goes on without. LARECOMP_WINDMV=0: off, 2: as it is, wherever the characters' is.
 // With DLAA only; LARECOMP_OBJMV=0: off. LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
 typedef struct {
     Prog *pr;
@@ -13740,13 +13753,25 @@ static bool objmv_skinned(const Prog *pr) {
     if ((st.attrib[0] & 0xFF) != 0x22 || (st.attrib[0] >> 8 & 0x1F) != 0 || (st.attrib[0] >> 13) != 0) return false;
     return (pr->vi->attr_mask & 1) && st.vbuf[0].addr && st.vbuf[0].size;
 }
+// The plants' motion in this frame: 0 not wanted, 1 into the motion image as it is, 2 for DLSS Frame Generation (fg_plants;
+// 0 while the built-in engine stands in for it, as always in handheld mode)
+static int objmv_plants(void) {
+    extern uint64_t renderer_exec_frame(void);
+    static uint64_t at = ~0ull;
+    static int on = -1, now;
+    if (on < 0) on = ENV("LARECOMP_WINDMV") ? atoi(ENV("LARECOMP_WINDMV")) : 1;
+    if (on != 1) return on > 1;
+    uint64_t f = renderer_exec_frame();
+    if (at == f) return now;  // (the same for all of a frame's draws)
+    int n = vk_fg_n();
+    at = f;
+    return now = n <= 1 ? 0 : !vk_fg_dlss(n) ? 1 : vk_fg_engine_now() != FG_ENGINE_BUILTIN ? 2 : 0;
+}
 // Its vertex shader bends the mesh in the wind: it reads a texture (the wind's) and the constant buffers 4, 5 and 6, and not
 // through an index the variant below couldn't follow
 enum { WIND_CBUFS = 7u << 4 };
 static bool objmv_sways(const Prog *pr) {
-    static int on = -1;
-    if (on < 0) on = ENV("LARECOMP_WINDMV") ? atoi(ENV("LARECOMP_WINDMV")) : 1;
-    if (!on || (on == 1 && (vk_fg_n() <= 1 || vk_fg_dlss(vk_fg_n())))) return false;
+    if (!objmv_plants()) return false;
     const ShaderInfo *vi = pr->vi;
     if (!vi->ntex || (vi->cbuf_mask & WIND_CBUFS) != WIND_CBUFS) return false;
     static struct { const Prog *pr; bool yes; } seen[256];
@@ -13952,15 +13977,23 @@ static const char *objmv_frag_src =
     "layout(location = 30) in vec4 mp;\n"
     "layout(location = 31) in vec4 mc;\n"
     "layout(set = 2, binding = 1) uniform sampler2D sdepth;\n"
-    "layout(push_constant) uniform MvPc { uint off; float w, h, eps; } mvpc;\n"
+    "layout(push_constant) uniform MvPc { uint off; float w, h, eps; mat4 to_prev; float own; } mvpc;\n"
     "layout(location = 0) out vec2 mv;\n"
     "void main() {\n"
     "  float z = texelFetch(sdepth, ivec2(gl_FragCoord.xy), 0).r;\n"
     "  if (abs(z - gl_FragCoord.z) > max(1e-7, abs(gl_FragCoord.z) * mvpc.eps)) discard;\n"
     "  if (mp.w <= 0.0 || mc.w <= 0.0) discard;\n"
     "  mv = (mp.xy / mp.w - mc.xy / mc.w) * 0.5 * vec2(mvpc.w, -mvpc.h);\n"  // (y: as the camera pass's, fsr2_mv.frag)
+    "  if (mvpc.own > 0.0) {\n"  // (a plant for fg_plants: only what it does besides the camera's motion, and nothing where that is none)
+    "    vec4 c = mvpc.to_prev * vec4(mc.xy / mc.w, gl_FragCoord.z, 1.0);\n"
+    "    vec2 cam = c.w > 0.0 ? (c.xy / c.w - mc.xy / mc.w) * 0.5 * vec2(mvpc.w, -mvpc.h) : vec2(0.0);\n"
+    "    mv -= cam;\n"
+    "    float l = length(mv);\n"  // (a tenth of the picture: a blade that was right at the camera, its place then means nothing)
+    "    if (!(l > 0.03 + 0.002 * length(cam) && l < 0.1 * mvpc.w)) discard;\n"
+    "  }\n"
     "}\n";
 
+typedef struct { uint32_t off; float w, h, eps, to_prev[16], own; } MoPc;
 static VkDescriptorSetLayout mo_set_layout;
 // The variants are built on threads of their own (a vertex shader's: ~5 ms to translate and compile; a pipeline: 30-45
 // ms on an RTX 4060): until a draw's is ready it keeps the camera's motion, as without these. state: 0 building, 1
@@ -14009,7 +14042,7 @@ static void *mo_build_prog(void *arg) {
     VkResult r = vkCreateShaderModule(g_vk.dev, &mi, NULL, &mp->vs);
     free(spv);
     VkDescriptorSetLayout sl[3] = {pr->set_layout[0], ((Prog *)pr->mv_prev)->set_layout[0], mo_set_layout};  // (set by the capture)
-    VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16};
+    VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MoPc)};
     VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 3, .pSetLayouts = sl,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
     if (r != VK_SUCCESS || vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &mp->layout) != VK_SUCCESS) {
@@ -14088,11 +14121,13 @@ static VkPipeline objmv_pipe(MoProg *mp, Pipe *pp) {
 }
 
 // After the camera's motion pass (fsr2_copy, outside any pass): the kept draws into mvb (this frame's motion, render
-// size w x h) where the scene depth (zv) shows them; then this frame's arena range copied for the next frame
-static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h) {
+// size w x h) where the scene depth (zv) shows them; then this frame's arena range copied for the next frame. With own, the
+// plants go there instead, without the camera's motion (to_prev: fsr2_copy's); true: there are some
+static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t f = renderer_exec_frame();
-    if (!objmv_on() || !xm_buf) return;
+    if (!objmv_on() || !xm_buf) return false;
+    bool plants = false;
     VkCommandBuffer cb = vk_cmd();
     int n = mo.frame == f ? mo.n : 0;
     mo.n = 0;
@@ -14112,54 +14147,60 @@ static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                  .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii}};
             rec_UpdateDescriptorSets(2, wr);
             vk_full_barrier(cb);
-            VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(mvb),
-                                            .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                                            .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
-            VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
-                                  .colorAttachmentCount = 1, .pColorAttachments = &ca};
-            rec_CmdBeginRendering(cb, &ri);
-            for (int k = 0; k < n; k++) {
-                MvDraw *d = &mo.d[k];
-                MoProg *mp = objmv_prog(d->pr, d->wind);
-                VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
-                if (!pipe) { mo.failed++; continue; }
-                const __typeof__(ss) *q = &d->s;
-                rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                if (g_vk.vids) set_vertex_input(cb, &q->vi);
-                rec_CmdSetDepthTestEnable(cb, VK_FALSE);
-                rec_CmdSetDepthWriteEnable(cb, VK_FALSE);
-                rec_CmdSetDepthCompareOp(cb, q->dop);
-                rec_CmdSetStencilTestEnable(cb, VK_FALSE);
-                for (int fc = 0; fc < 2; fc++) {
-                    VkStencilFaceFlags face = fc ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
-                    const uint32_t *v = q->sface[fc];
-                    rec_CmdSetStencilOp(cb, face, (VkStencilOp)v[0], (VkStencilOp)v[1], (VkStencilOp)v[2], (VkCompareOp)v[3]);
-                    rec_CmdSetStencilCompareMask(cb, face, v[4]);
-                    rec_CmdSetStencilWriteMask(cb, face, v[5]);
-                    rec_CmdSetStencilReference(cb, face, v[6]);
+            const bool calm = own || objmv_plants() == 2;  // (at a cut without own: they keep the camera's motion, like the rest)
+            if (g_gpuprof_frame) gp_mark(cb, "motion of characters%s: %d draws", own ? " and plants" : "", n);
+            for (int pass = 0; pass < (own ? 2 : 1); pass++) {
+                VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(pass ? own : mvb),
+                                                .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = pass ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_LOAD,
+                                                .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+                                      .colorAttachmentCount = 1, .pColorAttachments = &ca};
+                rec_CmdBeginRendering(cb, &ri);
+                for (int k = 0; k < n; k++) {
+                    MvDraw *d = &mo.d[k];
+                    if (d->wind ? calm && !pass : pass) continue;
+                    MoProg *mp = objmv_prog(d->pr, d->wind);
+                    VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
+                    if (!pipe) { mo.failed++; continue; }
+                    const __typeof__(ss) *q = &d->s;
+                    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+                    if (g_vk.vids) set_vertex_input(cb, &q->vi);
+                    rec_CmdSetDepthTestEnable(cb, VK_FALSE);
+                    rec_CmdSetDepthWriteEnable(cb, VK_FALSE);
+                    rec_CmdSetDepthCompareOp(cb, q->dop);
+                    rec_CmdSetStencilTestEnable(cb, VK_FALSE);
+                    for (int fc = 0; fc < 2; fc++) {
+                        VkStencilFaceFlags face = fc ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+                        const uint32_t *v = q->sface[fc];
+                        rec_CmdSetStencilOp(cb, face, (VkStencilOp)v[0], (VkStencilOp)v[1], (VkStencilOp)v[2], (VkCompareOp)v[3]);
+                        rec_CmdSetStencilCompareMask(cb, face, v[4]);
+                        rec_CmdSetStencilWriteMask(cb, face, v[5]);
+                        rec_CmdSetStencilReference(cb, face, v[6]);
+                    }
+                    rec_CmdSetBlendConstants(cb, q->bc);
+                    rec_CmdSetCullMode(cb, q->cull);
+                    rec_CmdSetFrontFace(cb, q->ff);
+                    rec_CmdSetPrimitiveTopology(cb, q->topo);
+                    rec_CmdSetPrimitiveRestartEnable(cb, q->pre);
+                    rec_CmdSetDepthBiasEnable(cb, q->dbe);
+                    rec_CmdSetDepthBias(cb, q->db[1], q->db[2], q->db[0]);
+                    rec_CmdSetViewport(cb, 0, 1, &q->vp);
+                    rec_CmdSetScissor(cb, 0, 1, &q->sc);
+                    VkDescriptorSet sets[3] = {d->sets[0], d->sets[1], set2};
+                    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
+                    MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = eps, .own = pass ? 1.0f : 0.0f};
+                    if (pass) memcpy(pc.to_prev, to_prev, sizeof pc.to_prev), plants = true;
+                    rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+                    if (d->dc.kind == 1 || (d->dc.kind == 2 && d->dc.indexed)) rec_CmdBindIndexBuffer(cb, q->ib, q->io, q->it);
+                    for (int i = 0; i < 17; i++)
+                        if (d->streams & (1u << i)) rec_CmdBindVertexBuffers(cb, (uint32_t)i, 1, &q->vb[i], &q->vo[i]);
+                    if (d->dc.kind == 2) rec_CmdDrawIndirect(cb, d->dc.buf, d->dc.off, 1, d->dc.a, d->dc.indexed);
+                    else if (d->dc.kind == 1) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e);
+                    else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
+                    mo.replayed++;
                 }
-                rec_CmdSetBlendConstants(cb, q->bc);
-                rec_CmdSetCullMode(cb, q->cull);
-                rec_CmdSetFrontFace(cb, q->ff);
-                rec_CmdSetPrimitiveTopology(cb, q->topo);
-                rec_CmdSetPrimitiveRestartEnable(cb, q->pre);
-                rec_CmdSetDepthBiasEnable(cb, q->dbe);
-                rec_CmdSetDepthBias(cb, q->db[1], q->db[2], q->db[0]);
-                rec_CmdSetViewport(cb, 0, 1, &q->vp);
-                rec_CmdSetScissor(cb, 0, 1, &q->sc);
-                VkDescriptorSet sets[3] = {d->sets[0], d->sets[1], set2};
-                rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
-                struct { uint32_t off; float w, h, eps; } pc = {d->off, (float)w, (float)h, eps};
-                rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-                if (d->dc.kind == 1 || (d->dc.kind == 2 && d->dc.indexed)) rec_CmdBindIndexBuffer(cb, q->ib, q->io, q->it);
-                for (int i = 0; i < 17; i++)
-                    if (d->streams & (1u << i)) rec_CmdBindVertexBuffers(cb, (uint32_t)i, 1, &q->vb[i], &q->vo[i]);
-                if (d->dc.kind == 2) rec_CmdDrawIndirect(cb, d->dc.buf, d->dc.off, 1, d->dc.a, d->dc.indexed);
-                else if (d->dc.kind == 1) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e);
-                else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
-                mo.replayed++;
+                rec_CmdEndRendering(cb);
             }
-            rec_CmdEndRendering(cb);
             vk_full_barrier(cb);
             ss_forget();
         }
@@ -14188,6 +14229,47 @@ static void objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
             "arena %llx-%llx copied; %d variants built\n", (unsigned long long)f, mo.captured, mo.wind, mo.no_prev, mo.replayed, mo.failed,
             (unsigned long long)mo.lo, (unsigned long long)mo.hi, mo.built);
     }
+    return plants;
+}
+
+// ---- the plants' motion for DLSS Frame Generation
+// DLSS takes a pixel's vector for the few pixels around it too. With the camera's motion alone it draws a swaying blade twice;
+// with the plants' as it is it draws most of them once, but tears some that were whole. So what a plant does of its own (own,
+// from objmv_replay) goes over the camera's motion only
+// - from 4 % (none of it) to 8 % (all) of the camera's motion there: in a fast turn it did nothing but harm;
+// - with the camera at rest, from 0.5 to 1.5 pixels: less than that only cost sharpness;
+// - averaged over the plants around it at its distance, where one within 4 pixels moves otherwise by 2 (none) to 6 pixels
+//   (all of the average): blades that cross pull at the same pixels. (These and the 16 below: in a picture of 2160 lines);
+// - further than 16 pixels from a character (stencil 0x30-0x3F).
+// Against the real frame in between (every second frame made, 4K, DLSS at 50 %, three places, 100 frames), grass off by over
+// 60 of 255: 0.111 -> 0.068, 0.267 -> 0.249 and 0.314 -> 0.241 % of its pixels; everything else as before.
+static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout) {
+    static VkPipeline pipe;
+    static VkPipelineLayout l;
+    static VkDescriptorSetLayout d;
+    if (!pipe) pipe = pv_pipeline("fg_plants.frag", 3, true, &(VkFormat){VK_FORMAT_R16G16_SFLOAT}, 1, &d, &l);
+    if (dsl) *dsl = d, *layout = l;
+    return pipe;
+}
+static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageView sv, const float *u, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh) {
+    VkPipelineLayout layout;
+    VkDescriptorSetLayout dsl;
+    VkPipeline pipe = fg_plants_pipe(&dsl, &layout);
+    struct { float to_prev[16], jit[4], px[4]; int32_t step[4]; } k = {0};
+    memcpy(k.to_prev, u, sizeof k.to_prev), memcpy(k.jit, u + 16, sizeof k.jit);
+    const float shown = (float)ow / (float)w, size = (float)oh / 2160.0f, step = size / shown;  // (shown: pixels of the shown picture to one here)
+    k.px[0] = shown, k.px[1] = 2 * size, k.px[2] = 6 * size;
+    for (int i = 0; i < 3; i++) { int n = (int)((float)(2 << i) * step + 0.5f); k.step[i] = n > 1 ? n : 1; }  // (5 x 5 reads each: 4, 8 and 16 pixels)
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    if (g_gpuprof_frame) gp_mark(cb, "plants' motion for DLSS %ux%u", w, h);
+    VkDescriptorSet set = vk_alloc_set(dsl);
+    VkDescriptorBufferInfo bi = ubo_span(vk_transient_copy(&k, sizeof k, 256), sizeof k);
+    VkImageView in[3] = {post_view(own), zv, sv}, out = post_view(mvb);
+    pv_set_images(set, in, 3, &bi);
+    pv_draw(cb, pipe, layout, set, &out, 1, w, h, true);
+    vk_full_barrier(cb);
+    ss_forget();
 }
 
 

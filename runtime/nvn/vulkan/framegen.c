@@ -265,7 +265,7 @@ static bool dlss_make(VkCommandBuffer cb, const FgJob *j) {
     if (!vk_fg_dlss(j->count + 1) || !mo.have || m->frame != j->frame || m->ow != j->w || m->oh != j->h ||
         raw(j->b->format) != VK_FORMAT_R8G8B8A8_UNORM)
         return false;
-    VkDlssgFrame f = {.frame = j->frame, .shown = ngx(j->shown ? j->shown : j->b), .depth = ngx(&F.depth), .mv = ngx(m->mv), .count = j->count,
+    VkDlssgFrame f = {.frame = j->frame, .shown = ngx(j->shown ? j->shown : j->b), .depth = ngx(&F.depth), .mv = ngx(m->mv_dlss), .count = j->count,
                       .w = j->w, .h = j->h, .rw = m->w, .rh = m->h, .vp = m->vp, .to_prev = m->to_prev, .to_cur = m->to_cur, .jx = m->jx, .jy = m->jy,
                       .reset = m->reset || !j->a};
     if (j->shown) f.hudless = ngx(j->b);

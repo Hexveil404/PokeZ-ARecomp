@@ -2684,9 +2684,6 @@ static bool aspect_prompt(float s) {
         ImGui::PushTextWrapPos(0);
         ImGui::TextUnformatted(TR("How would you like to play?", "Como você quer jogar?"));
         ImGui::Spacing();
-        ImGui::TextUnformatted(TR("Auto: a wider screen shows more of the world. Nothing is stretched.",
-                                  "Automática: uma tela mais larga mostra mais do mundo. Nada é esticado."));
-        ImGui::Spacing();
         ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar isso quando quiser em Configurações."));
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
@@ -2813,8 +2810,10 @@ static bool menu_tip(float s) {
         ImGui::Dummy(ImVec2(0, 14 * s));
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
-            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
+        // (not the press that opened it, on PLAY or in the question before: it closed the note unseen)
+        const bool key = !ImGui::IsWindowAppearing() &&
+                         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false));
+        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || key) {
             g_settings.menu_tip_seen = true;
             settings_save();
             ImGui::CloseCurrentPopup();

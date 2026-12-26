@@ -2801,6 +2801,10 @@ int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
 // This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files. After
 // vk_dlaa_init: only then it is known whether DLSS runs
 static void recommend_video(void) {
+    extern int g_start_screen;  // (hle/warp.c)
+    // (--play asks nothing, so NGX wasn't started for the answer - vk_dlaa_wanted. Nor does its start screen later on, back
+    // from the game: the next start's does)
+    if (g_settings.video_rec == VREC_ASK && !g_start_screen) return;
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
     VideoPc pc = {.vendor = g_vk.props.vendorID, .gpu = g_vk.props.deviceName,
@@ -2812,12 +2816,11 @@ static void recommend_video(void) {
         const float d = dm->pixel_density > 0 ? dm->pixel_density : 1;
         pc.w = (int)(dm->w * d + .5f), pc.h = (int)(dm->h * d + .5f), pc.hz = (int)(dm->refresh_rate + .5f);
     }
-    // DLSS where it runs right now, else FSR 3.1 where it is known to work: on NVIDIA's cards and with Mesa's AMD driver. On
-    // AMD under Windows the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186 #364), nobody has tried it on
-    // Intel's cards, nor through DirectX 12
-    const bool nvidia = g_vk.props.vendorID == 0x10de && !g_vk.dozen;
-    pc.up = vk_dlaa_available() ? VUP_DLSS : nvidia || g_gpu_radv ? VUP_FSR3 : VUP_OFF;
-    pc.dlss_missing = nvidia && pc.up != VUP_DLSS && strstr(g_vk.props.deviceName, "RTX") && !vk_dlss_there();
+    VkPhysicalDeviceDriverProperties d0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d0};
+    vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
+    pc.nvidia = d0.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+    pc.dlss = vk_dlaa_available(), pc.dlss_file = vk_dlss_there();
     settings_video_recommend(&pc);
 }
 

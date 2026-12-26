@@ -238,8 +238,9 @@ typedef struct {         // the PC, as the rules see it
     uint64_t vram;       // bytes
     int threads, ram_gb;
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
-    int up;              // VUP_*: the upscaling to recommend here (vulkan/device.c recommend_video)
-    bool dlss_missing;   // a card that could run DLSS, without NVIDIA's file
+    bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
+    bool dlss;           // DLSS runs here right now
+    bool dlss_file;      // NVIDIA's file for it is there
 } VideoPc;
 typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
                                                            // percent (100: Native AA) and Frame limit
@@ -252,14 +253,14 @@ typedef struct {
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;
     int w, h;            // the display
-    bool dlss_missing;
+    bool dlss_missing;   // FSR 3.1, and with NVIDIA's file this card could run DLSS
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
-void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
+void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60 (45: 30)
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 bool settings_video_matches_recommended(bool any_rate);

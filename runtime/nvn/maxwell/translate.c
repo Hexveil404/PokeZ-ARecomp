@@ -143,6 +143,7 @@ typedef struct {
     bool uses_branches, uses_cc, uses_local, uses_shared, uses_vid, uses_iid, uses_frag_coord, uses_front_facing, uses_lane, uses_layer;
     uint8_t out_comp[32];  // vertex: output components written per varying (transform feedback order)
     bool uses_rscale;  // resolution-scale table (fragment/compute only)
+    bool uses_rlimit;  // (a fragment shader's: with the limits, RSCALE_ROWS rows)
     bool warned_surface;  // a dropped bindless surface op was noted
     uint32_t flat_mask;           // fragment inputs using constant (flat) interpolation
     uint32_t noperspective_mask;  // fragment inputs using pass (linear) interpolation
@@ -758,12 +759,22 @@ static const char *alayer(Ctx *c, const char *r, int slot, char *buf) {
 }
 #define ALAYER(r, slot) alayer(c, (r), (slot), alloca(96))
 
+// (GLSL) coordinates scaled to the part of the image that the texture's contents take up: in a fragment shader by the scale
+// and the limit the CPU works out once a draw (shader.h RSCALE_LIMIT, glsl_limits), in a compute shader by the scale and the
+// texture's size. Both are called uvs(): the soft shadows' patch looks for that text.
+static const char *uvs_glsl(Ctx *c, int slot, const char *uv, char *buf, size_t n) {
+    c->uses_rscale = true;
+    if (c->stage == STAGE_COMPUTE) snprintf(buf, n, "uvs(%s, rscale[%d], tsize%d(0))", uv, slot + 1, slot);
+    else snprintf(buf, n, "uvs(%s, rscale[%d], rscale[%d])", uv, slot + 1, RSCALE_LIMIT + slot), c->uses_rlimit = true;
+    return buf;
+}
+
 // 2D normalized coordinates: a scaled texture whose contents occupy its top-left part (Dynamic resolution) is sampled
 // there (prelude uvs(); rscale[1 + slot].zw). Vertex shaders have no rscale table: their lookups stay as they are.
 static const char *uv2(Ctx *c, int slot, const char *x, const char *y, char *buf) {
     if (c->stage == STAGE_VERTEX) { snprintf(buf, 700, "%s2(%s, %s)", c->glsl ? "vec" : "float", x, y); return buf; }
     c->uses_rscale = true;
-    if (c->glsl) snprintf(buf, 700, "uvs(vec2(%s, %s), rscale[%d], tsize%d(0))", x, y, slot + 1, slot);
+    if (c->glsl) { char v[640]; snprintf(v, sizeof v, "vec2(%s, %s)", x, y); uvs_glsl(c, slot, v, buf, 700); }
     else snprintf(buf, 700, "uvs(float2(%s, %s), rscale[%d], uint2(t%d.get_width(), t%d.get_height()))", x, y, slot + 1, slot, slot);
     return buf;
 }
@@ -799,7 +810,7 @@ static void glsl_sample(Ctx *c, char *out, int slot, const char *const *co, cons
     } else if (n == 2) {
         if (off) snprintf(xs, sizeof xs, "(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy))", co[0], co[1], off, slot, L);
         else snprintf(xs, sizeof xs, "vec2(%s, %s)", co[0], co[1]);
-        if (c->stage != STAGE_VERTEX) { char w[1700]; snprintf(w, sizeof w, "uvs(%s, rscale[%d], tsize%d(0))", xs, slot + 1, slot); strcpy(xs, w); c->uses_rscale = true; }
+        if (c->stage != STAGE_VERTEX) { char w[1700]; strcpy(xs, uvs_glsl(c, slot, xs, w, sizeof w)); }
     } else {
         if (off && !cube) snprintf(xs, sizeof xs, "vec3(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy), %s)", co[0], co[1], off, slot, L, co[2]);
         else snprintf(xs, sizeof xs, "vec3(%s, %s, %s)", co[0], co[1], co[2]);  // cube lookups take no offset
@@ -1058,7 +1069,7 @@ static int gather_bias(void) {
 static void gather_uv(Ctx *c, int slot, char *xy, size_t n) {
     char w[700];
     if (c->stage != STAGE_VERTEX) {
-        snprintf(w, sizeof w, "uvs(%s, rscale[%d], tsize%d(0))", xy, slot + 1, slot);
+        uvs_glsl(c, slot, xy, w, sizeof w);
         snprintf(xy, n, "%s", w);
         c->uses_rscale = true;
     }
@@ -2470,6 +2481,11 @@ static const char glsl_h2f_exact[] =
 static const char glsl_h2f_native[] =
     "float h2f(uint h) { return unpackHalf2x16(h).x; }\n"
     "vec2 unpack_h2(uint v) { return unpackHalf2x16(v); }\n";
+// uvs() of a fragment shader (uvs_glsl): the limit comes with the scale (shader.h RSCALE_LIMIT), the texture's size isn't
+// asked for. Nearly every lookup is one of a whole texture (limit.z = 0): its coordinate stays as it is.
+static const char glsl_limits[] =
+    "#undef uvs\n"
+    "vec2 uvs(vec2 uv, vec4 rs, vec4 lim) { return mix(uv, min(uv * rs.zw, lim.xy), bvec2(lim.z != 0.0f)); }\n";
 static const char glsl_prelude_half[] =
     "vec2 hx(uint v, uint swz) { if (swz == 1u) return vec2(uintBitsToFloat(v)); vec2 h = unpack_h2(v); return swz == 2u ? h.xx : (swz == 3u ? h.yy : h); }\n"
     "uint hpack(vec2 r, uint merge, uint old) { if (merge == 1u) return floatBitsToUint(r.x); uint lo = packHalf2x16(vec2(r.x, 0.0f)), hi = packHalf2x16(vec2(r.y, 0.0f)); if (merge == 2u) return (old & 0xFFFF0000u) | lo; if (merge == 3u) return (old & 0xFFFFu) | (hi << 16); return lo | (hi << 16); }\n"
@@ -2751,6 +2767,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         const char *w = force ? strstr(pre, "gl_SubgroupSize == 32u") : NULL;
         if (w) sp(&s, "%.*sfalse%s", (int)(w - pre), pre, w + strlen("gl_SubgroupSize == 32u"));
         else sp(&s, "%s", pre);
+        if (stage == STAGE_FRAGMENT) sp(&s, "%s", glsl_limits);
     }
     static int exact = -1;
     if (exact < 0) exact = getenv("LARECOMP_VK_EXACT_H2F") && atoi(getenv("LARECOMP_VK_EXACT_H2F")) != 0;
@@ -2905,7 +2922,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (xfb) sp(&s, "layout(std140, set = 0, binding = 18) uniform RScale { vec4 rscale[70]; };\n");
     if (c->uses_rscale && stage != STAGE_VERTEX) {
         sp(&s, "layout(std140, set = %d, binding = 18) uniform RScale { vec4 rscale[%d]; };\n", set,
-           key && key->flip_x ? 66 : 65);  // ([65]: mirror mode's render target width)
+           c->uses_rlimit ? RSCALE_ROWS : key && key->flip_x ? 66 : 65);  // ([65]: mirror mode's render target width)
         info->uses_rscale = true;
     }
     bool tint = stage == STAGE_FRAGMENT && !dbg && (c->omap_target & 0x7) == 0x7 && (!key || key->rt_kind[0] == 0);

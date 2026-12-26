@@ -650,6 +650,12 @@ bool vk_shader_bad(uint64_t vs, uint64_t fs) {
 // pipeline's other variants, queued behind it, must not crash too.
 void vk_compile_crash_note(void) {
     if (!t_build_vs && !t_build_fs) return;
+    extern bool rt_crash_no_mem(void);  // (crash_explain.c)
+    if (rt_crash_no_mem()) {  // (any pipeline crashes it then: listed, a good one would never be drawn again)
+        LOG("[vk] the driver's compiler crashed without memory on pipeline vs %016llx fs %016llx: not listed\n",
+            (unsigned long long)t_build_vs, (unsigned long long)t_build_fs);
+        return;
+    }
     LOG("[vk] the driver's compiler crashed on pipeline vs %016llx fs %016llx: skipped from now on\n",
         (unsigned long long)t_build_vs, (unsigned long long)t_build_fs);
     rt_gpu_bad_code = -1;

@@ -288,6 +288,11 @@ jobs:
           clang -std=gnu11 -O1 -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
             tools/test_windows_lazy_commit.c -lwinmm -lole32 -lshell32 -lgdi32 -o build/test-lazy-commit.exe
           build/test-lazy-commit.exe
+      - name: Out of memory (the crash report names it, not what happened to crash)
+        run: |
+          clang -std=gnu11 -O1 -D_FILE_OFFSET_BITS=64 -D_POSIX_THREAD_SAFE_FUNCTIONS -DWIN32_LEAN_AND_MEAN -DNOMINMAX \
+            tools/test_out_of_memory.c -lwinmm -lole32 -lshell32 -lgdi32 -o build/test-out-of-memory.exe
+          build/test-out-of-memory.exe
       - name: Windows session log regression
         run: python tools/test_windows_logs.py
       - name: SIMD rounding and host-state regression

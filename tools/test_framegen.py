@@ -3,10 +3,13 @@ vk_fg_period), when its frames are shown (batch_start) for games at the cap, bel
 camera's jumps (exec.c vk_camera_cut). No GPU, no game data.
 
 Then the wait for a window image (device.c acquire_image, framepace.c za_pace_wait): one that isn't free, and the lock.
+And what the built-in engine carries to a made frame (framegen_glsl.h fg_carry and fg_near, run as C++): the nearest is kept,
+whatever the order, at every size, and from the picture's edge on. (Not that a graphics card's atomics and barriers hold.)
 
-Takes the functions out of the two files, compiles them with a made-up clock and display, and simulates frames."""
+Takes the functions out of the files, compiles them with a made-up clock and display, and simulates frames."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -16,6 +19,8 @@ present = (ROOT / 'runtime/nvn/vulkan/fg_present.c').read_text(encoding='utf-8')
 pacing = (ROOT / 'runtime/hle/framepace.c').read_text(encoding='utf-8')
 device = (ROOT / 'runtime/nvn/vulkan/device.c').read_text(encoding='utf-8')
 execc = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
+engine = (ROOT / 'runtime/nvn/vulkan/framegen.c').read_text(encoding='utf-8')
+glsl = (ROOT / 'runtime/nvn/vulkan/framegen_glsl.h').read_text(encoding='utf-8')
 
 
 def cut(s, start, end):
@@ -210,11 +215,188 @@ int main(void) {
 }
 '''
 
+
+def shader(name):  # (its text out of the C string, without the declarations: `carry` below has those)
+    text = ''.join(re.findall(r'^    "(.*)"(?:;|  //.*)?$', cut(glsl, f'static const char {name}[] =\n', '}\\n";\n'), re.M)).replace('\\n', '\n')
+    return text[text.index('const int FAR' if 'const int FAR' in text else 'void main()'):].replace('void main()', f'static void {name}()')
+
+
+# GLSL as C++: what the two shaders use of it. The motion is a function, so that a picture of 16384x16384 needs no memory
+carry = r"""
+#include <assert.h>
+#include <math.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+typedef unsigned uint;
+struct vec2 { float x, y; vec2() = default; explicit vec2(float a) : x(a), y(a) {} vec2(float a, float b) : x(a), y(b) {} explicit vec2(struct ivec2 v); };
+struct ivec2 { int x, y; ivec2() = default; explicit ivec2(int a) : x(a), y(a) {} ivec2(int a, int b) : x(a), y(b) {} explicit ivec2(vec2 v) : x((int)v.x), y((int)v.y) {} };
+struct bvec2 { bool x, y; };
+struct vec4 { union { struct { float x, y, z, w; }; vec2 xy; }; vec4() = default; explicit vec4(float a) : x(a), y(a), z(a), w(a) {} vec4(float a, float b, float c, float d) : x(a), y(b), z(c), w(d) {} };
+struct uvec4 { uint r; };
+inline vec2::vec2(ivec2 v) : x((float)v.x), y((float)v.y) {}
+#define OP(o) \
+    static vec2 operator o(vec2 a, vec2 b) { return vec2(a.x o b.x, a.y o b.y); } static vec2 operator o(vec2 a, float b) { return a o vec2(b); } \
+    static vec2 operator o(float a, vec2 b) { return vec2(a) o b; } \
+    static ivec2 operator o(ivec2 a, ivec2 b) { return ivec2(a.x o b.x, a.y o b.y); } static ivec2 operator o(ivec2 a, int b) { return a o ivec2(b); }
+OP(+) OP(-) OP(*) OP(/)
+static float clamp(float v, float lo, float hi) { return fminf(fmaxf(v, lo), hi); }
+static vec2 clamp(vec2 v, float lo, float hi) { return vec2(clamp(v.x, lo, hi), clamp(v.y, lo, hi)); }
+static int least(int a, int b) { return a < b ? a : b; }
+static int most_of(int a, int b) { return a > b ? a : b; }
+static uint max(uint a, uint b) { return a > b ? a : b; }
+static ivec2 min(ivec2 a, ivec2 b) { return ivec2(least(a.x, b.x), least(a.y, b.y)); }
+static ivec2 max(ivec2 a, ivec2 b) { return ivec2(most_of(a.x, b.x), most_of(a.y, b.y)); }
+static ivec2 min(ivec2 a, int b) { return min(a, ivec2(b)); }
+static ivec2 max(ivec2 a, int b) { return max(a, ivec2(b)); }
+static ivec2 clamp(ivec2 v, ivec2 lo, ivec2 hi) { return min(max(v, lo), hi); }
+static vec2 floor(vec2 v) { return vec2(floorf(v.x), floorf(v.y)); }
+static bvec2 greaterThanEqual(ivec2 a, ivec2 b) { return {a.x >= b.x, a.y >= b.y}; }
+static bvec2 equal(ivec2 a, ivec2 b) { return {a.x == b.x, a.y == b.y}; }
+static bool any(bvec2 a) { return a.x || a.y; }
+static ivec2 mix(ivec2 a, ivec2 b, bvec2 k) { return ivec2(k.x ? b.x : a.x, k.y ? b.y : a.y); }
+
+struct Motion { ivec2 size; } motion;     // (fg_motion's)
+struct Picture { ivec2 size; } fb;        // (the shown picture: its size is all that is read)
+struct Cells { ivec2 size; uint *v; } cells_, *carry_ = &cells_;
+struct Near { ivec2 size; vec4 *v; } near_;
+static struct { vec4 a; } pc;
+static struct { ivec2 xy; } gl_GlobalInvocationID;
+static vec4 (*at_texel)(ivec2 q);
+static long writes;
+static vec4 texelFetch(Motion &m, ivec2 q, int) { assert(q.x >= 0 && q.y >= 0 && q.x < m.size.x && q.y < m.size.y); return at_texel(q); }
+static uvec4 texelFetch(Cells &c, ivec2 q, int) { assert(q.x >= 0 && q.y >= 0 && q.x < c.size.x && q.y < c.size.y); return {c.v[q.y * c.size.x + q.x]}; }
+template <class T> static ivec2 textureSize(T &t, int) { return t.size; }
+template <class T> static ivec2 imageSize(T &t) { return t.size; }
+static void imageAtomicMax(Cells &c, ivec2 q, uint v) {
+    assert(q.x >= 0 && q.y >= 0 && q.x < c.size.x && q.y < c.size.y);
+    uint &o = c.v[q.y * c.size.x + q.x];
+    o = max(o, v), writes++;
+}
+static void imageStore(Near &n, ivec2 q, vec4 v) { n.v[q.y * n.size.x + q.x] = v; }
+
+#define dst cells_
+""" + shader('fg_carry_glsl') + r"""
+#undef dst
+#define dst near_
+#define carry cells_
+""" + shader('fg_near_glsl') + r"""
+#undef dst
+#undef carry
+
+static int wide_of(uint32_t w, uint32_t h) {
+    struct { struct { uint32_t w, h; } m; } mo = {{w, h}};
+    const bool own = true;
+    """ + cut(engine, 'uint32_t wide = 1;', 'wide *= 2;') + r"""
+    return (int)wide;
+}
+static void begin(int w, int h, float t) {
+    const int e = wide_of((uint32_t)w, (uint32_t)h);
+    motion.size = fb.size = ivec2(w, h), cells_.size = (ivec2(w, h) + (8 * e - 1)) / (8 * e), near_.size = (ivec2(w, h) + 7) / 8;
+    free(cells_.v), cells_.v = (uint *)calloc((size_t)cells_.size.x * (size_t)cells_.size.y, 4);
+    free(near_.v), near_.v = (vec4 *)calloc((size_t)near_.size.x * (size_t)near_.size.y, sizeof(vec4));
+    pc.a = vec4(t, (float)e, 0, 0);
+}
+static void carry_cell(int x, int y) { gl_GlobalInvocationID.xy = ivec2(x, y), fg_carry_glsl(); }
+static vec4 near_cell(int x, int y) { gl_GlobalInvocationID.xy = ivec2(x, y), fg_near_glsl(); return near_.v[y * near_.size.x + x]; }
+
+// two things in a large picture, one in its first block and one in its last, that come to the same place in its middle
+static vec4 two[2];
+static vec4 two_things(ivec2 q) {
+    const int b = 4 * (int)pc.a.y;
+    if (q.x < b && q.y < b) return two[0];
+    ivec2 last = (motion.size - 1) / b;
+    return q.x / b == last.x && q.y / b == last.y ? two[1] : vec4(0.f);
+}
+// a small picture: ground, sky, and rectangles before it that move in all directions, some cut by the picture's edge
+enum { W = 333, H = 190 };
+static vec4 scene[H][W];
+static vec4 in_scene(ivec2 q) { return scene[q.y][q.x]; }
+static void rectangle(int x0, int y0, int x1, int y1, vec4 v) {
+    for (int y = most_of(y0, 0); y < y1 && y < H; y++) for (int x = most_of(x0, 0); x < x1 && x < W; x++) if (v.z > scene[y][x].z) scene[y][x] = v;
+}
+static int R(int n) {
+    static uint32_t r = 1;
+    r = r * 1664525u + 1013904223u;
+    return (int)(r >> 8) % n;
+}
+
+int main() {
+    static const int sizes[][2] = {{333, 190}, {960, 540}, {1920, 1080}, {3840, 2160}, {5120, 2160}, {7680, 4320}, {10240, 4320}, {16384, 9216}, {16384, 16384}};
+    at_texel = two_things;
+    for (auto &s : sizes) for (int nearer = 0; nearer < 2; nearer++) for (float z = 1.6e-5f; z < .9f; z *= 1.7f) {  // (10 cm to 6 km away)
+        begin(s[0], s[1], .5f);
+        const float mx = (float)s[0] / 2, my = (float)s[1] / 2;
+        two[0] = vec4(-2 * mx, -2 * my, nearer ? z : z * 1.012f, 0), two[1] = vec4(2 * mx, 2 * my, nearer ? z * 1.012f : z, 0);
+        const ivec2 last = cells_.size - 1;
+        for (int i = 0; i < 2; i++) i == nearer ? carry_cell(0, 0) : carry_cell(last.x, last.y);  // (and in either order)
+        const vec4 got = near_cell(near_.size.x / 2, near_.size.y / 2);
+        assert(got.z == two[nearer].z && got.x == two[nearer].x && got.y == two[nearer].y);
+    }
+    printf("the first and the last block of a picture come back as themselves, the nearer one kept, up to 16384x16384\n");
+
+    at_texel = in_scene;
+    static const float ts[] = {.5f, 1 / 3.f, 2 / 3.f, .25f, .75f};
+    long checked = 0;
+    for (int n = 0; n < 60; n++) {
+        const float t = ts[n % 5];
+        for (auto &row : scene) for (auto &v : row) v = vec4(3, 1, &row - scene < 30 ? 0 : 1e-3f, 0);
+        for (int i = 0; i < 12; i++) {
+            const int x = R(W + 40) - 40, y = R(H + 40) - 40;
+            rectangle(x, y, x + 3 + R(80), y + 3 + R(80), vec4((float)(R(161) - 80), (float)(R(161) - 80), 2e-3f * (float)(1 + R(200)), 0));
+        }
+        begin(W, H, t);
+        const int cells = cells_.size.x * cells_.size.y;
+        static int order[4096]; static uint first[4096];
+        for (int turn = 0; turn < 2; turn++) {
+            for (int i = 0; i < cells; i++) order[i] = i;
+            for (int i = cells - 1; i > 0; i--) { const int k = R(i + 1), o = order[i]; order[i] = order[k], order[k] = o; }
+            memset(cells_.v, 0, (size_t)cells * 4);
+            for (int i = 0; i < cells; i++) carry_cell(order[i] % cells_.size.x, order[i] / cells_.size.x);
+            if (!turn) memcpy(first, cells_.v, (size_t)cells * 4);
+        }
+        assert(!memcmp(first, cells_.v, (size_t)cells * 4));
+        // the same worked out from the other side: for every place, the nearest of what comes to the cells around it
+        for (int cy = 0; cy < near_.size.y; cy++) for (int cx = 0; cx < near_.size.x; cx++) {
+            float z = 0;
+            for (int by = 0; by * 4 < H; by++) for (int bx = 0; bx * 4 < W; bx++) {
+                int qx = -1, qy = 0;
+                for (int i = 0; i < 16; i++) {
+                    const int x = least(bx * 4 + i % 4, W - 1), y = least(by * 4 + i / 4, H - 1);
+                    if (scene[y][x].z > (qx < 0 ? 0 : scene[qy][qx].z)) qx = x, qy = y;
+                }
+                if (qx < 0) continue;
+                const vec4 v = scene[qy][qx];
+                const int x = (int)floorf(((float)qx + .5f - (1 - t) * v.x) / 8), y = (int)floorf(((float)qy + .5f - (1 - t) * v.y) / 8);
+                const bool left = bx == 0, right = bx * 4 + 4 >= W, up = by == 0, down = by * 4 + 4 >= H;
+                const int x0 = left ? 0 : x, x1 = right ? cells_.size.x - 1 : x, y0 = up ? 0 : y, y1 = down ? cells_.size.y - 1 : y;
+                if (most_of(x0, 0) <= cx + 1 && least(x1, cells_.size.x - 1) >= cx - 1 && most_of(y0, 0) <= cy + 1 && least(y1, cells_.size.y - 1) >= cy - 1 &&
+                    x0 < cells_.size.x && x1 >= 0 && y0 < cells_.size.y && y1 >= 0) z = fmaxf(z, v.z);
+            }
+            const vec4 got = near_cell(cx, cy);
+            assert(got.z <= z && got.z * 1.0055f >= z);  // (a step of the key: 1/128 of a doubling)
+            checked++;
+        }
+    }
+    printf("carried in any order the cells are the same, and %ld places have the nearest around them, from the picture's edge on too\n", checked);
+
+    // the camera turned so fast that the corner's block goes to the other end: what it fills has a limit, and is next to where it goes to
+    begin(3840, 2160, .25f), two[0] = vec4(-4900, -2700, .5f, 0), two[1] = vec4(0.f), at_texel = two_things, writes = 0;
+    carry_cell(0, 0);
+    assert(writes == (FAR + 1) * (FAR + 1));
+    const ivec2 to = ivec2((int)(.75f * 4900 / 8), (int)(.75f * 2700 / 8));
+    assert(cells_.v[to.y * cells_.size.x + to.x] && cells_.v[(to.y - FAR) * cells_.size.x + to.x - FAR] && !cells_.v[0]);
+    printf("a block fills %ld of %d cells at most\nok\n", writes, cells_.size.x * cells_.size.y);
+    return 0;
+}
+"""
+
 with tempfile.TemporaryDirectory() as d:
-    for name, text in (('framegen', harness), ('images', images)):
-        src = Path(d) / (name + '.c')
+    for name, text in (('framegen', harness), ('images', images), ('carry', carry)):
+        src = Path(d) / (name + ('.cpp' if name == 'carry' else '.c'))
         src.write_text(text, encoding='utf-8')
         exe = Path(d) / (name + ('.exe' if os.name == 'nt' else ''))
-        subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-O1', '-Wall', str(src), '-lm', '-o', str(exe)], check=True)
+        subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-O1', '-Wall', *(['-std=gnu++17', '-Wno-unused-function'] if name == 'carry' else ['-std=gnu11']), str(src), '-lm', '-o', str(exe)], check=True)
         subprocess.run([str(exe)], check=True)
-print('PASS: room for the display, frame rates, pacing, camera cuts and window images of frame generation')
+print('PASS: room for the display, frame rates, pacing, camera cuts, window images and carried motion of frame generation')

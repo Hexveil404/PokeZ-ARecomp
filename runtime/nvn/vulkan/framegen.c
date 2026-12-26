@@ -10,7 +10,8 @@
 // and fine repeating patterns can follow the wrong copy of themselves: paving did, in scattered patches, and at the edge
 // where the picture enters the screen nothing could be found. So the game's own motion (exec.c fsr2_copy, as the upscalers
 // get it: the camera's and the characters') is tried first where the scene has it, and the search's vectors only where that
-// doesn't fit; a place only one of the two pictures has, as beside a character in front of it, is taken from that one.
+// doesn't fit; a place only one of the two pictures has, as beside a character in front of it, is taken from that one. That
+// motion is also carried to the made frame, the nearest first: what comes in front of a pixel there keeps its outline whole.
 //
 // The last picture is a copy of our own: the game blackens the image it will draw next before it presents this one, so by
 // now the other of its two images holds nothing any more, and neither does its snapshot.
@@ -42,7 +43,8 @@ bool vk_camera_cut(uint64_t frame);
 void renderer_save_texture_tex(TexBackend *b, const char *path);
 
 // (in the order of init's table)
-enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_MOTION, P_N };
+enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_MOTION, P_CARRY, P_NEAR, P_N };
+enum { N_IN = 7 };                 // the pictures a pass can read: bindings 0 to 4, 6 and 7 (5: the one it writes)
 static struct {
     bool tried, ok;
     VkDescriptorSetLayout dsl;
@@ -55,6 +57,7 @@ static struct {
     TexBackend pick;               // for each 2x2 pixels of the search: the vector that fits a made frame there
     TexBackend flow[6], gen[FG_MAX - 1], bare[FG_MAX - 1];  // the vectors; the made frames; them without the HUD (HDR)
     TexBackend depth, motion[2];   // (vk_fg_motion; the last frame's motion and this one's, mo.at)
+    TexBackend carry, near;        // for each 8x8 of motion's pixels: the nearest that comes there in a made frame (fg_carry)
     VkQueryPool qp;
     uint32_t q_i;
     double gpu_ms;                 // the running mean of a frame's making
@@ -89,11 +92,11 @@ bool vk_fg_gpu_ok(void) {
 static bool init(void) {
     if (F.tried) return F.ok;
     F.tried = true;
-    VkDescriptorSetLayoutBinding b[6];
-    for (uint32_t i = 0; i < 6; i++)
-        b[i] = (VkDescriptorSetLayoutBinding){i, i < 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
+    VkDescriptorSetLayoutBinding b[N_IN + 1];
+    for (uint32_t i = 0; i <= N_IN; i++)
+        b[i] = (VkDescriptorSetLayoutBinding){i, i != 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
                                               VK_SHADER_STAGE_COMPUTE_BIT, NULL};
-    VkDescriptorSetLayoutCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 6, .pBindings = b};
+    VkDescriptorSetLayoutCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = N_IN + 1, .pBindings = b};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &di, NULL, &F.dsl));
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &F.dsl,
@@ -108,7 +111,7 @@ static bool init(void) {
         {"fg_flow.comp", fg_flow_glsl, level[2]}, {"fg_median.comp", fg_median_glsl, NULL}, {"fg_spread.comp", fg_spread_glsl, NULL},
         {"fg_pick.comp", fg_pick_glsl, NULL}, {"fg_synth.comp", fg_synth_glsl, NULL},
         {"fg_hud.comp", fg_hud_glsl, NULL}, {"fg_depth.comp", fg_depth_glsl, NULL},
-        {"fg_motion.comp", fg_motion_glsl, NULL}};
+        {"fg_motion.comp", fg_motion_glsl, NULL}, {"fg_carry.comp", fg_carry_glsl, NULL}, {"fg_near.comp", fg_near_glsl, NULL}};
     VkSpecializationMapEntry me[7];
     for (uint32_t i = 0; i < 7; i++) me[i] = (VkSpecializationMapEntry){i, i * 4, 4};
     for (int i = 0; i < P_N; i++) {
@@ -174,45 +177,47 @@ static bool keep(VkCommandBuffer cb, TexBackend *from, TexBackend *to) {  // to:
     return true;
 }
 
-// One pass over out's pixels; in: up to five pictures (0: not read)
+// One pass over out's pixels; in: the pictures it reads (0: not read)
 void vk_gpuprof_mark(VkCommandBuffer cb, const char *what);  // (exec.c, LARECOMP_GPUPROF_AT)
-static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[5], TexBackend *out, const void *pc) {
+static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[N_IN], TexBackend *out, const void *pc) {
     static const char *const what[P_N] = {[P_LUMA] = "frame generation: luma", [P_COARSE] = "frame generation: coarse search",
                                           [P_FINE] = "frame generation: search", [P_FULL] = "frame generation: fine search",
                                           [P_MEDIAN] = "frame generation: median", [P_SPREAD] = "frame generation: spread",
                                           [P_PICK] = "frame generation: the vectors that fit",
                                           [P_SYNTH] = "frame generation: the made picture", [P_HUD] = "frame generation: the HUD over it",
-                                          [P_DEPTH] = "frame generation: depth", [P_MOTION] = "frame generation: the game's motion"};
+                                          [P_DEPTH] = "frame generation: depth", [P_MOTION] = "frame generation: the game's motion",
+                                          [P_CARRY] = "frame generation: the motion carried on", [P_NEAR] = "frame generation: the nearest of it"};
     vk_gpuprof_mark(cb, what[p]);
     VkDescriptorSet set = vk_alloc_set(F.dsl);
-    VkSampler lin = vk_default_sampler(true);
-    VkDescriptorImageInfo ii[6];
-    VkWriteDescriptorSet w[6];
-    for (uint32_t i = 0; i < 6; i++) {
-        ii[i] = (VkDescriptorImageInfo){i < 5 ? lin : VK_NULL_HANDLE, i == 5 ? view(out) : in[i] ? in[i] : in[0], VK_IMAGE_LAYOUT_GENERAL};
+    VkSampler lin = vk_default_sampler(p != P_NEAR);  // (whole numbers, as in F.carry, can't be filtered)
+    VkDescriptorImageInfo ii[N_IN + 1];
+    VkWriteDescriptorSet w[N_IN + 1];
+    for (uint32_t i = 0; i <= N_IN; i++) {
+        const uint32_t k = i < 5 ? i : i - 1;
+        ii[i] = (VkDescriptorImageInfo){i != 5 ? lin : VK_NULL_HANDLE, i == 5 ? view(out) : in[k] ? in[k] : in[0], VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i, .descriptorCount = 1,
-                                      .descriptorType = i < 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
+                                      .descriptorType = i != 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,
                                       .pImageInfo = &ii[i]};
     }
-    rec_UpdateDescriptorSets(6, w);
+    rec_UpdateDescriptorSets(N_IN + 1, w);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.pipe[p]);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 1, &set, 0, NULL);
     rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
     rec_CmdDispatch(cb, (out->width + 7) / 8, (out->height + 7) / 8, 1);
     vk_full_barrier(cb);
 }
-static void pass(VkCommandBuffer cb, int p, TexBackend *const in[5], TexBackend *out, const void *pc) {
-    VkImageView v[5];
-    for (int i = 0; i < 5; i++) v[i] = in[i] ? view(in[i]) : VK_NULL_HANDLE;
+static void pass(VkCommandBuffer cb, int p, TexBackend *const in[N_IN], TexBackend *out, const void *pc) {
+    VkImageView v[N_IN];
+    for (int i = 0; i < N_IN; i++) v[i] = in[i] ? view(in[i]) : VK_NULL_HANDLE;
     pass_views(cb, p, v, out, pc);
 }
 
 static void luma_levels(VkCommandBuffer cb, TexBackend *scene, int s, TexBackend l[3]) {  // s: scene's pixels per texel of l[0]
     static const int level[4] = {0, 4, 0, 0};
     const int colour[4] = {1, s, 0, 0};
-    pass(cb, P_LUMA, (TexBackend *[5]){scene}, &l[0], colour);
-    pass(cb, P_LUMA, (TexBackend *[5]){&l[0]}, &l[1], level);
-    pass(cb, P_LUMA, (TexBackend *[5]){&l[1]}, &l[2], level);
+    pass(cb, P_LUMA, (TexBackend *[N_IN]){scene}, &l[0], colour);
+    pass(cb, P_LUMA, (TexBackend *[N_IN]){&l[0]}, &l[1], level);
+    pass(cb, P_LUMA, (TexBackend *[N_IN]){&l[1]}, &l[2], level);
 }
 
 // ================================================================== the engines
@@ -228,7 +233,7 @@ typedef struct {
     TexBackend *out[FG_MAX - 1];
 } FgJob;
 
-static struct { VkFgMotion m; float vp[16]; bool have; int at; } mo;  // (this frame's vk_fg_motion; its depth is F.depth)
+static struct { VkFgMotion m; float vp[16]; bool have, had; int at; } mo;  // (this frame's vk_fg_motion; its depth is F.depth; had: and the last one's)
 static bool only_engine(const char *name) { return !ENV("LARECOMP_FG_ENGINE") || !strcmp(ENV("LARECOMP_FG_ENGINE"), name); }
 bool vk_fg_dlss(int n) {
     return n > 1 && g_settings.fg_engine != FG_ENGINE_BUILTIN && n - 1 <= vk_dlssg_most() && only_engine("dlss");
@@ -246,11 +251,11 @@ void vk_fg_motion(const VkFgMotion *m) {
     static const int none[4] = {0};
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
-    if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[5]){m->depth}, &F.depth, none);
-    const float to[4] = {(float)m->ow / (float)m->w, (float)m->oh / (float)m->h, had};
-    pass_views(cb, P_MOTION, (VkImageView[5]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], to);
+    if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[N_IN]){m->depth}, &F.depth, none);
+    const float to[4] = {(float)m->ow / (float)m->w * (had ? 1 : -1), (float)m->oh / (float)m->h, m->jx, m->jy};
+    pass_views(cb, P_MOTION, (VkImageView[N_IN]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], to);
     mo.m = *m, memcpy(mo.vp, m->vp, sizeof mo.vp), mo.m.vp = mo.vp;
-    mo.have = true;
+    mo.have = true, mo.had = had;
 }
 
 static VkNgxPic ngx(TexBackend *b) { return (VkNgxPic){b->image, view(b)}; }
@@ -296,26 +301,44 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     if (!had) luma_levels(cb, j->a, s, A);
     luma_levels(cb, j->b, s, B);
     const float at16[4] = {16, F.lambda, F.bias}, at4[4] = {4, F.lambda, F.bias}, at1[4] = {1, F.lambda, F.bias}, none[4] = {0};
-    pass(cb, P_COARSE, (TexBackend *[5]){&A[2], &B[2]}, &v[0], at16);
-    pass(cb, P_MEDIAN, (TexBackend *[5]){&v[0]}, &v[1], none);
-    pass(cb, P_FINE, (TexBackend *[5]){&A[1], &B[1], &v[1]}, &v[2], at4);
-    pass(cb, P_MEDIAN, (TexBackend *[5]){&v[2]}, &v[3], none);
+    pass(cb, P_COARSE, (TexBackend *[N_IN]){&A[2], &B[2]}, &v[0], at16);
+    pass(cb, P_MEDIAN, (TexBackend *[N_IN]){&v[0]}, &v[1], none);
+    pass(cb, P_FINE, (TexBackend *[N_IN]){&A[1], &B[1], &v[1]}, &v[2], at4);
+    pass(cb, P_MEDIAN, (TexBackend *[N_IN]){&v[2]}, &v[3], none);
     for (int i = 0; i < 4; i++) {  // (v[3] to v[2] and back, twice)
         const float pc[4] = {4, 0.001f, (float)(8 >> i)};
-        pass(cb, P_SPREAD, (TexBackend *[5]){&A[1], &B[1], &v[3 - i % 2]}, &v[2 + i % 2], pc);
+        pass(cb, P_SPREAD, (TexBackend *[N_IN]){&A[1], &B[1], &v[3 - i % 2]}, &v[2 + i % 2], pc);
     }
-    pass(cb, P_FULL, (TexBackend *[5]){&A[0], &B[0], &v[3]}, &v[4], at1);
-    pass(cb, P_MEDIAN, (TexBackend *[5]){&v[4]}, &v[5], none);
+    pass(cb, P_FULL, (TexBackend *[N_IN]){&A[0], &B[0], &v[3]}, &v[4], at1);
+    pass(cb, P_MEDIAN, (TexBackend *[N_IN]){&v[4]}, &v[5], none);
     // (the game's own motion, if it is this frame's and fills the picture)
     TexBackend *own = mo.have && mo.m.frame == j->frame && mo.m.ow == j->w && mo.m.oh == j->h && !mo.m.reset ? &F.motion[mo.at] : NULL;
+    // (fg_carry numbers its blocks, four to a cell, with 21 bits: larger ones above 7680x4320)
+    uint32_t wide = 1;
+    while (own && (uint64_t)((mo.m.w + 8 * wide - 1) / (8 * wide)) * ((mo.m.h + 8 * wide - 1) / (8 * wide)) * 4 > 1u << 21) wide *= 2;
+    if (own && (!image_for(&F.carry, VK_FORMAT_R32_UINT, (mo.m.w + 8 * wide - 1) / (8 * wide), (mo.m.h + 8 * wide - 1) / (8 * wide),
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+                !image(&F.near, VK_FORMAT_R16G16B16A16_SFLOAT, (mo.m.w + 7) / 8, (mo.m.h + 7) / 8)))
+        own = NULL;
     for (int k = 0; k < j->count; k++) {
         // (0.12 and 0.08: the fewest wrong pixels against real frames; at 0.01 the paving again found stones that fit
         // better by chance, at 0.25 what the vectors don't know, as shadows, stayed behind)
         const float pc[4] = {(float)(k + 1) / (float)(j->count + 1), own ? 0.12f : 0, 0.08f, (float)s};
         // (which of the 20 vectors around fit is found at a few points, and each pixel tries those of the points next to it:
         // all 20 at every pixel, 18 reads each, were 5 ms at 4K with the camera turning)
-        pass(cb, P_PICK, (TexBackend *[5]){j->a, j->b, &v[5], NULL, own}, &F.pick, pc);
-        pass(cb, P_SYNTH, (TexBackend *[5]){j->a, j->b, &v[5], &F.pick, own}, j->out[k], pc);
+        pass(cb, P_PICK, (TexBackend *[N_IN]){j->a, j->b, &v[5], NULL, own}, &F.pick, pc);
+        if (own) {
+            static const VkClearColorValue zero = {{0}};
+            static const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+            rec_CmdClearColorImage(cb, F.carry.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
+            vk_full_barrier(cb);
+            const float to[4] = {pc[0], (float)wide};
+            pass(cb, P_CARRY, (TexBackend *[N_IN]){own, j->b}, &F.carry, to);
+            pass(cb, P_NEAR, (TexBackend *[N_IN]){own, &F.carry}, &F.near, to);
+        }
+        const float pc2[4] = {pc[0], pc[1], own && !mo.had ? -pc[2] : pc[2], pc[3]};
+        pass(cb, P_SYNTH, (TexBackend *[N_IN]){j->a, j->b, &v[5], &F.pick, own, own ? &F.near : NULL, own && mo.had ? &F.motion[mo.at ^ 1] : NULL},
+             j->out[k], pc2);
     }
     last.luma = true;  // (B is the next frame's A)
     return true;
@@ -423,7 +446,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
                         last.bare = keep(cb, &F.gen[k], &F.bare[k]) && (!k || last.bare);
                         vk_full_barrier(cb);
                     }
-                    pass(cb, P_HUD, (TexBackend *[5]){b, scene, lp, ls}, &F.gen[k], pc);
+                    pass(cb, P_HUD, (TexBackend *[N_IN]){b, scene, lp, ls}, &F.gen[k], pc);
                 }
                 // (vk_present_draw: the part of the image that is drawn, as the game's)
                 made[k]->scalable = b->scalable, made[k]->sx = b->sx, made[k]->sy = b->sy, made[k]->ax = b->ax, made[k]->ay = b->ay;

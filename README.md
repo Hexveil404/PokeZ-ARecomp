@@ -261,7 +261,7 @@ only a limit: when your PC makes fewer frames, the game still runs at its normal
 |---|---|
 | F1 / Esc | Settings menu |
 | F11 / Alt+Enter | Fullscreen |
-| F10 | Screenshot (`screenshots/`) |
+| F10 | Screenshot (`screenshots/`; photos taken in Z-A's photo mode go there too) |
 
 All bindings can be changed in **Settings > Controls > Configure inputs**.
 

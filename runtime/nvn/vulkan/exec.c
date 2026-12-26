@@ -14884,7 +14884,9 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     if (!b || !b->image || (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT)) return;
     extern const float *vk_shot_crop(void);
     float crop[4] = {0, 0, 1, 1};
-    if (strstr(path, "frame_")) memcpy(crop, vk_shot_crop(), sizeof crop);
+    // (the game's picture as it is shown: without what the window's shape cuts off, with the screen filter)
+    bool player = !strncmp(path, "screenshots/", 12), shown = player || strstr(path, "frame_");
+    if (shown) memcpy(crop, vk_shot_crop(), sizeof crop);
     float fx = (float)content_extent((int)b->width, b->scalable, b->sx, b->ax) / (float)b->width;
     float fy = (float)content_extent((int)b->height, b->scalable, b->sy, b->ay) / (float)b->height;
     crop[0] *= fx; crop[1] *= fy; crop[2] *= fx; crop[3] *= fy;
@@ -14927,7 +14929,7 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
     float pv[12] = {renderer_origin_lower_left() && !strstr(path, "window") ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
-    if (strstr(path, "frame_")) screen_filter_params(pv + 8);  // (shots of the game image: as shown)
+    if (shown) screen_filter_params(pv + 8);
     rec_CmdPushConstants(cb, present_layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, pv);
     fullscreen_vertex_bind(cb);
     rec_CmdDraw(cb, 3, 1, 0, 0);
@@ -14937,7 +14939,8 @@ void renderer_save_texture_tex(TexBackend *b, const char *path) {
     VkBufferImageCopy c = {.bufferOffset = out.off, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {w, h, 1}};
     rec_CmdCopyImageToBuffer(cb, img, VK_IMAGE_LAYOUT_GENERAL, out.buf, 1, &c);
     renderer_flush();
-    vk_save_png(path, out.ptr, w, h);
+    if (player) vk_save_png_later(path, out.ptr, w, h, false);  // (F10, the game's photos)
+    else vk_save_png(path, out.ptr, w, h);
     vkDestroyImageView(g_vk.dev, tv, NULL);
     vmaDestroyImage(g_vk.vma, img, mem);
 }

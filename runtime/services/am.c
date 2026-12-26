@@ -102,6 +102,7 @@ static void common_state_getter(Service *s, IpcReq *req, IpcResp *resp) {
     }
 }
 
+volatile int g_photo_request;  // photo mode took a photo (runtime/nvn/vulkan/device.c: the shown picture -> screenshots/photo_<date>.png)
 static void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
     (void)s;
     switch (req->cmd) {
@@ -120,6 +121,7 @@ static void self_controller(Service *s, IpcReq *req, IpcResp *resp) {
     case 12: tell_performance = IN(uint8_t, 0) != 0; break;  // SetPerformanceModeChangedNotification
     case 40: OUT(uint64_t, 0) = 1; resp_size(resp, 8); break;  // CreateManagedDisplayLayer
     case 69: OUT(uint8_t, 0) = 0; resp_size(resp, 1); break;
+    case 120: g_photo_request = 1; break;  // SaveCurrentScreenshot (nn::album): Pokemon Z-A's photo mode takes its photos with it (#424)
     default: UNHANDLED("ISelfController");
     }
 }

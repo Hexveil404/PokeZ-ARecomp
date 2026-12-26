@@ -8,6 +8,9 @@
 // functions and the tick's own step: what the next tick would have shown, now. Everything after it is the game's own,
 // one tick sooner. Only the first step: standing or just stopped to walking or running, the stick was let go before, no button was
 // pressed or let go just now (a roll, an attack and the like keep the game's timing), and once a push.
+// Only the player: opponents in battles and others have the same component as the player and are updated at the same time, on
+// other threads. They pass through here and touch none of what is kept below (taken for the player, one of them changed g_now
+// in the middle of the player's extra step: the game stopped).
 // The animators' other parts at the end of a tick (the legs on the ground, timed blends, hair, cloth) go by the tick's time, not
 // by the clips', and run once a tick as ever: not repeated, or hair and cloth would move twice. The sounds of the steps, counted
 // with the option and without: the same ones, each one tick sooner.
@@ -18,12 +21,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { PLAYER_UPDATE = 0x1f9610,  // (a component only the player has, updated before the models of the same entity)
+enum { PLAYER_UPDATE = 0x1f9610,  // (a component of the player and of whoever can battle, updated before the models of the same entity)
        MODELS_UPDATE = 0x1e66080, ANIMATOR_UPDATE = 0x1e732a0, STATES_UPDATE = 0x1debe60, STATE_CHANGE = 0x1dfad20,
        CLIPS_SAMPLE = 0x1e5e8f0, CLIPS_ADVANCE = 0x1e5e990, MOVE_MAKE = 0x1dce958, STATE_VTABLE = 0x3c26fa0 };
 enum { OWNER = 0xc0,                    // a component's entity
        LATE_FIRST = 0x78, LATE_END = 0x80,  // an animator's parts with work at the end of the tick, their method for it
-       V_LATE = 0x50, MADE_TURN = 0xe0, MADE_MOVE = 0xf0 };  // in MOVE_MAKE's object: what the next tick adds
+       V_LATE = 0x50, MADE_TURN = 0xe0, MADE_MOVE = 0xf0,  // in MOVE_MAKE's object: what the next tick adds
+       HOLDER = 0xe8, H_COUNT = 0x28, H_CHARACTER = 0x38,  // a component's hold on its character: how many use it (~0: gone), the character
+       CHARA_NAME = 0x2b0 };            // a character's name, as its hash (FNV-1a, 64 bits, from cbf29ce484222645)
+static const uint64_t PLAYER_NAME = 0x93a017d496a6d000;  // "Player"
 #define AT(T, a) (*(T *)(uintptr_t)(a))
 static const float PUSH_S = 0.15f, PRESS_S = 0.25f;  // how long a push may take to be answered; a press before it
 enum { REST = 32767 / 5 };
@@ -31,13 +37,13 @@ enum { REST = 32767 / 5 };
 static GuestFn g_player_update, g_models, g_animator, g_states, g_change, g_sample, g_advance, g_make;
 static bool g_tried;
 static _Atomic bool g_on;             // (all the hooks are in: until then each passes its call on)
-static volatile uint64_t g_player;  // the player's entity, found again each tick
+static _Atomic uint64_t g_player;   // the player's entity, found again each tick
 static bool g_pushed, g_answered;   // the stick is away from rest; this push had its step (or is too old, or came in motion)
 static float g_push_s, g_press_s = 1;  // since the push, since the last button went down or up
 static bool g_ran;                  // the player's models had a step since the last read
 static uint64_t g_buttons;
-// The player's models being updated: by which guest thread, the animator in work, its states' call
-static struct { Cpu *by; uint64_t animator; float step; bool changed, decided, go; Cpu states; } g_now;
+// The player's models being updated: by which guest thread (the others only compare it), the animator in work, its states' call
+static struct { Cpu *_Atomic by; uint64_t animator; float step; bool changed, decided, go; Cpu states; } g_now;
 RT_ON_RESET(first_step_reset) {
     g_player_update = g_models = g_animator = g_states = g_change = g_sample = g_advance = g_make = NULL;
     g_tried = g_on = g_pushed = g_answered = g_ran = false, g_player = 0, g_buttons = 0;
@@ -68,8 +74,16 @@ void first_step_read(uint64_t buttons, int32_t lx, int32_t ly) {
 
 static bool mine(const Cpu *c) { return g_now.by == c; }
 
+// Whether the component is the player's, as it tests that itself when it starts (0x831e6c): by its character's name
+static bool is_player(uint64_t component) {
+    uint64_t hold = AT(uint64_t, component + HOLDER);
+    if (!hold || AT(uint32_t, hold + H_COUNT) == ~0u) return false;
+    uint64_t character = AT(uint64_t, hold + H_CHARACTER);
+    return character && AT(uint64_t, character + CHARA_NAME) == PLAYER_NAME;
+}
+
 static void player_update(Cpu *c) {
-    g_player = AT(uint64_t, c->x[0] + OWNER);
+    if (is_player(c->x[0])) g_player = AT(uint64_t, c->x[0] + OWNER);
     g_player_update(c);
 }
 

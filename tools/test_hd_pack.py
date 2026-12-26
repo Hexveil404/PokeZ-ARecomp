@@ -1,5 +1,5 @@
 """The HD texture pack maker (tools/za/hd_pack.py) on synthetic textures and materials, no game data and without the
-real upscaler and encoder: what is taken and what isn't, colour under alpha 0 kept for opaque materials and filled from
+real upscaler and Windows' encoder (our own, hd_encode.cpp, is the real one here except on Windows): what is taken and what isn't, colour under alpha 0 kept for opaque materials and filled from
 the edge for cut-outs, tiling textures without a seam, the files' formats and levels, and a run that is stopped, cut
 short, short of space or whose tools fail, and a player's own textures in the pack's folder, which stay, also when the
 pack is removed (runtime/ui/hdpack_files.h). Needs numpy, Pillow, a C compiler (hd_native) and a C++ one ($CXX)."""
@@ -134,6 +134,44 @@ assert (H.decode(t.fmt, 48, 32, H.levels(nat, t)[0]) == p).all() and bytes(t.ord
 raw = solid_bc1(64, 64, 7)
 t = next(H.trinity.bntx_textures(bntx('x', 0x1a06, 64, 64, raw)))
 assert H.levels(nat, t) == raw
+
+# ---- our own encoder, where there is no texconv: every format, sizes that aren't whole blocks, all levels (in linear light
+# for colour), and a file that isn't one ends it with an error
+if os.name != 'nt':
+    tools, box = object.__new__(H.Tools), tempfile.mkdtemp()
+    tools.enc, tools.log = [H.encoder()], None
+    try:
+        for d in ('in', 'out'): os.mkdir(os.path.join(box, d))
+        for w, h in ((64, 64), (52, 20), (7, 3), (1, 1)):
+            y, x = np.mgrid[0:h, 0:w]
+            pic = np.dstack([x * 200 // w + 20, x * 100 // w + 60, 230 - x * 200 // w, 255 - y * 120 // h]).astype(np.uint8)
+            for kind, (bw, _, unorm, srgb) in H.FMT.items():
+                if bw == 1: continue
+                for dxgi in {unorm, srgb}:
+                    n = max(w, h).bit_length()
+                    with open(os.path.join(box, 'in', 't.dds'), 'wb') as f:
+                        f.write(H.dds_header(w, h, 29 if dxgi == srgb != unorm else 28, 1, w * 4) + pic.tobytes())
+                    tools.encode(box, ['in/t.dds'], dxgi, True, 'out')
+                    out = os.path.join(box, 'out', 't.dds')
+                    assert H.dds_info(out) == (w, h, dxgi, n), (w, h, dxgi, H.dds_info(out))
+                    with open(out, 'rb') as f: raw = f.read()[148:]
+                    light = np.where(np.arange(4) < 3, 2.2 if dxgi == srgb != unorm else 1, 1)  # (each channel's gamma; not alpha's)
+                    for i in range(n):
+                        lw, lh = max(w >> i, 1), max(h >> i, 1)
+                        size = H.dds_size(lw, lh, dxgi, 1)
+                        got, raw = H.decode(kind << 8, lw, lh, raw[:size]).astype(int), raw[size:]
+                        c = min(got.shape[2], 3 if kind == 0x1a else 4)  # (BC1: opaque)
+                        # (whole multiples only: for the others the two ways to halve an odd size differ)
+                        if w % lw or h % lh: continue
+                        want = ((pic / 255.) ** light).reshape(lh, h // lh, lw, w // lw, 4).mean((1, 3)) ** (1 / light) * 255
+                        assert np.abs(got[..., :c] - want[..., :c]).mean() < 6, (w, h, dxgi, i, got[0, 0], want[0, 0])
+                    assert not raw
+        with open(os.path.join(box, 'in', 't.dds'), 'wb') as f: f.write(H.dds_header(64, 64, 28, 1, 256) + bytes(99))
+        os.remove(os.path.join(box, 'out', 't.dds'))
+        try: tools.encode(box, ['in/t.dds'], 98, True, 'out')
+        except Exception: pass
+        assert not os.path.exists(os.path.join(box, 'out', 't.dds'))
+    finally: shutil.rmtree(box, ignore_errors=True)
 
 # ---- resizing: each channel alone, so what is under alpha 0 stays
 p = noise(32, 32, 0)

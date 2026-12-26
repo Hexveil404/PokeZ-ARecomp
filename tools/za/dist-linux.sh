@@ -57,8 +57,10 @@ OF="-O2 -Itools/za/ooz_posix -include tools/za/ooz_posix/ooz_posix.h -include sy
 g++ $OF -Dmain=ooz_main -c $O/kraken.cpp -o build/ooz/kraken.o && g++ $OF -c $O/bitknit.cpp -o build/ooz/bitknit.o &&
     g++ $OF -c $O/lzna.cpp -o build/ooz/lzna.o && g++ $OF -c $O/oodec.cpp -o build/ooz/oodec.o &&
     g++ build/ooz/kraken.o build/ooz/bitknit.o build/ooz/lzna.o build/ooz/oodec.o -o build/ooz/oodec
-mkdir -p build/hd  # (the HD texture pack's helper, --hdpack)
+mkdir -p build/hd  # (the HD texture pack's helpers, --hdpack: hd_encode does what texconv does on Windows)
 gcc -O2 -shared -fPIC -o build/hd/hd_native.so tools/za/hd_native.c
+g++ -std=c++17 -O2 -pthread -static-libstdc++ -static-libgcc -o build/hd/hd_encode tools/za/hd_encode.cpp \
+    third_party/bc7enc/bc7enc.cpp third_party/bc7enc/rgbcx.cpp
 PV=$L/prompts-venv
 if [ ! -f "$PV/.ok" ]; then
     rm -rf "$PV" && "$PY" -m venv "$PV"
@@ -84,6 +86,7 @@ cp -R "$L/helper/lasgen" "$L/helper/zaprompts" build/zig "$D/"
 cp build/ooz/oodec "$D/zaprompts/"
 cp third_party/ooz/COPYING "$D/zaprompts/COPYING-GPLv3.txt"
 cp third_party/ooz/README.ZARecomp.md "$D/zaprompts/README-ooz.md"
+cp third_party/bc7enc/LICENSE "$D/zaprompts/LICENSE-bc7enc.txt"
 if [ "$ZAIMPORT" = 1 ]; then mkdir "$D/zaimport" && cp "$L/zaimport/zaimport" "$D/zaimport/"; fi
 cp runtime/cpu.h runtime/simd.h runtime/simd_fp.h runtime/gamelib.h runtime/modlib.h tools/gamelib_entry.c tools/modlib_entry.c runtime/hle/hle_symbols.txt \
    "$D/gamelib-src/"
@@ -196,7 +199,7 @@ Architecture: amd64
 Maintainer: $MAINT
 Installed-Size: $(du -sk --exclude=DEBIAN "$DR" | cut -f1)
 Depends: libc6 (>= $GLIBC), libstdc++6, libgcc-s1, libvulkan1
-Recommends: mesa-vulkan-drivers | vulkan-icd
+Recommends: mesa-vulkan-drivers | vulkan-icd, curl, libgomp1
 Section: games
 Priority: optional
 Homepage: https://github.com/Hexveil404/PokeZ-ARecomp

@@ -47,6 +47,9 @@ ap.add_argument('--factor', type=float, default=2, help='with --drawdist: the di
 ap.add_argument('--content', metavar='DIR', help='DIR/romfs: the tables F1 > Content changes (content_mod.py)')
 ap.add_argument('--content-what', default='stones,tradeevo', help='with --content: stones, tradeevo or both')
 ap.add_argument('--hdpack', metavar='DIR', help='the HD texture pack into DIR (hd_pack.py, which has more options; then make nothing else)')
+ap.add_argument('--unzip', metavar='ZIP', help='take a .zip apart into --out (the start screen on Linux, where not every system has '
+                                               'a program for it; then make nothing else)')
+ap.add_argument('--unzip-what', action='append', metavar='PATTERN', help='with --unzip: only the files whose name matches (more than once)')
 ap.add_argument('--verify', metavar='FILE', help="data.trpfs checked pack by pack against the known good copies "
                                                   '(verify_files.py): the result into FILE (then make nothing else)')
 ap.add_argument('--shader-code', metavar='FILE', help="the code of the shaders --shader-need names, from the game's packs, "
@@ -60,6 +63,12 @@ if more and not args.hdpack: ap.error('unrecognized arguments: ' + ' '.join(more
 if args.xbox_attack_layout_version:
     from xbox_attack_layout import FORMAT_VERSION
     print('XboxAttackLayout schema', FORMAT_VERSION)
+    sys.exit(0)
+if args.unzip:  # (runtime/ui/launcher_hdpack.h; extract() keeps a name with .. in it inside --out)
+    import fnmatch, zipfile
+    with zipfile.ZipFile(args.unzip) as z:
+        for n in z.namelist():
+            if not args.unzip_what or any(fnmatch.fnmatchcase(n, p) for p in args.unzip_what): z.extract(n, args.out)
     sys.exit(0)
 args.romfs = args.romfs or ['extracted/romfs' if os.path.isdir('extracted/romfs') else 'extracted/romfs.bin']
 FINAL = args.out

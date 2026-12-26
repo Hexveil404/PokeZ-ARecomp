@@ -68,7 +68,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - HDR output (HDR10 / scRGB)
 - Ambient occlusion (GTAO), indirect light (screen-space GI) and water reflections
 - Sharper shadows (higher shadow map resolution) and high-quality texture filtering
-- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Video, Windows)
+- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Video, Windows and Linux)
 - Graphics API (Windows): Vulkan, or DirectX 12 for cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 
@@ -499,7 +499,9 @@ They are separate projects: their issues and releases are on their own pages.
   for the pack): [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD 3-Clause) and its
   [ncnn Vulkan program](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (MIT) by Xintao Wang and others, with
   Microsoft's OpenMP library vcomp140.dll from Visual C++ (not open source) in the same download,
-  [texconv](https://github.com/microsoft/DirectXTex) by Microsoft (MIT), and for the city the model
+  [texconv](https://github.com/microsoft/DirectXTex) by Microsoft (MIT; the last two on Windows only: on Linux
+  [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) by Richard Geldreich, Jr. (MIT), included, packs the
+  textures), and for the city the model
   [4xNomosWebPhoto_esrgan](https://github.com/Phhofm/models/releases/tag/4xNomosWebPhoto_esrgan) by Philip Hofmann,
   licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (its weights are used unchanged).
 

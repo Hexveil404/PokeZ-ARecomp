@@ -1,11 +1,13 @@
 // Included by launcher.mm: Settings / F1 > Video > the HD texture pack, made on this PC from the player's own game files
 // by zaprompts --hdpack (tools/za/hd_pack.py) into textures/hd/made, with two programs that are not part of ZA Recomp:
 // texconv (Microsoft) and realesrgan-ncnn-vulkan (with its models), and for the city a model by Philip Hofmann. Nothing
-// is downloaded or made before the player said yes to a question that names them, the size and the time.
+// is downloaded or made before the player said yes to a question that names them, the size and the time. There is no
+// texconv for Linux: its part is done there by our own hd_encode (tools/za/hd_encode.cpp), which comes with zaprompts.
 //
 // Only from the start screen: the pack maker and the game both want the whole graphics card. Play stops it, and it goes
 // on from there the next time (each texture is a file that is whole or not there). In game the rows say so, greyed out.
-// Windows only: there is no texconv for Linux or macOS, and Wine has neither curl nor tar.
+// Windows and Linux (x86-64, as the upscaler's own build). Not under Wine, which has neither curl nor tar, and not on
+// macOS, where nobody has tried it: its upscaler is another download, whose SHA-256 isn't below.
 //
 // Every file the pack maker will run or read is checked against the SHA-256 below, before each run and not only after
 // the download. The zip's own is not known (its page gives none), so what comes out of it is checked instead.
@@ -17,21 +19,35 @@
 // model than the city's>". cache/hdpack.lock, textures/hd/made.lock: HdpLock.
 #include "../cache_sha256.h"
 #include "hdpack_files.h"
+#if defined(_WIN32) || (defined(__linux__) && defined(__x86_64__))
+#define HDP_HERE 1  // (it can be made on this system)
+#else
+#define HDP_HERE 0
+#endif
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
 #include <share.h>
+#elif HDP_HERE
+#include <fcntl.h>
+#include <sys/file.h>
 #endif
+namespace fs = std::filesystem;  // (launcher.mm has it on Windows alone)
 
 #define HDP_DIR "textures/hd/made"
 #define HDP_TOOLS "cache/hdtools"
 #define HDP_WORK "cache/hdpack.work"
 #define HDP_REV "hd2"  // (tools/za/hd_pack.py REVISION)
+#ifdef _WIN32
 #define HDP_ZIP "realesrgan-ncnn-vulkan-20220424-windows.zip"
+#else
+#define HDP_ZIP "realesrgan-ncnn-vulkan-20220424-ubuntu.zip"
+#endif
+#define HDP_UP "realesrgan-ncnn-vulkan" PLAT_EXE_SUFFIX
 #define HDP_NOMOS "4xNomosWebPhoto_esrgan_fp16"
 
 enum { HDP_IDLE, HDP_DOWNLOAD, HDP_UNPACK, HDP_SCAN, HDP_MAKE, HDP_REMOVE };  // what the thread does now
-enum { HDE_NONE, HDE_NET, HDE_SUM, HDE_UNPACK, HDE_GONE, HDE_SPACE, HDE_GPU, HDE_ENC, HDE_FOREIGN, HDE_HELPER, HDE_WRITE, HDE_REMOVE, HDE_NAME, HDE_BUSY, HDE_LEFT, HDE_OTHER };
+enum { HDE_NONE, HDE_NET, HDE_SUM, HDE_UNPACK, HDE_GONE, HDE_SPACE, HDE_GPU, HDE_ENC, HDE_FOREIGN, HDE_HELPER, HDE_WRITE, HDE_REMOVE, HDE_NAME, HDE_BUSY, HDE_LEFT, HDE_CURL, HDE_OTHER };
 
 struct HdpStatus {
     int err;                  // HDE_*: how the last run ended
@@ -85,25 +101,34 @@ static std::string hdp_source(void) {
     return b;
 }
 
-#ifdef _WIN32
+#if HDP_HERE
 // One program at a time downloads, makes or removes: two on one data folder took each other's files away. Two files that
 // only one of them can have open, this one's and the one hd_pack.py holds while it runs (its Lock; also when it was started
-// by hand). Windows closes and deletes them however the program ends, so none is ever left locked.
+// by hand). Windows closes and deletes them however the program ends, so none is ever left locked. Linux: flock, which the
+// system lets go of the same way (the files stay, empty and unlocked: deleting one lets two programs lock two files of
+// the same name).
 struct HdpLock {
     int here, made;  // -1: in use, -2: no such folder, or one that can't be written to
     static int open_one(const char *path, int tries) {
         for (;;) {
+#ifdef _WIN32
             int fd = _sopen(path, _O_CREAT | _O_RDWR | _O_TEMPORARY | _O_NOINHERIT, _SH_DENYRW, _S_IREAD | _S_IWRITE);
             if (fd >= 0) return fd;
             const bool used = _doserrno == 32;  // (ERROR_SHARING_VIOLATION)
+#else
+            int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0644);  // (O_CLOEXEC: or zaprompts would hold it too)
+            if (fd >= 0 && !flock(fd, LOCK_EX | LOCK_NB)) return fd;
+            const bool used = fd >= 0 && errno == EWOULDBLOCK;
+            if (fd >= 0) close(fd);
+#endif
             if (--tries <= 0) return used ? -1 : -2;
             SDL_Delay(100);  // (a program just ended, or one that only looks)
         }
     }
     explicit HdpLock(int tries) : here(open_one("cache/hdpack.lock", tries)), made(here == -1 ? -1 : open_one(HDP_DIR ".lock", tries)) {}
     HdpLock(const HdpLock &) = delete;
-    ~HdpLock() { let_maker(); if (here >= 0) _close(here); }
-    void let_maker(void) { if (made >= 0) _close(made); made = -2; }  // (it takes its own)
+    ~HdpLock() { let_maker(); if (here >= 0) close(here); }
+    void let_maker(void) { if (made >= 0) close(made); made = -2; }  // (it takes its own)
     bool used(void) const { return here == -1 || made == -1; }
 };
 #endif
@@ -128,7 +153,7 @@ static void hdp_look(void) {
             if (fscanf(f, "%15s", what) == 1) g_hdp_want = !strcmp(what, "all");
             fclose(f);
         }
-#ifdef _WIN32
+#if HDP_HERE
         // what a run that was ended with the program left behind, unless it is another program's that is at it now
         HdpLock lock(1);
         if (lock.used()) s.err = HDE_BUSY;
@@ -166,13 +191,25 @@ static void hdp_look(void) {
     g_hdp_looked = true;
 }
 
-#ifdef _WIN32
+#if HDP_HERE
 struct HdpFile { const char *name, *sha; };
-#define HDP_NFILES 7  // what every pack needs; the one after them is for the city, and it can be made without
-static const HdpFile k_hdp_files[HDP_NFILES + 1] = {  // (under HDP_TOOLS; the first from Microsoft, the others from the zip)
+// What every pack needs, under HDP_TOOLS: HDP_NCONV files from Microsoft (Windows only), the others from the zip. The one
+// after them is for the city, and it can be made without. The models are the same files in both systems' zips
+#ifdef _WIN32
+#define HDP_NCONV 1
+#define HDP_NFILES 7
+#else
+#define HDP_NCONV 0
+#define HDP_NFILES 5
+#endif
+static const HdpFile k_hdp_files[HDP_NFILES + 1] = {
+#ifdef _WIN32
     {"texconv.exe", "0b45ededa2cd2ef99e90bdbbc4c201ed96e1cf6497ce188c8a6aedca91f7fa3c"},
     {"realesrgan/realesrgan-ncnn-vulkan.exe", "07e49f7cbb4ede01ae4dd4c399d3a7e5846e3d2085c3128eff881e55cb7b1a0c"},
     {"realesrgan/vcomp140.dll", "8f72ef2e483465444b2059fc6744d6cb22cd8d8a27f6fa56befd2a42dcd0f78b"},
+#else
+    {"realesrgan/realesrgan-ncnn-vulkan", "22c2296a39b40cc43ac92615c827ab6d4b60b7142e8cee59f718e3f8e2cdbda9"},
+#endif
     {"realesrgan/models/realesr-animevideov3-x2.bin", "548a36f9c3f4ab8da56cd3b13badf23968bee207b396dad14d04b830e5f2ab2d"},
     {"realesrgan/models/realesr-animevideov3-x2.param", "b88ff4f00ebf019a7fdac17fdd45a7fd3665d37509efc5baf2e4da2e24420a04"},
     {"realesrgan/models/realesrgan-x4plus.bin", "713ee713b0353afaa27976f0563a64a5043bd70b9bd8936c2e26e25ebcdbcddf"},
@@ -183,7 +220,11 @@ static const HdpFile k_hdp_files[HDP_NFILES + 1] = {  // (under HDP_TOOLS; the f
 #define HDP_TEXCONV_URL "https://github.com/microsoft/DirectXTex/releases/download/dec2026/"
 #define HDP_ZIP_URL "https://github.com/xinntao/Real-ESRGAN/releases/download/v0.2.5.0/"
 #define HDP_TEXCONV_SIZE 969536ll
+#ifdef _WIN32
 #define HDP_ZIP_SIZE 45474481ll
+#else
+#define HDP_ZIP_SIZE 46931474ll
+#endif
 #define HDP_NOMOS_URL "https://github.com/Phhofm/models/releases/download/4xNomosWebPhoto_esrgan/"
 #define HDP_NOMOS_SIZE 33424520ll
 
@@ -217,9 +258,32 @@ template <class F> static int hdp_call(const std::vector<std::string> &args, F e
         SDL_Delay(200);
     }
 }
-static std::string hdp_sys(const char *exe) {
+static std::string hdp_curl(void) {  // (the system's, as for the update check)
+#ifdef _WIN32
     const char *sr = getenv("SystemRoot");
-    return std::string(sr ? sr : "C:\\Windows") + "\\System32\\" + exe;
+    return std::string(sr ? sr : "C:\\Windows") + "\\System32\\curl.exe";
+#else
+    return "/usr/bin/curl";
+#endif
+}
+static std::string hdp_maker(void) {  // (zaprompts)
+    char tool[1100];
+    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        throw HdpError{HDE_HELPER, "zaprompts" PLAT_EXE_SUFFIX};
+    return tool;
+}
+// The zip into a folder. Windows' own tar reads zips; GNU tar doesn't, and unzip or bsdtar are not on every Linux, so
+// there it is zaprompts (Python), which has to be here anyway. -> its exit code
+static int hdp_unzip(const std::string &zip, const std::string &to) {
+    // (only what is needed: the zip has demo pictures and, on Windows, a debug library of Microsoft's as well)
+#ifdef _WIN32
+    const char *sr = getenv("SystemRoot");
+    return hdp_call({std::string(sr ? sr : "C:\\Windows") + "\\System32\\tar.exe", "-xf", zip, "-C", to, "*" HDP_UP, "*vcomp140.dll",
+                     "*models/realesr-animevideov3-x2.*", "*models/realesrgan-x4plus.*"}, [] {});
+#else
+    return hdp_call({hdp_maker(), "--unzip", zip, "--out", to, "--unzip-what", "*" HDP_UP,
+                     "--unzip-what", "*models/realesr-animevideov3-x2.*", "--unzip-what", "*models/realesrgan-x4plus.*"}, [] {});
+#endif
 }
 static void hdp_count(long long done, long long total, int pct = -1, long long left = -1) {
     pthread_mutex_lock(&g_hdp_lock);
@@ -252,7 +316,7 @@ static void hdp_download(const char *base, const char *name, const std::string &
     const char *test = getenv("LARECOMP_HDPACK_URL");
     std::string url = std::string(test ? test : base) + name;
     rt_launcher_log("[hdpack] downloading %s\n", url.c_str());
-    std::vector<std::string> av = {hdp_sys("curl.exe"), "-fsSL", "--retry", "2", "--connect-timeout", "30", "--speed-limit", "1000",
+    std::vector<std::string> av = {hdp_curl(), "-fsSL", "--retry", "2", "--connect-timeout", "30", "--speed-limit", "1000",
                                    "--speed-time", "60", "--max-time", "7200", "-A", "LASRecomp/" LARECOMP_VERSION};
     if (!test) av.insert(av.end(), {"--proto", "=https"});  // (redirects too)
     av.insert(av.end(), {"-w", "[http %{http_code}]\\n", "-o", to, url});
@@ -260,6 +324,7 @@ static void hdp_download(const char *base, const char *name, const std::string &
         struct stat st;
         hdp_count(before + (stat(to.c_str(), &st) ? 0 : (long long)st.st_size), all);
     });
+    if (r < 0) throw HdpError{HDE_CURL};  // (it didn't start: not installed)
     if (r == 23) throw hdp_full() ? HdpError{HDE_SPACE} : HdpError{HDE_WRITE, HDP_TOOLS, r};  // (it couldn't write the file)
     if (r) throw HdpError{HDE_NET, name, r == 22 ? hdp_http() : r};
 }
@@ -276,8 +341,8 @@ static void hdp_move(const fs::path &from, const std::string &to) {  // (over an
 static void hdp_tools(void) {
     std::error_code ec;
     remove(HDP_TOOLS "/realesrgan/models/" HDP_NOMOS ".param");  // (made again for each run, from a checked file)
-    bool conv = hdp_check(hdp_file(0), k_hdp_files[0].sha) == 0, up = true, city = !g_hdp_want;
-    for (int i = 1; i < HDP_NFILES; i++) up = up && !hdp_check(hdp_file(i), k_hdp_files[i].sha);
+    bool conv = !HDP_NCONV || hdp_check(hdp_file(0), k_hdp_files[0].sha) == 0, up = true, city = !g_hdp_want;
+    for (int i = HDP_NCONV; i < HDP_NFILES; i++) up = up && !hdp_check(hdp_file(i), k_hdp_files[i].sha);
     city = city || !hdp_check(hdp_file(HDP_NFILES), k_hdp_files[HDP_NFILES].sha);
     if (conv && up && city) return;
     const std::string part = HDP_TOOLS "/download.part", zip = HDP_TOOLS "/" HDP_ZIP, un = HDP_TOOLS "/unpack";
@@ -298,18 +363,19 @@ static void hdp_tools(void) {
         g_hdp_now = HDP_UNPACK;
         plat_remove_tree(un.c_str());
         fs::create_directories(un, ec);
-        // (only what is needed: the zip has demo pictures and a debug library of Microsoft's as well)
-        int r = hdp_call({hdp_sys("tar.exe"), "-xf", zip, "-C", un, "*realesrgan-ncnn-vulkan.exe", "*vcomp140.dll",
-                          "*models/realesr-animevideov3-x2.*", "*models/realesrgan-x4plus.*"}, [] {});
+        int r = hdp_unzip(zip, un);
         if (r) throw hdp_full() ? HdpError{HDE_SPACE} : HdpError{HDE_UNPACK, HDP_ZIP, r};
         fs::path from = un;  // (at its top, or in one folder)
         for (auto it = fs::directory_iterator(un, ec); !ec && it != fs::directory_iterator(); it.increment(ec))
-            if (fs::exists(it->path() / "realesrgan-ncnn-vulkan.exe")) from = it->path();
-        for (int i = 1; i < HDP_NFILES; i++) {
+            if (fs::exists(it->path() / HDP_UP)) from = it->path();
+        for (int i = HDP_NCONV; i < HDP_NFILES; i++) {
             const char *rel = strchr(k_hdp_files[i].name, '/') + 1;
             if (int bad = hdp_check((from / rel).u8string(), k_hdp_files[i].sha)) throw HdpError{bad == 1 ? HDE_GONE : HDE_SUM, rel};
         }
-        for (int i = 1; i < HDP_NFILES; i++) hdp_move(from / (strchr(k_hdp_files[i].name, '/') + 1), hdp_file(i));
+#ifndef _WIN32
+        chmod((from / HDP_UP).c_str(), 0755);
+#endif
+        for (int i = HDP_NCONV; i < HDP_NFILES; i++) hdp_move(from / (strchr(k_hdp_files[i].name, '/') + 1), hdp_file(i));
         before += HDP_ZIP_SIZE;
     }
     if (city) return;
@@ -332,11 +398,8 @@ static void hdp_tools(void) {
 
 static std::string g_hdp_romfs, g_hdp_langs;  // (set before the thread starts)
 static void hdp_make(void) {
-    char tool[1100];
-    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
-        throw HdpError{HDE_HELPER, "zaprompts.exe"};
     remove("cache/hdpack.progress");
-    std::vector<std::string> av = {tool, "--romfs", g_hdp_romfs, "--mods", "mods", "--hdpack", HDP_DIR, "--tools", HDP_TOOLS, "--work", HDP_WORK,
+    std::vector<std::string> av = {hdp_maker(), "--romfs", g_hdp_romfs, "--mods", "mods", "--hdpack", HDP_DIR, "--tools", HDP_TOOLS, "--work", HDP_WORK,
                                    "--progress", "cache/hdpack.progress", "--lang", g_hdp_langs};
     if (!g_hdp_want) av.insert(av.end(), {"--only", "ui"});
     if (g_hdp_redo) av.push_back("--redo");
@@ -360,7 +423,7 @@ static void hdp_make(void) {
     if ((r == 0 || r == 2) && file_exists(HDP_DIR "/.made")) return;  // (written at the end of a finished run)
     a = b = c = 0;
     look();
-    if (r < 0) throw HdpError{HDE_HELPER, "zaprompts.exe"};
+    if (r < 0) throw HdpError{HDE_HELPER, "zaprompts" PLAT_EXE_SUFFIX};
     if (r == 3) {
         pthread_mutex_lock(&g_hdp_lock);
         g_hdp.need_mb = b, g_hdp.free_mb = c;
@@ -424,7 +487,7 @@ static void *hdp_thread(void *remove_it) {
 
 // Stopped, and waited for (its helpers end at once): Play, deleting the game files
 static void hdp_stop_wait(void) {
-#ifdef _WIN32
+#if HDP_HERE
     if (!g_hdp_joinable) return;
     g_hdp_stop = true;
     pthread_join(g_hdp_thread, NULL);
@@ -432,7 +495,7 @@ static void hdp_stop_wait(void) {
 #endif
 }
 static void hdp_start(bool remove_it) {
-#ifdef _WIN32
+#if HDP_HERE
     if (g_hdp_now != HDP_IDLE) return;
     hdp_stop_wait();
     g_hdp_stop = false;
@@ -540,11 +603,22 @@ static std::string hdp_trouble(const HdpStatus &s) {
                                           "O programa que amplia as texturas não gera imagens que sirvam com esta placa de vídeo. Um driver de "
                                           "vídeo mais novo pode ajudar. Seu jogo não foi alterado."));
         break;
+    case HDE_CURL:
+        snprintf(b, sizeof b, "%s", UI_TR("curl, the system's download program, does not start. Install the package curl and try again.",
+                                          "O curl, o programa de download do sistema, não abre. Instale o pacote curl e tente de novo."));
+        break;
     case HDE_ENC:
+#ifndef _WIN32  // (texconv's part is our own program's there)
+        snprintf(b, sizeof b, "%s", UI_TR("hd_encode, the part of ZA Recomp that packs the textures, writes no usable files here. The details "
+                                          "are in cache/hdpack.log.",
+                                          "O hd_encode, a parte do ZA Recomp que compacta as texturas, não grava arquivos que sirvam aqui. Os "
+                                          "detalhes estão em cache/hdpack.log."));
+#else
         snprintf(b, sizeof b, "%s", UI_TR("texconv, the program that packs the textures, writes no files here. An antivirus may block it. The "
                                           "details are in cache/hdpack.log.",
                                           "O texconv, o programa que compacta as texturas, não grava arquivos aqui. Um antivírus pode estar "
                                           "bloqueando. Os detalhes estão em cache/hdpack.log."));
+#endif
         break;
     case HDE_FOREIGN:
         snprintf(b, sizeof b, "%s", UI_TR("The folder " HDP_DIR " has textures that were not made here, so it is left alone. Rename it to make a pack.",
@@ -592,9 +666,18 @@ static const char *hdp_time(int what) {
     return what ? UI_TR("an hour or more", "uma hora ou mais") : UI_TR("about 10 minutes", "cerca de 10 minutos");
 }
 
+// (ImGui's own BulletText never breaks a line: the time's ran out of the window at 720p)
+static void hdp_bullet(const char *fmt, ...) {
+    va_list a;
+    va_start(a, fmt);
+    ImGui::Bullet();
+    ImGui::TextV(fmt, a);
+    va_end(a);
+}
+
 // The question before anything is downloaded or made
 static void hdp_question(float s) {
-#ifdef _WIN32
+#if HDP_HERE
     static double free_gb, have_gb;
     static long long bytes;  // (to download)
     if (!begin_question("##hdpack", s)) return;
@@ -608,8 +691,8 @@ static void hdp_question(float s) {
             have_gb += (double)it->file_size(e2) / 1e9;
         }
         bool up = true;
-        for (int i = 1; i < HDP_NFILES; i++) up = up && file_exists(hdp_file(i));
-        bytes = (file_exists(hdp_file(0)) ? 0 : HDP_TEXCONV_SIZE) + (up ? 0 : HDP_ZIP_SIZE) +
+        for (int i = HDP_NCONV; i < HDP_NFILES; i++) up = up && file_exists(hdp_file(i));
+        bytes = (!HDP_NCONV || file_exists(hdp_file(0)) ? 0 : HDP_TEXCONV_SIZE) + (up ? 0 : HDP_ZIP_SIZE) +
                 (!g_hdp_want || file_exists(hdp_file(HDP_NFILES)) ? 0 : HDP_NOMOS_SIZE);
     }
     const int w = g_hdp_want;
@@ -621,26 +704,33 @@ static void hdp_question(float s) {
     ImGui::TextUnformatted(w ? UI_TR("Everything: menus, portraits, icons, the city and the characters.", "Tudo: menus, retratos, ícones, a cidade e os personagens.")
                              : UI_TR("Menus, portraits and icons.", "Menus, retratos e ícones."));
     ImGui::Spacing();
-    if (!bytes) ImGui::BulletText("%s", UI_TR("Download: nothing, what is needed is here already", "Download: nada, o necessário já está aqui"));
-    else ImGui::BulletText(UI_TR("Download: %lld MB, only once", "Download: %lld MB, só uma vez"), (bytes + 500000) / 1000000);
-    ImGui::BulletText(UI_TR("Disk space: %s GB, and %s GB more while it is made (%s GB free)", "Espaço em disco: %s GB, e mais %s GB enquanto é feito (%s GB livres)"),
+    if (!bytes) hdp_bullet("%s", UI_TR("Download: nothing, what is needed is here already", "Download: nada, o necessário já está aqui"));
+    else hdp_bullet(UI_TR("Download: %lld MB, only once", "Download: %lld MB, só uma vez"), (bytes + 500000) / 1000000);
+    hdp_bullet(UI_TR("Disk space: %s GB, and %s GB more while it is made (%s GB free)", "Espaço em disco: %s GB, e mais %s GB enquanto é feito (%s GB livres)"),
                       hdp_num(left).c_str(), hdp_num(need - left).c_str(), hdp_num(floor(free_gb), 0).c_str());
-    if (have_gb > 0.01) ImGui::BulletText(UI_TR("Already made: %s GB. It goes on from there", "Já feito: %s GB. Continua daí"), hdp_num(have_gb).c_str());
-    ImGui::BulletText(UI_TR("Time: %s with a fast graphics card, %s with a slower one",
+    if (have_gb > 0.01) hdp_bullet(UI_TR("Already made: %s GB. It goes on from there", "Já feito: %s GB. Continua daí"), hdp_num(have_gb).c_str());
+    hdp_bullet(UI_TR("Time: %s with a fast graphics card, %s with a slower one",
                             "Tempo: %s com uma placa de vídeo rápida, %s com uma mais lenta"),
                       hdp_time(w), w ? UI_TR("several hours", "várias horas") : UI_TR("much longer", "bem mais"));
-    ImGui::BulletText("%s", UI_TR("The card is fully used meanwhile. You can stop at any time and go on later",
+    hdp_bullet("%s", UI_TR("The card is fully used meanwhile. You can stop at any time and go on later",
                                   "A placa fica toda ocupada. Dá para parar a qualquer momento e continuar depois"));
     ImGui::Spacing();
     if (!room) ImGui::TextColored(ImVec4(0.94f, 0.43f, 0.35f, 1), UI_TR("Not enough space on this drive: %s GB are needed.", "Falta espaço neste disco: são necessários %s GB."), hdp_num(need).c_str());
     ImGui::PushFont(g_font_small);
     ImGui::TextDisabled("%s%s%s",
+#ifdef _WIN32
                         UI_TR("Two free programs do the work, downloaded from their makers' pages on GitHub and checked before they are used: "
                               "Microsoft's texconv (github.com/microsoft/DirectXTex, MIT) and Real-ESRGAN (github.com/xinntao/Real-ESRGAN, "
                               "BSD 3-Clause, its ncnn program MIT). With it comes vcomp140.dll, a part of Microsoft's Visual C++ (not open source).",
                               "Dois programas gratuitos fazem o trabalho, baixados das páginas dos autores no GitHub e conferidos antes do uso: "
                               "texconv, da Microsoft (github.com/microsoft/DirectXTex, MIT), e Real-ESRGAN (github.com/xinntao/Real-ESRGAN, "
                               "BSD 3-Clause, o programa ncnn MIT). Junto vem vcomp140.dll, parte do Visual C++ da Microsoft (não é código aberto)."),
+#else
+                        UI_TR("A free program does the work, downloaded from its makers' page on GitHub and checked before it is used: "
+                              "Real-ESRGAN (github.com/xinntao/Real-ESRGAN, BSD 3-Clause, its ncnn program MIT).",
+                              "Um programa gratuito faz o trabalho, baixado da página dos autores no GitHub e conferido antes do uso: "
+                              "Real-ESRGAN (github.com/xinntao/Real-ESRGAN, BSD 3-Clause, o programa ncnn MIT)."),
+#endif
                         w ? UI_TR(" For the city also the model 4xNomosWebPhoto_esrgan by Philip Hofmann (github.com/Phhofm/models, CC BY 4.0).",
                                   " Para a cidade, também o modelo 4xNomosWebPhoto_esrgan, de Philip Hofmann (github.com/Phhofm/models, CC BY 4.0).") : "",
                         UI_TR(" The textures come from your own game files. Nothing is sent from this PC.",
@@ -692,7 +782,11 @@ static void hdp_remove_question(float s) {
 // Why it can't be made here and now (NULL: it can)
 static const char *hdp_blocked(bool in_game) {
 #ifdef _WIN32
-    if (!plat_wine_version()) {
+    const bool here = !plat_wine_version();
+#else
+    const bool here = HDP_HERE;
+#endif
+    if (here) {
         if (in_game)
             return UI_TR("Only from the start screen: making it needs the whole graphics card, and so does the game. "
                          "Quit > Quit to Start Screen, then Settings > Video.",
@@ -703,10 +797,12 @@ static const char *hdp_blocked(bool in_game) {
                          "Prepare o jogo primeiro: as texturas vêm dos seus arquivos do jogo.");
         return NULL;
     }
+#ifdef _WIN32
+    return UI_TR("Not under Wine or Proton: ZA Recomp's own Linux version can make it.",
+                 "Não no Wine ou no Proton: a versão do ZA Recomp para Linux consegue fazer.");
+#else
+    return UI_TR("Only on Windows and Linux (x86-64) for now.", "Só no Windows e no Linux (x86-64) por enquanto.");
 #endif
-    (void)in_game;
-    return UI_TR("Windows only for now: one of the two programs that make it (texconv) has no version for Linux or macOS.",
-                 "Só no Windows por enquanto: um dos dois programas que fazem o pacote (texconv) não tem versão para Linux ou macOS.");
 }
 
 // menu.mm, the Video page under Textures: always these three rows (rows that come and go would move the others)
@@ -714,7 +810,7 @@ void hdpack_rows(bool in_game) {
     const bool busy = g_hdp_now != HDP_IDLE;
     if (!g_hdp_looked && !busy) hdp_look();
     HdpStatus st = hdp_status();
-#ifdef _WIN32
+#if HDP_HERE
     static Uint64 next;
     if (st.err == HDE_BUSY && !busy && SDL_GetTicks() >= next) {  // (is the other program still at it?)
         next = SDL_GetTicks() + 2000;

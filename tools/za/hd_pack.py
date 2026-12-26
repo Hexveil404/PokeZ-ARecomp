@@ -9,7 +9,8 @@
 #   --count: only say what would be made. --only ui|world, --sample N, --lang eng: less than everything
 # What is taken, and with which model, is in LOOKS and choose(). A run goes: read the whole game once (which textures
 # are there, and what the materials use them for: ~1 min), then batch by batch decode, enlarge (realesrgan-ncnn-vulkan,
-# any ncnn model folder), put the game's fine detail and colour back, encode (texconv). Each file is written under
+# any ncnn model folder), put the game's fine detail and colour back, encode (texconv; hd_encode.cpp where there is
+# none: Linux, macOS). Each file is written under
 # another name and renamed when whole, so a run can be stopped at any moment and the next one goes on from there: a
 # file that is there and of the right size is done. The work folder never holds more than a batch and goes at the end.
 # Progress (--progress FILE, one line, replaced whole): "<stage> <done> <total> <failed> <percent> [<seconds left>]",
@@ -118,6 +119,22 @@ def native():
     nat.name.argtypes = [ctypes.c_char_p, ctypes.c_uint64]
     nat.deswizzle.argtypes = [ctypes.c_char_p, ctypes.c_uint64, ctypes.c_char_p, ctypes.c_uint32, ctypes.c_uint32, ctypes.c_uint32]
     return nat
+
+
+def encoder():
+    """hd_encode: texconv's part where there is no texconv (hd_encode.cpp); found and built as native()'s"""
+    path = os.path.join(getattr(sys, '_MEIPASS', HERE), 'hd_encode')
+    if os.path.exists(path): return path
+    top = os.path.normpath(os.path.join(HERE, '..', '..'))
+    lib = os.path.join(top, 'third_party', 'bc7enc')
+    src = [os.path.join(HERE, 'hd_encode.cpp'), os.path.join(lib, 'bc7enc.cpp'), os.path.join(lib, 'rgbcx.cpp')]
+    path = os.path.join(top, 'build', 'hd', 'hd_encode')
+    if all(map(os.path.exists, src)) and (not os.path.exists(path) or os.path.getmtime(path) < max(map(os.path.getmtime, src))):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        cc = os.environ.get('CXX') or shutil.which('g++') or shutil.which('clang++')
+        if not cc: raise Stop(4, 'no C++ compiler to build hd_encode')
+        subprocess.check_call([*cc.split(), '-std=c++17', '-O2', '-pthread', '-o', path, *src])
+    return path
 
 
 def levels(nat, t):
@@ -504,11 +521,11 @@ def plan(pic, look, holes=False):
 
 # ------------------------------------------------------------------ the tools
 class Tools:
-    """realesrgan-ncnn-vulkan and texconv (DirectXTex) in --tools"""
+    """realesrgan-ncnn-vulkan and, on Windows, texconv (DirectXTex) in --tools; elsewhere our own hd_encode"""
     def __init__(s, folder, models=None, gpu=None):
         exe = '.exe' if os.name == 'nt' else ''
         s.up = [os.path.join(folder, 'realesrgan', 'realesrgan-ncnn-vulkan' + exe)]
-        s.enc = [os.path.join(folder, 'texconv' + exe)]
+        s.enc = [os.path.join(folder, 'texconv.exe') if os.name == 'nt' else encoder()]
         s.models, s.gpu = models or os.path.join(folder, 'realesrgan', 'models'), gpu
         s.log = None
 
@@ -972,7 +989,7 @@ def main(romfs, out, mods, open_game, unpack, argv):
     ap.add_argument('--count', action='store_true', help='say what would be made, and make nothing')
     ap.add_argument('--again', action='store_true', help='make those already there anew')
     ap.add_argument('--redo', action='store_true', help='also make those anew that another model made (.models): the one wanted was missing')
-    ap.add_argument('--tools', default='tools/hdtools', help='the folder with texconv and realesrgan/')
+    ap.add_argument('--tools', default='tools/hdtools', help='the folder with realesrgan/ (and texconv.exe on Windows)')
     ap.add_argument('--models', help='the folder of ncnn models (default: the upscaler\'s own; "models" must be in its path)')
     ap.add_argument('--model', action='append', default=[], metavar='KIND=NAME[:X]',
                     help='another model for ' + ', '.join(LOOKS) + ' ("none": no model), which enlarges X times (default 4)')
@@ -989,6 +1006,11 @@ def main(romfs, out, mods, open_game, unpack, argv):
     for m in a.model:
         r = re.fullmatch(r'(\w+)=([^:]+?)(?::(\d))?', m)
         looks[r[1]] = looks[r[1]]._replace(model=None if r[2] == 'none' else r[2], x=int(r[3] or 4))
+    if a.progress and sys.platform.startswith('linux'):
+        # started by the start screen: ends with it, also when that crashes or is killed (Windows' job object does this).
+        # Else it went on unseen, with the graphics card fully used and the pack locked. (1: PR_SET_PDEATHSIG, 15: SIGTERM)
+        try: ctypes.CDLL(None).prctl(1, 15, 0, 0, 0)
+        except (OSError, AttributeError): pass
     try: lock = contextlib.nullcontext() if a.count else Lock(os.path.abspath(out) + '.lock')
     except Stop as e:  # (and nothing in the progress file: it is the other run's)
         log('error:', e.args[1])

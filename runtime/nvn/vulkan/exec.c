@@ -1517,7 +1517,7 @@ void vk_exec_init(void) {
     // wrong without it: a dotted pattern over clothes and hair, turned off by this switch alone (5600G, #74).
     // LARECOMP_SHADER_FLAT=1: on, =0: off everywhere
     // (F1 > Compatibility: On / Off over the per-GPU default)
-    // On Linux AMD (RADV) it is on again where the guest memory goes in through the 256 MB import window - the default
+    // On Linux AMD (RADV) it is on again where the guest memory goes in through the small import window - the default
     // there since #195 (gmem_window_init) - and #51's crash came with the whole-window import only: without this form
     // RADV drew clothes and hair dotted as AMD's Windows driver did (#204, after v0.1.19 made discrete AMD on RADV draw
     // at all). LARECOMP_VK_GMEM_WINDOW=0 (the whole import) keeps it off there.
@@ -4874,9 +4874,15 @@ static uint64_t gmem_lo, gmem_window;
 // The window is anchored at the end of the physical region (gwin_max: constant for the session, so shaders may bake it): [lo, gwin_max).
 // Only with a physical-memory window (no heap), else the whole heap as before. The generated shader code computes ga = addr - base, ok = ga < size,
 // so translate_program / build_compute set base and size to the window too (the window changed them by lo: text and buildings read the wrong place).
-// default: on an integrated GPU (the Steam Deck: the full import cost 87 % of the render thread), 256 MB, and on any AMD GPU
+// default: on an integrated GPU (the Steam Deck: the full import cost 87 % of the render thread), 384 MB, and on any AMD GPU
 // on Linux (amdgpu revalidates a userptr import at every submit there too: an RX 7800 XT at ~7 fps with all of it);
 // LARECOMP_VK_GMEM_WINDOW=0 imports it all
+// The game fills its memory from the top, so the more of the world is loaded, the lower the characters' skinned vertices
+// (transform feedback) lie: ~200 MB below the end of the pool at 1x, 265-306 MB with every option turned up or Loading distance
+// at 3x (one street of Lumiose). Past the 256 MB this was, they read as zero: the player, Pokémon and people missing or in spikes
+// (Steam Deck). 512 MB with a distance above 1x at the start; 384 without, as the distances can be turned up while playing and
+// the window can't follow (its base is baked into the shaders). Steam Deck, all effects: 53.6 fps at 256 MB, 51.6 at 512,
+// 49.3 at 1024.
 static bool gmem_switch2_edition(void) {
     // A .nup's Switch 2 Edition upgrade add-on: the importer writes its RomFS image as aoc/0100f43008c45001.bin.
     // The larger edition's assets reach below the top 256 MB of the physical window, which leaves those textures
@@ -4891,11 +4897,12 @@ static void gmem_window_init(void) {
 #ifdef __linux__
     small = small || g_vk.props.vendorID == 0x1002;
     // A discrete AMD GPU: the Switch 2 Edition's assets reach below the top 256 MB, so import 1 GB (the whole 3.2 GB
-    // window costs too much on amdgpu: ~11 fps against 30 at 1 GB on the RX 9070 XT). An APU keeps 256 MB.
+    // window costs too much on amdgpu: ~11 fps against 30 at 1 GB on the RX 9070 XT). An APU keeps the small one.
     if (small && g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && gmem_switch2_edition())
         small = false, s2 = true;
 #endif
-    gmem_window = w ? strtoull(w, NULL, 10) << 20 : s2 ? 1024ull << 20 : small ? 256ull << 20 : 0;
+    bool far = g_settings.draw_dist > 100 || g_settings.appear_dist > 100 || g_settings.load_dist > 100;
+    gmem_window = w ? strtoull(w, NULL, 10) << 20 : s2 ? 1024ull << 20 : !small ? 0 : far ? 512ull << 20 : 384ull << 20;
 }
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)

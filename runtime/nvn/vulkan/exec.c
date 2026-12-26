@@ -12049,9 +12049,10 @@ static void planar_emit(VkCommandBuffer cb, const PlDraw *d, float s, uint32_t w
 // scene's constants (buffer 4) move along. The mesh and its instances stay as they are, so last frame's blade is the same
 // draw with last frame's buffers 4 (wind), 5 (camera) and 6, one copy for all of them. With the camera's motion alone,
 // blades next to the player were up to 10 pixels off at 4K from one frame to the next, and Frame generation's own engine
-// drew them twice. Only while that engine makes frames (DLSS Frame Generation wasn't tried with it) - but with DLSS or DLAA
-// the upscaler reads the same motion image, so the game's own frames get the plants' motion then too.
-// LARECOMP_WINDMV=0: off, 2: wherever the characters' is.
+// drew them twice. Only while that engine makes frames - but with DLSS or DLAA the upscaler reads the same motion image,
+// so the game's own frames get the plants' motion then too. Not with DLSS Frame Generation: made from every second frame at
+// 4K and held against the frame in between, the grass pixels off by over 60 of 255 went from 0.32 to 0.30 % with DLSS as the
+// upscaler, but from 0.50 to 0.70 % with the game's own anti-aliasing. LARECOMP_WINDMV=0: off, 2: wherever the characters' is.
 // With DLAA only; LARECOMP_OBJMV=0: off. LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
 typedef struct {
     Prog *pr;

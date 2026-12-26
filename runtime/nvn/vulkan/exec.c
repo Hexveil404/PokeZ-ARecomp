@@ -7079,7 +7079,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
 }
 
 // ================================================================== compute
-typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], shared; uint64_t code, gh; _Atomic int used; int variant; } CsProg;  // (variant: the compute sweep's)  // (gh: the GLSL's hash, first_use)
+typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], shared; uint64_t code, gh, hash; _Atomic int used; int variant; bool wide; } CsProg;  // (variant: the compute sweep's)  // (gh: the GLSL's hash, first_use)
 
 // Compute programs run in 32-lane subgroups, as Maxwell's warps do. The game's compute shaders use ballot / shuffle / vote on a 32-lane warp (Pokémon Z-A's GPU culling
 // counts the visible instances of a batch with ballot + a leader's atomicAdd); AMD drivers run compute in 64-lane waves by default (RADV), where those counts are wrong:
@@ -7180,6 +7180,185 @@ static uint32_t gfast_slots(const ShaderInfo *si) {
     if (all < 0) { const char *e = getenv("LARECOMP_GFAST_ALL"); all = e && atoi(e) != 0; }
     return all ? 0xFFFF : si->ssbo_read;
 }
+// ---- the culling's large batches side by side (Pokémon Z-A)
+// Its three culling shaders (shadow maps, camera, hidden behind something) take one work group per batch - a mesh that
+// stands around many times: fences, plants, lamps - and one invocation per copy, 64 of them. A batch with more copies
+// goes round a loop, 64 at a time, and in every turn some 20 reads wait for each other, each of them across PCIe: a
+// street's one batch of 680 copies made the first two shaders 0.25 ms each at any resolution, the GPU idle otherwise.
+// (The third only looks at the copies the second left, 98 of a batch at most there: it stays as it is, more groups
+// cost it more than they save.)
+// The turns don't need each other - what they share are counters raised with atomics, and the invocation that brings
+// a batch's to its size finishes the batch - so they run as more work groups: a dispatch of (batches, n) groups, whose
+// y is the turn a group begins with and n the turns it moves on by. n = 1 is the game's own loop, any n gives the same
+// lists but for the order within one, which depends on the invocations' timing as it is.
+// Where copies are blended their order shows, and it must not change from frame to frame: a batch of more than 64 that
+// a draw blends (cull_wide_draw) takes the dispatches back to the game's loop. (Lumiose: blended ones have 62 at most,
+// and up to 64 nothing changes.)
+// LARECOMP_CULL_WIDE=0: the game's loop, =<n>: always n groups a batch (default: by the largest batch, CW_MAX at most).
+#define CW_MAX 16u
+#define CW_ARGS 8192u                // the draws' parameters, 32 bytes each (storage 3)
+static uint64_t cw_args;             // where they are
+static uint32_t cw_blend[CW_ARGS];   // the frame each was last drawn with blending (+1; 0: never)
+static bool cw_blended(uint32_t first, uint32_t n, uint32_t frame) {
+    for (uint32_t i = first; n-- && i < CW_ARGS; i++) if (cw_blend[i] && frame + 1 - cw_blend[i] < 600) return true;
+    return false;
+}
+int g_cull_wide = -2;  // (-1: by the largest batch)
+static int cull_wide(void) {
+    if (g_cull_wide == -2) { const char *e = ENV("LARECOMP_CULL_WIDE"); g_cull_wide = e ? atoi(e) : -1; }
+    return g_cull_wide;
+}
+// The invocation that brings a batch's counter to its size reads the visible counts the others raised. In the game's loop
+// they are all of one group; here they are of several, and on GPUs whose compute units each have a cache of their own
+// (AMD) a plain load may return what this one's cache saw before. So the counts are read with atomics, and memory
+// barriers stand on both sides of the counter: what went before it is there for who sees it full. (Not a coherent
+// buffer: every load then goes across PCIe, 0.09 -> 0.32 ms on an RTX 4070.)
+// The guest memory is one buffer, or windows of it behind functions (AMD, Intel: gmem_chunk_decide), which take every
+// word by itself - loads, stores and atomics by the same rule, so nothing lies across two. Two forms of atomics:
+// t: the shader's text (freed). NULL: the counter isn't found as expected (t is kept).
+static char *cull_wide_order(char *t) {
+    const bool win = !strstr(t, "atomicAdd(gmem_.w[uint(ga >> 2)]");
+    const char *add = win ? "old = GMA_ADD(uint(ga >> 2), " : "old = atomicAdd(gmem_.w[uint(ga >> 2)], ";
+    static const char zero[] = "GMW(uint(ga >> 2) + 0u, 0u);", lead[] = "  if (p0) {\n";
+    static const char mb[] = "    memoryBarrierBuffer();\n";
+    enum { ED = 6 };
+    struct { size_t at; int cut; char put[64]; } ed[ED];  // (edits, in text order)
+    int ne = 0, found = 0;
+    for (const char *a = t; (a = strstr(a, add)); a++) {
+        const char *w = strstr(a, "GMW(uint(ga >> 2)"), *next = strstr(a + 1, add);
+        if (!w || strncmp(w, zero, sizeof zero - 1) || (next && next < w)) continue;  // (a full counter is set back to 0)
+        const char *l = a;
+        while (l > t && l[-1] != '\n') l--;
+        if (l == t) return NULL;
+        const char *g = l - 1;
+        while (g > t && g[-1] != '\n') g--;
+        const char *off = strstr(g, "+ uint64_t(0)) - ");
+        if (!off || off > l) continue;  // (the statistics' counters, further into their buffer)
+        bool led = (size_t)(g - t) >= sizeof lead - 1 && !strncmp(g - (sizeof lead - 1), lead, sizeof lead - 1);  // (one a subgroup adds for all)
+        const char *end = led ? "    }\n  }\n" : "    }\n", *e = strstr(a, end);
+        if (!e || ne + 6 > ED) return NULL;
+        e += strlen(end);
+        ed[ne].at = (size_t)((led ? g - (sizeof lead - 1) : g) - t), ed[ne].cut = 0, strcpy(ed[ne++].put, mb);
+        ed[ne].at = (size_t)(e - t), ed[ne].cut = 0, strcpy(ed[ne++].put, mb);
+        const char *c = strstr(e, "+ 0x00000060u);");  // (record + 96: the counts, four a detail level)
+        for (int i = 0; i < 4; i++) {
+            char x[40];
+            int k = snprintf(x, sizeof x, "GMR(uint(ga >> 2) + %du)", i);
+            if (!c || !(c = strstr(c, x))) return NULL;
+            ed[ne].at = (size_t)(c - t), ed[ne].cut = k;
+            snprintf(ed[ne++].put, sizeof ed[0].put, win ? "GMA_ADD(uint(ga >> 2) + %du, 0u)" : "atomicAdd(gmem_.w[uint(ga >> 2) + %du], 0u)", i);
+        }
+        found++;
+    }
+    if (found != 1) return NULL;
+    char *o = malloc(strlen(t) + (size_t)ne * sizeof ed[0].put + 1), *w = o;
+    size_t from = 0;
+    for (int i = 0; i < ne; i++) {
+        if (ed[i].at < from) { free(o); return NULL; }
+        memcpy(w, t + from, ed[i].at - from), w += ed[i].at - from;
+        w += sprintf(w, "%s", ed[i].put);
+        from = ed[i].at + (size_t)ed[i].cut;
+    }
+    strcpy(w, t + from);
+    free(t);
+    return o;
+}
+// The two shaders by content (NvnShaderStage's hash) take part, and only if their text has the loop as expected:
+// one register that starts as the invocation's number and moves on by 64.
+static bool cull_wide_patch(CsProg *cp) {
+    if (cp->hash != 0x4c5d6d7796545cefull && cp->hash != 0x9a12db944c6b4c38ull) return false;
+    if (cp->local[0] != 64 || cp->local[1] != 1 || cp->local[2] != 1 || !cp->si->msl) return false;
+    static const char lid[] = " = gl_LocalInvocationID.x;", lid2[] = " = gl_LocalInvocationID.x + gl_WorkGroupID.y * 64u;";
+    static const char step2[] = "uint64_t(gl_NumWorkGroups.y * 64u)";
+    const char *t = cp->si->msl, *a = strstr(t, lid);
+    const char *why = NULL;
+    char reg[8] = "", step[80];
+    if (a) {
+        const char *b = a;
+        while (b > t && b[-1] != ' ' && b[-1] != '\n') b--;
+        if (a - b < (int)sizeof reg) memcpy(reg, b, (size_t)(a - b)), reg[a - b] = 0;
+    }
+    int k = snprintf(step, sizeof step, "uint64_t sum = uint64_t(%s) + uint64_t(0x00000040u);", reg);
+    const char *s = strstr(t, step);
+    int nlid = 0;
+    for (const char *q = t; (q = strstr(q, "gl_LocalInvocationID")); q++) nlid++;
+    int nsame = 0;  // (every read of the invocation's number goes to the loop's register)
+    for (const char *q = t; (q = strstr(q, lid)); q++) nsame += (size_t)(q - t) > strlen(reg) && !strncmp(q - strlen(reg), reg, strlen(reg));
+    if (!reg[0] || !s || strstr(s + 1, step) || nsame != nlid) why = "the loop isn't where it was";
+    else if (strstr(t, "gl_WorkGroupID.y") || strstr(t, "gl_WorkGroupID.z") || strstr(t, "gl_NumWorkGroups")) why = "it reads its group's y";
+    else if (strstr(t, "barrier()") || strstr(t, "\nshared ")) why = "its invocations wait for each other";
+    if (why) {
+        LOG("[compute] culling shader %016llx: %s, large batches one turn after the other\n", (unsigned long long)cp->hash, why);
+        return false;
+    }
+    char *o = malloc(strlen(t) + (size_t)nlid * sizeof lid2 + sizeof step2 + 1), *w = o;
+    for (const char *q = t; *q;) {
+        if (!strncmp(q, lid, sizeof lid - 1)) { memcpy(w, lid2, sizeof lid2 - 1), w += sizeof lid2 - 1, q += sizeof lid - 1; continue; }
+        if (q == s) {
+            size_t head = (size_t)k - strlen("uint64_t(0x00000040u);");
+            memcpy(w, q, head), w += head;
+            memcpy(w, step2, sizeof step2 - 1), w += sizeof step2 - 1;
+            *w++ = ';', q += k;
+            continue;
+        }
+        *w++ = *q++;
+    }
+    *w = 0;
+    char *c = cull_wide_order(o);
+    if (!c) {
+        LOG("[compute] culling shader %016llx: its counters aren't where they were, large batches one turn after the other\n", (unsigned long long)cp->hash);
+        free(o);
+        return false;
+    }
+    free((void *)cp->si->msl);
+    cp->si->msl = c;
+    LOG("[compute] culling shader %016llx: large batches side by side, up to %u groups (LARECOMP_CULL_WIDE=0: off)\n", (unsigned long long)cp->hash,
+        cull_wide() > 0 && (uint32_t)cull_wide() < CW_MAX ? (uint32_t)cull_wide() : CW_MAX);
+    return true;
+}
+// (an indirect draw, its parameters at pa) one of the culled batches, with blending?
+static void cull_wide_draw(uint64_t pa) {
+    if (!cw_args || pa < cw_args || pa - cw_args >= CW_ARGS * 32 || !(st.color_state[0] & 0xFF)) return;
+    extern uint64_t renderer_exec_frame(void);
+    cw_blend[(pa - cw_args) / 32] = (uint32_t)renderer_exec_frame() + 1;
+}
+// (a dispatch) How many groups a batch gets: enough for the largest one's turns. Only the speed depends on it - a group's loop goes on
+// where the groups' turns end - so the CPU's look at the lists (storage 0: the batches, 1: their records) may be a
+// frame off, and one look a frame does for both.
+static uint32_t cull_wide_groups(uint32_t gx) {
+    static uint64_t frame = ~0ull, addr;
+    static uint32_t groups = 1;
+    int set = cull_wide();
+    if (set >= 0) return set < 1 ? 1 : (uint32_t)set > CW_MAX ? CW_MAX : (uint32_t)set;
+    extern uint64_t renderer_exec_frame(void);
+    const Range *l = &sbufs(5)[0], *m = &st.sbuf[5][1];
+    uint64_t f = renderer_exec_frame();
+    if (f == frame && l->addr == addr) return groups;
+    frame = f, addr = l->addr, groups = 1;
+    if (st.sbuf[5][3].addr != cw_args) cw_args = st.sbuf[5][3].addr, memset(cw_blend, 0, sizeof cw_blend);
+    if (!l->addr || l->size < 64 || !m->addr || m->size < 128) return groups;
+    const uint32_t *list = (const uint32_t *)(uintptr_t)l->addr, *rec = (const uint32_t *)(uintptr_t)m->addr;
+    uint32_t n = list[0], most = 0, nl = (uint32_t)(l->size / 32) - 1, nm = (uint32_t)(m->size / 128);
+    if (n > gx) n = gx;
+    if (n > nl) n = nl;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t *b = list + 8 + 8 * i, *r = b[0] < nm ? rec + b[0] * 32 : NULL;
+        if (!r || r[2] <= 64) continue;
+        if (r[2] > most) most = r[2];
+        if (cw_blended(b[2], r[3], (uint32_t)f)) {
+            static bool logged;
+            if (!logged) { logged = true; LOG("[compute] culling: a batch of %u copies is blended, in the game's own order from now on\n", r[2]); }
+            return groups;
+        }
+    }
+    groups = most / 64 + (most % 64 != 0);
+    if (groups > CW_MAX) groups = CW_MAX;
+    if (groups < 1) groups = 1;
+    static uint32_t top = 1;
+    if (groups > top) top = groups, LOG("[compute] culling: %u groups a batch now, the largest has %u copies\n", groups, most);
+    return groups;
+}
+
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint64_t addr) {
     ShaderKey k = {0};
     k.glsl = 1;
@@ -7201,6 +7380,7 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
         cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
     }
     maxwell_cs_no_gfast = maxwell_cs_uniform_pc = false;
+    if (cp->si->msl && cull_wide() != 0) cp->wide = cull_wide_patch(cp);
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.comp
         mkdir("build/glsl", 0755);
         char path[96];
@@ -7254,7 +7434,7 @@ static CsProg *csw_choose(CsProg *cp, NvnShaderStage *ss, uint64_t *hash_out) {
         if (csw_prog[t][k]) continue;
         CsProg *w = csw_prog[t][k] = calloc(1, sizeof *w);
         memcpy(w->local, cp->local, sizeof w->local);
-        w->shared = cp->shared, w->code = cp->code, w->variant = k;
+        w->shared = cp->shared, w->code = cp->code, w->hash = cp->hash, w->variant = k;
         if (translate_compute(w, (const uint8_t *)(uintptr_t)ss->code_addr, ss->const_offset ? ss->const_offset : 0x10000, ss->code_addr))
             run_job(build_compute, w, &w->p.state);
     }
@@ -7384,7 +7564,7 @@ static CsProg *compute_program(NvnProgram *np) {
     kv_set(&cs_kv, ae, ak, cp);
     if (ck) kv_set(&cs_content_kv, kv_find(&cs_content_kv, ck), ck, cp);
     memcpy(cp->local, local, sizeof local);
-    cp->shared = shared;
+    cp->shared = shared, cp->hash = ch;
     if (!translate_compute(cp, (const uint8_t *)(uintptr_t)ss->code_addr, ss->const_offset ? ss->const_offset : 0x10000, ss->code_addr))
         return cp;
     save_glsl(cp->si->msl, ss->code_addr, "cs");
@@ -7546,7 +7726,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         CsProg *cp = calloc(1, sizeof *cp);
         cp->code = r->vs;  // (prepared: its content hash, for the build logs)
         memcpy(cp->local, r->local, sizeof cp->local);
-        cp->shared = r->shared;
+        cp->shared = r->shared, cp->hash = r->vs;
         if (!translate_compute(cp, vsb->code, vsb->const_offset ? vsb->const_offset : 0x10000, 0)) return false;
         PREP_PUT(prep_cs, ck, cp);
         prep_job(build_compute, cp);
@@ -7956,7 +8136,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     if (gc_shift && cp->si->uses_gmem) gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, GMEM_CHUNK_SET(STAGE_COMPUTE), 1u << STAGE_COMPUTE);
-    rec_CmdDispatch(cb, gx, gy, gz);
+    rec_CmdDispatch(cb, gx, cp->wide && gy == 1 && gz == 1 ? cull_wide_groups(gx) : gy, gz);
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) snap_merge_back(cb), vc_mark_sbufs(5);
     stat_dispatches++;
@@ -9988,6 +10168,7 @@ static void draw_indirect(CmdRec *r) {
             }
             p = pv;
             ir_note(pa, p, st.program ? st.program->stages[0].code_addr : 0);
+            cull_wide_draw(pa);
             ind_page_note(pa);
             g_ind_gpu = true; g_ind_off = GM_OFF(pa); g_ind_stride = stride; g_ind_pa = pa;
             if (ia_on()) ia_claim(pa);  // (under the overlap: its private record, bounded - else in place)

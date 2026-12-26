@@ -95,6 +95,7 @@ typedef struct {
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
     int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
     int ssgi_strength;   // its strength, percent (50-300; 100 one physical bounce)
+    bool contact_shadows;  // contact shadows: small sun shadows where things touch (vulkan/exec.c contact_before_lighting)
     bool water_ssr;      // water reflections (vulkan/exec.c water_apply)
     int water_mode;      // how they are found: 0 screen search, 1 mirrored picture (SSPR), 2 mirrored scene (planar)
     bool water_depth;    // water: deeper is darker and bluer (from its real depth), in the same pass

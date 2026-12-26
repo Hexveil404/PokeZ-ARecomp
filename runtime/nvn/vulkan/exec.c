@@ -2420,6 +2420,10 @@ typedef struct {
     bool reuse;                 // set reuse (stage_set): some uniform buffers are dynamic, sets are kept while their contents repeat
     struct SetCache *scache[2]; // (render thread) stage_set's last set per set index
     struct PrepPipe *prep_wait; // (shader preparation, under prep_lock) its records' pipelines, queued once it is built
+    void *contact;              // (render thread) the lighting's twin that also reads the contact shadows (contact_prog), a Prog
+    bool contact_none;          // it has none: not a shader contact_prog knows how to change
+    bool contact_twin;          // it is one: its texture past fi's own is the contact shadows
+    int contact_mask;           // its fragment texture that is the game's half-size sun shadow mask (contact_prog)
 } Prog;
 static void fullcap_draw(Prog *pr, CmdRec *r, bool indexed, uint32_t inst, int ndraw, bool gpu_params);  // (full capture)
 static void fullcap_before(void);  // (full capture: the targets just before a draw)
@@ -3078,7 +3082,7 @@ typedef struct {
     FixedState fx;    // (no extended dynamic state only: what draw_ sets as dynamic state otherwise)
 } PipeKey;
 
-typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; } Pipe;  // state: 0 building, 1 ready, 2 failed
+typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; void *contact; } Pipe;  // state: 0 building, 1 ready, 2 failed (contact: contact_pipe)
 // Pipelines by the time of their first draw / dispatch, for device.c vk_bad_code_suspects: an invalid instruction on the
 // GPU (#180, RTX 5060 Ti, 610.88 and 621.14: Houndoom's Snarl in battle, every time) names no shader, but the driver's
 // bad code runs from its first use, so the culprit is among the pipelines first used just before the fault
@@ -6985,6 +6989,7 @@ typedef struct SetCache { uint64_t seq; uint32_t view_gen, ds_gen; int n; VkDesc
 
 // dyn / ndyn: the set's dynamic offsets are appended at dyn[*ndyn] (binding order, as vkCmdBindDescriptorSets takes
 // them); NULL for programs without dynamic buffers (compute).
+static VkImageView contact_view;  // (contact_before_lighting: this lighting's contact shadows, or none)
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
                                  uint32_t *dyn, uint32_t *ndyn) {
@@ -7025,7 +7030,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 fr[0] = tex_fr[sg][ti][0]; fr[1] = tex_fr[sg][ti][1];
             }
             else if (ti < si->ntex) texture_info(stage, si, ti, &ii[n], sc, wh, fr);
-            else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; fr[0] = fr[1] = 1; }
+            // (past the shader's own textures: only the contact shadows, in the lighting's twin - contact_prog)
+            else { ii[n] = (VkDescriptorImageInfo){vk_default_sampler(true), p->contact_twin && contact_view ? contact_view : vk_dummy_view(TEXTYPE_2D), VK_IMAGE_LAYOUT_GENERAL}; sc[0] = sc[1] = 1; wh[0] = wh[1] = 0; fr[0] = fr[1] = 1; }
             if (ti < 64) {
                 tex_sc[sg][ti][0] = sc[0]; tex_sc[sg][ti][1] = sc[1];
                 tex_wh[sg][ti][0] = wh[0]; tex_wh[sg][ti][1] = wh[1];
@@ -8230,6 +8236,8 @@ void vk_read_explain(uint64_t addr) {
 
 static void draw_(CmdRec *r, bool indexed);
 static void gtao_before_lighting(Prog *pr);
+static void contact_before_lighting(Prog *pr);
+static Pipe *contact_pipe(Pipe *pp);
 static bool scene_jitter(float *u, float *v);
 static void gtao_mark(NvnTexture *target);
 static bool gtao_is_lighting(Prog *pr);
@@ -8554,7 +8562,7 @@ static void draw_(CmdRec *r, bool indexed) {
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
     bool lighting = gtao_is_lighting(pr);
-    if (lighting) gtao_before_lighting(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
+    if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
@@ -8657,6 +8665,12 @@ static void draw_(CmdRec *r, bool indexed) {
         int ps = atomic_load(&pp->state);
         if (ps == 2) { SKIP(SK_PIPE_FAILED); return; }
         if (ps != 1 && !rec_wait_pipes() && !wait_built(&pp->state, r, indexed, true)) { SKIP(SK_PIPE_BUILDING); return; }
+    }
+    Prog *const own_pr = pr;  // (the game's own, for planar_light: the contact shadows are the main view's, by its pixels)
+    Pipe *const own_pp = pp;
+    if (lighting && contact_view) {  // (contact shadows: the lighting that reads them, once it is built - the game's own until then)
+        Pipe *cp = contact_pipe(pp);
+        if (cp) pp = cp, pr = cp->k.prog;
     }
     ss_enabled();
     if (!atomic_load_explicit(&pp->used, memory_order_relaxed)) first_use(&pp->used, pp->k.prog->hash[0], pp->k.prog->hash[1]);
@@ -9166,7 +9180,7 @@ static void draw_(CmdRec *r, bool indexed) {
         else rec_CmdDrawIndexed(cb, icount, run_n[ri], 0, base_vertex, base_inst + run_at[ri]);
     }
     if (lighting && nruns == 1 && planar_on())  // (and the lighting, onto the mirrored G-buffer)
-        planar_light(pr, pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
+        planar_light(own_pr, own_pp, fii, vset, dyn, nv_dyn, rs0, tint, vl.used_streams, &pl_dc);
     if (rd.n && rd_enabled()) {
         bool ind = g_ind_gpu && ind_ok;
         rd.vs = st.program->stages[0].code_addr, rd.fs = st.program->stages[1].code_addr, rd.ind_pa = ind ? g_ind_pa : 0;
@@ -10592,7 +10606,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F; 11, its march's
-// packed half-size colour + depth: RGBA32F; 12, GTAO's half-size depth: R32F)
+// packed half-size colour + depth: RGBA32F; 12, GTAO's half-size depth: R32F; 13, 14, contact shadows: R8)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     static TexBackend img[16];
     TexBackend *d = &img[i];
@@ -11406,6 +11420,7 @@ static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> over
 }
 static bool ssgi_on(void) { return ssgi_level() > 0; }
 static bool water_on(void);  // (water reflections: below)
+static bool contact_on(void);  // (contact shadows: below)
 
 // The lighting shader's texture i: its pool entry (as texture_info resolves it), or NULL
 static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i) {
@@ -11423,8 +11438,7 @@ static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i) {
 // depth texture (the scene depth, read twice) and a camera in constant buffer 2. Decided once per shader.
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return true;
-    if (!(gtao_on() || ssgi_on() || water_on() || taa_kind() != TAA_GAME) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
-
+    if (!(gtao_on() || ssgi_on() || water_on() || contact_on() || taa_kind() != TAA_GAME) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
     static uint64_t known[64]; static bool verdict[64]; static int nk;
     uint64_t fs = st.program->stages[1].code_addr;
     for (int i = 0; i < nk; i++) if (known[i] == fs) return verdict[i];
@@ -11434,6 +11448,22 @@ static bool gtao_is_lighting(Prog *pr) {
     if (nk < 64) { known[nk] = fs; verdict[nk++] = v; }
     if (v) LOG("[gtao] lighting variant fs %016llx (%d textures)\n", (unsigned long long)g_cur_fs_hash, pr->fi->ntex);
     return v;
+}
+
+// The picture's part of the lighting's depth de (cw x ch texels), and gtao.fx / fy, from the lighting draw's viewport and
+// the render scale (gtao_content). LARECOMP_GTAO_REGION=0: the whole image, as if it were the picture
+static void lighting_region(const NvnTexEntry *de, uint32_t *cw, uint32_t *ch) {
+    static int region = -1;
+    if (region < 0) region = !ENV("LARECOMP_GTAO_REGION") || atoi(ENV("LARECOMP_GTAO_REGION")) != 0;
+    const TexBackend *db = de->tex->backend;
+    gtao.fx = gtao.fy = 1;
+    const float *vp = st.viewport[0];
+    if (region && vp[0] >= 0 && vp[1] >= 0 && vp[2] > 0 && vp[3] > 0 && de->tex->width && de->tex->height) {
+        gtao.fx = fminf(1, (vp[0] + vp[2]) / (float)de->tex->width);
+        gtao.fy = fminf(1, (vp[1] + vp[3]) / (float)de->tex->height);
+    }
+    *cw = db->width, *ch = db->height;
+    if (region) gtao_content(db, cw, ch);
 }
 
 // Before the frame's first lighting draw (outside any pass): GTAO and its filter into post images 6 / 7.
@@ -11461,18 +11491,9 @@ static void gtao_before_lighting(Prog *pr) {
     float *pc = gtao.pc;
     memcpy(pc, c + 12 * 4, 16 * sizeof(float));  // m0..m3
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
-    // the lighting draw's viewport, and with the render scale the part of the depth the frame has (gtao_content).
-    // LARECOMP_GTAO_REGION=0: the whole image, as if it were the picture
-    static int region = -1;
-    if (region < 0) region = !ENV("LARECOMP_GTAO_REGION") || atoi(ENV("LARECOMP_GTAO_REGION")) != 0;
-    gtao.fx = gtao.fy = 1, gtao.half_depth = false;
-    const float *vp = st.viewport[0];
-    if (region && vp[0] >= 0 && vp[1] >= 0 && vp[2] > 0 && vp[3] > 0 && de->tex->width && de->tex->height) {
-        gtao.fx = fminf(1, (vp[0] + vp[2]) / (float)de->tex->width);
-        gtao.fy = fminf(1, (vp[1] + vp[3]) / (float)de->tex->height);
-    }
-    uint32_t cw = db->width, ch = db->height;
-    if (region) gtao_content(db, &cw, &ch);
+    gtao.half_depth = false;
+    uint32_t cw, ch;
+    lighting_region(de, &cw, &ch);
     // (iw x ih: the passes' images, made for the whole depth so that a changing render scale doesn't make them again;
     // aw x ah: the part of them used)
     uint32_t iw = (db->width + 1) / 2, ih = (db->height + 1) / 2, aw = (cw + 1) / 2, ah = (ch + 1) / 2;
@@ -11646,6 +11667,191 @@ static void ssgi_apply(TexBackend *tb) {
     post_pc_big = NULL;
     static int nlog;
     if (nlog++ < 2) LOG("[ssgi] on: %ux%u (bounce light %ux%u), reach %.1f m, strength %.2f\n", w, h, hw, hh, pc[20], pc[21]);
+}
+
+// ================================================================== contact shadows
+// Small shadows where things touch or nearly do - feet, bench legs, railings, leaves, hair and clothes -, which the
+// game's shadow maps (3 cascades over the whole view) are too coarse for: from each pixel a short ray through the scene
+// depth towards the sun (shaders.c contact.frag; the idea is Bend Studio's and others', the code our own).
+// How it reaches the picture: Z-A draws its sun shadows into a half-size R8 mask before the lighting, which reads it back
+// with the half-size depth beside it (two textureGathers, then a depth-weighted mean of the four) and uses the result
+// wherever the sun's own light is - every material, and nowhere else. So the lighting gets a twin (contact_prog): the
+// same translated shader, with one more texture, and each of the four mask texels it gathered lowered to the contact
+// shadow of its own pixel where that is darker. Their mean is then min(game's shadow, contact shadow) at full size:
+// lamp light untouched, nothing darkened twice, and ambient light as under the game's own shadows: untouched too, but for
+// material 5, whose base colour the shader itself lowers with min(mask, N.L). (Drawing the shadow into the mask itself would do without
+// a twin, at half the resolution: under DLSS Performance at 4K a mask texel is 4x4 pixels of the screen.)
+// The sun: the lighting's constant buffer 1 ("cb4"), row 0 the direction its light travels, rows 1.. its colours. The
+// same constants light the scene, so the ray can't go another way than the light (the moon at night: its own).
+// F1 > Contact shadows, off by default. Test switches: LARECOMP_CONTACT=0 / 1, _LENGTH (metres, 0.25), _THICKNESS (metres,
+// 0.05), _FULL (metres of the ray behind something for a full shadow, 0.035), _STEPS (the most a ray takes, 12),
+// _SHOT=<frame> (that frame's contact shadows alone -> build/contact.png).
+static bool contact_on(void) {  // (read once: asked on every draw)
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_CONTACT"); env = e ? atoi(e) != 0 : -1; }
+    return env >= 0 ? env : g_settings.contact_shadows;
+}
+
+// The lighting program pr's twin, or NULL: still building, or a shader without the mask's two gathers
+static Prog *contact_prog(Prog *pr) {
+    if (pr->contact_none) return NULL;
+    Prog *t = pr->contact;
+    if (!t) {
+        // the depth's gather, then the mask's: the only two the shader has
+        const char *src = pr->fi->msl, *g0 = src ? strstr(src, "textureGather(t") : NULL, *g1 = g0 ? strstr(g0 + 1, "textureGather(t") : NULL;
+        int td = g0 ? atoi(g0 + 15) : -1, tm = g1 ? atoi(g1 + 15) : -1;
+        const char *end = g1 ? strstr(g1, ", 0);") : NULL, *nl = g1 ? strchr(g1, '\n') : NULL, *mn = src ? strstr(src, "\nvoid main") : NULL;
+        const NvnTexEntry *ed = td >= 0 ? gtao_tex_entry(pr->fi, td) : NULL, *em = tm >= 0 ? gtao_tex_entry(pr->fi, tm) : NULL;
+        if (g1 && (!ed || !em)) return NULL;  // (nothing bound there now: asked again at the next lighting)
+        if (g1 && (!renderer_format_is_depth(ed->tex->format) || em->tex->format != 0x01)) return NULL;  // (a stand-in: the same)
+        if (!g1 || strstr(g1 + 1, "textureGather(") || !end || !nl || end > nl || strncmp(g1 - 9, "vec4 t = ", 9) || !mn || mn > g0 || pr->fi->ntex >= 60) {
+            pr->contact_none = true;
+            LOG("[contact] lighting fs %016llx: not the sun shadow mask it expects, no contact shadows with it\n", (unsigned long long)g_cur_fs_hash);
+            return NULL;
+        }
+        t = calloc(1, sizeof *t);
+        t->vi = pr->vi, t->fi = malloc(sizeof *t->fi);
+        *t->fi = *pr->fi;
+        size_t n = strlen(src) + 256;
+        char *m = t->fi->msl = malloc(n);
+        end += 5;
+        int b = 32 + pr->fi->ntex;  // (stage_set binds it: the first texture past the shader's own)
+        snprintf(m, n, "%.*s\nlayout(set = 1, binding = %d) uniform sampler2D contact_;%.*s t = min(t, vec4(texelFetch(contact_, ivec2(gl_FragCoord.xy), 0).r));%s",
+                 (int)(mn - src), src, b, (int)(end - mn), mn, end);
+        for (int i = 0; i < 2; i++) t->code[i] = pr->code[i], t->cmax[i] = pr->cmax[i], t->hash[i] = pr->hash[i], t->fp[i] = pr->fp[i];
+        t->vkey = pr->vkey, t->fkey = pr->fkey, t->prep_vh = pr->prep_vh, t->prep_fh = pr->prep_fh;
+        t->vs_uses_vid = pr->vs_uses_vid;
+        // (a name of its own: a crash in the driver over it, or a GPU fault soon after its first use, puts both hashes in
+        // cache/gpu_bad_shaders - the game's own lighting must not be the one refused from then on)
+        t->hash[1] ^= 0x636f6e74616374;
+        t->contact_twin = true;
+        pr->contact = t, pr->contact_mask = tm;
+        LOG("[contact] lighting fs %016llx: its sun shadow mask is texture %d\n", (unsigned long long)g_cur_fs_hash, tm);
+        run_job(compile_program, t, &t->state);
+    }
+    return atomic_load(&t->state) == 1 ? t : NULL;
+}
+
+// The pipeline pp (of a lighting program) with the program's twin; NULL: not built yet
+static Pipe *contact_pipe(Pipe *pp) {
+    Prog *t = contact_prog(pp->k.prog);
+    if (!t) return NULL;
+    Pipe *c = pp->contact;
+    if (!c) {
+        pp->contact = c = calloc(1, sizeof *c);
+        c->k = pp->k, c->k.prog = t;
+        run_job(build_pipeline, c, &c->state);
+    }
+    return atomic_load(&c->state) == 1 ? c : NULL;
+}
+
+// The inverse of a 4x4 matrix (Gauss-Jordan, in double: the world is kilometres wide); false: it has none
+static bool mat4_inverse(const float *m, double out[4][4]) {
+    double a[4][8];
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 8; j++) a[i][j] = j < 4 ? m[i * 4 + j] : i == j - 4;
+    for (int c = 0; c < 4; c++) {
+        int p = c;
+        for (int i = c + 1; i < 4; i++) if (fabs(a[i][c]) > fabs(a[p][c])) p = i;
+        if (!(fabs(a[p][c]) > 1e-15)) return false;
+        for (int j = 0; j < 8; j++) { double x = a[c][j]; a[c][j] = a[p][j], a[p][j] = x; }
+        for (int i = 0; i < 4; i++) {
+            if (i == c) continue;
+            double f = a[i][c] / a[c][c];
+            for (int j = c; j < 8; j++) a[i][j] -= f * a[c][j];
+        }
+    }
+    for (int i = 0; i < 4; i++) for (int j = 0; j < 4; j++) out[i][j] = a[i][j + 4] / a[i][i];
+    return true;
+}
+
+// Before a lighting draw (outside any pass): the contact shadows for its camera and sun, into post image 14 (R8, the
+// scene's size; 13 before the noise is taken out). contact_view stays empty where there is nothing to do: off, no sun, no shadow mask from this scene.
+static void contact_before_lighting(Prog *pr) {
+    extern uint64_t renderer_exec_frame(void);
+    static uint64_t done;  // (the frame contact_view is of, + 1)
+    static float key[24];  // (... and its depth, camera and sun: a second scene in a frame has its own)
+    if (!contact_on()) { contact_view = VK_NULL_HANDLE, done = 0; return; }
+    NvnTexEntry *de = gtao_tex_entry(pr->fi, 1);
+    const Range *cam = &st.ubuf[1][2], *sun = &st.ubuf[1][1];
+    uint64_t frame = renderer_exec_frame();
+    float k[24] = {0};
+    bool ok = de && renderer_format_is_depth(de->tex->format) && de->tex->backend && cam->addr && cam->size >= 22 * 16 && sun->addr && sun->size >= 9 * 16;
+    if (ok) {
+        memcpy(k, (const float *)(uintptr_t)cam->addr + 12 * 4, 16 * sizeof(float));
+        memcpy(k + 16, (const void *)(uintptr_t)sun->addr, 3 * sizeof(float));
+        memcpy(k + 20, &de->tex, sizeof de->tex);
+    }
+    if (done == frame + 1 && !memcmp(k, key, sizeof key)) return;  // (this scene's: made already)
+    memcpy(key, k, sizeof key), done = frame + 1;
+    contact_view = VK_NULL_HANDLE;
+    if (!ok || !contact_prog(pr)) return;
+    // the mask: one drawn for this scene (half the depth's size), not a stand-in where the scene has no sun shadows
+    NvnTexEntry *me = gtao_tex_entry(pr->fi, pr->contact_mask);
+    if (!me || !me->tex->backend || !((TexBackend *)me->tex->backend)->scalable || me->tex->width * 2 != de->tex->width || me->tex->height * 2 != de->tex->height) return;
+    const float *l = k + 16, *col = (const float *)(uintptr_t)sun->addr + 4;
+    float len = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]), lum = 0;
+    for (int i = 0; i < 6; i++) for (int c = 0; c < 3; c++) lum = fmaxf(lum, col[i * 4 + c]);  // (one colour a kind of material)
+    if (!(len > 0.1f && len < 10) || !(lum > 0.001f)) return;  // (no sun)
+    float m[16], ju, jv, flip = gtao_env("LARECOMP_GTAO_FLIPY", -1.0f);
+    memcpy(m, k, sizeof m);
+    // (DLSS / FSR's jitter, as gtao_before_lighting: with it in the matrix, the pixels its inverse gives are the drawn ones)
+    if (scene_jitter(&ju, &jv)) for (int r = 0; r < 4; r++) m[12 + r] -= 2 * ju * m[r] + 2 * jv * flip * m[4 + r];
+    double inv[4][4];
+    if (!mat4_inverse(m, inv)) return;
+    VkImageView dv = vk_view(de->tex, &de->view, de->has_view, false, pr->fi->tex[1].type), nv = VK_NULL_HANDLE;
+    VkImageView mv = vk_view(me->tex, &me->view, me->has_view, false, pr->fi->tex[pr->contact_mask].type);
+    for (int i = 2; i < pr->fi->ntex && !nv; i++) {  // (the G-buffer's normals: gtao_before_lighting)
+        NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
+        if (e && e->tex->format == 0x25 && e->tex->width == de->tex->width && e->tex->height == de->tex->height)
+            nv = vk_view(e->tex, &e->view, e->has_view, false, pr->fi->tex[i].type);
+    }
+    if (!dv || !nv || !mv) return;
+    TexBackend *db = de->tex->backend, *mb = me->tex->backend;
+    uint32_t cw, ch, mw, mh;
+    // (gtao.fx / fy are put back: with two lit scenes in a frame, GTAO's and the water's are the first one's to the end)
+    const float fx = gtao.fx, fy = gtao.fy;
+    lighting_region(de, &cw, &ch);
+    gtao_content(mb, &mw, &mh);
+    gtao.fx = fx, gtao.fy = fy;
+    // pc: r0..r2 what a metre along world x, y, z adds to a point's clip x, y and w (each row's .xyw), and in their last
+    // place 1 / w's factor and constant in the depth, and the thickness; dir the same for a metre towards the sun, and the
+    // ray's length; sun the direction to it, and the ndc y sign; sz the picture and the mask in texels; prm the most
+    // pixels a ray takes, its most steps, how much of it (metres) behind something is a full shadow, a metre's height at
+    // w = 1 in pixels; noise its pattern
+    float pc[32] = {0}, to[3] = {-l[0] / len, -l[1] / len, -l[2] / len}, rays;
+    static const int xyw[3] = {0, 1, 3};
+    for (int r = 0; r < 3; r++) for (int c = 0; c < 3; c++) pc[r * 4 + c] = (float)inv[r][xyw[c]], pc[12 + c] += to[r] * (float)inv[r][xyw[c]];
+    pc[3] = m[11], pc[7] = m[15];
+    pc[11] = gtao_env("LARECOMP_CONTACT_THICKNESS", 0.05f);
+    pc[15] = gtao_env("LARECOMP_CONTACT_LENGTH", 0.25f);
+    memcpy(pc + 16, to, sizeof to);
+    pc[19] = flip;
+    pc[20] = (float)cw, pc[21] = (float)ch, pc[22] = (float)mw, pc[23] = (float)mh;
+    pc[24] = 0.07f * (float)ch;
+    pc[25] = gtao_env("LARECOMP_CONTACT_STEPS", 12);
+    pc[26] = gtao_env("LARECOMP_CONTACT_FULL", 0.035f);
+    double up = sqrt(inv[0][1] * inv[0][1] + inv[1][1] * inv[1][1] + inv[2][1] * inv[2][1]);  // (clip y a metre up the picture)
+    pc[27] = (float)(up * 0.5 * ch);
+    ray_budget(1, 1, &rays, &pc[28]);
+    vk_end_pass();
+    VkCommandBuffer cb = vk_cmd();
+    TexBackend *raw = post_image_f(13, db->width, db->height, VK_FORMAT_R8_UNORM), *out = post_image_f(14, db->width, db->height, VK_FORMAT_R8_UNORM);
+    VkImageView in[3] = {dv, nv, mv};
+    post_pc_big = pc;
+    post_area_w = cw, post_area_h = ch;
+    post_pass(cb, "contact.frag", in, 3, raw, NULL, false);
+    post_pass(cb, "contact_blur.frag", (VkImageView[]){post_view(raw), dv}, 2, out, NULL, false);
+    post_area_w = post_area_h = 0;
+    post_pc_big = NULL;
+    contact_view = post_view(out);
+    static int nlog;
+    static uint32_t lw, lh;
+    if (nlog < 12 && (cw != lw || ch != lh))
+        nlog++, lw = cw, lh = ch, LOG("[contact] on: %ux%u of %ux%u, mask %ux%u, to the sun (%.2f, %.2f, %.2f)\n", cw, ch, db->width, db->height, mw, mh,
+                                      to[0], to[1], to[2]);
+    static long shot = -1;
+    if (shot < 0) { const char *e = getenv("LARECOMP_CONTACT_SHOT"); shot = e ? atol(e) : 0; }
+    if (shot && frame >= (uint64_t)shot) shot = 0, renderer_save_texture_tex(out, "build/contact.png");
 }
 
 // ================================================================== water reflections

@@ -1584,6 +1584,14 @@ static void tab_display(bool in_game) {
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
     }
+    if (!la)  // (Pokémon Z-A's lighting only: vulkan/exec.c contact_before_lighting)
+        opt_toggle(TR("Contact shadows", "Sombras de contato"), &g_settings.contact_shadows, false,
+                   TR("Adds small sun shadows where things touch or nearly do: under feet, benches and railings, between "
+                      "leaves, and under hair and clothes. The game's own shadows are too coarse to show these.\n"
+                      "CPU: none. GPU: very low.",
+                      "Adiciona pequenas sombras do sol onde as coisas se tocam ou quase: sob pés, bancos e grades, entre "
+                      "folhas e sob cabelos e roupas. As sombras do próprio jogo são grosseiras demais para mostrar isso.\n"
+                      "CPU: nenhum. GPU: muito baixo."));
 #ifndef __APPLE__
     {   // (runtime/nvn/vulkan/exec.c post_process)
         const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};

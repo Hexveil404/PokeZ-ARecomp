@@ -35,6 +35,7 @@ harness = r'''
 #define setenv(k, v, o) _putenv_s(k, v)  // (MinGW has no setenv)
 #endif
 #define FRAMES 3
+#define SLOTS FRAMES  // (more of them with frame generation: a window image each for its made frames)
 #define LOG(...) fprintf(stderr, __VA_ARGS__)
 #define VK_CHECK(x) do { VkResult r_ = (x); assert(r_ == VK_SUCCESS); } while (0)
 static struct { VkDevice dev; uint32_t qfam; VkFormat sc_format; VkExtent2D sc_extent; VkImageView sc_views[8]; } g_vk = {

@@ -61,6 +61,9 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Internal resolution from 25% up to 4x (1x = 1080p), plus Dynamic and Match display
 - Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
+- Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
+  card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
+  to `lasrecomp.exe`
 
 **Graphics** (all optional, off by default)
 - Upscaling with AMD FSR 1, anti-aliasing with SMAA or AMD FSR 2 (temporal), sharpening
@@ -513,4 +516,8 @@ Direct3D 12 Agility SDK's `D3D12Core.dll` (Microsoft's redistributable files, un
 `runtime/vk_dlaa.c` (MIT). DLAA uses NVIDIA DLSS: `nvngx_dlss.dll` is NVIDIA's (NVIDIA RTX SDK license) and isn't
 included; NVIDIA, DLSS, DLAA and Reflex are trademarks of NVIDIA Corporation. NVIDIA Reflex
 (`runtime/nvn/vulkan/reflex.c`) is adapted from [mkw-recomp](https://github.com/adriadam10/mkw-recomp)'s
-`vk_reflex.c` and `vk_reflex_frame.c` (MIT, © 2026 Adrià; the notice is in the file).
+`vk_reflex.c` and `vk_reflex_frame.c` (MIT, © 2026 Adrià; the notice is in the file). Frame generation's shaders
+(`runtime/nvn/vulkan/framegen_glsl.h`) are mkw-recomp's too, after
+[SkyboundTotk](https://github.com/NotRexed/SkyboundTotk)'s (MIT, © 2026 Adrià, © 2026 NotRexed; the notice is in the
+file). DLSS Frame Generation (`dlaa.c` as well) follows mkw-recomp's `vk_temporal.c`; `nvngx_dlssg.dll` is NVIDIA's (same
+license as `nvngx_dlss.dll`) and isn't included either.

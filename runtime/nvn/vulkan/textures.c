@@ -232,26 +232,28 @@ static bool tex_scalable(const NvnTexture *t) {
 // Shadow maps (square depth render targets, also arrays: Pokemon Z-A's cascades are 1024x1024 x 3) keep the game's size
 // at any render scale, so their texels get bigger on screen as the image gets sharper: soft, blocky shadow edges at
 // 1.5x-4x. F1 > Shadow resolution (shadow_resolution in the ini; LARECOMP_SHADOW_SCALE=<1-4> overrides it): they're
-// drawn at that many times the size instead, from the next start (the size is taken once, before the first one is
-// made). Shaders sample them with normalized coordinates (texel-based reads get the scale like the HD pack's textures:
+// drawn at that many times the size instead. A change is taken between two frames, and each map made anew at its next
+// use (tex_backend), as the screen's targets are at another output resolution. Shaders sample them with normalized coordinates (texel-based reads get the scale like the HD pack's textures:
 // renderer_texture_scale), and their passes' viewports follow it as for the scaled targets. A colour target drawn in
 // the same pass must have the same size (Z-A's: an 8-bit 1024x1024 x 3 next to the cascades - left as it was, only a
 // quarter of the bigger map was drawn), so square render-target arrays of 2-4 layers are scaled too, depth or not.
 // Z-A at 4x: 4096x4096 x 3, ~240 MB of GPU memory for the two (15 MB at the game's size); RTX 4060, 1.5x, the shadow
 // passes 3.1-3.4 -> 3.7 ms a frame. 1 (the game's size) by default.
+static uint8_t g_shadow_res;  // this frame's (0: before the first one)
+void renderer_shadow_frame(void) {  // (the present, with the frame's scale)
+    static int env = -1;
+    if (env < 0) { const char *e = getenv("LARECOMP_SHADOW_SCALE"); env = e ? atoi(e) : 0; }
+    int k = env ? env : g_settings.shadow_res;
+    g_shadow_res = (uint8_t)(k < 1 ? 1 : k > 4 ? 4 : k);
+}
 static float tex_shadow_scale(const NvnTexture *t) {
-    static int k = -1;
-    if (k < 0) {
-        const char *e = getenv("LARECOMP_SHADOW_SCALE");
-        k = e ? atoi(e) : g_settings.shadow_res;
-        if (k < 1) k = 1;
-        if (k > 4) k = 4;
-    }
+    if (!g_shadow_res) renderer_shadow_frame();
+    int k = g_shadow_res;
     if (k == 1 || !(t->flags & 8) || t->samples > 1 || t->width != t->height || t->width < 256 || t->width * k > 8192) return 1;
     bool array = t->target == 4 && t->depth >= 2 && t->depth <= 4;
     if (!array && !(t->target == 1 && renderer_format_is_depth(t->format))) return 1;
     static int nlog;
-    if (nlog++ < 4) LOG("[vk] shadow map %s %ux%u (%u layers) drawn at %ux%u\n", renderer_format_is_depth(t->format) ? "depth" : "colour", t->width, t->height, t->target == 4 ? t->depth : 1,
+    if (nlog++ < 12) LOG("[vk] shadow map %s %ux%u (%u layers) drawn at %ux%u\n", renderer_format_is_depth(t->format) ? "depth" : "colour", t->width, t->height, t->target == 4 ? t->depth : 1,
                         t->width * k, t->height * k);
     return (float)k;
 }
@@ -492,6 +494,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         ai.flags = 0;
         r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
     }
+    if (r != VK_SUCCESS && b->shadow_k > 1) {  // (F1 > Shadow resolution raised with the video memory full: the game's own size)
+        LOG("[vk] no memory for a shadow map of %ux%u (%d): drawn at the game's size\n", ci.extent.width, ci.extent.height, r);
+        b->shadow_k = 1;
+        create_image(t, b);
+        return;
+    }
     if (r != VK_SUCCESS) {
         // (the Vulkan side too: a driver can refuse a format / usage / tiling combination with "out of device memory",
         // issue #45 - a GTX 1060 failing a 1920x1080 image with plenty of memory free)
@@ -618,12 +626,21 @@ static TexBackend *tex_backend(NvnTexture *t) {
             destroy_image(b);
             create_image(t, b);
         }
+        if (b->shadow_of != g_shadow_res) {  // F1 > Shadow resolution changed: a shadow map is made anew
+            float k = tex_shadow_scale(t);
+            b->shadow_of = g_shadow_res;
+            if (k != b->shadow_k) {
+                destroy_image(b);
+                b->shadow_k = k;
+                create_image(t, b);
+            }
+        }
         return b;
     }
     vk_collect_dead();
     b = calloc(1, sizeof *b);
     b->scalable = tex_scalable(t);
-    b->shadow_k = tex_shadow_scale(t);
+    b->shadow_k = tex_shadow_scale(t), b->shadow_of = g_shadow_res;
     create_image(t, b);
     t->backend = b;
     live_add(t, b);

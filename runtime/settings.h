@@ -38,6 +38,7 @@ bool gpu_feature_on(int feature, const char *env);
 void gpu_compat_note(int feature, bool on);
 extern signed char g_gpu_compat_auto[];  // (per GPU_*: what Auto came to, 0 / 1; -1: not decided yet, or not on Auto)
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
+enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS, FG_ENGINE_BUILTIN };  // (Settings.fg_engine; auto: DLSS where it runs and makes as many)
 enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4 };  // (Settings.taa)
 enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
@@ -85,8 +86,10 @@ typedef struct {
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
     bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
+    int frame_generation; // vulkan/framegen.c: 0 off, 2 .. 4: frames shown for each of the game's
+    int fg_engine;       // ... and what makes them, FG_ENGINE_*
     int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost
-    int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
+    int opmode;     // the mode the game is told it runs in, at once (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
@@ -99,7 +102,7 @@ typedef struct {
     bool water_vivid;    // water: a more turquoise, slightly glowing look (stylized; off: the game's colours)
     int tex_hd_cache_mb;    // HD pack images kept in memory once read (MB; 0: none): vulkan/textures.c hd_pending_process
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
-    int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
+    int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size (vulkan/textures.c)
     int shadow_sharp;  // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
@@ -166,13 +169,15 @@ typedef struct {
                       // rt_za_smooth_anim). On by default; LARECOMP_SMOOTH_ANIM=0 / 1 overrides it at load.
     bool full_detail; // Pokémon Z-A: every model at its full detail at any distance (cache/maxlod, made from the
                       // player's game files by zaprompts --maxlod: runtime/ui/launcher.mm launcher_maxlod_kick;
-                      // layered by runtime/services/fs.c). Off by default (GPU time); from the next start. #190
+                      // layered by runtime/services/fs.c, from the next start). 2.0.2: at once, without files
+                      // (runtime/hle/detail.c). Off by default (GPU time). #190
     int draw_dist;    // Pokémon Z-A: the world's LOD / culling distances in percent (100: the game's; 150, 200, 300):
                       // cache/drawdist, made from the player's files by zaprompts --drawdist (runtime/ui/launcher.mm
-                      // launcher_drawdist_kick), layered by runtime/services/fs.c. From the next start. #190
+                      // launcher_drawdist_kick), layered by runtime/services/fs.c, from the next start. 2.0.2: at once,
+                      // without files (runtime/hle/distances.c). #190
     int appear_dist, load_dist;  // Pokémon Z-A: how near the player must be for people, Pokémon and items to appear, and
                       // for pieces of the world to load, in percent (100: the game's; 150, 200, appear also 300): cache/popin,
-                      // made as cache/drawdist is (tools/za/pop_in.py). From the next start.
+                      // made as cache/drawdist is (tools/za/pop_in.py), from the next start. 2.0.2: at once, as above
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts
                           // --content: runtime/ui/launcher.mm launcher_content_kick; layered by runtime/services/fs.c).

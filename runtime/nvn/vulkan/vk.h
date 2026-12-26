@@ -127,12 +127,13 @@ void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);
 #define VK_CHECK(x) do { VkResult r_ = (x); if (r_ != VK_SUCCESS) { if (r_ == VK_ERROR_DEVICE_LOST) vk_device_fault_report(); \
     FATAL("%s failed: %d (%s:%d)\n", #x, r_, __FILE__, __LINE__); } } while (0)
 
+enum { SC_MAX = 16 };  // (window images at most: a few, more with frame generation)
 typedef struct {
     VkInstance inst;
     VkPhysicalDevice phys;
     VkDevice dev;
     VkQueue queue;
-    uint32_t qfam;
+    uint32_t qfam, qfam_queues;  // (the family, and how many queues it has)
     uint32_t ts_bits;          // the queue's timestampValidBits (0: no timestamps)
     VmaAllocator vma;
     VkPhysicalDeviceProperties props;
@@ -167,16 +168,16 @@ typedef struct {
     VkFormat sc_format;
     VkExtent2D sc_extent;
     uint32_t sc_count;
-    VkImage sc_images[8];
-    VkImageView sc_views[8];
+    VkImage sc_images[SC_MAX];
+    VkImageView sc_views[SC_MAX];
     // HDR output (F1 > Video > HDR; device.c create_swapchain): the window's own images; sc_images / sc_views are then
     // SDR images everything draws into, turned into HDR at vk_frame_end (exec.c vk_hdr_encode)
     bool hdr, hdr_capable;  // (on; the display offers it now)
     VkFormat hdr_format;
     VkColorSpaceKHR hdr_space;
-    VkImage hdr_images[8];
-    VkImageView hdr_views[8];
-    VmaAllocation sdr_mem[8];
+    VkImage hdr_images[SC_MAX];
+    VkImageView hdr_views[SC_MAX];
+    VmaAllocation sdr_mem[SC_MAX];
     VkImage hdr_base;  // the window image before the overlay (vk_hdr_mark_base): what ImGui drew is told apart from it
     VmaAllocation hdr_base_mem;
     VkImageView hdr_base_view;
@@ -242,6 +243,7 @@ typedef struct TexBackend {
     int reg;  // slot in textures.c's live list + 1 (a reboot destroys them all)
     struct NvnTexture *owner;  // the texture it belongs to (the live list holds backends, not textures: #70)
     bool hd;  // replaced by an HD texture pack's image (textures.c): sx / sy = its size over the game's
+    uint8_t shadow_of;  // the Shadow resolution shadow_k was taken for (textures.c tex_backend: another one, made anew)
     float shadow_k;  // a shadow map drawn at shadow_k times the game's size (textures.c tex_shadow_scale): 0 / 1 = as is
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];

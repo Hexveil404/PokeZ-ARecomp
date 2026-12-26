@@ -427,7 +427,12 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
 }
 
 double output_scale_dynamic_factor(void) { return g_dyn; }
-bool output_scale_handheld(void) { return g_za_frame_hook && am_handheld(); }  // (the game's own image is 1280x720, not 1920x1080)
+// The game's own image is 1280x720 (handheld), not 1920x1080: as its last picture was, which follows the mode it was told
+// a frame or two later when that changes in play (services/am.c am_mode_frame)
+bool output_scale_handheld(void) {
+    extern int g_present_crop[4];
+    return g_za_frame_hook && (g_present_crop[3] > 0 ? g_present_crop[3] <= 720 : am_handheld());
+}
 double output_scale_dynamic_hold_fps(void) { return g_hold_dt > 0 ? 1000 / g_hold_dt : 0; }
 
 void output_scale_log(unsigned long long frame, double dw, double dh, const OutScale *o) {
@@ -472,7 +477,7 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     if (!reshape) shape = 1.0;
     // render height in units of the Switch's 1080 lines
     double h, dyn = 1.0;
-    bool hh = g_za_frame_hook && am_handheld();  // (Pokémon Z-A told it runs handheld: its image is 720 lines)
+    bool hh = output_scale_handheld();  // (Pokémon Z-A told it runs handheld: its image is 720 lines)
     const bool up = vk_taa_upscaling && vk_taa_upscaling();
     int mode = up ? g_settings.out_mode : g_settings.res_mode;
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,

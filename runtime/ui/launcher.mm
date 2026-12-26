@@ -945,6 +945,13 @@ static void xbox_layout_before_play(void) {
     rt_launcher_log("[launcher] Xbox battle layout: %s (zaprompts exit %d; textures/xbox-layout.log)\n",
             r == 0 ? "prepared" : "not prepared", r);
 }
+// Full-detail models, Draw, Appear and Loading distance: game version 2.0.2 has them at once, without files
+// (runtime/hle/detail.c, distances.c)
+static bool options_by_files(void) {
+    uint8_t id[8];
+    const char *v = read_build_id(g_root + "/exefs/main", id) ? build_version(id) : NULL;
+    return !v || strcmp(v, "2.0.2");
+}
 // F1 > Full-detail models (#190): cache/maxlod made from the player's own game files by zaprompts --maxlod
 // (tools/za/lod_mod.py: ~1100 models in ~2 min, in the background, ~2 MB) when the setting is on and there is none for
 // this game's data (cache/maxlod.src: the data's size and time; runtime/services/fs.c checks the version again before
@@ -970,7 +977,7 @@ static bool maxlod_current(void) {
 }
 extern "C" void launcher_maxlod_kick(void) {
     char tool[1100];
-    if (!g_settings.full_detail || g_root.empty() || g_maxlod_proc) return;
+    if (!g_settings.full_detail || g_root.empty() || g_maxlod_proc || !options_by_files()) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[64] = "", had[64] = "";
@@ -1486,7 +1493,8 @@ extern "C" int launcher_drawdist_state(void) {  // 0 nothing to do, 1 being made
 }
 extern "C" void launcher_drawdist_kick(void) {
     char tool[1100], fac[32];
-    if (g_settings.draw_dist == 100 || g_root.empty() || helper_busy(&g_drawdist_proc, g_drawdist_making == g_settings.draw_dist)) return;
+    if (g_settings.draw_dist == 100 || g_root.empty() || !options_by_files() ||
+        helper_busy(&g_drawdist_proc, g_drawdist_making == g_settings.draw_dist)) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[96] = "", had[96] = "";
@@ -1526,7 +1534,7 @@ extern "C" int launcher_popin_state(void) {  // 0 nothing to do, 1 being made, 2
 }
 extern "C" void launcher_popin_kick(void) {
     char tool[1100], fa[32], fl[32];
-    if ((g_settings.appear_dist == 100 && g_settings.load_dist == 100) || g_root.empty() ||
+    if ((g_settings.appear_dist == 100 && g_settings.load_dist == 100) || g_root.empty() || !options_by_files() ||
         helper_busy(&g_popin_proc, g_popin_making == popin_choice())) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");

@@ -63,6 +63,7 @@
 #include "../../settings.h"
 #include "../rqueue.h"
 #include "vk.h"
+#include "vk_framegen.h"
 
 uint64_t renderer_present_count(void);
 extern __thread uint64_t g_blocked_ns;  // (kernel.c: this thread's idle time)
@@ -72,6 +73,7 @@ static PFN_vkSetLatencySleepModeNV set_sleep_mode;
 static PFN_vkLatencySleepNV latency_sleep;
 static PFN_vkSetLatencyMarkerNV set_marker;
 static PFN_vkGetLatencyTimingsNV get_timings;
+static PFN_vkQueueNotifyOutOfBandNV notify_oob;
 
 static pthread_mutex_t sc_lock = PTHREAD_MUTEX_INITIALIZER;
 static VkSwapchainKHR sc;
@@ -85,11 +87,13 @@ static _Atomic int sleep_due;
 static _Atomic uint64_t tick, handed, id_of[16];
 static _Atomic uint64_t begun[16]; // the ids given a SIMULATION_START, by id % 16 (others get no marker)
 static _Atomic uint64_t paced[16]; // ... and those that waited for the cap then
+static _Atomic uint64_t input_at[16];
 static _Atomic uint64_t n_sleeps, sleep_ns, n_late, n_no_present, n_pending, n_busy, n_failed;
 
 static int wanted(void) {
     const char *e = ENV("LARECOMP_REFLEX");
     int m = e ? atoi(e) : g_settings.reflex;
+    if (m < 1 && vk_fg_want() > 1) m = 1;  // (frame generation shows the game's frames later: Reflex comes with it)
     return m < 0 ? 0 : m > 2 ? 2 : m;
 }
 static double report_every(void) {  // (seconds; 0: no report)
@@ -115,6 +119,7 @@ void vk_rfx_device(uint32_t revision) {
         latency_sleep = (PFN_vkLatencySleepNV)vkGetDeviceProcAddr(g_vk.dev, "vkLatencySleepNV");
         set_marker = (PFN_vkSetLatencyMarkerNV)vkGetDeviceProcAddr(g_vk.dev, "vkSetLatencyMarkerNV");
         get_timings = (PFN_vkGetLatencyTimingsNV)vkGetDeviceProcAddr(g_vk.dev, "vkGetLatencyTimingsNV");
+        notify_oob = (PFN_vkQueueNotifyOutOfBandNV)vkGetDeviceProcAddr(g_vk.dev, "vkQueueNotifyOutOfBandNV");
         if (set_sleep_mode && latency_sleep && set_marker && get_timings) rev = revision;
     }
     if (rev) LOG("[reflex] available: VK_NV_low_latency2 revision %u\n", rev);
@@ -196,8 +201,9 @@ void vk_rfx_quit(void) {
     atomic_store(&mode, 0);
 }
 
-void vk_rfx_lock(void) { if (rev) pthread_mutex_lock(&sc_lock); }
-void vk_rfx_unlock(void) { if (rev) pthread_mutex_unlock(&sc_lock); }
+// (without Reflex only frame generation presents on another thread than the one that acquires)
+void vk_rfx_lock(void) { if (rev || vk_fg_n() > 1) pthread_mutex_lock(&sc_lock); }
+void vk_rfx_unlock(void) { if (rev || vk_fg_n() > 1) pthread_mutex_unlock(&sc_lock); }
 
 // ================================================================== the frame
 bool vk_rfx_on(void) { return atomic_load(&mode) != 0 && atomic_load(&open_); }
@@ -275,10 +281,18 @@ static void mark_once(VkLatencyMarkerNV m, _Atomic uint64_t *last, uint64_t id) 
 }
 void vk_rfx_input(void) {
     static _Atomic uint64_t last;
-    if (atomic_load(&open_)) mark_once(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, &last, atomic_load(&tick));
+    if (!atomic_load(&open_)) return;
+    uint64_t id = atomic_load(&tick);
+    if (atomic_load(&last) != id) atomic_store(&input_at[id % 16], plat_now_ns());
+    mark_once(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, &last, id);
+}
+uint64_t vk_rfx_input_at(uint64_t id) {
+    return id && id <= atomic_load(&tick) && id + 16 > atomic_load(&tick) ? atomic_load(&input_at[id % 16]) : 0;
 }
 
 uint64_t vk_rfx_frame_id(uint64_t frame) { return atomic_load(&id_of[frame % 16]); }  // (too old: vk_rfx_present_start ignores it)
+
+uint64_t vk_rfx_frame_id_now(void) { return vk_rfx_on() ? vk_rfx_frame_id(vk_frame_counter()) : 0; }
 
 // The first submission after a present is the next one's (the presents are counted on this thread)
 void vk_rfx_submitted(void) {
@@ -314,6 +328,16 @@ void vk_rfx_present_start(uint64_t id) {
     mark(VK_LATENCY_MARKER_RENDERSUBMIT_END_NV, id);
     mark(VK_LATENCY_MARKER_PRESENT_START_NV, id);
 }
+
+// The presents of frame generation: the driver is told that the queue carries nothing but presents that aren't the
+// game's own steps, and each of them names the game's frame it comes from
+void vk_rfx_present_queue(VkQueue q) {
+    if (!rev || !notify_oob) return;
+    VkOutOfBandQueueTypeInfoNV ti = {.sType = VK_STRUCTURE_TYPE_OUT_OF_BAND_QUEUE_TYPE_INFO_NV, .queueType = VK_OUT_OF_BAND_QUEUE_TYPE_PRESENT_NV};
+    notify_oob(q, &ti);
+}
+void vk_rfx_late_present_start(uint64_t id) { mark(VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_START_NV, id); }
+void vk_rfx_late_present_end(uint64_t id) { mark(VK_LATENCY_MARKER_OUT_OF_BAND_PRESENT_END_NV, id); }
 
 static void report(void);
 void vk_rfx_present_end(uint64_t id) {

@@ -1325,15 +1325,6 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
                "layout(location = 0) out vec4 o;\n"
                "float view_w(ivec2 p) { return 1.0 / (texelFetch(t0, p, 0).r * pc.r0.w + pc.r1.w); }\n"
-               "float bias;\n"
-               // Is a point of the ray (clip x, y, w) behind a surface, but by no more than what is likely the thickness of what
-               // drew it? A person far in front of a wall doesn't shade it. (0 to 1: soft at both limits)
-               "float blocked(vec3 p) {\n"
-               "  vec2 q = (p.xy / p.z * vec2(1.0, pc.sun.w) * 0.5 + 0.5) * pc.sz.xy;\n"
-               "  if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.sz.xy))) return 0.0;\n"
-               "  float behind = p.z - view_w(ivec2(q));\n"
-               "  return smoothstep(bias, bias * 2.0, behind) * (1.0 - smoothstep(0.6, 1.0, behind / pc.r2.w));\n"
-               "}\n"
                "float march(ivec2 ip, float w) {\n"
                "  if (!(w > 0.0 && w < 150.0)) return 0.0;\n"  // (sky, far: a ray shorter than a few pixels)
                // the normal, as gtao.frag decodes it. Turned from the sun: none of its light there to take
@@ -1367,14 +1358,26 @@ static const char *builtin_src(const char *name, int *stage) {
                // pattern each frame. (Four starts by the pixel's place in a 2x2 block, and the block's mean, went with the
                // pixels, not with the scene: at 4K from 1080p the shadows' edges were combs, never averaged out.)
                "  float j = fract(52.9829189 * fract(dot(gl_FragCoord.xy + pc.noise * 5.588238, vec2(0.06711056, 0.00583715))));\n"
-               "  bias = px * 0.5 + w * 0.0005;\n"
-               // How much of the ray is behind something, prm.z metres of it for a full shadow, the far end counting less: a
-               // blade of grass takes a part of the light, a shoe all of it. (The first thing hit as a full shadow made lawns
-               // black and speckled.)
-               "  float shade = 0.0, each = len / (float(steps) * pc.prm.z);\n"
+               "  float bias = px * 0.5 + w * 0.0005, per = 1.0 / bias, thin = 2.5 / pc.r2.w;\n"
+               // the ray in pixels times w: a step's pixel is one division away
+               "  vec2 to = vec2(0.5, 0.5 * pc.sun.w) * pc.sz.xy;\n"
+               "  vec3 a = vec3(c.xy * to + 0.5 * pc.sz.xy * c.z, c.z), d = pc.dir.xyz * len;\n"
+               "  d = vec3(d.xy * to + 0.5 * pc.sz.xy * d.z, d.z);\n"
+               // How much of the ray is behind something, prm.z metres of it for a full shadow: a blade of grass takes a part of
+               // the light, a shoe all of it. (The first thing hit as a full shadow made lawns black and speckled.) Behind it,
+               // but by no more than what is likely the thickness of what drew it - a person far in front of a wall doesn't
+               // shade it -, soft at both limits, and the far end counting less: k, three smoothsteps in one
+               "  float shade = 0.0, each = len / (float(steps) * pc.prm.z), dt = 1.0 / float(steps);\n"
                "  for (int i = 0; i < steps && shade < 1.0; i++) {\n"
-               "    float t = (float(i) + j) / float(steps);\n"
-               "    shade += each * blocked(c + pc.dir.xyz * (len * t)) * (1.0 - smoothstep(0.4, 1.0, t));\n"
+               "    float t = (float(i) + j) * dt;\n"
+               "    vec3 p = a + d * t;\n"
+               "    vec2 q = p.xy / p.z;\n"
+               "    if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.sz.xy))) continue;\n"
+               "    float behind = p.z - view_w(ivec2(q)), x = behind * per - 1.0;\n"
+               "    if (x <= 0.0) continue;\n"
+               "    vec3 k = clamp(vec3(x, behind * thin - 1.5, (t - 0.4) / 0.6), 0.0, 1.0);\n"
+               "    k = k * k * (3.0 - 2.0 * k);\n"
+               "    shade += each * k.x * (1.0 - k.y) * (1.0 - k.z);\n"
                "  }\n"
                "  return fade * min(shade, 1.0);\n"
                "}\n"

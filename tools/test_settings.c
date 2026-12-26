@@ -41,7 +41,7 @@ int main(int argc, char **argv) {
         assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == (lcd ? 30 : 45));
         if (!strcmp(argv[2], "first") || lcd) {  // the first start: its own settings, saved
             assert(g_settings.video_rec == VREC_DONE && settings_deck_matches() && settings_video_matches_recommended(true));
-            assert(g_settings.res_mode == RES_MATCH && !g_settings.res_auto && g_settings.present_fifo && !g_settings.fps60);
+            assert(g_settings.res_mode == RES_MATCH && g_settings.res_auto && g_settings.present_fifo && !g_settings.fps60);
             assert(g_settings.fps_target == (lcd ? 0 : 45));
             assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)
@@ -61,6 +61,23 @@ int main(int argc, char **argv) {
         }
         settings_video_game(false);  // (a game version with 30 and 60 only)
         assert(g_video_rec.fps == 30 && settings_video_now(false).fps == 30);
+        return 0;
+    }
+    // The Steam Deck preset from one start to the next, on its own screen or on a TV (LARECOMP_VIDEO_DISPLAY): deck-screen
+    // <resolution it must have> <1: all of the preset is set> [the resolution the player then picks in F1 | "preset": F1's row]
+    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "deck-screen")) {
+        settings_load();
+        settings_resolve_defaults(true);
+        settings_video_recommend(&k_deck);
+        assert(!strcmp(settings_res_name(g_settings.res_mode), argv[2]));
+        assert(settings_deck_matches() == (atoi(argv[3]) == 1) && settings_video_matches_recommended(true) == (atoi(argv[3]) == 1));
+        if (argc == 5 && !strcmp(argv[4], "preset")) {
+            settings_deck_enter();
+            assert(settings_deck_matches() && g_settings.res_mode == g_default_res_mode);
+        } else if (argc == 5) {
+            g_settings.res_mode = !strcmp(argv[4], "1x") ? 1 : RES_MATCH, g_settings.res_auto = false;
+        }
+        settings_save();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "not-deck")) {  // the same GPU in another PC: as before

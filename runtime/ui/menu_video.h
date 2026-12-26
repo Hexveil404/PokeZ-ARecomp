@@ -278,13 +278,13 @@ static void row_preset(bool in_game, bool la) {
     const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
                           "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
                           "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets native "
-                          "resolution without upscaling, 45 FPS (30 on the Deck with an LCD screen), Smooth frame pacing, Anti-aliasing and "
+                          "resolution without upscaling (1x for a Deck on a bigger screen), 45 FPS (30 on the Deck with an LCD screen), Smooth frame pacing, Anti-aliasing and "
                           "Texture filtering.\n\n"
                           "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
                           "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
                           "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
                           "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta "
-                          "resolução nativa sem upscaling, 45 FPS (30 no Deck com tela LCD), Ritmo dos quadros Suave, Anti-aliasing e "
+                          "resolução nativa sem upscaling (1x para um Deck em uma tela maior), 45 FPS (30 no Deck com tela LCD), Ritmo dos quadros Suave, Anti-aliasing e "
                           "Filtragem de texturas.\n\n"
                           "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
     if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;

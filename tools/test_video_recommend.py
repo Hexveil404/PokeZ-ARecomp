@@ -98,6 +98,13 @@ PCS = [
     (DECK, (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),
     (DECK, (1280, 800, 60), MESA, ('Steam Deck', 'match', OFF, 100, 30), LCD),
     (DECK[:5] + (11,), (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),
+    # ... on a monitor or a TV: 1x, which is 1280x720 there, not two to eight times the pixels of its own screen
+    (DECK, (1920, 1080, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
+    (DECK, (1920, 1200, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1x', OFF, 100, 30), LCD),
+    (DECK, (1366, 768, 60), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),  # (hardly more than its own)
+    (DECK, (0, 0, 0), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),  # (not known: taken as 1920x1080)
     # a display that isn't known: as 1080p at 60 Hz
     (RTX4070, (0, 0, 0), RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
 ]

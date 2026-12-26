@@ -61,6 +61,20 @@ with tempfile.TemporaryDirectory() as directory:
             ini.write_text(before)
         subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck), check=True, capture_output=True)
         count += 1
+    # its Resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays
+    own, tv = '1280x800@90', '3840x2160@60'
+    for display, args, saved, before in [
+            (tv, ['1x', '1'], 'auto', shipped), (own, ['match', '1'], 'auto', None), ('1920x1080@60', ['1x', '1', '1x'], '1x', None),
+            (own, ['1x', '0'], '1x', None), (tv, ['1x', '1', 'match'], 'match', None), (tv, ['match', '0', 'preset'], 'auto', None),
+            (own, ['match', '1'], 'auto', None),
+            (tv, ['1x', '0'], 'auto', 'volume = 1\n'), (own, ['match', '0'], 'auto', None),  # (a file from before, unanswered)
+            (tv, ['2x', '0'], '2x', 'resolution = 2x\nvideo_recommended = done\n')]:
+        if before:
+            ini.write_text(before)
+        subprocess.run([str(exe), 'deck-screen', *args], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK='1',
+                                                                  LARECOMP_VIDEO_DISPLAY=display), check=True, capture_output=True)
+        assert f'resolution = {saved}\n' in ini.read_text(), (display, args, ini.read_text())
+        count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),

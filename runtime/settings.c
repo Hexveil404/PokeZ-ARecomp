@@ -204,7 +204,7 @@ void settings_resolve_defaults(bool integrated) {
 //   Medium  1920x1080 (the Switch's), 30 FPS, no such upscaler either
 //   High    1920x1080, 60 FPS
 //   Ultra   2880x1620, 60 FPS, or up to 120 on a faster display if upscaling makes room for it
-// A Steam Deck has its own, "Steam Deck" (deck_values): native resolution, 45 FPS (LCD: 30) and the effects it has room for.
+// A Steam Deck has its own, "Steam Deck" (deck_values): native resolution (1x on a TV), 45 FPS (LCD: 30) and the effects it has room for.
 // By its GPU alone it was Light.
 // The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
 // budget (rec_picture). Aiming at 60 on a PC that can't always hold it costs evenness, not speed: the game keeps its pace down to
@@ -264,7 +264,11 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const double shape = (double)r->w / r->h;
     const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
     r->up = VUP_OFF, r->share = 100;
-    if (p == VPROF_DECK) { r->size = r->res_mode = RES_MATCH; return; }
+    if (p == VPROF_DECK) {
+        // Native was measured on the Deck's own 1280x800. A TV or a monitor has 2 to 8 times its pixels: 1x there, 1280x720
+        r->size = r->res_mode = pc->deck != DECK_NO && (int64_t)r->w * r->h > 1280 * 800 * 11 / 10 ? 1 : RES_MATCH;
+        return;
+    }
     if (p == VPROF_LIGHT) {
         // 75% of the display, as always. A bigger display doesn't make the GPU faster (75% of 4K was 2.3 times the pixels
         // Medium draws): above 1080p or 1200 lines no more than 1x, which is 1280x720 on an integrated GPU
@@ -349,6 +353,11 @@ void settings_video_recommend(const VideoPc *gpu) {
     }
     VideoRec *r = &g_video_rec;
     settings_video_pick(&pc, r);
+    // A Deck goes from its own screen to a TV and back: a Resolution nobody chose goes with the display of each start
+    if (pc.deck != DECK_NO && r->profile == VPROF_DECK) {
+        g_default_res_mode = r->res_mode;
+        if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
+    }
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
         "%s, upscaling %s %d%%, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
@@ -875,7 +884,8 @@ static int deck_fps(void) { return deck_rate(deck_kind()); }
 // the game's own 20 (hle/characters.c).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get the 30 it holds.
 static void deck_values(Settings *s) {
-    s->res_mode = RES_MATCH, s->game_drs = false, s->taa = TAA_GAME, s->antialias = AA_OFF;
+    s->res_mode = g_video_rec.known && g_video_rec.profile == VPROF_DECK ? g_video_rec.res_mode : RES_MATCH, s->game_drs = false;
+    s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
     s->fps60 = s->fps60_lock = false, s->fps_target = deck_fps() == 30 ? 0 : deck_fps();
     s->present_fifo = true, s->frame_generation = 0;
@@ -886,7 +896,11 @@ static void deck_values(Settings *s) {
     s->draw_dist = 150, s->appear_dist = 200, s->load_dist = 100;
 }
 static bool g_deck_have;  // (settings_deck_enter's; applied any other way they are the player's, nothing to put back)
-void settings_deck_apply(void) { deck_values(&g_settings), g_settings.res_auto = false, g_deck_have = false; }
+void settings_deck_apply(void) {
+    deck_values(&g_settings);
+    g_settings.res_auto = settings_deck_model();  // (on a Deck "auto" goes with the display of each start: settings_video_recommend)
+    g_deck_have = false;
+}
 bool settings_deck_matches(void) {
     static Settings s;  // (the menu's thread only; static: large, and its padding is copied with it)
     memcpy(&s, &g_settings, sizeof s);

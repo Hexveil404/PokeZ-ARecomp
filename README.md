@@ -67,6 +67,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 
 **Graphics** (all optional, off by default)
 - Upscaling with AMD FSR 1, anti-aliasing with SMAA or AMD FSR 2 (temporal), sharpening
+- AMD FSR 3.1 (temporal), on Windows and Linux
 - Optional AMD FSR 4.1.2 temporal upscaling on Linux with a user-supplied FidelityFX provider (RDNA4; see
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - HDR output (HDR10 / scRGB)
@@ -497,7 +498,7 @@ They are separate projects: their issues and releases are on their own pages.
 - **Libraries**: [SDL 3](https://libsdl.org), [FFmpeg](https://ffmpeg.org), [Dear ImGui](https://github.com/ocornut/imgui),
   [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator),
   [shaderc](https://github.com/google/shaderc), [SMAA](https://github.com/iryoku/smaa), [ZstdSharp](https://github.com/oleg-st/ZstdSharp),
-  [AMD FidelityFX FSR 1 and FSR 2](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
+  [AMD FidelityFX FSR 1, FSR 2 and FSR 3.1](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
   [LibHac](https://github.com/Thealexbarney/LibHac), [Zig](https://ziglang.org) and the others listed in
   [docs/LASRecomp-README.md](docs/LASRecomp-README.md#license).
 - **HD texture pack** (made on the player's PC; nothing of these is included, they are downloaded when the player asks

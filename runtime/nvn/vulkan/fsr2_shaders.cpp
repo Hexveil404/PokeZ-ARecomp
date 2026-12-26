@@ -12,6 +12,7 @@
 #include <vector>
 #include "../../../third_party/fsr2/vk/shaders/ffx_fsr2_shaders_vk.h"
 
+#include "vk_fsr2.h"
 #include <stdarg.h>
 static void LOG(const char *fmt, ...) {  // (as runtime/rt.h rt_log: one write per line)
     char b[4096];
@@ -123,8 +124,10 @@ static const char *pass_source(FfxFsr2Pass pass) {
 extern "C" Fsr2ShaderBlobVK fsr2GetPermutationBlobByIndexVK(FfxFsr2Pass pass, uint32_t options) {
     static std::vector<Blob *> cache;
     Fsr2ShaderBlobVK out = {};
-    // (16-bit types: the device is made without shaderFloat16 / shaderInt16 - vulkan/device.c - so never those)
-    options &= ~(uint32_t)(FSR2_SHADER_PERMUTATION_FORCE_WAVE64 | FSR2_SHADER_PERMUTATION_ALLOW_FP16);
+    // (16-bit types: only where the device was made with them - vulkan/device.c, vk_fsr_fp16)
+    options &= ~(uint32_t)(FSR2_SHADER_PERMUTATION_FORCE_WAVE64 | (vk_fsr_fp16() ? 0 : FSR2_SHADER_PERMUTATION_ALLOW_FP16));
+    // (nor for the luminance pyramid: AMD left its 16-bit functions out, an #error)
+    if (pass == FFX_FSR2_PASS_COMPUTE_LUMINANCE_PYRAMID) options &= ~(uint32_t)FSR2_SHADER_PERMUTATION_ALLOW_FP16;
     Blob *b = NULL;
     for (Blob *c : cache)
         if (c->pass == (uint32_t)pass && c->options == options) b = c;

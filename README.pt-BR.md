@@ -65,6 +65,7 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Gráficos** (todos opcionais, desligados por padrão)
 - Upscaling com AMD FSR 1, anti-aliasing com SMAA ou AMD FSR 2 (temporal), nitidez
+- AMD FSR 3.1 (temporal), no Windows e no Linux
 - AMD FSR 4.1.2 temporal opcional no Linux com um provedor FidelityFX fornecido pelo usuário (RDNA4; veja
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - Saída HDR (HDR10 / scRGB)
@@ -453,7 +454,7 @@ São projetos à parte: problemas e versões deles ficam nas páginas de cada um
 - **Bibliotecas**: [SDL 3](https://libsdl.org), [FFmpeg](https://ffmpeg.org), [Dear ImGui](https://github.com/ocornut/imgui),
   [Vulkan Memory Allocator](https://github.com/GPUOpen-LibrariesAndSDKs/VulkanMemoryAllocator),
   [shaderc](https://github.com/google/shaderc), [SMAA](https://github.com/iryoku/smaa), [ZstdSharp](https://github.com/oleg-st/ZstdSharp),
-  [AMD FidelityFX FSR 1 e FSR 2](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
+  [AMD FidelityFX FSR 1, FSR 2 e FSR 3.1](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
   [LibHac](https://github.com/Thealexbarney/LibHac), [Zig](https://ziglang.org) e as outras listadas em
   [docs/LASRecomp-README.md](docs/LASRecomp-README.md#license).
 - **Pacote de texturas HD** (feito no PC do jogador; nada disto vem incluído, é baixado quando o jogador pede o pacote):

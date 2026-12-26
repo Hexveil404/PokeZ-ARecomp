@@ -29,8 +29,8 @@ bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
 void vk_fsr2_jitter(uint32_t index, uint32_t render_w, uint32_t out_w, float *jx, float *jy);
 bool vk_fsr2_stopped(void);  // (off after errors, until the settings change)
 void vk_fsr2_destroy(VkDevice dev);  // (its context and images; the next vk_fsr2_record makes them again - so FSR 3.1's and 4's)
-// AMD FSR 3.1's upscaler (fsr3.cpp), the same frame. available: its DLL loaded (Windows only) and its context hasn't
-// failed (logged; FSR 2 from then on)
+// AMD FSR 3.1's upscaler (fsr3.cpp), the same frame. available: its DLL loaded (Windows; built in on Linux) and its
+// context hasn't failed (logged; FSR 2 from then on)
 bool vk_fsr3_available(void);
 // (F1: opened - DLLs that didn't load are tried again, on the thread that uses them)
 void vk_fsr3_look_again(void);
@@ -48,6 +48,8 @@ void vk_fsr4_destroy(VkDevice dev);
 bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // (fsr2.cpp, for both) a log line as runtime/rt.h rt_log; an SDK's message as "[tag] error / warning: ..." (the first 50)
 void vk_fsr_log(const char *fmt, ...);
+// FSR 2's and 3.1's 16-bit shaders (AMD's FFX_HALF permutations): on GPUs of AMD's that have them (device.c, LARECOMP_FSR_FP16)
+bool vk_fsr_fp16(void);
 void vk_fsr_message(const char *tag, bool error, const wchar_t *m);
 
 #ifdef __cplusplus

@@ -32,6 +32,13 @@ Steam with Steam Input on, the game sees Steam's virtual Xbox controller (Xbox p
 If the AppImage won't start with a FUSE error, install your distribution's `fuse3` package, or run it with
 `APPIMAGE_EXTRACT_AND_RUN=1`. On a Steam Deck, put `APPIMAGE_EXTRACT_AND_RUN=1 %command%` in the game's launch options.
 
+### FSR 3.1 (Linux)
+
+F1 > Video > Temporal anti-aliasing > **AMD FSR 3.1** works without any file: AMD's FSR 3.1.4 source is built in
+(`third_party/fsr3`, from the FidelityFX SDK 1.1.4). If it can't start, FSR 2 is used and the log says why. On AMD cards FSR
+2 and 3.1 run their shaders in 16 bits where AMD's code has them: `LARECOMP_FSR_FP16=0` turns that off, `=1` turns it on for
+other cards.
+
 ### FSR 4.1.2 temporal upscaling (optional, Linux)
 
 F1 > Display > Upscaling > **AMD FSR 4.1.2** runs AMD's FSR 4.1.2 through a user-supplied Linux provider,
@@ -41,7 +48,7 @@ owner's FidelityFX SDK 2.4.0 copy and the signed AMD binaries/assets are not red
 
 The GPU must expose `VK_KHR_cooperative_matrix` and `VK_EXT_shader_float8` (RDNA4; the RX 9070 XT works). The device
 features are enabled on the first start when FSR 4 is selected. If the provider is missing or the GPU lacks the
-features, the game falls back to FSR 2 (FSR 3.1 on Windows) and logs why. `LARECOMP_FSR4=0` disables the request; `=1` requests it
+features, the game falls back to FSR 3.1 (built in) and logs why. `LARECOMP_FSR4=0` disables the request; `=1` requests it
 without changing the saved setting. FSR 4 currently receives neutral depth (the provider cannot use PokeZ's D32S8
 depth directly), so depth-based disocclusion is left to the model's color/motion-vector path.
 

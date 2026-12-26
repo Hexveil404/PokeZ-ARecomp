@@ -97,6 +97,7 @@ cp third_party/fonts/BIZUDPGothic/BIZUDPGothic-Regular.ttf "$D/"  # (game text f
 cp third_party/fonts/BIZUDPGothic/OFL.txt "$D/BIZUDPGothic-OFL.txt"
 cp third_party/fonts/DejaVu/DejaVuSans.ttf third_party/fonts/DejaVu/DejaVuSans-Bold.ttf "$D/"  # (last-resort fonts)
 cp third_party/fonts/DejaVu/LICENSE "$D/DejaVu-LICENSE.txt"
+cp third_party/fsr3/LICENSE.txt "$D/FidelityFX-LICENSE.txt"  # (FSR 3.1, built in)
 cp README.md LICENSE "$D/"  # (licenses and source links of the bundled components: README "License")
 [ -f README.pt-BR.md ] && cp README.pt-BR.md "$D/"
 mkdir -p "$D/docs" && cp docs/XBOX-ATTACK-LAYOUT.md "$D/docs/"

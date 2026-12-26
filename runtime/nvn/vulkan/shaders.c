@@ -917,6 +917,29 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n";
         return src ? src : (src = view_shader(body));
     }
+    // gtao_blur.frag so: t0 the raw AO, t1 the half-size depth (a 25th of the reads at full size: in the cache)
+    if (!strcmp(name, "gtao_vblur.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(pc.sz.zw) - 1;\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), far = length(ray_at(vec2(ip) * 2.0 + 0.5)), lim = -far / (0.03 * w * far + 0.01);\n"
+            "  vec4 sum = texelFetch(t0, ip, 0);\n"
+            "  float n = 1.0;\n"
+            "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+            "    if (x == 0 && y == 0) continue;\n"
+            "    ivec2 q = clamp(ip + ivec2(x, y), ivec2(0), last);\n"
+            "    float a = exp(abs(view_w(texelFetch(t1, q, 0).r) - w) * lim) / (1.0 + float(x * x + y * y) * 0.25);\n"
+            "    sum += texelFetch(t0, q, 0) * a;\n"
+            "    n += a;\n"
+            "  }\n"
+            "  o = sum / n;\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     if (!strcmp(name, "gtao_down.frag")) {  // t0 = the scene depth: half size, each 2x2's top-left depth (R32F)
         *stage = STAGE_FRAGMENT;
         static char *src;

@@ -11331,7 +11331,7 @@ static float gtao_env(const char *name, float def) {
 
 // The effects' passes in the camera's own axes (shaders.c view_common). LARECOMP_FX_LEAN=<bits>: which of them, the ones
 // before for the rest
-enum { FX_AO = 1 };
+enum { FX_AO = 1, FX_AO_BLUR };
 static bool fx_lean(int b) {
     static int on = -2;
     if (on == -2) on = ENV("LARECOMP_FX_LEAN") ? atoi(ENV("LARECOMP_FX_LEAN")) : -1;
@@ -11550,14 +11550,17 @@ static void gtao_before_lighting(Prog *pr) {
             post_pc_big = pc;
         } else post_pass(cb, pyr ? "gtao_p.frag" : "gtao_h.frag", in, 3, raw, NULL, false);
     } else post_pass(cb, "gtao.frag", in, 2, raw, NULL, false);
-    VkImageView bin[2] = {post_view(raw), dv};
-    post_pass(cb, "gtao_blur.frag", bin, 2, filt, NULL, false);
+    bool lean = gtao.lean && gtao.half_depth && fx_lean(FX_AO_BLUR);
+    const char *blur = lean ? "gtao_vblur.frag" : "gtao_blur.frag";
+    if (lean) post_pc_big = gtao.view;
+    VkImageView bin[2] = {post_view(raw), lean ? gtao.hdep : dv};
+    post_pass(cb, blur, bin, 2, filt, NULL, false);
     // a second pass of the filter (back into the raw image): the few steps of a wide radius leave blotches a single
     // 5x5 pass doesn't smooth (LARECOMP_GTAO_BLUR2=0: one pass)
     bool blur2 = gtao_env("LARECOMP_GTAO_BLUR2", 1) != 0 && pc[30] < 2;
     if (blur2) {
-        VkImageView bin2[2] = {post_view(filt), dv};
-        post_pass(cb, "gtao_blur.frag", bin2, 2, raw, NULL, false);
+        VkImageView bin2[2] = {post_view(filt), bin[1]};
+        post_pass(cb, blur, bin2, 2, raw, NULL, false);
     }
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;

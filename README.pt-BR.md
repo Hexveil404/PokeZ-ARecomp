@@ -36,6 +36,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - [Saves](#saves)
 - [Mods](#mods)
 - [Multiplayer (teste)](#multiplayer-teste)
+- [DirectX 12](#directx-12)
 - [Solução de problemas](#solução-de-problemas)
 - [Compilando o código-fonte](#compilando-o-código-fonte)
 - [Ferramentas de desenvolvimento](#ferramentas-de-desenvolvimento)
@@ -56,31 +57,34 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
-- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa
-- Upscaling com AMD FSR 2 ou 3.1 (qualquer placa) ou NVIDIA DLSS (placas RTX, com o arquivo da própria NVIDIA, não
-  incluído), de Native AA a Ultra Performance. AMD FSR 4.1.2 opcional no Linux com um provedor FidelityFX fornecido
+- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa, ajustada à janela com o AMD FSR 1
+- Upscaling com AMD FSR 2 ou 3.1 (qualquer placa) ou NVIDIA DLSS (placas RTX), de AA nativo a Ultra desempenho. O DLSS
+  precisa do `nvngx_dlss.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
+  [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). AMD FSR 4.1.2 opcional no Linux com um provedor FidelityFX fornecido
   pelo usuário (RDNA4; veja [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
-  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja [docs/linux.md](docs/linux.md))
+  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
+  [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas AMD cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
 
 **Tela**
-- Imagem mais larga ou mais alta sem esticar: Auto preenche a sua tela, ou escolha 4:3, 16:10, 16:9 ou 21:9, com um HUD
+- Imagem mais larga ou mais alta sem esticar: Auto preenche a sua tela (32:9 também), ou escolha 4:3, 16:10, 16:9 ou 21:9, com um HUD
   que pode ir até as bordas
 - Campo de visão de 60° a 110° (o do jogo é 66°)
+- As fotos tiradas no modo de foto do jogo são salvas como arquivos PNG em `screenshots/`
 - Saída HDR (HDR10 / scRGB)
 
-**Gráficos** (todos opcionais, desligados por padrão)
-- Uma **Predefinição gráfica** para as opções abaixo: Original, Médio, Alto ou Ultra
+**Gráficos** (todos opcionais; a maioria vem desligada)
+- Uma **Predefinição gráfica** para a maioria das opções abaixo: Original, Médio, Alto ou Ultra
 - Distância de visão até 3x: prédios, pessoas e Pokémon são desenhados, surgem e carregam mais longe, com até 40 pessoas
   e Pokémon ao mesmo tempo em vez de 20 (versão 2.0.2 do jogo). Modelos com detalhe total a qualquer distância
 - Sombras do sol mais nítidas e mais suaves, sombras de contato, oclusão de ambiente (GTAO) e luz indireta (GI em espaço
   de tela)
-- Reflexos, profundidade e cáusticas na água
+- Reflexos, profundidade e cáusticas na água, e uma cor mais viva
 - Filtragem de texturas de alta qualidade, SMAA e nitidez; a profundidade de campo e o bloom do jogo podem ser desligados
 - Pacotes de texturas HD (`textures/hd/`), e um feito no seu PC com seus próprios arquivos do jogo (Configurações >
   Avançado, Windows e Linux)
@@ -92,10 +96,15 @@ para *The Legend of Zelda: Link's Awakening*.
 - Todos os botões e teclas podem ser remapeados; os ícones dos botões seguem o seu controle (Xbox, PlayStation,
   Nintendo, Steam Deck, teclado)
 - Golpes por posição e encaixe do analógico direito no eixo; um toque rápido no analógico direito troca de alvo
+- Um primeiro passo mais rápido (versão 2.0.2 do jogo, desligado por padrão): o jogador se move no mesmo quadro que lê o
+  analógico. Coloque `first_step = 1` no `larecomp.ini`
 
 **Tela inicial**
 - Prepara o jogo a partir dos seus arquivos e compila uma única vez no seu PC
-- Gerenciador de mods (mods de romfs), importação / exportação de saves e backups
+- Escolhe as configurações de vídeo para o seu PC no primeiro início
+- Gerenciador de mods (mods de romfs), importação / exportação de saves e backups, perfis com saves e configurações próprios
+- Faz o pacote de texturas HD e grava uma sessão para relatar um bug. No Windows, também atualiza o ZA Recomp ou volta a
+  uma versão anterior
 - Inglês e português (Brasil)
 
 ## Requisitos
@@ -117,7 +126,8 @@ No Mac, use o [MonZaMac](https://github.com/lucabravi/MonZaMac), do
 
 **Como foi medido:** a partir dos `play.log` que os jogadores anexaram nas issues deste repositório (dezembro de 2026:
 310 logs, 45 PCs diferentes que jogaram pelo menos 5 minutos no mundo do jogo). Cada log registra a CPU, a RAM, a GPU e
-o driver do PC, e o FPS a cada 2 segundos; menus e telas de carregamento ficam de fora. Muitos PCs aparecem com
+o driver do PC, e o FPS a cada 2 segundos; menus e telas de carregamento ficam de fora. Os logs são de versões anteriores
+à v0.1.34, que deixou o jogo e várias opções gráficas mais rápidos. Muitos PCs aparecem com
 exatamente 30 FPS porque o FPS estava limitado a 30 (pelo jogador ou pelas configurações recomendadas), então nesses
 casos 30 é o que foi pedido, não necessariamente o limite da máquina.
 
@@ -135,8 +145,7 @@ Abaixo de 30 FPS nos logs: Radeon Vega integradas com pouca memória de vídeo r
 5700G: 26-27 FPS), Ryzen 5 7520U (~24 FPS), Intel HD Graphics 620 (~16 FPS) e a opção DirectX 12 em gráficos integrados
 AMD (~9 FPS).
 
-Problemas conhecidos em parte desse hardware: o FPS caindo em sessões longas em GPUs AMD (#340), o mundo escuro na Intel
-HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plus (#378).
+Problemas conhecidos em parte desse hardware: o mundo escuro na Intel HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plus (#378).
 
 ## Instalação
 
@@ -391,7 +400,8 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
   compilado com as correções para este jogo e incluído na pasta `dx12`, mais o Agility SDK do Direct3D 12 na pasta
   `D3D12`. Mantenha as duas pastas ao lado do `lasrecomp.exe`.
 - **Situação**: experimental, e feito para placas AMD - conte pra gente como roda na sua. Em placas NVIDIA e Intel o jogo
-  volta sozinho para o Vulkan: o DirectX 12 travou em algumas placas NVIDIA e desenhou os modelos errado em uma Intel.
+  volta sozinho para o Vulkan: o DirectX 12 congelou em uma RTX 4050 Laptop e desenhou os modelos errados em uma Intel
+  Arc. `LARECOMP_DX12=1` no ambiente mantém o DirectX 12 mesmo assim. O DLSS e a geração de quadros precisam do Vulkan.
 - **Primeiro início**: o primeiro início no DirectX 12 prepara uma vez os shaders que você já viu no jogo (pode levar
   alguns minutos); depois disso leva menos de um segundo.
 - **Logs**: o `logs/play.log` tem uma linha `graphics API: DirectX 12 (Dozen, ...)` quando ele está ligado.

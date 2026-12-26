@@ -284,7 +284,7 @@ player's own packages (base game + update).
 
 ### Known limitations and untested
 - Not yet tested: DualShock 4 and other controllers (rumble / LEDs / gyro need access to `/dev/hidraw*`, usually
-  Steam's udev rules), saving and loading, mods, other GPUs (AMD / NVIDIA desktop), long sessions, and the AppImage's
+  Steam's udev rules), saving and loading, mods, desktop GPUs of AMD and Intel, and the AppImage's
   own full setup flow ("Prepare the game": zaimport + lasgen + zig inside the app; it picks
   `min(cores, RAM GB - 2)` jobs, 5 on an 8 GB machine).
 - `za-default.ini` sets `resolution = 1.5x`, chosen for dedicated GPUs; on an integrated one `match` ran about 50 %

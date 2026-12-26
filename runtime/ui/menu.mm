@@ -97,7 +97,7 @@ static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen ke
 static std::atomic<bool> g_want_fullscreen_apply{false};
 
 struct QEvent {
-    enum { KEY, ANALOG, MOUSE_POS, MOUSE_BUTTON, WHEEL, TEXT } kind;
+    enum { KEY, ANALOG, MOUSE_POS, MOUSE_BUTTON, WHEEL, TEXT, RELEASE } kind;
     ImGuiKey key;
     bool down;
     float value, x, y;
@@ -113,6 +113,9 @@ static void push(const QEvent &e) {
     q_events.push_back(e);
     pthread_mutex_unlock(&q_lock);
 }
+// As the menu or the name entry comes up: nothing is held. They get no input while closed, so a stick or key let go of
+// then stayed down for ImGui, and the next time F1 opened its cursor ran on by itself.
+static void push_release() { QEvent q = {}; q.kind = QEvent::RELEASE; push(q); }
 
 // A line at the bottom of the screen for a few seconds, from any thread (runtime/hle/framepace.c: 60 fps turned off)
 static char g_notice_text[256];
@@ -199,6 +202,7 @@ static void set_open(bool open) {
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
     if (open) {
+        push_release();
         save_editor_on_open();
         static bool opened;  // the controller's cursor: the first tab (Controls) the first time this session, later the
         menu_tabs_focus(!opened);  // selected one
@@ -552,6 +556,7 @@ static void drain_events(ImGuiIO &io) {
         case QEvent::MOUSE_BUTTON: io.AddMouseButtonEvent(q.button, q.down); break;
         case QEvent::WHEEL: io.AddMouseWheelEvent(q.x, q.y); break;
         case QEvent::TEXT: io.AddInputCharactersUTF8(q.text); break;
+        case QEvent::RELEASE: io.ClearEventsQueue(); io.ClearInputKeys(); break;
         }
     }
 }
@@ -2397,6 +2402,7 @@ extern "C" int menu_keyboard_run(const char *initial, int min_len, int max_len, 
     g_kbd_max = max_units;
     g_kbd_min = min_units;
     ++g_kbd_sequence;
+    push_release();
     g_kbd = 1;
     // Re-present only while the game itself doesn't: a game with its own render thread (Pokémon Z-A) keeps presenting
     // (its menu_render draws this dialog), and two threads in the backend at once break it (ImGui, Vulkan)

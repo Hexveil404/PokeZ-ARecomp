@@ -94,13 +94,15 @@ static const char *heap_tracking_reason(void) { return "the guest heap is driver
 // (F1 > Compatibility, settings.h: Auto here; the GPU vendor: not AMD - its own default is off, tested below)
 enum { GPU_AUTO, GPU_ON, GPU_OFF, GPU_OVERLAP = 0, GPU_COMPAT_N = 8 };
 static struct { int gpu_compat[GPU_COMPAT_N]; } g_settings;
-static struct { struct { uint32_t vendorID; } props; } g_vk;
+static struct { struct { uint32_t vendorID; } props; bool radv; } g_vk;
+static void gpu_compat_note(int feature, bool on) { (void)feature; (void)on; }  // (settings.c: what Auto chose, for the menu)
 ''' + decide + r'''
 static bool xm_on(void) { return false; }  // (the transform feedback mirror: not part of this test)
 int main(int argc, char **argv) {
     assert(argc == 3);
     tracking = !strcmp(argv[1], "tracked") || !strcmp(argv[1], "amd");
-    if (!strcmp(argv[1], "amd")) g_vk.props.vendorID = 0x1002;
+    if (!strcmp(argv[1], "amd") || !strcmp(argv[1], "radv")) g_vk.props.vendorID = 0x1002;
+    g_vk.radv = !strcmp(argv[1], "radv");  // (Mesa's driver: on, and never tracked)
     bool want = !strcmp(argv[2], "on");
     assert(overlap_on() == want && overlap_on() == want);  // (decided once)
     printf("PASS: overlap %s, tracking %s, LARECOMP_GPU_OVERLAP=%s, LARECOMP_OVERLAP_WATCH=%s\n", want ? "on" : "off", tracking ? "yes" : "no",
@@ -157,6 +159,7 @@ static int pages_cpu_written(uint64_t addr, uint64_t size, uint32_t since, uint3
     return w;
 }
 static bool userptr;
+static bool gc_lazy;  // (the heap whole, not in lazy chunks)
 static bool overlap_on(void) { return true; }
 static uint64_t completed, pending = 1, issued, waited;
 static uint64_t vk_completed_seq(void) { return completed; }
@@ -508,6 +511,8 @@ with tempfile.TemporaryDirectory(prefix='vulkan-overlap-') as temporary:
             subprocess.run([str(exe), 'tracked', 'off'], check=True, timeout=10, env=dict(env, LARECOMP_OVERLAP_WATCH='0'))
             subprocess.run([str(exe), 'amd', 'off'], check=True, timeout=10, env=env)  # (AMD: off by default, #39)
             subprocess.run([str(exe), 'amd', 'on'], check=True, timeout=10, env=dict(env, LARECOMP_GPU_OVERLAP='1'))
+            subprocess.run([str(exe), 'radv', 'on'], check=True, timeout=10, env=env)  # (Mesa's driver for AMD: on)
+            subprocess.run([str(exe), 'radv', 'off'], check=True, timeout=10, env=dict(env, LARECOMP_GPU_OVERLAP='0'))
             continue
         if name == 'snap':  # the hash probe (watch off), the write watch, no tracking
             subprocess.run([str(exe)], check=True, timeout=10, env=dict(env, LARECOMP_OVERLAP_WATCH='0'))

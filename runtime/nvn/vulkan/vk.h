@@ -146,6 +146,7 @@ typedef struct {
     // Mesa's Dozen: Vulkan on Direct3D 12 (the driver's VK_DRIVER_ID_MESA_DOZEN). Its Direct3D rules where they differ
     // from what other drivers take (exec.c begin_pass)
     bool dozen;
+    bool radv;  // Mesa's RADV (VK_DRIVER_ID_MESA_RADV): AMD GPUs on Linux, the Steam Deck (exec.c overlap_on)
     // VK_EXT_vertex_input_dynamic_state (exec.c): the vertex layout is set per draw (vkCmdSetVertexInputEXT), not
     // baked into each pipeline - fewer pipelines. Off: no extension / feature, or LARECOMP_VK_DYN_VERTEX=0.
     bool vids;

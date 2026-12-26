@@ -54,12 +54,19 @@ PCS = [
     (RTX3060, (7680, 4320, 60), RUNS, ('High', '2x', DLSS, 50, 60)),
     # under 8 GB: rebuilt at 1.5x at the most
     (GTX1660, UHD, NO_FILE, ('High', '1.5x', FSR3, 67, 60)),
-    (GTX1650, QHD, NO_FILE, ('Medium', '1.5x', FSR3, 67, 30)),
+    # ... and Medium never: what that costs there isn't measured
+    (GTX1650, QHD, NO_FILE, ('Medium', '1x', OFF, 100, 30)),
+    (GTX1650, UHD, NO_FILE, ('Medium', '1x', OFF, 100, 30)),
+    ((NV, 'NVIDIA GeForce RTX 3050 Laptop GPU', 0, 4 * GB, 12, 16), QHD, RUNS, ('Medium', '1x', OFF, 100, 30)),
     # Ultra: about 1620p drawn, never less than 1.5x's picture; above 60 FPS with upscaling that draws less, a faster
     # display, 120 at the most, and 12 threads
     (RTX4070, FHD, RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
-    (RTX4070, (1920, 1080, 144), NO_FILE, ('Ultra', '1.5x', FSR3, 100, 60)),
-    (RTX4070, QHD, RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
+    (RTX4070, (1920, 1080, 144), NO_FILE, ('Ultra', '1.5x', FSR3, 67, 120)),
+    (RTX4070, (2560, 1440, 60), RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
+    (RTX4070, QHD, RUNS, ('Ultra', '1.5x', DLSS, 67, 120)),
+    (RTX4070, (2560, 1440, 72), RUNS, ('Ultra', '1.5x', DLSS, 67, 72)),
+    (RTX4070, (2560, 1440, 70), RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
+    (RTX4070[:4] + (8, 32), (2560, 1440, 144), RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
     (RTX4070, (3440, 1440, 100), RUNS, ('Ultra', '1.5x', DLSS, 67, 100)),
     (RTX4070, (3840, 2160, 165), RUNS, ('Ultra', '2x', DLSS, 67, 120)),
     (RTX4070, (3840, 2160, 75), NO_FILE, ('Ultra', '2x', FSR3, 67, 75)),
@@ -154,7 +161,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert rec == 2 and same and got['video_recommended'] == 'done'
     assert [got[k] for k in picture] == ['1.5x', '2x', 'dlss', '67', 'game', '100', 'off', '1', '120', '1'], got
     rec, same, got, _ = start(release, dlss=0, display=(2560, 1440, 144))
-    assert [got[k] for k in picture] == ['1.5x', 'match', 'fsr1', '67', 'fsr3', '100', 'off', '1', '0', '1'], got
+    assert [got[k] for k in picture] == ['1.5x', '1.5x', 'fsr1', '67', 'fsr3', '67', 'off', '1', '120', '1'], got
     rec, same, got, _ = start(release, display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='medium')
     assert [got[k] for k in picture] == ['1x', 'match', 'fsr1', '67', 'game', '100', 'smaa', '0', '0', '1'], got
     # Light: plain texture filtering, whatever the file had

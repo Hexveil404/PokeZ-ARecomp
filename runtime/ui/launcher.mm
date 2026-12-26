@@ -2759,8 +2759,8 @@ static bool video_prompt(float s) {
         }
         ImGui::Spacing();
         if (r->share < 100)
-            ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it, for more FPS.",
-                                      "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele, para mais FPS."));
+            ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it.",
+                                      "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele."));
         if (r->dlss_missing) {  // (said once, here: which file and where. dlaa.c looks for it there)
 #ifdef _WIN32
             ImGui::TextUnformatted(TR("Your card can also use NVIDIA DLSS: put NVIDIA's nvngx_dlss.dll next to lasrecomp.exe.",

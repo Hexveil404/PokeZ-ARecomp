@@ -201,7 +201,7 @@ void settings_resolve_defaults(bool integrated) {
 // CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
 // a budget of drawn pixels and a frame rate:
 //   Light   1440x810 (75% of a 1080p display), 30 FPS, plain texture filtering, never an upscaler that rebuilds
-//   Medium  1920x1080 (the Switch's), 30 FPS
+//   Medium  1920x1080 (the Switch's), 30 FPS, no such upscaler either
 //   High    1920x1080, 60 FPS
 //   Ultra   2880x1620, 60 FPS, or up to 120 on a faster display if upscaling makes room for it
 // The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
@@ -254,6 +254,9 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
 // The lines of F1's fixed Resolutions (docked: 1080 a step)
 static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
 
+// Above 60 FPS only where there is room for it: Ultra, a faster display, and the 12 threads the logs' 60 FPS had
+static bool room_above_60(const VideoPc *pc, int profile) { return profile == VPROF_ULTRA && pc->hz >= 72 && pc->threads >= 12; }
+
 static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const double shape = (double)r->w / r->h;
     const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
@@ -271,7 +274,8 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     // the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186, #364), and nobody knows yet why; nobody has
     // tried AMD's bigger cards on Linux, Intel's, Mesa's driver for NVIDIA or DirectX 12
     const int up = pc->dlss ? VUP_DLSS : pc->nvidia ? VUP_FSR3 : VUP_OFF;
-    if (up == VUP_OFF) return;
+    // (not for Medium: what rebuilding the picture costs isn't measured on cards that slow, and below 30 FPS the game slows down)
+    if (up == VUP_OFF || p == VPROF_MEDIUM) return;
     // The fixed size nearest to the display's lines, but no more than 4K, and 1.5x with less than 8 GB of video memory: a
     // picture rebuilt at 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms
     // (DLSS) - several times that on the cards that small. Not Native: the game starts in a 1280x720 window, and Native at
@@ -284,7 +288,7 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
     int q = 0;
     while (q < 3 && lines * shape * lines * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
-    if (!q && p == VPROF_MEDIUM) return;  // (nothing to gain: 1x and SMAA as before. Native AA isn't measured on cards that slow)
+    if (!q && room_above_60(pc, p)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
     r->up = up, r->size = size, r->share = pct[q];
     if (!q) r->res_mode = size;  // (Native AA is drawn at Resolution. Else that one stays for when upscaling is turned off)
 }
@@ -303,10 +307,9 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
     rec_picture(pc, r);
     r->fps_any = p >= VPROF_HIGH ? 60 : 30;
-    // Above 60 only where there is room for it: Ultra with upscaling that draws the world smaller (Native AA only adds
-    // work), a faster display, and the 12 threads the logs' 60 FPS had. F1's nearest rate below the display's, 120 at the most
+    // (and only with upscaling that draws the world smaller.) F1's nearest rate below the display's, 120 at the most
     static const int rates[] = {72, 75, 90, 100, 120};
-    for (int i = 0; i < 5 && p == VPROF_ULTRA && r->share < 100 && pc->threads >= 12; i++)
+    for (int i = 0; i < 5 && r->share < 100 && room_above_60(pc, p); i++)
         if (rates[i] <= pc->hz) r->fps_any = rates[i];
     r->fps = r->fps_any;
     r->aniso16 = p != VPROF_LIGHT;

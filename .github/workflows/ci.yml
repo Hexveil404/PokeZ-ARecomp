@@ -92,6 +92,8 @@ jobs:
         run: python3 tools/test_frame_step.py
       - name: Appear and loading distance, draw distance (made-up scene files)
         run: python3 tools/test_pop_in.py
+      - name: Loading distance on the city's blocks (made-up groups)
+        run: python3 tools/test_distances.py
       - name: Frame generation (rates, pacing, camera cuts)
         run: python3 tools/test_framegen.py
       - name: Update notes' game-code marker (the start screen's "compiled again" warning)

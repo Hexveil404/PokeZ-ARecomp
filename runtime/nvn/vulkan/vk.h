@@ -250,6 +250,8 @@ typedef struct TexBackend {
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
     uint8_t nview_fmt;
+    VkImageUsageFlags view_usage;  // an image shaders can store to: what its views in other formats are for (else 0)
+    struct TexBackend *store;  // the image shaders' stores by handle go to, copied from and to this one (vk_store_image)
 } TexBackend;
 
 static inline bool vk_format_is_srgb(VkFormat f) {
@@ -275,6 +277,9 @@ VkImageView vk_render_view(NvnTexture *t, const NvnTextureView *v, bool has_view
 VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uint32_t lv0, uint32_t nlv, uint32_t ly0,
                           uint32_t nly, VkComponentMapping sw, VkImageAspectFlags aspect);
 VkImageView vk_dummy_view(int textype);
+// The R32_UINT image a shader writes for the game's t (t's own, or one beside it: TexBackend.store). NULL: not possible
+TexBackend *vk_store_image(NvnTexture *t);
+VkImageView vk_store_view(TexBackend *b);  // (b NULL: a 1x1 stand-in)
 VkImageView vk_dummy_depth_view(int textype);  // shadow (depth compare) slots: 1x1 depth, cleared to 1.0
 bool vk_format_depth_compare(VkFormat f);  // SAMPLED_IMAGE_DEPTH_COMPARISON
 bool vk_tex_depth_compare(NvnTexture *t);  // t's image can be sampled with a depth compare

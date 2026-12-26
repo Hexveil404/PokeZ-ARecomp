@@ -139,6 +139,7 @@ python -I tools/devtools/analysis/cells.py tools/devtools/analysis build/fullcap
 | `LARECOMP_INPUT=<frame:BUTTON:frames,...>` | Scripted pad input. |
 | `LARECOMP_SHOT_AT=<frames>` | Saves the game image at those frames in `build/frames/`. |
 | `LARECOMP_SHADER_FLAT=0/1` | Straight-line shader form off / on. |
+| `LARECOMP_SHADER_IMAGES=0` | Images written by fragment shaders dropped (Z-A's own water reflections). |
 | `LARECOMP_SHADER_QUAD=0` | Derivatives through subgroup ids instead of quad operations. |
 | `LARECOMP_VK_INTEL_RENDER_PASSES=0/1` | Render passes instead of dynamic rendering. |
 | `LARECOMP_POOL_WATCH=<addr>:<len>` | Logs what changes a guest memory range. |

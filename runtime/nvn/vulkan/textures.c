@@ -445,6 +445,8 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     VkImageUsageFlags usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
     if (depthfmt) usage |= VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT;
     else if (format_supports(vf, VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT)) usage |= VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    // (written by a fragment shader by handle: vk_store_image. Every device can store to this format, and do atomics)
+    if (vf == VK_FORMAT_R32_UINT && type == VK_IMAGE_TYPE_2D && samples == 1 && maxwell_image_stores) usage |= VK_IMAGE_USAGE_STORAGE_BIT;
     VkImageCreateFlags flags = 0;
     if (!depthfmt) flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT;  // format views (NVN texture views, raw sRGB views)
     if (type == VK_IMAGE_TYPE_2D && layers >= 6 && tw == th && samples == 1) flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
@@ -518,6 +520,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         depthfmt = false;
     }
     b->format = vf;
+    b->view_usage = ci.usage & VK_IMAGE_USAGE_STORAGE_BIT ? ci.usage & ~VK_IMAGE_USAGE_STORAGE_BIT : 0;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
     b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
     b->base_type = type == VK_IMAGE_TYPE_1D ? (layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
@@ -587,6 +590,7 @@ static uint32_t level_w(const TexBackend *b, uint32_t lv) { uint32_t v = b->widt
 static uint32_t level_h(const TexBackend *b, uint32_t lv) { uint32_t v = b->height >> lv; return v ? v : 1; }
 
 static void destroy_image(TexBackend *b) {
+    if (b->store) destroy_image(b->store), free(b->store), b->store = NULL;
     views_forget(b);
     if (b->image || b->mem) defer((Dead){.img = b->image, .mem = b->mem});  // (never the same allocation twice)
     b->image = VK_NULL_HANDLE;
@@ -1827,6 +1831,9 @@ VkImageView vk_image_view(TexBackend *b, VkImageViewType type, VkFormat fmt, uin
     prof_views_created++;
     VkImageViewCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = b->image, .viewType = type,
                                 .format = fmt, .components = sw, .subresourceRange = {aspect, lv0, nlv, ly0, nly}};
+    // (a view has its image's usage unless it says otherwise, and sRGB for one can't be stored to)
+    VkImageViewUsageCreateInfo vu = {.sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO, .usage = b->view_usage};
+    if (b->view_usage && fmt != b->format) vi.pNext = &vu;
     VkImageView v;
     if (vkCreateImageView(g_vk.dev, &vi, NULL, &v) != VK_SUCCESS) {
         static int nfail;
@@ -2015,6 +2022,47 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     if (nlog++ < 30) LOG("[tex] type mismatch: want %d have %d (%ux%ux%u target %u fmt %#x layers %u)\n", want, have, t->width,
                          t->height, t->depth, t->target, t->format, b->layers);
     return vk_dummy_view(want_textype);
+}
+
+// Images shaders write by handle (exec.c store_begin): the shaders declare them all as r32ui, the one format every device
+// can store to. The game's R32_UINT images are written themselves. Its R11G11B10F ones (often not storable, and as
+// another format only with flags that cost their compression, or not at all on Direct3D 12) get an R32_UINT image beside
+// them, with their texels copied over before and after: same bits, any driver.
+static bool store_create(TexBackend *d, uint32_t w, uint32_t h, uint32_t layers) {
+    VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = VK_FORMAT_R32_UINT,
+                            .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = layers, .samples = VK_SAMPLE_COUNT_1_BIT,
+                            .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                                                       VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+    VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+    VkImage im;
+    VmaAllocation m;
+    if (vmaCreateImage(g_vk.vma, &ci, &ai, &im, &m, NULL) != VK_SUCCESS) return false;
+    *d = (TexBackend){.image = im, .mem = m, .format = ci.format, .base_type = VK_IMAGE_VIEW_TYPE_2D_ARRAY, .width = w, .height = h,
+                      .depth = 1, .layers = layers, .levels = 1, .samples = 1, .aspect = VK_IMAGE_ASPECT_COLOR_BIT, .gpu_owned = true};
+    vk_image_init_layout(vk_upload_cmd(), im, d->aspect);
+    return true;
+}
+
+TexBackend *vk_store_image(NvnTexture *t) {
+    TexBackend *b = vk_tex(t, false);  // (its contents from the CPU first, if it has any: a shader may write a part)
+    if ((t->target != 1 && t->target != 4) || b->scalable || b->samples != 1 || b->hd || b->shadow_k > 1) return NULL;
+    if (b->format == VK_FORMAT_R32_UINT) return b->view_usage ? b : NULL;
+    if (b->format != VK_FORMAT_B10G11R11_UFLOAT_PACK32) return NULL;
+    if (!b->store) {
+        TexBackend *d = calloc(1, sizeof *d);
+        if (!store_create(d, b->width, b->height, b->layers)) { free(d); return NULL; }
+        b->store = d;
+    }
+    return b->store;
+}
+
+VkImageView vk_store_view(TexBackend *b) {
+    static TexBackend none;
+    if (!b) {
+        if (!none.image && !store_create(&none, 1, 1, 1)) return VK_NULL_HANDLE;
+        b = &none;
+    }
+    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D_ARRAY, VK_FORMAT_R32_UINT, 0, 1, 0, b->layers, IDENTITY, VK_IMAGE_ASPECT_COLOR_BIT);
 }
 
 // 1x1 black textures for unbound slots, per type

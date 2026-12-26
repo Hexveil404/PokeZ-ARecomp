@@ -292,6 +292,38 @@ VkDescriptorSetLayout vk_set_layout(const VkBindingInfo *b, int n, uint32_t set,
 }
 
 // ================================================================== built-in shaders
+// The lighting effects' marches and filters in the camera's own axes (exec.c view_camera): a point is xy across and down
+// the picture, z ahead of the camera, in metres from it. A full-size pixel p of depth d lies at (p * k + ray.xy, 1) * w,
+// w = 1 / (d * ray.z + ray.w): no matrix, and no division but that one. x, y, z: those axes in the world (.w of x and y: k);
+// sz: the picture's size and its half's; m, n: each pass's own. pyr_size, pyr_place: the smaller copies beside a
+// half-size image, as gtao_common's
+static const char view_common[] =
+    "#version 450\n"
+    "layout(push_constant) uniform P { vec4 x, y, z, ray, sz, m, n; } pc;\n"
+    "layout(location = 0) out vec4 o;\n"
+    "const float PI = 3.14159265, HALF_PI = 1.57079633;\n"
+    "float view_w(float d) { return 1.0 / (d * pc.ray.z + pc.ray.w); }\n"
+    "vec3 ray_at(vec2 p) { return vec3(p * vec2(pc.x.w, pc.y.w) + pc.ray.xy, 1.0); }\n"
+    "ivec2 pyr_size(int k) { return (ivec2(pc.sz.zw) + (1 << k) - 1) >> k; }\n"
+    "ivec2 pyr_place(int k) {\n"
+    "  return k == 0 ? ivec2(0) : ivec2(int(pc.sz.z), k == 1 ? 0 : k == 2 ? pyr_size(1).y : pyr_size(1).y + pyr_size(2).y);\n"
+    "}\n"
+    "float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }\n"
+    "float facos(float x) { float r = -0.156583 * abs(x) + HALF_PI; r *= sqrt(max(1.0 - abs(x), 0.0)); return x >= 0.0 ? r : PI - r; }\n"
+    "vec3 normal_of(vec3 rgb) {\n"
+    "  uvec3 g = uvec3(rgb * 255.0 + 0.5);\n"
+    "  vec2 e = vec2(float(g.r * 16u + (g.g >> 4)), float((g.g & 15u) * 256u + g.b)) / 4095.0 * 2.0 - 1.0;\n"
+    "  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));\n"
+    "  if (n.z < 0.0) n.xy = (1.0 - abs(e.yx)) * vec2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);\n"
+    "  return n;\n"
+    "}\n";
+static char *view_shader(const char *body) {  // (kept: the caller's static)
+    size_t n = strlen(view_common) + strlen(body) + 1;
+    char *s = malloc(n);
+    snprintf(s, n, "%s%s", view_common, body);
+    return s;
+}
+
 static const char *builtin_src(const char *name, int *stage) {
     if (!strcmp(name, "present.vert")) {
         *stage = STAGE_VERTEX;
@@ -845,6 +877,141 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src;
     }
+    // gtao_p.frag so: t0 the scene depth, t1 the G-buffer's normals, t2 the half-size depth and its copies. m: the radius
+    // (metres), the widest it gets on screen (a share of the width; < 0: no normals in t1), slices, steps; n: the noise pattern.
+    // Each tap needs only its distance and its height along the view ray
+    if (!strcmp(name, "gtao_v.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "vec3 full_at(ivec2 p) { p = clamp(p, ivec2(0), ivec2(pc.sz.xy) - 1); return ray_at(vec2(p) + 0.5) * view_w(texelFetch(t0, p, 0).r); }\n"
+            "ivec2 row;\n"
+            // the point the half-size picture has at h (in its texels), by its smaller copy k
+            "vec3 tap(vec2 h, int k) {\n"
+            "  vec2 in_ = clamp(h, vec2(0.0), pc.sz.zw - 0.5);\n"
+            "  if (in_ != h) k = 0;\n"  // (past the edge: the edge's own texel)
+            "  ivec2 q = ivec2(in_) >> k, at = k == 0 ? q : q + ivec2(int(pc.sz.z), k == 1 ? 0 : k == 2 ? row.x : row.y);\n"
+            "  return vec3(min(vec2(q) * float(2 << k) + (k == 0 ? 0.5 : float(1 << k) + 0.5), pc.sz.zw * 2.0 - 1.5) * vec2(pc.x.w, pc.y.w) + pc.ray.xy, 1.0) * view_w(texelFetch(t2, at, 0).r);\n"
+            "}\n"
+            "void main() {\n"
+            "  o = vec4(1.0);\n"
+            "  ivec2 ip = min(ivec2(gl_FragCoord.xy) * 2, ivec2(pc.sz.xy) - 1);\n"
+            "  float d = texelFetch(t0, ip, 0).r, w = view_w(d);\n"
+            "  vec2 at = vec2(ip) + 0.5;\n"
+            "  vec3 ray = ray_at(at), P = ray * w;\n"
+            "  float dist = length(ray) * w;\n"
+            "  if (d <= 0.0 || !(dist > 0.05 && dist < 400.0)) return;\n"
+            "  vec3 V = -normalize(ray), N = vec3(0.0);\n"
+            "  bool have = false;\n"
+            "  if (pc.m.y > 0.0) {\n"
+            "    vec3 n = normal_of(texelFetch(t1, ip, 0).rgb);\n"
+            "    if (dot(n, n) > 1e-6) { n = normalize(n); N = vec3(dot(n, pc.x.xyz), dot(n, pc.y.xyz), dot(n, pc.z.xyz)); have = dot(N, V) > 0.0; }\n"
+            "  }\n"
+            // (no normal there, or one that faces away: from the depth, on each axis the neighbour closer in depth)
+            "  if (!have) {\n"
+            "    vec3 Pl = full_at(ip - ivec2(2, 0)), Pr = full_at(ip + ivec2(2, 0)), Pu = full_at(ip - ivec2(0, 2)), Pd = full_at(ip + ivec2(0, 2));\n"
+            "    bvec2 lo = lessThan(ip, ivec2(2)), hi = greaterThanEqual(ip, ivec2(pc.sz.xy) - 2);\n"
+            "    vec3 dx = lo.x || !hi.x && length(Pr - P) < length(P - Pl) ? Pr - P : P - Pl;\n"
+            "    vec3 dy = lo.y || !hi.y && length(Pd - P) < length(P - Pu) ? Pd - P : P - Pu;\n"
+            "    N = normalize(cross(dy, dx));\n"
+            "    if (dot(N, V) < 0.0) N = -N;\n"
+            "  }\n"
+            "  float radius = pc.m.x;\n"
+            "  vec2 px = radius / (dist * vec2(pc.x.w, pc.y.w) * pc.sz.xy) * pc.sz.zw;\n"  // (the radius in half-size texels)
+            "  if (px.x < 1.0) return;\n"
+            "  float rk = min(1.0, abs(pc.m.y) * pc.sz.z / px.x);\n"
+            "  px *= rk; radius *= rk;\n"
+            "  float mul = -1.0 / (0.615 * radius), add = (1.0 - 0.615) / 0.615 + 1.0;\n"
+            "  float n0 = ign(gl_FragCoord.xy + pc.n.x * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.n.x * 3.1);\n"
+            "  int SLICES = int(pc.m.z), STEPS = int(pc.m.w);\n"
+            "  vec2 from = at / pc.sz.xy * pc.sz.zw;\n"
+            "  row = ivec2(pyr_size(1).y, pyr_size(1).y + pyr_size(2).y);\n"
+            "  float vis = 0.0, eps = 4e-6 * w;\n"
+            "  vec3 bent = N * 1e-3;\n"
+            "  for (int s = 0; s < SLICES; s++) {\n"
+            "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
+            "    vec2 dir = vec2(cos(phi), sin(phi));\n"
+            "    vec3 D = vec3(dir, 0.0), across = normalize(D - V * dot(D, V)), axis = cross(across, V);\n"
+            "    vec3 pn = N - axis * dot(N, axis);\n"
+            "    float pl = length(pn), side = sign(dot(across, pn)), cosN = clamp(dot(pn, V) / max(pl, 1e-6), 0.0, 1.0);\n"
+            "    float n = side * facos(cosN), sinN = sin(n);\n"
+            "    vec2 low = vec2(-sinN, sinN), hc = low, go = dir * px;\n"
+            "    float reach = length(go);\n"
+            "    for (int j = 0; j < STEPS; j++) {\n"
+            "      float t = (float(j) + fract(n1 + float(j) * 0.618034)) / float(STEPS);\n"
+            "      t = t * t;\n"
+            "      vec2 off = go * t + dir;\n"
+            "      int k = clamp(int(floor(log2(max(reach * t + 1.0, 1.0)) - 2.8)), 0, 3);\n"
+            "      vec3 d0 = tap(from + off, k) - P, d1 = tap(from - off, k) - P;\n"
+            // (a tap on the pixel itself has no direction: tiny behind it, so it covers nothing)
+            "      vec2 c = vec2(dot(d0, V), dot(d1, V)) - eps, l2 = vec2(dot(d0, d0), dot(d1, d1)) + eps * eps;\n"
+            "      vec2 far = clamp(sqrt(l2 + 8.0 * c * c) * mul + add, 0.0, 1.0);\n"
+            "      hc = max(hc, mix(low, c * inversesqrt(l2) - 0.1, far));\n"
+            "    }\n"
+            "    float a = -facos(hc.y), b = facos(hc.x);\n"
+            "    a = n + clamp(a - n, -HALF_PI, HALF_PI);\n"
+            "    b = n + clamp(b - n, -HALF_PI, HALF_PI);\n"
+            "    float open = (2.0 * cosN + 2.0 * (a + b) * sinN - cos(2.0 * a - n) - cos(2.0 * b - n)) * 0.25;\n"
+            "    vis += pl * open;\n"
+            "    float hm = 0.5 * (a + b);\n"
+            "    bent += (V * cos(hm) + across * sin(hm)) * pl * max(open, 0.0);\n"
+            "  }\n"
+            "  vis = pow(clamp(vis / float(SLICES), 0.0, 1.0), 1.6);\n"
+            "  bent = normalize(bent);\n"
+            "  o = vec4(vis, (pc.x.xyz * bent.x + pc.y.xyz * bent.y + pc.z.xyz * bent.z) * 0.5 + 0.5);\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
+    // gtao_blur.frag so: t0 the raw AO, t1 the half-size depth (a 25th of the reads at full size: in the cache)
+    if (!strcmp(name, "gtao_vblur.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(pc.sz.zw) - 1;\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), far = length(ray_at(vec2(ip) * 2.0 + 0.5)), lim = -far / (0.03 * w * far + 0.01);\n"
+            "  vec4 sum = texelFetch(t0, ip, 0);\n"
+            "  float n = 1.0;\n"
+            "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+            "    if (x == 0 && y == 0) continue;\n"
+            "    ivec2 q = clamp(ip + ivec2(x, y), ivec2(0), last);\n"
+            "    float a = exp(abs(view_w(texelFetch(t1, q, 0).r) - w) * lim) / (1.0 + float(x * x + y * y) * 0.25);\n"
+            "    sum += texelFetch(t0, q, 0) * a;\n"
+            "    n += a;\n"
+            "  }\n"
+            "  o = sum / n;\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
+    // gtao_apply.frag so: t0 the AO, t1 the scene depth, t2 the half-size depth; m.x the strength. The four half-size texels
+    // around the pixel in one gather, the depths they were made from beside them
+    if (!strcmp(name, "gtao_vapply.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), far = length(ray_at(gl_FragCoord.xy)), lim = -far / (0.02 * w * far + 0.02);\n"
+            "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = clamp(floor(hp), vec2(0.0), pc.sz.zw - 2.0), f = min(hp - b, 1.0);\n"
+            "  vec4 td = textureGather(t2, (b + 1.0) / vec2(textureSize(t2, 0)), 0);\n"  // (x: below left, y: below right, z: right, w: this one)
+            "  vec4 k = (vec4(1.0 - f.x, f.x, f.x, 1.0 - f.x) * vec4(f.y, f.y, 1.0 - f.y, 1.0 - f.y) + 1e-3) * exp(abs(1.0 / (td * pc.ray.z + pc.ray.w) - w) * lim);\n"
+            "  float n = dot(k, vec4(1.0));\n"
+            // (none of them at this depth: the pixel's own)
+            "  if (n <= 1e-5) k = vec4(0.0, 0.0, 0.0, 1.0), n = 1.0, b = vec2(ip >> 1);\n"
+            "  k /= n;\n"
+            "  float v = dot(textureGather(t0, (b + 1.0) / vec2(textureSize(t0, 0)), 0), k);\n"
+            "  o = vec4(vec3(max(mix(1.0, v, pc.m.x), 0.0)), 1.0);\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     if (!strcmp(name, "gtao_down.frag")) {  // t0 = the scene depth: half size, each 2x2's top-left depth (R32F)
         *stage = STAGE_FRAGMENT;
         static char *src;
@@ -1253,6 +1420,155 @@ static const char *builtin_src(const char *name, int *stage) {
     // ssgi_hist.frag (half size): t0 this frame's filtered light, t1 the last frames' (its alpha: how far each point was),
     // t2 the depth. A point's place in the last picture (clip x, y, w): r0, r1, r2 x its position from the camera now, plus
     // their last numbers. Where it wasn't in view, or something else was there, the frame's own; else prm.w of that mixed in
+    // ssgi_v.frag in the camera's own axes (view_common): t0 the scene depth, t1 the G-buffer's normals, t2, t3 the
+    // half-size depth and lit image with their copies. m: the reach (metres), the widest it gets on screen, slices, steps;
+    // n: the noise pattern, how thick things are taken to be. The angles come as sine and cosine, never as angles; both
+    // sides of a slice are taken step by step: near things first
+    if (!strcmp(name, "ssgi_n.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+            "void main() {\n"
+            "  o = vec4(0.0);\n"
+            "  ivec2 ip = min(ivec2(gl_FragCoord.xy) * 2, ivec2(pc.sz.xy) - 1);\n"
+            "  float d = texelFetch(t0, ip, 0).r, w = view_w(d);\n"
+            "  if (d <= 0.0 || !(w > 0.05 && w < 300.0)) return;\n"
+            "  vec2 at = vec2(ip) + 0.5;\n"
+            "  vec3 ray = ray_at(at), P = ray * w, V = -normalize(ray), n_ = normalize(normal_of(texelFetch(t1, ip, 0).rgb));\n"
+            "  vec3 N = vec3(dot(n_, pc.x.xyz), dot(n_, pc.y.xyz), dot(n_, pc.z.xyz));\n"
+            "  float reach = pc.m.x, thick = pc.n.y, nv = dot(N, V);\n"
+            "  if (nv < 0.05) N = normalize(N + V * (0.05 - nv));\n"
+            "  vec2 px = reach / (w * vec2(pc.x.w, pc.y.w) * pc.sz.xy) * pc.sz.zw;\n"  // (the reach in half-size texels)
+            "  if (px.x < 2.0) return;\n"
+            "  px *= min(1.0, pc.m.y * pc.sz.z / px.x);\n"
+            "  float n0 = ign(gl_FragCoord.xy + pc.n.x * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.n.x * 3.1);\n"
+            "  int SLICES = int(pc.m.z), STEPS = int(pc.m.w);\n"
+            "  vec2 from = at / pc.sz.xy * pc.sz.zw;\n"
+            "  ivec2 top = ivec2(pc.sz.zw) - 1;\n"
+            "  int wide = int(pc.sz.z), h1 = pyr_size(1).y, h2 = h1 + pyr_size(2).y;\n"
+            "  vec2 end = pc.sz.zw * 2.0 - 1.5;\n"
+            "  float r2 = reach * reach, all = 0.0;\n"
+            "  vec3 sum = vec3(0.0);\n"
+            "  for (int s = 0; s < SLICES; s++) {\n"
+            "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
+            "    vec2 dir = vec2(cos(phi), sin(phi)), go = dir * px, unit = normalize(go) * 2.0;\n"
+            "    vec3 D = vec3(dir * px * vec2(pc.x.w, pc.y.w), 0.0), across = normalize(D - V * dot(D, V)), axis = cross(across, V);\n"
+            "    vec3 pn = N - axis * dot(N, axis);\n"
+            "    float pl = max(length(pn), 1e-4), cn = dot(pn, V) / pl, sn = dot(across, pn) / pl;\n"  // (the normal in the slice, from V)
+            "    float far = length(go);\n"
+            "    uint covered = 0u;\n"
+            "    vec3 got = vec3(0.0);\n"
+            "    all += pl;\n"
+            "    for (int j = 0; j < STEPS; j++) {\n"
+            "      float t = (float(j) + fract(n1 + float(j) * 0.618034)) / float(STEPS);\n"
+            "      t *= t;\n"
+            "      vec2 off = go * t + unit;\n"
+            "      int k = clamp(int(floor(log2(max(far * t + 2.0, 1.0)) - 2.8)), 0, 3);\n"
+            // (copy k's texel q stands for the full-size pixel at q * cell + mid: gtao_pyr.frag)
+            "      float cell = float(2 << k), mid = k == 0 ? 0.5 : float(1 << k) + 0.5;\n"
+            "      ivec2 place = k == 0 ? ivec2(0) : ivec2(wide, k == 1 ? 0 : k == 2 ? h1 : h2);\n"
+            "      for (float side = -1.0; side < 2.0; side += 2.0) {\n"
+            "        vec2 u = from + side * off;\n"
+            "        if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, pc.sz.zw))) continue;\n"
+            "        ivec2 q = min(ivec2(u), top) >> k, pos = q + place;\n"
+            "        float sd = texelFetch(t2, pos, 0).r;\n"
+            "        if (sd <= 0.0) continue;\n"
+            "        vec3 dq = vec3(min(vec2(q) * cell + mid, end) * vec2(pc.x.w, pc.y.w) + pc.ray.xy, 1.0) * view_w(sd) - P;\n"
+            "        float l2 = dot(dq, dq);\n"
+            "        if (l2 < 1e-6 || l2 > r2) continue;\n"
+            "        float v = dot(dq, V), vb = v - thick;\n"
+            "        vec2 c = vec2(v, vb) * inversesqrt(vec2(l2, l2 - thick * (v + vb))), si = side * sqrt(max(1.0 - c * c, 0.0));\n"
+            "        vec2 a = 0.5 + 0.5 * mix(si * cn - c * sn, vec2(side), lessThan(c * cn + si * sn, vec2(0.0)));\n"
+            "        a = clamp(a, 0.0, 1.0);\n"
+            "        int b0 = int(min(a.x, a.y) * 32.0), bn = int(max(a.x, a.y) * 32.0 + n1) - b0;\n"
+            "        if (bn <= 0 || b0 > 31) continue;\n"
+            "        uint m = (bn >= 32 ? 0xFFFFFFFFu : (1u << bn) - 1u) << b0, fresh = m & ~covered;\n"
+            "        covered |= m;\n"
+            "        if (fresh == 0u) continue;\n"
+            "        got += texelFetch(t3, pos, 0).rgb * float(bitCount(fresh)) * (1.0 - l2 / r2);\n"
+            "      }\n"
+            "    }\n"
+            "    sum += got * pl;\n"
+            "  }\n"
+            "  o = vec4(sum / (32.0 * all), 1.0);\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
+    // ssgi_blur.frag and ssgi_hist.frag in one (view_common): t0 the raw light, t1 the last frames', t2 the half-size depth.
+    // x, y, z: the camera's axes in the last picture's clip space (x, y, w), m.xyz: its place there; m.w: how much of this
+    // frame's own light goes in; n.x: the flip
+    if (!strcmp(name, "ssgi_fin.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(pc.sz.zw) - 1;\n"
+            "  float d = texelFetch(t2, ip, 0).r, w = view_w(d);\n"
+            "  o = vec4(0.0);\n"
+            "  vec3 ray = ray_at(vec2(ip) * 2.0 + 0.5);\n"
+            "  float far = length(ray), lim = -far / (0.03 * w * far + 0.01), n = 0.0;\n"
+            "  vec3 now = vec3(0.0);\n"
+            "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+            "    ivec2 q = clamp(ip + ivec2(x, y), ivec2(0), last);\n"
+            "    float a = exp(abs(view_w(texelFetch(t2, q, 0).r) - w) * lim) / (1.0 + float(x * x + y * y) * 0.25);\n"
+            "    now += texelFetch(t0, q, 0).rgb * a;\n"
+            "    n += a;\n"
+            "  }\n"
+            "  now /= n;\n"
+            "  if (!all(lessThan(abs(now), vec3(6e4)))) now = vec3(0.0);\n"
+            "  o = vec4(now, d <= 0.0 ? 0.0 : w);\n"
+            "  if (d <= 0.0 || pc.m.w >= 1.0) return;\n"
+            // (where this point was, and the four texels around it that saw the same spot)
+            "  vec3 c = (ray.x * pc.x.xyz + ray.y * pc.y.xyz + pc.z.xyz) * w + pc.m.xyz;\n"
+            "  if (c.z <= 0.0) return;\n"
+            "  vec2 h = (c.xy / c.z * vec2(1.0, pc.n.x) * 0.5 + 0.5) * pc.sz.xy;\n"
+            "  if (any(lessThan(h, vec2(0.0))) || any(greaterThanEqual(h, pc.sz.xy))) return;\n"
+            "  h = (h - 0.5) * 0.5;\n"
+            "  vec2 b = floor(h), f = h - b;\n"
+            "  vec3 old = vec3(0.0);\n"
+            "  n = 0.0;\n"
+            "  for (int i = 0; i < 4; i++) {\n"
+            "    ivec2 o2 = ivec2(i & 1, i >> 1), at = ivec2(b) + o2;\n"
+            "    if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) continue;\n"
+            "    vec4 v = texelFetch(t1, at, 0);\n"
+            "    float k = (o2.x == 1 ? f.x : 1.0 - f.x) * (o2.y == 1 ? f.y : 1.0 - f.y) * step(abs(v.a - c.z), 0.04 * c.z + 0.02);\n"
+            "    old += k * v.rgb; n += k;\n"
+            "  }\n"
+            "  if (n > 0.05) o.rgb = mix(old / n, now, mix(1.0, pc.m.w, min(n * 2.0, 1.0)));\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
+    // ssgi_apply.frag so: t0 the light, t1 the scene depth, t2 the G-buffer's albedo, t3 the half-size depth; m.x the strength
+    if (!strcmp(name, "ssgi_vapply.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), far = length(ray_at(gl_FragCoord.xy)), lim = -far / (0.02 * w * far + 0.02);\n"
+            "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = clamp(floor(hp), vec2(0.0), pc.sz.zw - 2.0), f = min(hp - b, 1.0);\n"
+            "  vec4 td = textureGather(t3, (b + 1.0) / vec2(textureSize(t3, 0)), 0);\n"  // (x: below left, y: below right, z: right, w: this one)
+            "  vec4 k = (vec4(1.0 - f.x, f.x, f.x, 1.0 - f.x) * vec4(f.y, f.y, 1.0 - f.y, 1.0 - f.y) + 1e-3) * exp(abs(1.0 / (td * pc.ray.z + pc.ray.w) - w) * lim);\n"
+            "  float n = dot(k, vec4(1.0));\n"
+            "  if (n <= 1e-5) k = vec4(0.0, 0.0, 0.0, 1.0), n = 1.0, b = vec2(ip >> 1);\n"
+            "  k /= n;\n"
+            "  ivec2 q = ivec2(b), r = min(q + 1, ivec2(pc.sz.zw) - 1);\n"  // (never past the part drawn: nothing was ever written there)
+            "  vec3 gi = texelFetch(t0, ivec2(q.x, r.y), 0).rgb * k.x + texelFetch(t0, r, 0).rgb * k.y + texelFetch(t0, ivec2(r.x, q.y), 0).rgb * k.z + texelFetch(t0, q, 0).rgb * k.w;\n"
+            "  o = vec4(texelFetch(t2, ip, 0).rgb * gi * pc.m.x, 1.0);\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     if (!strcmp(name, "ssgi_hist.frag")) {
         *stage = STAGE_FRAGMENT;
         static char *src;

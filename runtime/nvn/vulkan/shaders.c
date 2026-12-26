@@ -526,6 +526,13 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // ---- post passes before the present (Video tab "Anti-aliasing" / "Upscaler"): exec.c vk_present_draw.
     // Each draws a fullscreen triangle into an image the size of its output; push constants: two vec4.
+    if (!strcmp(name, "water_surface.vert")) {  // (exec.c water_surface: p in the world, from the camera's place)
+        *stage = STAGE_VERTEX;
+        return "#version 450\n"
+               "layout(push_constant) uniform P { mat4 m; } pc;\n"
+               "layout(location = 0) in vec3 p;\n"
+               "void main() { gl_Position = pc.m * vec4(p, 1.0); }\n";
+    }
     if (!strcmp(name, "post.vert")) {
         *stage = STAGE_VERTEX;
         return "#version 450\n"
@@ -1774,8 +1781,7 @@ static const char *builtin_src(const char *name, int *stage) {
     // picture fade out at its edges; past the scene, the sky where it is on screen. prj.z 1: the reflection alone.
     // water_ssr2.frag (exec.c blend kind 6, dual-source: colour = o + dst x o1) also does what prm.y's bits ask: 1 the
     // depth (the light through the water fades per channel with the path to the floor - the depth before the water -,
-    // red first, times ak.x; the water's own colour, lit by the cube's sky, fills in), 2 caustics on that floor (two
-    // warped wave layers, brightest where they cancel, times ak.y and the floor's own light), 4 the vivid look.
+    // red first, times prj.x; the water's own colour, lit by the cube's sky, fills in), 4 the vivid look.
     if (!strcmp(name, "water_ssr.frag") || !strcmp(name, "water_ssr2.frag")) {
         *stage = STAGE_FRAGMENT;
         bool dual = name[9] == '2';
@@ -1812,21 +1818,6 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  for (int i = 0; i < 6; i++) s += d[i] * cos(dot(p, d[i]) * f[i] + t * v[i]) * pow(f[i], -0.2);\n"
                 "  return s;\n"
                 "}\n"
-                // caustics: cells around drifting points (warped), bright along their borders - where the distances to
-                // the nearest two points meet - like the web of light under real ripples; two sizes
-                "float caustic_layer(vec2 p, float t) {\n"
-                "  p += 0.25 * vec2(sin(p.y * 1.7 + t * 0.6), sin(p.x * 1.5 - t * 0.5));\n"
-                "  vec2 i = floor(p), f = fract(p);\n"
-                "  float d1 = 8.0, d2 = 8.0;\n"
-                "  for (int y = -1; y <= 1; y++)\n"
-                "    for (int x = -1; x <= 1; x++) {\n"
-                "      vec2 g = vec2(x, y), c = i + g;\n"
-                "      vec2 h = fract(sin(vec2(dot(c, vec2(127.1, 311.7)), dot(c, vec2(269.5, 183.3)))) * 43758.5453);\n"
-                "      float d = length(g + 0.5 + 0.4 * sin(t * 0.8 + 6.2831 * h) - f);\n"
-                "      if (d < d1) { d2 = d1; d1 = d; } else if (d < d2) d2 = d;\n"
-                "    }\n"
-                "  return pow(clamp(1.0 - (d2 - d1) * 2.5, 0.0, 1.0), 4.0);\n"
-                "}\n"
                 // (the game's own sky, prm.y bit 32: its turn in prj.y's lower half, its light in cam.w. exec.c water_sky_find)
                 "vec3 game_sky(vec3 d) {\n"
                 "  float w = (unpackUnorm2x16(floatBitsToUint(pc.prj.y)).x - 0.5) * 6.2831853, c = cos(w), s = sin(w);\n"
@@ -1834,7 +1825,6 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec3 t = vec3(u & 1023u, u >> 10 & 1023u, u >> 20 & 1023u) / 1023.0;\n"
                 "  return textureLod(t3, vec3(c * d.x + s * d.z, d.y, s * d.x - c * d.z), 0.0).rgb * t * t * 8.0;\n"
                 "}\n"
-                "float caustic(vec2 p, float t) { return 0.65 * caustic_layer(p * 1.8, t) + 0.35 * caustic_layer(p * 3.1 + 5.0, t * 1.2); }\n"
                 "void main() {\n"
                 "  vec2 uv = gl_FragCoord.xy / pc.sz.zw;\n"
                 "  float dn = depth_at(t0, uv), db = depth_at(t1, uv);\n"
@@ -1951,14 +1941,9 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec3 Tr = vec3(1.0), add = vec3(0.0);\n"
                 "  vec3 sky = textureLod(t3, vec3(0.0, 1.0, 0.0), 16.0).rgb;\n"  // (the light from above: the cube's mean)
                 "  if ((fl & 32) != 0) sky = 0.25 * (game_sky(vec3(0.6, 0.8, 0.0)) + game_sky(vec3(-0.6, 0.8, 0.0)) + game_sky(vec3(0.0, 0.8, 0.6)) + game_sky(vec3(0.0, 0.8, -0.6)));\n"
-                "  vec2 ak = unpackUnorm2x16(floatBitsToUint(pc.prj.x)) * (65535.0 / 4096.0);\n"
                 "  if ((fl & 1) != 0) {\n"  // (deep water keeps part of the game's own colour: the fade's floor)
-                "    Tr = mix(vec3(0.40, 0.50, 0.60), vec3(1.0), exp(-vec3(0.45, 0.12, 0.07) * ak.x * path));\n"
+                "    Tr = mix(vec3(0.40, 0.50, 0.60), vec3(1.0), exp(-vec3(0.45, 0.12, 0.07) * pc.prj.x * path));\n"
                 "    add += (1.0 - Tr) * sky * vec3(0.02, 0.06, 0.10);\n"
-                "  }\n"
-                "  if ((fl & 2) != 0 && db > 0.0) {\n"  // (fading with depth, and none right at the shore)
-                "    float c = caustic(B.xz, tm) * exp(-0.6 * path) * smoothstep(0.03, 0.25, path);\n"
-                "    add += textureLod(t2, lit_uv(uv), 0.0).rgb * c * 0.8 * ak.y * Tr;\n"
                 "  }\n"
                 "  if ((fl & 4) != 0) {\n"  // (vivid: less red through it - turquoise - and a faint glow of its own)
                 "    Tr *= vec3(0.88, 0.98, 1.0);\n"
@@ -2049,6 +2034,103 @@ static const char *builtin_src(const char *name, int *stage) {
                "  W.y = 2.0 * pc.prj.w - W.y;\n"
                "  o = vec4(texelFetch(t1, q, 0).rgb, length(W - pc.cam.xyz));\n"
                "}\n";
+    }
+    // ---- caustics (exec.c caustics_before), multiplying the copy of the lit image that the game's water shows its floor
+    // from (a quarter of the picture's lines): t0 the depth before the water, t1 the G-buffer's normals, t2 the game's sun
+    // shadow mask (half size), t3 the depth of the water itself, of the copy's size (exec.c water_surface). prm.x the time,
+    // prm.y the strength and the sun's light, prm.w and sz.x the direction to the sun (x, z), sz.y the copy's height and
+    // width (these pairs: 16 bits each). Light is moved, not added: the mean over the floor stays 1.
+    if (!strcmp(name, "caustics.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        if (!src) {
+            static const char body[] =
+                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+                "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+                // The surface: nine waves (wave vector per metre, speed, slope), all of them repeating after 100 pi s. Light that
+                // goes in at x comes out at x + d slope(x) on a floor d below. Which x lights the floor's point p: found by
+                // going back from p twice. How much the surface gathers the light there (1 / the area's change: the
+                // determinant) is the brightness: soft where d is small, sharp lines further down. A[i]: what is left of a
+                // wave in a pixel of the copy, and lo the least determinant, which is how bright a line gets
+                "const vec4 w[9] = vec4[](vec4(4.97, -0.55, 1.68, 0.0399), vec4(-4.87, 3.28, 1.84, 0.0377), vec4(-0.21, -6.88, 1.96, 0.0356),\n"
+                "                         vec4(3.78, 7.14, 2.16, 0.0337), vec4(-9.35, -1.61, 2.32, 0.0318), vec4(9.65, -5.55, 2.52, 0.0301),\n"
+                "                         vec4(-4.71, 12.19, 2.72, 0.0285), vec4(-6.97, -13.66, 2.96, 0.0269), vec4(17.35, 4.78, 3.20, 0.0255));\n"
+                "float A[9];\n"
+                "float focus(vec2 p, float d, float t, float lo) {\n"
+                "  vec2 x = p;\n"
+                "  for (int k = 0; k < 2; k++) {\n"
+                "    vec2 g = vec2(0.0);\n"
+                "    for (int i = 0; i < 9; i++) g += normalize(w[i].xy) * A[i] * cos(dot(x, w[i].xy) + t * w[i].z + float(i) * 1.7);\n"
+                "    x = p - d * g;\n"
+                "  }\n"
+                "  vec3 h = vec3(0.0);\n"
+                "  for (int i = 0; i < 9; i++) {\n"
+                "    vec2 n = normalize(w[i].xy);\n"
+                "    h -= vec3(n.x * w[i].x, n.y * w[i].y, n.x * w[i].y) * A[i] * sin(dot(x, w[i].xy) + t * w[i].z + float(i) * 1.7);\n"
+                "  }\n"
+                "  return 1.0 / max(abs((1.0 + d * h.x) * (1.0 + d * h.y) - d * d * h.z * h.z), lo);\n"
+                "}\n"
+                // The web at p on a floor under depth metres of water, the mean over a pixel (its sides ax, ay): lines thinner
+                // than that fell apart into spots, so waves shorter than it are lowered, and the lines' peak: it gets softer
+                // and fades. fine 2: waves half as long (and half as fast again)
+                "float web(vec2 p, vec2 ax, vec2 ay, float depth, float fine) {\n"
+                "  float t = pc.prm.x * (0.5 + 0.5 * fine), d = 0.9 - 0.9 * exp(-10.0 * fine * depth);\n"
+                "  p *= fine, ax *= fine, ay *= fine;\n"
+                "  for (int i = 0; i < 9; i++) {\n"
+                "    vec2 k = vec2(dot(w[i].xy, ax), dot(w[i].xy, ay));\n"
+                "    A[i] = w[i].w * exp(-0.5 * dot(k, k));\n"
+                "  }\n"
+                "  float lo = min(0.2 + sqrt(abs(ax.x * ay.y - ax.y * ay.x)), 0.8);\n"
+                "  float f = 0.25 * (focus(p + 0.15 * ax + 0.45 * ay, d, t, lo) + focus(p - 0.45 * ax + 0.15 * ay, d, t, lo) +\n"
+                "                    focus(p - 0.15 * ax - 0.45 * ay, d, t, lo) + focus(p + 0.45 * ax - 0.15 * ay, d, t, lo));\n"
+                // (where the lines are sharp their mean is a little over 1)
+                "  return f / (1.0 + 0.06 * smoothstep(0.5, 0.9, d) * clamp((0.3 - lo) / 0.1, 0.0, 1.0));\n"
+                "}\n"
+                "void main() {\n"
+                "  uint cs = floatBitsToUint(pc.sz.y);\n"
+                "  vec2 px = 1.0 / vec2(cs >> 16, cs & 0xFFFFu), uv = gl_FragCoord.xy * px;\n"
+                "  float db = depth_at(t0, uv), ds = texelFetch(t3, ivec2(gl_FragCoord.xy), 0).r;\n"
+                "  if (!(db > 0.0) || !(ds > db)) discard;\n"  // (no floor, no water, or water behind something)
+                "  vec3 B = wpos(uv, db), S = wpos(uv, ds), L = vec3(pc.prm.w, 0.0, pc.sz.x);\n"
+                "  L.y = sqrt(max(1.0 - dot(L, L), 0.0));\n"
+                "  float d = S.y - B.y;\n"  // (the floor's depth, metres; the view comes from above)
+                "  if (d <= 0.0 || d > 8.0 || pc.cam.y < S.y) discard;\n"
+                "  float sun = textureLod(t2, min(uv * pc.sz.zw, pc.sz.zw - 1.0) * 0.5 / vec2(textureSize(t2, 0)), 0.0).r;\n"
+                "  if (sun < 0.01) discard;\n"
+                // the floor's normal, as gtao.frag decodes it
+                "  uvec3 g = uvec3(texelFetch(t1, ivec2(uv * pc.sz.zw), 0).rgb * 255.0 + 0.5);\n"
+                "  vec2 e = vec2(float(g.r * 16u + (g.g >> 4)), float((g.g & 15u) * 256u + g.b)) / 4095.0 * 2.0 - 1.0;\n"
+                "  vec3 n = vec3(e, 1.0 - abs(e.x) - abs(e.y));\n"
+                "  if (n.z < 0.0) n.xy = (1.0 - abs(e.yx)) * vec2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);\n"
+                "  n = normalize(n);\n"
+                // the sun's part of the floor's light, next to the sky's (measured in Vert Plaza's pond at noon: four times the
+                // shade's red there, twice its blue): only that is gathered. A weak sun: less
+                "  vec2 kl = unpackUnorm2x16(floatBitsToUint(pc.prm.y)) * (65535.0 / 4096.0);\n"
+                "  vec3 s = vec3(sun * max(dot(n, L), 0.0) * kl.y);\n"
+                "  s = s / (s + vec3(0.76, 1.04, 1.9));\n"
+                // (steep: the pattern would be stripes down a wall)
+                "  s *= smoothstep(0.2, 0.6, n.y);\n"
+                // the way of the light through the water, bent on entering it
+                "  vec2 b = L.xz / 1.33;\n"
+                "  float c = sqrt(1.0 - dot(b, b)), path = d / c;\n"
+                // what a pixel of the copy covers on a level floor there: its sides, metres
+                "  vec3 X = wpos(uv + vec2(px.x, 0.0), db) - pc.cam.xyz, Y = wpos(uv + vec2(0.0, px.y), db) - pc.cam.xyz;\n"
+                "  float up = B.y - pc.cam.y;\n"
+                "  vec2 q = B.xz - pc.cam.xz, ax = X.xz * (up / min(X.y, -1e-3)) - q, ay = Y.xz * (up / min(Y.y, -1e-3)) - q;\n"
+                // far down the lines blur into each other
+                "  s *= exp(-0.25 * max(path - 1.0, 0.0));\n"
+                // (shallow water, like a fountain's basin: ripples and web half the size)
+                "  vec2 p = B.xz + b * path;\n"
+                "  float deep = smoothstep(0.25, 0.6, path), f = 1.0;\n"
+                "  if (deep < 1.0) f = web(p, ax, ay, path, 2.0);\n"
+                "  if (deep > 0.0) f = mix(f, web(p, ax, ay, path, 1.0), deep);\n"
+                "  o = vec4(max(1.0 + kl.x * s * (f - 1.0), 0.0), 1.0);\n"
+                "}\n";
+            size_t n = strlen(gtao_common) + strlen(body) + 1;
+            src = malloc(n);
+            snprintf(src, n, "%s%s", gtao_common, body);
+        }
+        return src;
     }
     // ---- the water's height for the planar reflections (exec.c planar_level_probe), into a 1 x 1 image: t0 the depth
     // now, t1 the depth before the water; over a 48 x 27 grid of the picture, where the water drew, the mean world

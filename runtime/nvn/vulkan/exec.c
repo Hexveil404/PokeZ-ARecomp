@@ -1921,6 +1921,9 @@ static int content_extent(int e, bool scalable, float sc, float al) {
     int c = (int)lroundf(e * sc / al);
     return c < 1 ? 1 : c > e ? e : c;
 }
+// A copy of only that part takes these texels around it too, for a filter or a gather with an offset at its border: a
+// shader's own coordinates stay inside it (translate.c uvp())
+enum { COPY_EDGE = 32 };
 // FSR 2 upscaling draws the shown image whole (textures.c renderer_present_full): so is what a pass draws with it
 static void pass_whole(NvnTexture *t) {
     bool renderer_present_full(void);
@@ -2404,6 +2407,9 @@ typedef struct {
     VkDescriptorSetLayout set_layout[3];  // [2] (compute: [1]): the heap chunk set (gmem_chunk_layout)
     VkPipelineLayout layout;
     bool vs_uses_vid;
+    // fs_reads(), for the fragment stage's t<n> (bit n): read by texel at most at the pixel drawn / not sampled or gathered
+    bool fs_looked;
+    uint64_t fs_own_texel, fs_no_sample;
     _Atomic int state;  // 0 building, 1 ready, 2 failed
     uint64_t prep_vh, prep_fh;  // (prepared programs: their code hashes, for LARECOMP_PREP_CHECK)
     uint64_t hash[2];           // the stages' code hashes (a compiler crash names them: device.c vk_compile_crash_note)
@@ -3456,7 +3462,8 @@ static void snapshots_invalidate(NvnTexture *t) {
     for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
 }
 
-typedef struct { NvnTexture *key; TexBackend copy; uint32_t reg_w, reg_h; } Snap;  // (reg: the area copied so far, SNAP_REGION)
+// (reg: the area copied so far, SNAP_REGION; part: how far the last copy may reach at most, snapshot_part)
+typedef struct { NvnTexture *key; TexBackend copy; uint32_t reg_w, reg_h, part_w, part_h; } Snap;
 static Snap snaps[16];
 static int nsnaps;
 
@@ -3502,6 +3509,103 @@ static TexBackend *snapshot_image(NvnTexture *t, TexBackend *src) {
         s->reg_w = s->reg_h = 0;
     }
     return d;
+}
+
+// A texelFetch in translate.c's text (at: its "(t<n>, "): is it of the pixel being drawn? Only the plain form counts, as in
+// Pokémon Z-A's decals: gl_FragCoord in the game's pixels, truncated, with nothing before it but plain statements, the
+// blocks of a read or a comparison, and a discard.
+static bool fetches_own_pixel(const char *src, const char *at) {
+    const char *from = strstr(src, "\n  do {\n");
+    int r[2], q, end;
+    if (!from || from > at || sscanf(at, "(t%*d, ivec2(rscf(uvec2(r%d, r%d), rscale[", &r[0], &r[1]) != 2) return false;
+    from += 7;
+    for (const char *p = from; p < at; p++) {
+        if (!strncmp(p, "if (", 4)) {
+            end = 0;
+            sscanf(p, "if (p%*d) { discard; }%n", &end);
+            if (!end) return false;
+            p += end - 1;
+        } else if ((*p == '{' && strncmp(p, "{ vec4 t = ", 11) && strncmp(p, "{ bool cmp = ", 13)) || !strncmp(p, "while (", 7)) return false;
+    }
+    for (int k = 0; k < 2; k++) {
+        const char *upto = at;
+        for (int step = 0; step < 2; step++) {  // (the register's last value before upto, which is what it holds there)
+            char set[24], want[80];
+            int n = snprintf(set, sizeof set, " r%d = ", r[k]);
+            const char *def = NULL;
+            for (const char *p = from; (p = strstr(p, set)) && p < upto; p++) def = p;
+            if (!def) return false;
+            if (step == 0) {
+                end = 0;
+                sscanf(def + n, "uint(int(clamp(trunc(as_f(r%d)), -2147483648.0f, 2147483520.0f)));%n", &q, &end);
+                if (!end) return false;
+                r[k] = q, upto = def;
+            } else {
+                snprintf(want, sizeof want, "as_u((gl_FragCoord[%d] - rscale[0][%d]) / rscale[0][%d]);\n", k, k + 2, k);
+                if (strncmp(def + n, want, strlen(want))) return false;
+            }
+        }
+    }
+    return true;
+}
+static void fs_reads(Prog *pr) {
+    pr->fs_looked = true;
+    const char *src = pr->fi->msl;
+    if (!src) return;  // (nothing known: every bit 0)
+    uint64_t fetched = 0, other = 0, sampled = 0;
+    for (const char *s = src; (s = strstr(s, "(t")); s++) {  // (every read is a call with t<n> first)
+        char *e;
+        unsigned long n = strtoul(s + 2, &e, 10);
+        if (e == s + 2 || *e != ',' || n > 63) continue;
+        const uint64_t bit = 1ull << n;
+        if (s - src >= 10 && !strncmp(s - 10, "texelFetch", 10)) {
+            if (fetched & bit || !fetches_own_pixel(src, s)) other |= bit;
+            fetched |= bit;
+        } else if (s - src < 11 || strncmp(s - 11, "textureSize", 11)) sampled |= bit;
+    }
+    pr->fs_own_texel = ~other, pr->fs_no_sample = ~sampled;
+}
+
+// Do all of a draw's reads of its own attachment t stay in the part of it that the scene fills, but for the texel beside it
+// that a filter takes in? For a fragment shader:
+// - a sample or gather does: translate.c limits its 2D coordinates to that part, offsets included (uvs(): glsl_sample,
+//   gather_uv). If its sampler doesn't wrap a coordinate below 0 round to the far side, and isn't anisotropic (its
+//   footprint can be wider than a texel): vk_sampler_local.
+// - texelFetch does only at the pixel drawn: its coordinates are scaled (rscf()), not limited.
+// A vertex shader's lookups aren't moved into the part at all.
+static bool reads_in_part(Prog *pr, const NvnTexture *t) {
+    extern bool vk_sampler_local(const NvnSamplerDesc *d);
+    for (int i = 0; i < pr->vi->ntex; i++) if (shader_texture_object(0, &pr->vi->tex[i]) == t) return false;
+    if (!pr->fs_looked) fs_reads(pr);
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        ShaderTexture *x = &pr->fi->tex[i];
+        if (shader_texture_object(1, x) != t) continue;
+        if (!(pr->fs_own_texel >> i & 1)) return false;
+        if (pr->fs_no_sample >> i & 1) continue;
+        uint32_t tsc = (uint32_t)(st.tex[1][((int)x->handle_offset - 0x20) / 8] >> 20) & 0xFFF;
+        if (!st.spool || tsc >= (uint32_t)st.spool->count || !vk_sampler_local(&((NvnSamplerDesc *)st.spool->entries)[tsc])) return false;
+    }
+    return true;
+}
+
+// How much of attachment t its snapshot needs. With DLSS, FSR or Dynamic resolution the scene fills only the top-left
+// part of its images: that part and COPY_EDGE texels, as copy_texture_gpu, if the draw reads nothing else. The whole image
+// too for a pass into the shown image where that is drawn whole (pass_whole), and for depth with Direct3D 12, which copies
+// it only whole. The attachment's scale may still be the last frame's (begin_pass sets it, after this): the larger counts.
+static void snapshot_part(Prog *pr, const NvnTexture *t, const TexBackend *b, uint32_t *w, uint32_t *h) {
+    extern bool renderer_present_full(void);
+    extern void renderer_get_scale(float *sx, float *sy);
+    const TexBackend *b0 = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->backend : NULL;
+    *w = b->width, *h = b->height;
+    if (!b->scalable || (g_vk.dozen && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))) return;
+    if (renderer_present_full() && (b->shown || (b0 && b0->shown))) return;
+    float x, y;
+    renderer_get_scale(&x, &y);
+    uint32_t cw = (uint32_t)content_extent((int)b->width, true, fmaxf(x, b->sx), b->ax) + COPY_EDGE;
+    uint32_t ch = (uint32_t)content_extent((int)b->height, true, fmaxf(y, b->sy), b->ay) + COPY_EDGE;
+    if ((cw >= *w && ch >= *h) || !reads_in_part(pr, t)) return;
+    if (cw < *w) *w = cw;
+    if (ch < *h) *h = ch;
 }
 
 // (debug frames) a depth image's depth values as a greyscale PGM, stretched over its own min..max
@@ -4028,6 +4132,11 @@ static void resolve_feedback(Prog *pr) {
             for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t && snaps[k].copy.image) existing = &snaps[k];
             VkImageAspectFlags sa = src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : src->aspect;
             static const VkComponentMapping id = {0};
+            uint32_t pw, ph;
+            snapshot_part(pr, t, src, &pw, &ph);
+            // (a copy of a smaller part than this draw reads - the scale grew, another shader -, or of another size: made again)
+            if (existing && (existing->part_w < pw || existing->part_h < ph || existing->copy.width != src->width ||
+                             existing->copy.height != src->height)) existing = NULL;
             if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing) {
                 feedback_tex[nfeedback] = t;
                 feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
@@ -4066,6 +4175,10 @@ static void resolve_feedback(Prog *pr) {
                     if (sp->reg_w < cw) cw = sp->reg_w;
                     if (sp->reg_h < ch) ch = sp->reg_h;
                 }
+                // (the viewport is the whole image's also when the scene fills only a part of it: at 4K with DLSS at 50% a quarter)
+                if (pw < cw) cw = pw;
+                if (ph < ch) ch = ph;
+                if (sp) sp->part_w = pw, sp->part_h = ph;
                 if (lg) {
                     static int nlog;
                     if (nlog++ < 60 || nlog % 600 == 0)
@@ -10184,7 +10297,6 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     uint32_t sly = src->has_view && (src->view.setmask & 2) ? src->view.min_layer : 0;
     uint32_t dly = dst->has_view && (dst->view.setmask & 2) ? dst->view.min_layer : 0;
     if (slv >= s->levels || dlv >= d->levels || sly >= s->layers || dly >= d->layers) return;
-    enum { COPY_EDGE = 32 };
     int pw = 0, ph = 0;  // (not 0: the part of a whole-image copy that holds the picture)
     {   // whole-image regions are the contents' extent in the level, and every region stays inside its level: scaled
         // allocations (internal resolution below 1x) round guest regions past the edge, and out-of-bounds copies /
@@ -10227,8 +10339,7 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     }
     alias_before_write(dt, 0, "copy dst");
     // Not an alias (Z-A's scene depth: its source has more than one level): only the part drawn, at 4K with DLSS at 50% a
-    // quarter of the image. COPY_EDGE texels more, for a filter or a gather with an offset at its border: a shader's own
-    // coordinates stay inside it (translate.c uvp())
+    // quarter of the image
     if (pw) sw = dw = pw;
     if (ph) sh = dh = ph;
     if (naliases) s = alias_read(st_)->backend;

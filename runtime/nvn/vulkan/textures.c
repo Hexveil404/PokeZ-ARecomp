@@ -2150,6 +2150,13 @@ static bool sample_bias_ok(const NvnSamplerDesc *d) {
     return (d->min_filter == 3 || d->min_filter == 5) && tiled && !d->compare_mode && !d->reduction;
 }
 
+// Does it read only the texels next to a coordinate, and at the edge for one below 0 (exec.c reads_in_part)? Not one that
+// repeats or mirrors, nor one with anisotropy: the game's own or sampler_make's
+bool vk_sampler_local(const NvnSamplerDesc *d) {
+    for (int i = 0; i < 2; i++) if (d->wrap[i] != 0 && d->wrap[i] != 7 && d->wrap[i] != 4 && d->wrap[i] != 5) return false;
+    return d->max_aniso <= 1 && !(samp_high && (d->min_filter == 3 || d->min_filter == 5) && !d->compare_mode);
+}
+
 static VkSampler sampler_make(const NvnSamplerDesc *d) {
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = d->mag_filter == 1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;

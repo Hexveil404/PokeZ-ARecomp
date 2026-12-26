@@ -9242,7 +9242,7 @@ static bool fsr2_copy(Prog *pr);
 // play, not a title or a load)
 static uint64_t wide_frame = ~0ull, scene_frame = ~0ull;
 static bool water_is_surface(Prog *pr);
-static void water_before(void);
+static void water_before(Prog *pr);
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) { SKIP(SK_NO_PROGRAM); return; }
@@ -9391,7 +9391,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lit_ours = false;  // (the lighting has something of ours to read)
     if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr), lit_ours = lit_inputs(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     Prog *const sun = lighting ? NULL : sun_draw(pr);  // (soft shadows: the sun shadow mask's own program with them)
-    if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
+    if (water_is_surface(pr)) water_before(pr);  // (the depth and the lit image before the water: water_apply)
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
@@ -12318,6 +12318,7 @@ static bool gtao_on(void) { return gtao_level() > 0; }
 // _DEBUG=1 (the bounce light alone).
 static struct { VkImageView albedo, normals; } ssgi;
 static VkImageView water_probe;  // (gtao_before_lighting: the lighting's reflection cube, for water_apply_pending)
+static NvnTexture *water_probe_tex;
 static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> overrides it)
     static int env = -2;  // (read once: asked on every draw)
     if (env == -2) { const char *e = getenv("LARECOMP_SSGI"); env = e ? atoi(e) : -1; }
@@ -12444,7 +12445,8 @@ static void gtao_before_lighting(Prog *pr) {
             NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
             if (e && pr->fi->tex[i].type == TEXTYPE_CUBE && e->tex->width > best) {
                 VkImageView v = vk_view(e->tex, &e->view, e->has_view, false, TEXTYPE_CUBE);
-                if (v) water_probe = v, best = e->tex->width;            }
+                if (v) water_probe = v, water_probe_tex = e->tex, best = e->tex->width;
+            }
         }
     }
     if (!gtao_on()) {
@@ -13297,14 +13299,16 @@ static int water_mode(void) {
     return !water_reflect_on() ? 0 : env >= 0 ? env : g_settings.water_mode;
 }
 
-// A water surface: blended onto the lit image, writing depth, reading a depth texture
+// A water surface: blended onto the lit image, writing depth, reading the scene's depth (for its soft edges). Window glass
+// and cars read a depth texture too, but only the sun's shadow map
 static bool water_is_surface(Prog *pr) {
     if (!water_on() || !gtao.target || st.rt.color[0] != gtao.target || !st.color_state[0] || !st.ds[0] || !st.ds[1] ||
         !st.rt.depth || !pr || !pr->fi)
         return false;
     for (int i = 0; i < pr->fi->ntex; i++) {
         NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
-        if (e && renderer_format_is_depth(e->tex->format)) return true;
+        if (e && renderer_format_is_depth(e->tex->format) && e->tex->width == st.rt.depth->width && e->tex->height == st.rt.depth->height)
+            return true;
     }
     return false;
 }
@@ -13332,11 +13336,45 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
     return true;
 }
 
-static void water_before(void) {
+// The sky the game's own water mirrors: a cube of its own (the widest one its shader reads: sky and clouds, nothing else),
+// turned about the vertical axis (constant buffer 6, row 48: cosine, sine), in the light of the hour (the rest). The
+// lighting's cube, used where a shader has none, is a street somewhere else at noon. (the shaders' constant buffer k: k - 3)
+static struct { VkImageView view; NvnTexture *tex; float angle, tint[3], light; } water_sky;  // (light: what tint has beside the sky's own colour)
+static const float *water_row(int cb, int row) {
+    const Range *r = &st.ubuf[1][cb - 3];
+    return r->addr && r->size >= (uint64_t)(row + 1) * 16 ? (const float *)(uintptr_t)r->addr + row * 4 : NULL;
+}
+static void water_sky_find(Prog *pr) {
+    memset(&water_sky, 0, sizeof water_sky);
+    const float *turn = water_row(6, 48), *a = water_row(4, 42), *b = water_row(4, 44), *l = water_row(4, 26), *e = water_row(3, 271),
+                *g = water_row(3, 28);
+    if (!turn || !a || !b || !l || !e || !g || !(fabsf(turn[0] * turn[0] + turn[1] * turn[1] - 1) < 0.01f)) return;
+    for (int c = 0; c < 3; c++) {
+        const float w[3] = {0.299f, 0.587f, 0.114f};
+        water_sky.tint[c] = (a[c] + (b[c] - a[c]) * b[3]) * l[c] * e[c] * g[0];
+        water_sky.light += w[c] * l[c] * e[c] * g[0];
+        if (!(water_sky.tint[c] >= 0 && water_sky.tint[c] < 64)) return;
+    }
+    water_sky.angle = atan2f(turn[1], turn[0]);
+    uint32_t best = 0;
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        NvnTexEntry *t = gtao_tex_entry(pr->fi, i);
+        if (!t || pr->fi->tex[i].type != TEXTYPE_CUBE || t->tex->width <= best) continue;
+        VkImageView v = vk_view(t->tex, &t->view, t->has_view, false, TEXTYPE_CUBE);
+        if (v) water_sky.view = v, water_sky.tex = t->tex, best = t->tex->width;
+    }
+}
+
+static void water_before(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
-    if (water.frame == frame + 1) return;  // (the frame's first water only)
+    if (gtao.ready != frame + 1) return;  // (no lighting in this frame: the camera would be an older frame's)
+    if (water.frame == frame + 1) {  // (the frame's first water only; its sky from the first that has one)
+        if (water.pending && !water_sky.view) water_sky_find(pr);
+        return;
+    }
     water.frame = frame + 1;
+    water_sky_find(pr);
     TexBackend *db = st.rt.depth->backend, *cb = gtao.target->backend;
     if (!db || !cb || !db->image || !cb->image || db->levels < 1) return;
     vk_end_pass();
@@ -13344,6 +13382,23 @@ static void water_before(void) {
     if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) || !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT)) return;
     vk_full_barrier(vk_cmd());
     water.pending = true, water.target = gtao.target, water.depth = st.rt.depth;
+}
+
+// The ripples' and caustics' time, in seconds: real time while water is drawn, so they move alike at every frame rate. A long
+// frame (loading) counts as 0.1 s. All their waves repeat together after 100 pi s: it starts again there without a jump.
+// LARECOMP_WATER_CLOCK=0: 1/60 s a frame (the same picture at the same frame of a scripted run)
+static float water_time(void) {
+    extern uint64_t renderer_exec_frame(void);
+    static int frames = -1;
+    if (frames < 0) frames = water_env("LARECOMP_WATER_CLOCK") == 0;
+    const double period = 314.15926535897932;
+    if (frames) return (float)fmod((double)renderer_exec_frame() / 60.0, period);
+    static uint64_t last;
+    static double t;
+    uint64_t now = plat_now_ns();
+    double dt = last ? (double)(now - last) / 1e9 : 0;
+    last = now;
+    return (float)(t = fmod(t + (dt < 0.1 ? dt : 0.1), period));
 }
 
 static bool planar_inputs(VkImageView *lit, VkImageView *depth, float *y);  // (planar water reflections: below)
@@ -13357,22 +13412,34 @@ static void water_apply_pending(void) {
     VkImageView dnow = vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
     VkImageView dpre = vk_image_view(&water.dsnap, VK_IMAGE_VIEW_TYPE_2D, water.dsnap.format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
     VkImageView cpre = post_view(&water.csnap), probe = water_probe;
-    water_probe = VK_NULL_HANDLE;  // (this frame's lighting's: its texture may be gone by the next)
+    bool sky = water_sky.view != VK_NULL_HANDLE;
+    if (sky) probe = water_sky.view;
+    water_probe = water_sky.view = VK_NULL_HANDLE;  // (this frame's: their textures may be gone by the next)
     if (!dnow || !dpre || !cpre || !probe) return;  // (no reflection cube in this frame's lighting: none)
-    extern uint64_t renderer_exec_frame(void);
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);
     int extras = water_extras();
     pc[20] = water_reflect_on() ? gtao_env("LARECOMP_WATER_STRENGTH", 1.0f) : 0;
     pc[21] = (float)extras;  // (bits: 1 depth, 2 caustics, 4 vivid)
-    pc[23] = (float)(renderer_exec_frame() % 36000) / 60.0f;  // (the ripples' time, in seconds)
+    pc[23] = water_time();
     uint32_t cw, ch;
     gtao_content(tb, &cw, &ch);
     pc[24] = (float)cw / (float)tb->width, pc[25] = (float)ch / (float)tb->height;  // (the mirrored scene fills as much of its images)
     pc[26] = (float)cw, pc[27] = (float)ch;
-    pc[28] = gtao_env("LARECOMP_WATER_ABSORB", 1.0f);     // (depth: how fast the light fades per metre, x)
-    pc[29] = gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f);  // (caustics' brightness, x)
+    // (depth: how fast the light fades per metre, and caustics' brightness, x: 16 bits each, up to 7.9)
+    uint32_t ak = (uint32_t)(fminf(gtao_env("LARECOMP_WATER_ABSORB", 1.0f), 7.9f) * 4096 + 0.5f) |
+                  (uint32_t)(fminf(gtao_env("LARECOMP_WATER_CAUSTIC_K", 1.0f), 7.9f) * 4096 + 0.5f) << 16;
+    memcpy(&pc[28], &ak, 4);
     pc[30] = gtao_env("LARECOMP_WATER_DEBUG", 0);
+    if (sky) {  // (its turn, and its colour in 3 x 10 bits, square roots up to 8)
+        uint32_t t = 0;
+        for (int c = 0; c < 3; c++) t |= (uint32_t)(sqrtf(fminf(water_sky.tint[c] / 8, 1)) * 1023 + 0.5f) << 10 * c;
+        memcpy(&pc[19], &t, 4);
+        // (16 bits each: the turn, and the root of the light up to 64. Below 0x7F80 on top no float is a NaN)
+        t = (uint32_t)((water_sky.angle / 6.2831853f + 0.5f) * 65535 + 0.5f) | (uint32_t)(sqrtf(fminf(fmaxf(water_sky.light, 0), 64)) * 4000 + 0.5f) << 16;
+        memcpy(&pc[29], &t, 4);
+        pc[21] += 32;
+    }
     post_pc_big = pc;
     // (inputs 4, 5: the mirror image and its depth - planar_inputs -, or stand-ins the shader doesn't read: bit 8 off)
     VkImageView in[6] = {dnow, dpre, cpre, probe, cpre, dnow};
@@ -14619,6 +14686,8 @@ static void gtao_forget(NvnTexture *t) {
     if (gtao.target == t) gtao.target = NULL;
     if (soft.mask == t || soft.of == t) soft.mask = soft.of = NULL, soft.depth = VK_NULL_HANDLE;  // (between its draw and the pass' end)
     if (water.target == t || water.depth == t) water.pending = false, water.target = water.depth = NULL;
+    if (water_probe_tex == t) water_probe = VK_NULL_HANDLE, water_probe_tex = NULL;
+    if (water_sky.tex == t) water_sky.view = VK_NULL_HANDLE, water_sky.tex = NULL;
 }
 
 // (vk_present_draw: how far right / down the window's crop of the image reaches, as fractions - Z-A's handheld frame

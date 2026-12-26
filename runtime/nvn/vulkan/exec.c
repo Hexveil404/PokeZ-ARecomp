@@ -11331,7 +11331,7 @@ static float gtao_env(const char *name, float def) {
 
 // The effects' passes in the camera's own axes (shaders.c view_common). LARECOMP_FX_LEAN=<bits>: which of them, the ones
 // before for the rest
-enum { FX_AO = 1, FX_AO_BLUR };
+enum { FX_AO = 1, FX_AO_BLUR, FX_GI };
 static bool fx_lean(int b) {
     static int on = -2;
     if (on == -2) on = ENV("LARECOMP_FX_LEAN") ? atoi(ENV("LARECOMP_FX_LEAN")) : -1;
@@ -11643,8 +11643,12 @@ static TexBackend *ssgi_new(VkCommandBuffer cb, const VkImageView in[4], VkImage
     memcpy(cam, pc + 12, sizeof cam);
     pc[12] = gpc[20], pc[13] = gtao_env("LARECOMP_SSGI_THICK", 0.5f), pc[14] = (float)slices[l], pc[15] = gtao_env("LARECOMP_SSGI_STEPS", (float)steps[l]);
     pc[16] = (float)(now & 63), pc[17] = 0.35f;
-    post_pc_big = pc;
-    post_pass(cb, "ssgi_v.frag", (VkImageView[]){in[0], normals, in[2], in[3]}, 4, raw, NULL, false);
+    bool lean = gtao.lean && gtao.view[16] == (float)w && gtao.view[17] == (float)h;
+    float v[32];
+    memcpy(v, gtao.view, sizeof v);
+    v[20] = pc[12], v[21] = pc[17], v[22] = pc[14], v[23] = pc[15], v[24] = pc[16], v[25] = pc[13];
+    post_pc_big = lean && fx_lean(FX_GI) ? v : pc;
+    post_pass(cb, post_pc_big == v ? "ssgi_n.frag" : "ssgi_v.frag", (VkImageView[]){in[0], normals, in[2], in[3]}, 4, raw, NULL, false);
     post_pc_big = gpc;
     post_pass(cb, "ssgi_blur.frag", (VkImageView[]){post_view(raw), in[0]}, 2, filt, NULL, false);
     // where a point was: the world from the camera now, plus the camera's place, through the last frame's

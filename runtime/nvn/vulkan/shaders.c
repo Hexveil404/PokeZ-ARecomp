@@ -1348,6 +1348,84 @@ static const char *builtin_src(const char *name, int *stage) {
     // ssgi_hist.frag (half size): t0 this frame's filtered light, t1 the last frames' (its alpha: how far each point was),
     // t2 the depth. A point's place in the last picture (clip x, y, w): r0, r1, r2 x its position from the camera now, plus
     // their last numbers. Where it wasn't in view, or something else was there, the frame's own; else prm.w of that mixed in
+    // ssgi_v.frag in the camera's own axes (view_common): t0 the scene depth, t1 the G-buffer's normals, t2, t3 the
+    // half-size depth and lit image with their copies. m: the reach (metres), the widest it gets on screen, slices, steps;
+    // n: the noise pattern, how thick things are taken to be. The angles come as sine and cosine, never as angles; both
+    // sides of a slice are taken step by step: near things first
+    if (!strcmp(name, "ssgi_n.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+            "void main() {\n"
+            "  o = vec4(0.0);\n"
+            "  ivec2 ip = min(ivec2(gl_FragCoord.xy) * 2, ivec2(pc.sz.xy) - 1);\n"
+            "  float d = texelFetch(t0, ip, 0).r, w = view_w(d);\n"
+            "  if (d <= 0.0 || !(w > 0.05 && w < 300.0)) return;\n"
+            "  vec2 at = vec2(ip) + 0.5;\n"
+            "  vec3 ray = ray_at(at), P = ray * w, V = -normalize(ray), n_ = normalize(normal_of(texelFetch(t1, ip, 0).rgb));\n"
+            "  vec3 N = vec3(dot(n_, pc.x.xyz), dot(n_, pc.y.xyz), dot(n_, pc.z.xyz));\n"
+            "  float reach = pc.m.x, thick = pc.n.y, nv = dot(N, V);\n"
+            "  if (nv < 0.05) N = normalize(N + V * (0.05 - nv));\n"
+            "  vec2 px = reach / (w * vec2(pc.x.w, pc.y.w) * pc.sz.xy) * pc.sz.zw;\n"  // (the reach in half-size texels)
+            "  if (px.x < 2.0) return;\n"
+            "  px *= min(1.0, pc.m.y * pc.sz.z / px.x);\n"
+            "  float n0 = ign(gl_FragCoord.xy + pc.n.x * 5.588238), n1 = ign(gl_FragCoord.yx * 1.37 + 17.0 + pc.n.x * 3.1);\n"
+            "  int SLICES = int(pc.m.z), STEPS = int(pc.m.w);\n"
+            "  vec2 from = at / pc.sz.xy * pc.sz.zw;\n"
+            "  ivec2 top = ivec2(pc.sz.zw) - 1;\n"
+            "  int wide = int(pc.sz.z), h1 = pyr_size(1).y, h2 = h1 + pyr_size(2).y;\n"
+            "  vec2 end = pc.sz.zw * 2.0 - 1.5;\n"
+            "  float r2 = reach * reach, all = 0.0;\n"
+            "  vec3 sum = vec3(0.0);\n"
+            "  for (int s = 0; s < SLICES; s++) {\n"
+            "    float phi = (float(s) + n0) * PI / float(SLICES);\n"
+            "    vec2 dir = vec2(cos(phi), sin(phi)), go = dir * px, unit = normalize(go) * 2.0;\n"
+            "    vec3 D = vec3(dir * px * vec2(pc.x.w, pc.y.w), 0.0), across = normalize(D - V * dot(D, V)), axis = cross(across, V);\n"
+            "    vec3 pn = N - axis * dot(N, axis);\n"
+            "    float pl = max(length(pn), 1e-4), cn = dot(pn, V) / pl, sn = dot(across, pn) / pl;\n"  // (the normal in the slice, from V)
+            "    float far = length(go);\n"
+            "    uint covered = 0u;\n"
+            "    vec3 got = vec3(0.0);\n"
+            "    all += pl;\n"
+            "    for (int j = 0; j < STEPS; j++) {\n"
+            "      float t = (float(j) + fract(n1 + float(j) * 0.618034)) / float(STEPS);\n"
+            "      t *= t;\n"
+            "      vec2 off = go * t + unit;\n"
+            "      int k = clamp(int(floor(log2(max(far * t + 2.0, 1.0)) - 2.8)), 0, 3);\n"
+            // (copy k's texel q stands for the full-size pixel at q * cell + mid: gtao_pyr.frag)
+            "      float cell = float(2 << k), mid = k == 0 ? 0.5 : float(1 << k) + 0.5;\n"
+            "      ivec2 place = k == 0 ? ivec2(0) : ivec2(wide, k == 1 ? 0 : k == 2 ? h1 : h2);\n"
+            "      for (float side = -1.0; side < 2.0; side += 2.0) {\n"
+            "        vec2 u = from + side * off;\n"
+            "        if (any(lessThan(u, vec2(0.0))) || any(greaterThan(u, pc.sz.zw))) continue;\n"
+            "        ivec2 q = min(ivec2(u), top) >> k, pos = q + place;\n"
+            "        float sd = texelFetch(t2, pos, 0).r;\n"
+            "        if (sd <= 0.0) continue;\n"
+            "        vec3 dq = vec3(min(vec2(q) * cell + mid, end) * vec2(pc.x.w, pc.y.w) + pc.ray.xy, 1.0) * view_w(sd) - P;\n"
+            "        float l2 = dot(dq, dq);\n"
+            "        if (l2 < 1e-6 || l2 > r2) continue;\n"
+            "        float v = dot(dq, V), vb = v - thick;\n"
+            "        vec2 c = vec2(v, vb) * inversesqrt(vec2(l2, l2 - thick * (v + vb))), si = side * sqrt(max(1.0 - c * c, 0.0));\n"
+            "        vec2 a = 0.5 + 0.5 * mix(si * cn - c * sn, vec2(side), lessThan(c * cn + si * sn, vec2(0.0)));\n"
+            "        a = clamp(a, 0.0, 1.0);\n"
+            "        int b0 = int(min(a.x, a.y) * 32.0), bn = int(max(a.x, a.y) * 32.0 + n1) - b0;\n"
+            "        if (bn <= 0 || b0 > 31) continue;\n"
+            "        uint m = (bn >= 32 ? 0xFFFFFFFFu : (1u << bn) - 1u) << b0, fresh = m & ~covered;\n"
+            "        covered |= m;\n"
+            "        if (fresh == 0u) continue;\n"
+            "        got += texelFetch(t3, pos, 0).rgb * float(bitCount(fresh)) * (1.0 - l2 / r2);\n"
+            "      }\n"
+            "    }\n"
+            "    sum += got * pl;\n"
+            "  }\n"
+            "  o = vec4(sum / (32.0 * all), 1.0);\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     if (!strcmp(name, "ssgi_hist.frag")) {
         *stage = STAGE_FRAGMENT;
         static char *src;

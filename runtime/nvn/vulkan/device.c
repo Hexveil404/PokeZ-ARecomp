@@ -964,6 +964,7 @@ static void create_device(void) {
             VkPhysicalDeviceDriverProperties d0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
             VkPhysicalDeviceProperties2 p0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d0};
             vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
+            g_gpu_radv = d0.driverID == VK_DRIVER_ID_MESA_RADV;  // (settings.c gpu_feature_on)
             g_vk.dozen = d0.driverID == VK_DRIVER_ID_MESA_DOZEN;
             g_gpu_dozen = g_vk.dozen;
         }

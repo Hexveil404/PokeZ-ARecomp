@@ -32,6 +32,7 @@ extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;
+extern "C" int vk_soft_known(void);  // vulkan/exec.c: -1 this game's shader isn't one we know
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
@@ -1574,15 +1575,30 @@ static void tab_display(bool in_game) {
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
         const char *shd = TR("How sharp the edges of the sun's shadows are. Game's: soft, as on the Switch. 2x to 4x: "
-                             "sharper with each step. It can't go above Shadow resolution, so raise that first.\n"
+                             "sharper with each step. It can't go above Shadow resolution, so raise that first. "
+                             "Soft shadows sets the edges itself.\n"
                              "CPU: none. GPU: none.",
                              "O quão nítidas são as bordas das sombras do sol. Do jogo: suaves, como no Switch. 2x a "
                              "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
-                             "aquela primeiro.\n"
+                             "aquela primeiro. Sombras suaves define as bordas por conta própria.\n"
                              "CPU: nenhum. GPU: nenhum.");
-        if (g_settings.shadow_res == 1) opt_disable_next();  // (nothing to narrow at the game's size)
+        if (g_settings.shadow_res == 1 || g_settings.soft_shadows) opt_disable_next();  // (nothing to narrow at the game's size)
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
+    }
+    {   // (vulkan/exec.c sun_twin)
+        const bool no = la || vk_soft_known() < 0;
+        if (no) opt_disable_next();
+        opt_toggle(TR("Soft shadows", "Sombras suaves"), &g_settings.soft_shadows, false,
+                   no ? TR("Not available in this game or game version: its shadows are drawn in a way this doesn't know.",
+                           "Não disponível neste jogo ou nesta versão dele: as sombras são desenhadas de um jeito desconhecido.")
+                      : TR("The sun's shadows are sharp where they begin and get softer farther away, as in real life: crisp at "
+                           "someone's feet, blurry at the far end of a tower's shadow. Goes well with a high Shadow resolution.\n"
+                           "CPU: none. GPU: some.",
+                           "As sombras do sol são nítidas onde começam e ficam mais suaves com a distância, como na vida real: "
+                           "definidas nos pés de alguém, borradas no fim da sombra de uma torre. Combina com uma Resolução das "
+                           "sombras alta.\n"
+                           "CPU: nenhum. GPU: algum."));
     }
     if (!la)  // (Pokémon Z-A's lighting only: vulkan/exec.c contact_before_lighting)
         opt_toggle(TR("Contact shadows", "Sombras de contato"), &g_settings.contact_shadows, false,
@@ -1608,10 +1624,12 @@ static void tab_display(bool in_game) {
         const char *ao[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
                    TR("Adds soft shadows where things meet: at the base of walls and lamp posts, under bushes and "
-                      "characters, and in corners (GTAO). Higher settings look smoother.\n"
+                      "characters, and in corners (GTAO). Shiny things there no longer mirror a sky they can't see. "
+                      "Higher settings look smoother.\n"
                       "CPU: none. GPU: low to medium, most at 4K without an upscaler.",
                       "Adiciona sombras suaves onde as coisas se encontram: na base de paredes e postes, sob "
-                      "arbustos e personagens e nos cantos (GTAO). Opções mais altas ficam mais lisas.\n"
+                      "arbustos e personagens e nos cantos (GTAO). Coisas brilhantes ali não refletem mais um céu que não "
+                      "veem. Opções mais altas ficam mais lisas.\n"
                       "CPU: nenhum. GPU: baixo a médio, mais em 4K sem upscaler."));
         static const int pct[] = {25, 50, 75, 100};
         const char *ps[] = {"25%", "50%", "75%", "100%"};

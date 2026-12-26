@@ -208,7 +208,24 @@ static int row(const char *label, const std::string &value, bool changed, const 
     float lw = ImGui::CalcTextSize(t.c_str()).x;
     g_note_at = ImVec2(p.x + pad + lw + fs * 0.45f, ty);  // (opt_note's mark)
     float right = p.x + w - pad;  // (the value's right edge)
-    float vw = ImGui::CalcTextSize(value.c_str()).x, slot = vw;  // (the value, and the room it is centred in)
+    // A value too long for its row (a small screen, a long language) is drawn smaller, down to 70%, then cut with "..."
+    float room = w - 2 * pad - lw - fs * 0.3f - (arrows ? 2 * fs * (0.42f + 0.55f) : 0) - (chevron ? fs * 0.75f : 0);
+    float vw = ImGui::CalcTextSize(value.c_str()).x, vfs = fs;  // (the value's width and font size)
+    std::string cut;
+    const char *shown = value.c_str();
+    if (vw > room && room > 0) {
+        float k = room / vw > 0.7f ? room / vw : 0.7f;
+        if (vw * k > room) {
+            cut = value;
+            while (!cut.empty() && ImGui::CalcTextSize((cut + "...").c_str()).x * k > room) {
+                while (cut.size() > 1 && ((unsigned char)cut.back() & 0xc0) == 0x80) cut.pop_back();  // (a whole UTF-8 character)
+                cut.pop_back();
+            }
+            shown = (cut += "...").c_str();
+        }
+        vfs = fs * k, vw = ImGui::CalcTextSize(shown).x * k;
+    }
+    float slot = vw;  // (the room it is centred in)
     if (arrows && !value.empty()) {  // ◀ value ▶, drawn (the fonts have no arrow glyphs); a click on one steps
         float aw = fs * 0.42f, gap = fs * 0.55f, cy = ty + fs * 0.52f;
         // room for the row's widest value, so the arrows stay where they are as it changes (as far as the row has it)
@@ -235,8 +252,8 @@ static int row(const char *label, const std::string &value, bool changed, const 
     }
     if (!value.empty()) {
         float vx = right - vw - (slot - vw) * 0.5f;
-        dl->AddText(ImVec2(vx, ty), off ? IM_COL32(100, 116, 128, 255) : warn ? IM_COL32(240, 110, 90, 255)
-                                    : changed ? IM_COL32(255, 255, 255, 255) : IM_COL32(194, 209, 219, 255), value.c_str());
+        dl->AddText(ImGui::GetFont(), vfs, ImVec2(vx, ty + (fs - vfs) * 0.5f), off ? IM_COL32(100, 116, 128, 255) : warn ? IM_COL32(240, 110, 90, 255)
+                                    : changed ? IM_COL32(255, 255, 255, 255) : IM_COL32(194, 209, 219, 255), shown);
     }
     if (dup) ImGui::PopID();
     ImGui::PopID();

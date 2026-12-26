@@ -882,6 +882,11 @@ static void dlssg_note(bool chosen) {
 }
 #endif
 
+#ifndef __APPLE__
+// DLSS and DLAA run on NVIDIA's cards only (0: no device yet, on the start screen: they may do)
+static bool nvidia_offered() { return !g_gpu_vendor || g_gpu_vendor == 0x10de; }
+#endif
+
 static void tab_display(bool in_game) {
     float scale = ImGui::GetFontSize() / 34;
     bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
@@ -1316,8 +1321,8 @@ static void tab_display(bool in_game) {
         extern bool g_za_frame_hook;
         if (g_za_frame_hook) {
             int hh = g_settings.opmode;
-            const char *modes[] = {TR("Auto (handheld on a Steam Deck)", "Auto (portátil no Steam Deck)"),
-                                   TR("Docked (1080p)", "Na base (1080p)"), TR("Handheld (720p)", "Portátil (720p)")};
+            const char *modes[] = {"Auto",
+                                   TR("Docked", "Na base"), TR("Handheld", "Portátil")};
             if (opt_choice(TR("Console mode", "Modo do console"), &hh, modes, 3, 0,
                            TR("Which Switch mode the game thinks it is in. Docked: full effects. Handheld: lighter "
                               "effects, as on the Switch's own screen, and 1x to 4x in Internal resolution count from "
@@ -1429,11 +1434,11 @@ static void tab_display(bool in_game) {
             opt_disable_next();
             opt_choice(TR("Internal resolution", "Resolução interna"), &z, by, 1, 0,
                        TR("The size the 3D world is drawn at. DLSS or FSR sets it while it rebuilds the picture at the "
-                          "Output resolution below. To change it, use Output resolution, DLSS mode or FSR render "
-                          "resolution. Your own choice here comes back when DLSS and FSR are off.",
+                          "Output resolution below. To change it, use Output resolution, DLSS mode or FSR mode. "
+                          "Your own choice here comes back when DLSS and FSR are off.",
                           "O tamanho em que o mundo 3D é desenhado. O DLSS ou o FSR define isto enquanto reconstrói "
                           "a imagem na Resolução de saída abaixo. Para mudar, use Resolução de saída, Modo do DLSS "
-                          "ou Resolução de render do FSR. A sua escolha aqui volta quando o DLSS e o FSR estiverem "
+                          "ou Modo do FSR. A sua escolha aqui volta quando o DLSS e o FSR estiverem "
                           "desligados."));
         } else
 #endif
@@ -1451,8 +1456,9 @@ static void tab_display(bool in_game) {
 #else
         // (NVIDIA DLSS: the 3D scene drawn at a share of the internal resolution - DLSS mode below - and rebuilt at the
         // whole of it by DLSS from several frames, in place of the temporal anti-aliasing: exec.c vk_taa_render_share)
+        // (not offered on another maker's card; an ini that has it still shows it, to leave it)
         const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "NVIDIA DLSS"};
-        const int n_ups = 3;
+        const int n_ups = nvidia_offered() || g_settings.upscaler == UPSCALE_DLSS ? 3 : 2;
         const char *ud = TR("How the picture is enlarged when it is drawn smaller than your display. Bilinear: simple "
                             "and blurry. AMD FSR 1: sharper. NVIDIA DLSS: rebuilds a smaller picture (see DLSS mode) "
                             "from several frames, for more FPS and smooth edges in place of Temporal anti-aliasing. The "
@@ -1541,8 +1547,9 @@ static void tab_display(bool in_game) {
                                 share_label(lb[1], sizeof lb[1], TR("Balanced (58%)", "Equilibrado (58%)"), 58),
                                 share_label(lb[2], sizeof lb[2], TR("Performance (50%)", "Desempenho (50%)"), 50),
                                 share_label(lb[3], sizeof lb[3], TR("Ultra Performance (33%)", "Ultra desempenho (33%)"), 33)};
-            if (g_settings.upscaler != UPSCALE_DLSS) opt_disable_next();
-            if (opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
+            // (DLSS's own rows only with DLSS chosen, above them: the cursor's row stays where it is)
+            if (g_settings.upscaler == UPSCALE_DLSS &&
+                opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
                            TR("How small the world is drawn before DLSS rebuilds it at the Output resolution. Quality "
                               "is the sharpest, Ultra Performance the fastest and blurriest. For DLAA (NVIDIA's edge "
                               "smoothing without upscaling), pick another Upscaler and set Temporal anti-aliasing to "
@@ -1553,8 +1560,7 @@ static void tab_display(bool in_game) {
                               "o Anti-aliasing temporal em NVIDIA DLAA.")))
                 if (r != r0) g_settings.dlss_render = pcts[r];
             // (the model: DLAA's too, F1 > Temporal anti-aliasing)
-            if (g_settings.upscaler != UPSCALE_DLSS && g_settings.taa != TAA_DLAA) opt_disable_next();
-            dlss_model_choice();
+            if (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA) dlss_model_choice();
         }
 #endif
     }
@@ -1732,13 +1738,20 @@ static void tab_display(bool in_game) {
 #ifndef __APPLE__
     if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
         int t = g_settings.taa;
-        const char *taa[] = {TR("Game's", "Do jogo"), "AMD FSR 2", "NVIDIA DLAA", "AMD FSR 3.1", "AMD FSR 4.1.2"};  // (TAA_*)
+        static const char *const taa_name[] = {NULL, "AMD FSR 2", "NVIDIA DLAA", "AMD FSR 3.1", "AMD FSR 4.1.2"};  // (TAA_*)
 #ifdef __linux__
-        const int n_taa = 5;  // (FSR 4.1.2: Linux only, a user-supplied provider - fsr4.cpp)
+        const int taa_all = 5;  // (FSR 4.1.2: Linux only, a user-supplied provider - fsr4.cpp)
 #else
-        const int n_taa = 4;
+        const int taa_all = 4;
         if (t == TAA_FSR4) t = TAA_FSR3;  // (an ini from Linux: exec.c taa_kind runs FSR 3.1 for it here)
 #endif
+        const char *taa[5];
+        int taa_of[5], n_taa = 0, ti = 0;  // (the rows' order -> TAA_*: without DLAA on another maker's card, as DLSS above)
+        for (int i = 0; i < taa_all; i++) {
+            if (i == TAA_DLAA && !nvidia_offered() && t != TAA_DLAA) continue;
+            if (i == t) ti = n_taa;
+            taa[n_taa] = i ? taa_name[i] : TR("Game's", "Do jogo"), taa_of[n_taa++] = i;
+        }
         // Upscaler NVIDIA DLSS (exec.c taa_kind): DLSS resolves the scene, this one waits - greyed out, the choice kept
         // for when the upscaler changes. (A DLSS that isn't available leaves this one running: it stays open then.)
         const bool by_dlss = g_settings.upscaler == UPSCALE_DLSS && (vk_dlaa_available() || !vk_dlaa_wanted());
@@ -1753,7 +1766,7 @@ static void tab_display(bool in_game) {
                           "Suaviza as bordas combinando vários quadros. O DLSS já faz isso enquanto é o Upscaler, "
                           "então não há o que escolher aqui. Para usar o do jogo, o AMD FSR ou o NVIDIA DLAA, "
                           "escolha outro Upscaler. A sua escolha anterior fica guardada."));
-        } else if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &t, taa, n_taa, 0,
+        } else if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &ti, taa, n_taa, 0,
                        TR("Smooths edges over several frames, so fences, leaves and thin lines stop flickering as you "
                           "move. Game's: the original, simpler smoothing. AMD FSR 3.1 leaves fewer trails behind moving "
                           "things than FSR 2. "
@@ -1778,7 +1791,7 @@ static void tab_display(bool in_game) {
                           "RTX, do libnvidia-ngx-dlss.so.* na pasta de dados e, na primeira vez, de reiniciar o jogo. "
 #endif
                           "Com FSR ou DLAA ligado, o Anti-aliasing acima não é necessário.")))
-            g_settings.taa = t;
+            g_settings.taa = t = taa_of[ti];
         if (by_dlss) {
         } else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
             opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
@@ -1808,12 +1821,12 @@ static void tab_display(bool in_game) {
                 if (abs(g_settings.taa_render - pcts[i]) < abs(g_settings.taa_render - pcts[r])) r = i;
             const int r0 = r;
             char lb[4][64];
-            const char *rs[] = {TR("100% (Native AA)", "100% (AA nativo)"),
-                                share_label(lb[1], sizeof lb[1], TR("67% (Quality)", "67% (Qualidade)"), 67),
-                                share_label(lb[2], sizeof lb[2], TR("59% (Balanced)", "59% (Equilibrado)"), 59),
-                                share_label(lb[3], sizeof lb[3], TR("50% (Performance)", "50% (Desempenho)"), 50)};
+            const char *rs[] = {TR("Native AA (100%)", "AA nativo (100%)"),
+                                share_label(lb[1], sizeof lb[1], TR("Quality (67%)", "Qualidade (67%)"), 67),
+                                share_label(lb[2], sizeof lb[2], TR("Balanced (59%)", "Equilibrado (59%)"), 59),
+                                share_label(lb[3], sizeof lb[3], TR("Performance (50%)", "Desempenho (50%)"), 50)};
             if (!fsr) opt_disable_next();
-            if (opt_choice(TR("FSR render resolution", "Resolução de render do FSR"), &r, rs, 4, 0,
+            if (opt_choice(TR("FSR mode", "Modo do FSR"), &r, rs, 4, 0,
                            TR("How small the world is drawn before AMD FSR rebuilds it at the Output resolution. Lower "
                               "is faster and blurrier: 67% draws under half of the pixels, 50% a quarter. The HUD and "
                               "text stay sharp. 100%: FSR only smooths edges, at the Internal resolution.",

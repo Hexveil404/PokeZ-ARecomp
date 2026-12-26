@@ -3331,9 +3331,9 @@ static void pipe_key_fill(PipeKey *k, Prog *pr, const PipeIn *in, const VkFormat
             memcpy(k->blend[i], in->blend[i], 8);
         }
     }
-    // (Alpha to coverage takes the alpha of output 0. A fragment shader without that output - Z-A has such, writing target 1
+    // (Alpha to coverage takes the alpha of output 0. A fragment shader that doesn't write it - Z-A has such, writing target 1
     // alone - leaves it undefined in Vulkan, and a driver may drop pixels. NVIDIA keeps them all, as with it off: so off)
-    k->a2c = in->a2c && (pr->fi->out_mask & 0xF);
+    k->a2c = in->a2c && (pr->fi->out_mask & 0x8);
     k->topo_class = in->topo_class;
     k->poly_fill = in->poly_fill;
 }

@@ -23,6 +23,7 @@ static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameb
 
 unsigned g_gpu_vendor;
 bool g_gpu_dozen;
+bool g_gpu_radv;
 bool g_settings_fresh;  // (settings_load found no settings file: a first start)
 signed char g_gpu_compat_auto[GPU_COMPAT_N] = {-1, -1, -1, -1, -1, -1, -1, -1};
 void gpu_compat_note(int feature, bool on) {
@@ -50,7 +51,10 @@ bool gpu_feature_on(int feature, const char *env) {
     // built as the game used them they made every battle move hitch. Prepared: 0.46 s at the start with its pipeline
     // cache warm (2950 pipelines, RTX 4060 Ti; the first start after switching builds them all once). (The early failures
     // in its shader compiler were the 512 MB storage-buffer limit, since bound in windows: 2 of 2988 fail now.)
-    if (g_gpu_dozen && feature == GPU_SHADER_PREP) return true;
+    // Mesa's RADV (Linux, the Steam Deck): prepared too. Those faults are all from AMD's Windows driver, and from before
+    // 5234941: prepared programs read stencil / integer textures through a float sampler until then, which only happened
+    // with them on. Without them a fight built 113 shaders as it went, on a Steam Deck with nothing built yet.
+    if ((g_gpu_dozen || g_gpu_radv) && feature == GPU_SHADER_PREP) return true;
     return !(g_gpu_vendor == 0x1002 && (feature == GPU_ROBUST2 || feature == GPU_SHADER_PREP));
 }
 

@@ -33,6 +33,7 @@ enum { GPU_DYN_VERTEX = 0 /* LARECOMP_VK_DYN_VERTEX */, GPU_OVERLAP /* LARECOMP_
 // LARECOMP_* variable, else F1 > Compatibility, else on (robust access 2: off on AMD GPUs, #39)
 extern unsigned g_gpu_vendor;
 extern bool g_gpu_dozen;  // (vulkan/device.c) the device is Dozen: DirectX 12 underneath
+extern bool g_gpu_radv;   // (vulkan/device.c) the driver is Mesa's RADV: AMD GPUs on Linux, the Steam Deck
 bool gpu_feature_on(int feature, const char *env);
 // What a Compatibility option came to this session, told where it is decided: logged, and shown next to Auto in F1
 void gpu_compat_note(int feature, bool on);

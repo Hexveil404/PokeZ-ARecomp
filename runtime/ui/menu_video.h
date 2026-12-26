@@ -13,12 +13,15 @@ static double video_native(double *w, double *h) {
 }
 
 #ifndef __APPLE__
-static bool upscaling_on(void) {  // (the 3D world is drawn smaller and rebuilt: Resolution is the size it is rebuilt at)
+// The 3D world is drawn smaller and rebuilt: Resolution is the size it is rebuilt at (out_mode). In game by what runs, as
+// output_scale.c picks between the two settings: an upscaler that didn't start leaves res_mode in charge.
+static bool upscaling_on(bool in_game) {
+    if (in_game) return vk_taa_upscaling();
     return g_settings.upscaler == UPSCALE_DLSS ||
            (g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA && g_settings.taa_render < 100);
 }
 #else
-static bool upscaling_on(void) { return false; }
+static bool upscaling_on(bool) { return false; }
 #endif
 
 static void row_resolution(bool in_game, bool la) {
@@ -26,7 +29,7 @@ static void row_resolution(bool in_game, bool la) {
     // (the display's own first, then smaller, Dynamic, and the fixed sizes: 1x to 4x of the game's own picture)
     static const int all[] = {RES_MATCH, RES_Q75, RES_Q50, RES_Q25, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
     static const int out[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};  // (what Upscaling can rebuild to: settings.h out_mode)
-    const bool up = upscaling_on();
+    const bool up = upscaling_on(in_game);
     const int *mode = up ? out : all, n = up ? 6 : 10;
     int *set = up ? &g_settings.out_mode : &g_settings.res_mode;
     double nw, nh;
@@ -47,6 +50,8 @@ static void row_resolution(bool in_game, bool la) {
             else snprintf(what, sizeof what, "%d%%", pct);
             if (in_game) snprintf(lb[i], sizeof lb[i], "%s (%.0f x %.0f)", what, nw * pct / 100, nh * pct / 100);
             else snprintf(lb[i], sizeof lb[i], "%s", what);  // (the start screen's window isn't the game's)
+        } else if (!in_game) {  // (handheld or not and the shape are only known in the game)
+            snprintf(lb[i], sizeof lb[i], "%s", m == RES_X15 ? "1.5x" : m == 1 ? "1x" : m == 2 ? "2x" : m == 3 ? "3x" : "4x");
         } else {  // (output_scale.c: N times 720 lines in handheld mode, else 1080; 1x is 720 on a GPU in the processor)
             const double k = m == RES_X15 ? 1.5 : m, lines = hand || (m == 1 && g_gpu_integrated && !up) ? 720 : 1080;
             snprintf(lb[i], sizeof lb[i], "%.0f x %.0f", lines * k * shape, lines * k);
@@ -96,7 +101,7 @@ static void rows_upscaling(bool in_game, bool la) {
 #endif
     add(U_FSR3, "AMD FSR 3.1");
 #ifdef __linux__
-    if (now == U_FSR4 || vk_fsr4_available()) add(U_FSR4, "AMD FSR 4.1.2");  // (the player's own library: fsr4.cpp)
+    if (now == U_FSR4 || vk_fsr4_provider()) add(U_FSR4, "AMD FSR 4.1.2");  // (the player's own library: fsr4.cpp)
 #else
     if (now == U_FSR4) cur = 2;  // (an ini from Linux: FSR 3.1 runs for it here)
 #endif
@@ -115,7 +120,8 @@ static void rows_upscaling(bool in_game, bool la) {
         if (k == U_DLSS) g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
         else {
             if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
-            if (now == U_OFF && g_settings.taa_render == 100) g_settings.taa_render = 67;  // (turned on for FPS: Quality, not Native AA)
+            if (now != k && (now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA)) && g_settings.taa_render == 100)
+                g_settings.taa_render = 67;  // (turned on for FPS: Quality, not Native AA)
             g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : TAA_GAME;
         }
     }
@@ -132,9 +138,9 @@ static void rows_upscaling(bool in_game, bool la) {
         opt_note(TR("FSR 3.1 isn't running (FSR 2 is used). This card or driver didn't start it.",
                     "O FSR 3.1 não está ativo (o FSR 2 é usado). Esta placa ou driver não o iniciou."));
     else if (k == U_FSR4 && !vk_fsr4_available())
-        opt_note(TR("FSR 4.1.2 isn't available, so FSR 3.1 is used. libamd_fidelityfx_upscaler_vk.so and the fsr4-assets "
+        opt_note(TR("FSR 4.1.2 isn't running, so an older FSR is used. It needs a game restart the first time. libamd_fidelityfx_upscaler_vk.so and the fsr4-assets "
                     "folder must be next to lasrecomp, and the GPU must support cooperative matrix and shader float8.",
-                    "O FSR 4.1.2 não está disponível, então o FSR 3.1 é usado. O libamd_fidelityfx_upscaler_vk.so e a pasta "
+                    "O FSR 4.1.2 não está ativo, então um FSR anterior é usado. Na primeira vez, precisa reiniciar o jogo. O libamd_fidelityfx_upscaler_vk.so e a pasta "
                     "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa ter suporte a cooperative matrix e "
                     "shader float8."));
 #endif
@@ -174,13 +180,14 @@ static void rows_upscaling(bool in_game, bool la) {
                       "que aumenta o FPS, Desempenho a mais rápida e borrada. AA nativo não desenha menor: só suaviza as "
                       "bordas, e custa FPS (no DLSS, é o DLAA)."), false)) {
         if (k != U_DLSS) g_settings.taa_render = pct[q];
-        else if (q == 0) {
-            g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_DLAA;
-        } else {
-            if (g_settings.taa == TAA_DLAA) g_settings.taa = TAA_GAME;
-            g_settings.upscaler = UPSCALE_DLSS, g_settings.dlss_render = pct[q];
+        else {
+            g_settings.upscaler_auto = false;
+            if (q == 0) g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_DLAA;
+            else {
+                if (g_settings.taa == TAA_DLAA) g_settings.taa = TAA_GAME;
+                g_settings.upscaler = UPSCALE_DLSS, g_settings.dlss_render = pct[q];
+            }
         }
-        g_settings.upscaler_auto = false;
     }
 #else
     (void)la;
@@ -189,14 +196,14 @@ static void rows_upscaling(bool in_game, bool la) {
 
 // How a picture smaller than the window is enlarged (UPSCALE_*; DLSS and FSR 2 and newer rebuild it themselves)
 static void row_scaling_filter(bool in_game, bool la) {
-    (void)in_game, (void)la;
+    (void)in_game;
 #ifdef __APPLE__
     const char *names[] = {TR("Bilinear", "Bilinear"), "MetalFX"};
 #else
     const char *names[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1"};
 #endif
     int f = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : 1;
-    if (g_settings.upscaler == UPSCALE_DLSS) opt_disable_next();
+    if (g_settings.upscaler == UPSCALE_DLSS && !la) opt_disable_next();  // (Link's Awakening has no Upscaling row to leave it by)
     if (opt_choice(TR("Scaling filter", "Filtro de ampliação"), &f, names, 2, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1,
                    TR("How a picture smaller than your display is enlarged at the end. Bilinear: simple and softer. The other "
                       "one is sharper. Does nothing at native resolution.",
@@ -223,11 +230,11 @@ static void row_view_distance(bool in_game, bool la) {
     for (int i = 0; i < 4; i++) if (view_distance() == pct[i]) cur = i;
     if (opt_choice(TR("View distance", "Distância de visão"), &cur, names, cur == 4 ? 5 : 4, 0,
                    TR("How far away buildings, people and Pokémon are drawn, appear and keep their detail. Farther means less "
-                      "popping up in front of you. The three distances it sets can be changed one by one under Advanced.\n"
+                      "popping up in front of you. The three distances it sets can be changed one by one under Advanced. Before game version 2.0.2 it needs a game restart.\n"
                       "CPU: medium at 2x, high at 3x. GPU: low.",
                       "Até que distância prédios, pessoas e Pokémon são desenhados, surgem e mantêm os detalhes. Mais longe "
                       "significa menos coisas surgindo na sua frente. As três distâncias que ela muda podem ser ajustadas "
-                      "uma a uma em Avançado.\nCPU: médio em 2x, alto em 3x. GPU: baixo.")) && cur < 4)
+                      "uma a uma em Avançado. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.\nCPU: médio em 2x, alto em 3x. GPU: baixo.")) && cur < 4)
         view_distance_set(pct[cur]);
 }
 
@@ -264,11 +271,11 @@ static void row_preset(bool in_game, bool la) {
     if (opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, 0,
                    TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. Each step up "
                       "adds sharper shadows, more light and reflections, and a longer view. Custom: your own mix.\n\n"
-                      "It leaves Texture filtering, Textures, Anti-aliasing, Sharpening, Depth of field, Bloom and Vivid water as they are.\n"
+                      "It leaves Texture filtering, Textures, Reflection method, Anti-aliasing, Sharpening, Depth of field, Bloom and Vivid water as they are.\n"
                       "Each step up costs FPS.",
                       "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. Cada passo acima traz "
                       "sombras mais nítidas, mais luz e reflexos, e uma visão mais longa. Personalizado: a sua própria mistura.\n\n"
-                      "Ela não mexe em Filtragem de texturas, Texturas, Anti-aliasing, Nitidez, Profundidade de campo, Bloom e Água vívida.\n"
+                      "Ela não mexe em Filtragem de texturas, Texturas, Método de reflexo, Anti-aliasing, Nitidez, Profundidade de campo, Bloom e Água vívida.\n"
                       "Cada passo acima custa FPS.")) && cur < N)
         preset_set(&k_presets[cur]);
 }

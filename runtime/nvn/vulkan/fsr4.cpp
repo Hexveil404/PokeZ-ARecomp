@@ -96,6 +96,8 @@ static bool load(void) {
 
 static void message(uint32_t type, const wchar_t *m) { vk_fsr_message("fsr4", type == FFX_API_MESSAGE_TYPE_ERROR, m); }
 
+bool vk_fsr4_provider(void) { return load(); }  // (the file is there: menu_video.h offers FSR 4.1.2)
+
 static int bad;  // (failed dispatches in a row)
 extern "C" unsigned vk_taa_settings_key(void);  // (exec.c)
 extern "C" bool vk_upscale_fail_test(void);
@@ -191,6 +193,7 @@ bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     return true;
 }
 #else
+bool vk_fsr4_provider(void) { return false; }
 bool vk_fsr4_available(void) { return false; }
 void vk_fsr4_destroy(VkDevice) {}
 bool vk_fsr4_record(VkPhysicalDevice, VkDevice, VkCommandBuffer, const VkFsr2Frame *) { return false; }

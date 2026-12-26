@@ -42,6 +42,7 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
 // AMD FSR 4.1.2 on Linux, through a user-supplied libamd_fidelityfx_upscaler_vk.so (fsr4.cpp, FidelityFX SDK 2.4 ABI);
 // the device must expose cooperative matrix and shader float8 (device.c g_vk.fsr4). False: FSR 2/3 stays.
 bool vk_fsr4_wanted(void);
+bool vk_fsr4_provider(void);
 bool vk_fsr4_available(void);
 void vk_fsr4_destroy(VkDevice dev);
 bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);

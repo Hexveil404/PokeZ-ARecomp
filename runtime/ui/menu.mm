@@ -77,6 +77,7 @@ extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
 extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
 extern "C" bool vk_fsr3_available(void);
+extern "C" bool vk_fsr4_provider(void);
 extern "C" bool vk_fsr4_available(void);
 #ifdef _WIN32
 #include "../dll_check.h"
@@ -575,14 +576,6 @@ extern "C" bool output_scale_handheld(void);
 extern "C" void output_scale_size(double *w, double *h);
 #ifndef __APPLE__
 extern "C" bool vk_taa_upscaling(void);
-// "Performance (50%)", and the size that comes to while DLSS / FSR rebuilds the picture
-static const char *share_label(char *b, size_t n, const char *name, int pct) {
-    double w = 0, h = 0;
-    output_scale_size(&w, &h);
-    if (vk_taa_upscaling() && w > 0) snprintf(b, n, "%s, %.0f x %.0f", name, w * pct / 100, h * pct / 100);
-    else snprintf(b, n, "%s", name);
-    return b;
-}
 #endif
 
 #ifndef __APPLE__

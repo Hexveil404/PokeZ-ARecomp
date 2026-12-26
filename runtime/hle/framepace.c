@@ -101,8 +101,8 @@ static bool fps60_holds(void) {
     if (slow < FPS60_SLOW_S) return true;
     g_fps60_fell_back = true;
     LOG("[pace] 60 fps not held (%.0f fps for %d s): back to 30 fps - below 60 the game moves in slow motion\n", fps, slow);
-    menu_notice(UI_TR("Back to 30 FPS: this PC didn't keep 60 FPS. To try again, set Frame rate to 30 FPS and back to 60 FPS.",
-                      "De volta a 30 FPS: este PC não segurou 60 FPS. Para tentar de novo, mude a Taxa de quadros para 30 FPS "
+    menu_notice(UI_TR("Back to 30 FPS: this PC didn't keep 60 FPS. To try again, set Frame limit to 30 FPS and back to 60 FPS.",
+                      "De volta a 30 FPS: este PC não segurou 60 FPS. Para tentar de novo, mude o Limite de quadros para 30 FPS "
                       "e volte para 60 FPS."), 8);
     return false;
 }

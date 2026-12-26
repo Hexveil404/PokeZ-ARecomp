@@ -369,6 +369,43 @@ static const char *builtin_src(const char *name, int *stage) {
                "  rx = (s & 0xF0u) == 0x30u ? u.react.x : s == 2u ? u.react.y : 0.0;\n"
                "}\n";
     }
+    // The plants' motion for DLSS Frame Generation over the camera's (exec.c fg_plants says why): own is what they do besides
+    // it. Reads 5 x 5 pixels each, step apart: x for one that moves otherwise, y for the average, z for a character.
+    if (!strcmp(name, "fg_plants.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D own;\n"
+               "layout(set = 0, binding = 1) uniform sampler2D dep;\n"
+               "layout(set = 0, binding = 2) uniform usampler2D sten;\n"
+               "layout(set = 0, binding = 3) uniform U { mat4 to_prev; vec4 jit; vec4 px; ivec4 step; } u;\n"
+               "layout(location = 0) out vec2 mv;\n"
+               "float ramp(float x, float a, float b) { return clamp((x - a) / (b - a), 0.0, 1.0); }\n"
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), hi = textureSize(own, 0) - 1;\n"
+               "  vec2 o = texelFetch(own, p, 0).xy, sum = vec2(0.0);\n"
+               "  if (o == vec2(0.0)) discard;\n"
+               "  float d = max(texelFetch(dep, p, 0).r, 1e-7), n = 0.0, apart = 0.0;\n"
+               "  for (int y = -2; y <= 2; y++)\n"
+               "    for (int x = -2; x <= 2; x++) {\n"
+               "      ivec2 i = ivec2(x, y), a = clamp(p + i * u.step.y, ivec2(0), hi);\n"
+               "      if ((texelFetch(sten, clamp(p + i * u.step.z, ivec2(0), hi), 0).r & 0xF0u) == 0x30u) discard;\n"
+               "      vec2 q = texelFetch(own, clamp(p + i * u.step.x, ivec2(0), hi), 0).xy;\n"
+               "      if (q != vec2(0.0)) apart = max(apart, distance(q, o));\n"
+               "      q = texelFetch(own, a, 0).xy;\n"
+               "      if (q == vec2(0.0)) continue;\n"
+               "      float k = exp(-4.0 * abs(d / max(texelFetch(dep, a, 0).r, 1e-7) - 1.0));\n"
+               "      sum += q * k, n += k;\n"
+               "    }\n"
+               "  o = mix(o, sum / max(n, 1e-3), ramp(apart * u.px.x, u.px.y, u.px.z));\n"
+               "  vec2 uv = (gl_FragCoord.xy - u.jit.xy) * u.jit.zw;\n"
+               "  vec4 c = u.to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);\n"
+               "  vec2 cam = c.w > 0.0 ? (vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) - uv) / u.jit.zw : vec2(0.0);\n"
+               "  float all = length(cam) * u.px.x, of = length(o) * u.px.x;\n"
+               "  float k = max(ramp(of, 0.5, 1.5), ramp(all, 0.25, 1.0)) * ramp(of / (all + 1e-3), 0.04, 0.08);\n"
+               "  if (!(k > 0.0)) discard;\n"
+               "  mv = cam + o * k;\n"
+               "}\n";
+    }
     // DLAA for the clothing screen's character (exec.c pv_resolve), before DLSS: its motion vectors as fsr2_mv's, through
     // the character's own transform (camera x its model matrix: the camera stays, the model turns), none where nothing
     // was drawn (alpha 0); and its alpha as a grey picture, resolved by a DLSS feature of its own.

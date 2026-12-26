@@ -1,0 +1,89 @@
+// runtime/settings.c's recommended video settings with runtime/nvn/output_scale.c, for tools/test_video_recommend.py:
+//   pick                             reads PCs, a line each, and writes what they get and how big the world is drawn
+//   fps                              the frame limit on an older game version
+//   start <any rate> <dlss> <w> <h> <hz>   a start of the program on an RTX 4070 with 16 threads
+#include <assert.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "nvn/output_scale.h"
+#include "settings.h"
+
+bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
+void bind_settings_save(FILE *file) { (void)file; }
+int SDL_GetNumLogicalCPUCores(void) { return 16; }
+int SDL_GetSystemRAM(void) { return 32768; }
+const char *rt_settings_path(void) { return getenv("LARECOMP_SETTINGS"); }
+bool g_za_frame_hook = true;
+int g_present_crop[4] = {0, 0, 1920, 1080};
+bool am_handheld(void) { return false; }
+void pace_hitch(const char *why) { (void)why; }
+void pace_settings_changed(const char *what) { (void)what; }
+bool devtools_view(double dw, double dh, double *x, double *y, double *w, double *h) {
+    (void)dw; (void)dh; (void)x; (void)y; (void)w; (void)h;
+    return false;
+}
+static double share(void) {  // (exec.c taa_share_wanted)
+    if (g_settings.upscaler == UPSCALE_DLSS) return g_settings.dlss_render / 100.0;
+    return g_settings.taa == TAA_GAME || g_settings.taa == TAA_DLAA ? 1 : g_settings.taa_render / 100.0;
+}
+bool vk_taa_upscaling(void) { return share() < 1; }
+
+// The world's size as g_settings has it drawn in a window of w x h
+static void drawn(int w, int h) {
+    OutScale o;
+    output_scale(w, h, w >= h || g_settings.aspect != ASPECT_AUTO, 1, -1, -1, &o);
+    printf("|%.0f|%.0f", 1920 * o.sx * share(), 1080 * o.sy * share());
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "pick")) {
+        char line[256], gpu[96];
+        while (fgets(line, sizeof line, stdin)) {
+            VideoPc pc = {.gpu = gpu};
+            int igpu, mb, nvidia, dlss, file;  // (and the Steam Deck model, DECK_*)
+            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
+                          &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file, &pc.deck) == 13);
+            pc.integrated = igpu, pc.vram = (uint64_t)mb << 20, pc.nvidia = nvidia, pc.dlss = dlss, pc.dlss_file = file;
+            VideoRec *r = &g_video_rec;
+            settings_video_pick(&pc, r);
+            assert(r->known);
+            printf("%s|%s|%d|%d|%d|", video_profile_name(r->profile, false), settings_res_name(r->size), r->up, r->share, r->fps_any);
+            printf("%s|%d|%d", settings_res_name(r->res_mode), r->aniso16, r->dlss_missing);  // (one buffer for the name)
+            g_gpu_integrated = pc.integrated;
+            settings_video_apply_recommended();
+            drawn(1280, 720), drawn(r->w, r->h);
+            // v0.1.34's: 75%, 1x, 1x, 1.5x, drawn whole
+            g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_GAME;
+            g_settings.res_mode = r->profile == VPROF_LIGHT ? RES_Q75 : r->profile == VPROF_ULTRA ? RES_X15 : 1;
+            drawn(1280, 720), drawn(r->w, r->h);
+            printf("\n");
+        }
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "fps")) {
+        static const int rates[] = {30, 40, 45, 50, 60, 72, 120};
+        for (int i = 0; i < 7; i++) {
+            g_video_rec.known = true, g_video_rec.fps_any = rates[i];
+            settings_video_game(true);
+            printf("%d ", g_video_rec.fps);
+            settings_video_game(false);
+            settings_video_apply_recommended();
+            printf("%d %d\n", g_video_rec.fps, settings_video_now(false).fps);
+        }
+        return 0;
+    }
+    assert(argc == 7 && !strcmp(argv[1], "start"));
+    settings_load();
+    const VideoPc pc = {.vendor = 0x10de, .gpu = "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
+                        .dlss = atoi(argv[3]) != 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
+    settings_video_recommend(&pc);
+    settings_video_game(atoi(argv[2]) != 0);
+    printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec, settings_video_matches_recommended(atoi(argv[2]) != 0));
+    if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")
+        settings_video_apply_recommended();
+        assert(settings_video_matches_recommended(atoi(argv[2]) != 0));
+        printf("applied %d\n", g_settings.antialias);
+    }
+    return 0;
+}

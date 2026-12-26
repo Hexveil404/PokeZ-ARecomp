@@ -262,20 +262,37 @@ static void preset_set(const VideoPreset *p) {
 }
 static void row_preset(bool in_game, bool la) {
     (void)in_game, (void)la;
-    enum { N = sizeof k_presets / sizeof *k_presets };
-    const char *names[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra",
-                           TR("Custom", "Personalizado")};
+    enum { NP = sizeof k_presets / sizeof *k_presets, DECK = 1, N = NP + 1 };  // (DECK: its place in the row)
+    const char *all[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra"};
+    // One more, after Original: the Steam Deck's (settings.c deck_values), all of them, the resolution and the frame limit
+    // too. On every PC, for other handhelds; only a Deck starts with it by itself.
+    const char *names[N + 1];
     const VideoPreset now = preset_now();
     int cur = N;
-    for (int i = 0; i < N; i++) if (!memcmp(&now, &k_presets[i], sizeof now)) cur = i;
-    if (opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, 0,
-                   TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. Each step up "
-                      "adds sharper shadows, more light and reflections, and a longer view. Custom: your own mix.\n\n"
-                      "It leaves Texture filtering, Textures, Reflection method, Anti-aliasing, Sharpening, Depth of field, Bloom and Vivid water as they are.\n"
-                      "Each step up costs FPS.",
-                      "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. Cada passo acima traz "
-                      "sombras mais nítidas, mais luz e reflexos, e uma visão mais longa. Personalizado: a sua própria mistura.\n\n"
-                      "Ela não mexe em Filtragem de texturas, Texturas, Método de reflexo, Anti-aliasing, Nitidez, Profundidade de campo, Bloom e Água vívida.\n"
-                      "Cada passo acima custa FPS.")) && cur < N)
-        preset_set(&k_presets[cur]);
+    for (int i = 0, at = 0; i < N; i++) {
+        if (i == DECK) { names[i] = "Steam Deck"; if (settings_deck_matches()) cur = i; continue; }
+        names[i] = all[at];
+        if (!memcmp(&now, &k_presets[at++], sizeof now)) cur = i;
+    }
+    names[N] = TR("Custom", "Personalizado");
+    const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
+                          "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
+                          "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets native "
+                          "resolution without upscaling (1x for a Deck on a bigger screen), 45 FPS (30 on the Deck with an LCD screen), Smooth frame pacing, Anti-aliasing and "
+                          "Texture filtering.\n\n"
+                          "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
+                          "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
+                          "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
+                          "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta "
+                          "resolução nativa sem upscaling (1x para um Deck em uma tela maior), 45 FPS (30 no Deck com tela LCD), Ritmo dos quadros Suave, Anti-aliasing e "
+                          "Filtragem de texturas.\n\n"
+                          "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
+    if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;
+    if (cur == DECK) {
+        settings_deck_enter();
+        launcher_drawdist_kick(), launcher_popin_kick();
+    } else {
+        settings_deck_leave();
+        preset_set(&k_presets[cur - (cur > DECK)]);
+    }
 }

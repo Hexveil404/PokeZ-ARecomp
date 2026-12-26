@@ -76,6 +76,7 @@ extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Tempo
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
 extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
+extern "C" bool vk_fsr3_available(void);
 extern "C" bool vk_fsr4_available(void);
 #ifdef _WIN32
 #include "../dll_check.h"
@@ -887,11 +888,8 @@ static void dlssg_note(bool chosen) {
 static bool nvidia_offered() { return !g_gpu_vendor || g_gpu_vendor == 0x10de; }
 #endif
 
-static void tab_display(bool in_game) {
-    float scale = ImGui::GetFontSize() / 34;
-    bool la = g_game_is_la && menu_la_tabs;  // (Link's Awakening's own rows)
-    opt_begin("##video", scale);
-    opt_section(TR("Display", "Tela"));
+static void row_gpu(bool in_game, bool la) {
+    (void)in_game, (void)la;
 #ifndef __APPLE__
     {   // the GPU to run on (vulkan/device.c pick_device), saved by name; only with more than one to choose from
         const char *gpus[9] = {"Auto"};
@@ -926,6 +924,10 @@ static void tab_display(bool in_game) {
         if (g_settings.dx12) dx12_note();
     }
 #endif
+}
+
+static void row_aspect(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {
         const char *aspects[] = {TR("Auto", "Auto"), "4:3", "16:10", "16:9", "21:9"};
         static const int order[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
@@ -966,6 +968,10 @@ static void tab_display(bool in_game) {
         if (widescreen_no_camera())
             opt_note(TR("Not available with this version of the game.", "Não disponível com esta versão do jogo."));
     }
+}
+
+static void row_fullscreen(bool in_game, bool la) {
+    (void)in_game, (void)la;
     bool fs = g_settings.fullscreen;
     if (opt_toggle(TR("Fullscreen", "Tela cheia"), &fs, false,
                    TR("Fills the whole display. You can also press F11, Alt+Enter or, on a Mac, Cmd+Ctrl+F.",
@@ -973,9 +979,17 @@ static void tab_display(bool in_game) {
         g_settings.fullscreen = fs;
         g_want_fullscreen_apply.store(true);
     }
+}
+
+static void row_show_fps(bool in_game, bool la) {
+    (void)in_game, (void)la;
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
                TR("Shows the frames per second (FPS) in the top right corner.",
                   "Mostra os quadros por segundo (FPS) no canto superior direito."));
+}
+
+static void row_frame_rate(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // Pokémon Z-A's frame rate (runtime/hle/framepace.c za_fps_target): applies from the next frame. fps60 goes along
         // for the game versions that only have 30 and 60 (1.0.0, 2.0.0), as do the two rows after it, shown in those only.
         // Shown on the start screen too (saved for the next start); in game only with the frame hook (a supported game
@@ -992,7 +1006,7 @@ static void tab_display(bool in_game) {
             static const int fps_two[] = {30, 60};
             const char *rates_two[] = {rates[0], rates[4]};
             if (two) fr = g_settings.fps60;
-            if (opt_choice(TR("Frame rate", "Taxa de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
+            if (opt_choice(TR("Frame limit", "Limite de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
                            TR("The most frames per second (FPS) the game may draw. Higher looks smoother and makes the "
                               "CPU and GPU work harder. With fewer FPS the game keeps its normal speed down to 30 and "
                               "slows down below that, as on the Switch. With Frame pacing on Smooth, it never goes "
@@ -1012,10 +1026,10 @@ static void tab_display(bool in_game) {
                 ImGui::BeginDisabled(!g_settings.fps60);
                 if (opt_toggle(TR("Drop to 30 FPS when needed", "Cair para 30 FPS quando preciso"), &fall, false,
                                TR("Switches from 60 to 30 FPS by itself when this PC stays below 50 FPS for a few "
-                                  "seconds. To try 60 again, set Frame rate to 30 FPS and back to 60 FPS. Off: the limit stays at 60, "
+                                  "seconds. To try 60 again, set Frame limit to 30 FPS and back to 60 FPS. Off: the limit stays at 60, "
                                   "which looks smoother but less even when the PC can't keep up.",
                                   "Passa sozinho de 60 para 30 FPS quando este PC fica abaixo de 50 FPS por alguns "
-                                  "segundos. Para tentar 60 outra vez, mude a Taxa de quadros para 30 FPS e volte para 60 FPS. "
+                                  "segundos. Para tentar 60 outra vez, mude o Limite de quadros para 30 FPS e volte para 60 FPS. "
                                   "Desligado: o limite continua em 60, mais fluido, mas menos regular quando o PC "
                                   "não acompanha.")))
                     g_settings.fps60_lock = !fall;
@@ -1031,6 +1045,14 @@ static void tab_display(bool in_game) {
                               "ligado.\n"
                               "CPU: nenhum. GPU: nenhum."));
             }
+        }
+    }
+}
+
+static void row_smooth_anim(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    extern bool g_za_frame_hook, g_za_any_rate;
+    if (in_game && !g_za_frame_hook) return;
             opt_toggle(TR("Smooth distant animation", "Animação suave à distância"), &g_settings.smooth_anim, true,
                        TR("Characters and Pokémon far from the camera move smoothly instead of in visible steps. Turn "
                           "it off if the FPS drop in crowded places because of a weak CPU. Game version 2.0.2 only.\n"
@@ -1039,6 +1061,12 @@ static void tab_display(bool in_game) {
                           "Desligue se o FPS cair em lugares cheios por causa de uma CPU fraca. Só na versão 2.0.2 "
                           "do jogo.\n"
                           "CPU: baixo."));
+}
+
+static void row_full_detail(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    extern bool g_za_frame_hook, g_za_any_rate;
+    if (in_game && !g_za_frame_hook) return;
             {   // #190: runtime/hle/detail.c; before 2.0.2 cache/maxlod (launcher_maxlod_kick), from the next start
                 bool was = g_settings.full_detail;
                 opt_toggle(TR("Full-detail models", "Modelos sempre detalhados"), &g_settings.full_detail, false,
@@ -1059,13 +1087,19 @@ static void tab_display(bool in_game) {
                 else if (st == 2 && in_game && !g_maxlod_on && !detail_live())
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
+}
+
+static void rows_distance(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    extern bool g_za_frame_hook, g_za_any_rate;
+    if (in_game && !g_za_frame_hook) return;
             {   // #190: runtime/hle/distances.c; before 2.0.2 cache/drawdist (launcher_drawdist_kick), from the next start
                 static const int pcts[] = {100, 150, 200, 300};
                 int di = 0;
                 for (int i = 1; i < 4; i++) if (g_settings.draw_dist == pcts[i]) di = i;
                 const char *dd[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
                 int was = g_settings.draw_dist;
-                if (opt_choice(TR("Draw distance", "Distância de visão"), &di, dd, 4, 0,
+                if (opt_choice(TR("Draw distance", "Distância de desenho"), &di, dd, 4, 0,
                                TR("How far away objects, people and Pokémon are drawn and keep their detail, as a "
                                   "multiple of the original distances. Originally people lose detail from 8 m on, and "
                                   "objects disappear past 65 or 130 m. Higher means less popping in as you walk. Changes "
@@ -1083,7 +1117,7 @@ static void tab_display(bool in_game) {
                 if (g_settings.draw_dist != was) launcher_drawdist_kick();
                 int st = launcher_drawdist_state();
                 if (g_settings.draw_dist != 100 && st == 1)
-                    opt_note(TR("Preparing the draw distance...", "Preparando a distância de visão..."));
+                    opt_note(TR("Preparing the draw distance...", "Preparando a distância de desenho..."));
                 else if (st == 2 && in_game && !distances_live() && g_settings.draw_dist != g_drawdist_pct)
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
@@ -1134,8 +1168,10 @@ static void tab_display(bool in_game) {
                          (g_settings.appear_dist != g_popin_appear || g_settings.load_dist != g_popin_load))
                     opt_note(TR("Ready. Needs a game restart.", "Pronto. Precisa reiniciar o jogo."));
             }
-        }
-    }
+}
+
+static void row_texture_filter(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
         int tf = g_settings.aniso16 ? 1 : 0;
         const char *tfs[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
@@ -1148,6 +1184,10 @@ static void tab_display(bool in_game) {
                           "mais borrados, como no Switch.")))
             g_settings.aniso16 = tf == 1;
     }
+}
+
+static void rows_hdr(bool in_game, bool la) {
+    (void)in_game, (void)la;
 #ifndef __APPLE__
     {   // HDR output (runtime/nvn/vulkan/device.c create_swapchain, exec.c vk_hdr_encode): applies at once
         bool avail = vk_hdr_state() > 0;
@@ -1161,7 +1201,7 @@ static void tab_display(bool in_game) {
                               "with HDR turned on in Windows (Settings > System > Display > Use HDR).",
                               "Deixa o céu, o sol, as luzes e o neon mais claros que o branco normal. Precisa de uma "
                               "tela HDR com o HDR ligado no Windows (Configurações > Sistema > Tela > Usar HDR)."));
-        {
+        if (g_settings.hdr) {  // (its own rows only with it on, below it)
             static const int peaks[] = {400, 600, 800, 1000, 1500}, papers[] = {100, 150, 200, 250, 300};
             static const char *const peak_names[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"};
             static const char *const paper_names[] = {"100 nits", "150 nits", "200 nits", "250 nits", "300 nits"};
@@ -1170,7 +1210,6 @@ static void tab_display(bool in_game) {
                 if (abs(peaks[i] - g_settings.hdr_peak) < abs(peaks[pk] - g_settings.hdr_peak)) pk = i;
                 if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
             }
-            if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
                            TR("How bright the brightest spots get. Set it to your display's peak brightness or a little "
                               "below. The display's HDR rating tells you: DisplayHDR 600 means 600 nits.\n"
@@ -1180,7 +1219,6 @@ static void tab_display(bool in_game) {
                               "nits.\n"
                               "CPU: nenhum. GPU: nenhum.")))
                 g_settings.hdr_peak = peaks[pk];
-            if (!g_settings.hdr) opt_disable_next();
             if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
                            TR("How bright white is in the HUD, in menus and in the normal parts of the picture (\"paper "
                               "white\"). Raise it if the game looks too dark, lower it if menus are too bright.\n"
@@ -1193,6 +1231,10 @@ static void tab_display(bool in_game) {
         }
     }
 #endif
+}
+
+static void row_pacing(bool in_game, bool la) {
+    (void)in_game, (void)la;
 #ifndef __APPLE__
     {   // Frame pacing (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once
         int fp = g_settings.present_fifo ? 1 : 0;
@@ -1208,6 +1250,12 @@ static void tab_display(bool in_game) {
                           "se o jogo às vezes engasgar por alguns segundos com o contador ainda em 60 FPS.")))
             g_settings.present_fifo = fp == 1;
     }
+#endif
+}
+
+static void rows_frame_gen(bool in_game, bool la) {
+    (void)in_game, (void)la;
+#ifndef __APPLE__
     if (!menu_la_rows()) {  // Frame generation (runtime/nvn/vulkan/framegen.c, fg_present.c): a new swapchain at once
         const char *modes[] = {TR("Off", "Desligada"), "2x", "3x", "4x"};
         const int st = vk_fg_state();
@@ -1241,7 +1289,7 @@ static void tab_display(bool in_game) {
         if (st != FG_READY) opt_disable_next();
         if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, most, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
 #ifndef __APPLE__
-        if (m && st == FG_READY) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file
+        if (m && st == FG_READY && (nvidia_offered() || g_settings.fg_engine == FG_ENGINE_DLSS)) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file
             const bool dlss = vk_fg_dlss(m + 1) && !(vk_fg_n() == m + 1 && vk_fg_engine_now() == FG_ENGINE_BUILTIN);
             const char *engines[] = {dlss ? TR("Auto (DLSS)", "Auto (DLSS)") : TR("Auto (built-in)", "Auto (embutido)"), "NVIDIA DLSS",
                                      TR("Built-in", "Embutido")};
@@ -1272,6 +1320,13 @@ static void tab_display(bool in_game) {
         }
 #endif
     }
+#endif
+}
+
+static void row_reflex(bool in_game, bool la) {
+    (void)in_game, (void)la;
+#ifndef __APPLE__
+    if (!nvidia_offered()) return;  // (NVIDIA's cards only)
     if (!menu_la_rows()) {  // NVIDIA Reflex (runtime/nvn/vulkan/reflex.c): applies at once
         const char *modes[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("On + Boost", "Ligado + Boost")};
         const int st = vk_rfx_state();
@@ -1300,43 +1355,31 @@ static void tab_display(bool in_game) {
         if (opt_choice("NVIDIA Reflex", &m, modes, 3, 0, text)) g_settings.reflex = m;
     }
 #endif
+}
+
+static void row_game_drs(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // Pokémon Z-A's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
         extern bool g_za_frame_hook;
         if (g_za_frame_hook) {
             int dr = g_settings.game_drs ? 1 : 0;
             const char *drs[] = {TR("Off", "Desligada"), TR("On", "Ligada")};
-            if (opt_choice(TR("Game's dynamic resolution", "Resolução dinâmica do jogo"), &dr, drs, 2, 0,
+            if (opt_choice(TR("Game's dynamic resolution", "Res. dinâmica do jogo"), &dr, drs, 2, 0,
                            TR("Lets the game lower its own resolution when it thinks the GPU is busy, as on the Switch. "
                               "On a PC it does so almost all the time, down to about 55%, and the picture gets blurry. "
-                              "Off: always the full resolution. To adapt the picture to your GPU, set Internal "
-                              "resolution to Dynamic instead.",
+                              "Off: always the full resolution. To adapt the picture to your GPU, set "
+                              "Resolution to Dynamic instead.",
                               "Deixa o jogo baixar a própria resolução quando acha que a GPU está ocupada, como no "
                               "Switch. Num PC ele faz isso quase o tempo todo, até uns 55%, e a imagem fica borrada. "
                               "Desligada: sempre a resolução cheia. Para adaptar a imagem à sua GPU, ponha a "
-                              "Resolução interna em Dinâmica.")))
+                              "Resolução em Dinâmica.")))
                 g_settings.game_drs = dr == 1;
         }
     }
-    {   // the mode the game is told it runs in (runtime/services/am.c am_mode_frame): told at once
-        extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
-            int hh = g_settings.opmode;
-            const char *modes[] = {"Auto",
-                                   TR("Docked", "Na base"), TR("Handheld", "Portátil")};
-            if (opt_choice(TR("Console mode", "Modo do console"), &hh, modes, 3, 0,
-                           TR("Which Switch mode the game thinks it is in. Docked: full effects. Handheld: lighter "
-                              "effects, as on the Switch's own screen, and 1x to 4x in Internal resolution count from "
-                              "720p instead of 1080p. That is much easier on the GPU (a Steam Deck: about 25 FPS "
-                              "instead of 12). Auto picks Handheld on a Steam Deck and Docked elsewhere. "
-                              "Changes at once.\nCPU: about the same. GPU: high docked, medium handheld.",
-                              "Em qual modo do Switch o jogo acha que está. Na base: efeitos completos. Portátil: "
-                              "efeitos mais leves, como na tela do próprio Switch, e 1x a 4x na Resolução interna "
-                              "contam a partir de 720p, não 1080p. É bem mais leve para a GPU (num Steam Deck: cerca "
-                              "de 25 FPS em vez de 12). Auto escolhe Portátil no Steam Deck e Na "
-                              "base nos outros. Muda na hora.\nCPU: quase igual. GPU: alto na base, médio no portátil.")))
-                g_settings.opmode = hh;
-        }
-    }
+}
+
+static void row_textures(bool in_game, bool la) {
+    (void)in_game, (void)la;
     int hd_count = -1;  // (what the HD pack has; -1: not known)
     {   // HD texture pack (textures/hd: runtime/nvn/vulkan/textures.c hd_switch, tools/za/hd_pack.py): switches at once
         int tx = g_settings.tex_hd ? 1 : 0;
@@ -1366,6 +1409,15 @@ static void tab_display(bool in_game) {
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1, d))
             g_settings.tex_hd = tx == 1;
     }
+}
+
+static void rows_hd_pack(bool in_game, bool la) {
+    (void)in_game, (void)la;
+#ifndef __APPLE__
+    const int hd_count = in_game ? vk_tex_hd_count() : -1;  // (-1: not known)
+#else
+    const int hd_count = -1;
+#endif
     hdpack_rows(in_game);
     {   // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
         static const int mb[] = {0, 256, 512, 1024, 2048};
@@ -1384,193 +1436,23 @@ static void tab_display(bool in_game) {
                           "disco de novo.")))
             g_settings.tex_hd_cache_mb = mb[ci];
     }
+}
 
-    opt_section(TR("Rendering", "Renderização"));
-    // display order -> RES_* (the ini / enum order predates the menu order)
-    // (up to 4x: 7680 x 4320, 8K - more only ran out of GPU memory, and sat next to 75% in the list)
-    // (Match display in the middle: left from it 75% / 50% / 25%, right Dynamic then 1x-4x; user 2026-10-11)
-    const char *res[] = {"25%", "50%", "75%", TR("Match display", "Igual à tela"), TR("Dynamic", "Dinâmica"), "1x",
-                         TR("1.5x", "1.5x"), "2x", "3x", "4x"};
-    static const int res_mode[] = {RES_Q25, RES_Q50, RES_Q75, RES_MATCH, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
-    enum { RES_MATCH_AT = 3 };
-    enum { NRES = sizeof res_mode / sizeof res_mode[0] };
-    {
-        int ri = RES_MATCH_AT, rdef = RES_MATCH_AT;  // (rdef: the GPU's default - Dynamic on an integrated GPU)
-        for (int i = 0; i < NRES; i++) {
-            if (res_mode[i] == g_settings.res_mode) ri = i;
-            if (res_mode[i] == g_default_res_mode) rdef = i;
-        }
-        float sx, sy;
-        renderer_get_scale(&sx, &sy);
-        const bool hand = output_scale_handheld();  // (the scales are of the game's own size)
-        const double bw = hand ? 1280 : 1920, bh = hand ? 720 : 1080;
-        char d[900];
-        int n = snprintf(d, sizeof d, TR("The size the 3D world is drawn at: higher is sharper. Match display: your "
-                                         "display's resolution. Dynamic: as sharp as your GPU can draw at the chosen "
-                                         "frame rate (60 FPS on Uncapped). 1x to 4x: multiples of the Switch's 1080p%s. "
-                                         "25%% to 75%%: a part of your display's resolution, for slower PCs.\n"
-                                         "CPU: none. GPU: high. Video memory: 1.8 GB in total at 1080p, 3 GB at 4K.\n\n"
-                                         "Drawing at %.0f x %.0f now.",
-                                         "O tamanho em que o mundo 3D é desenhado: mais alto é mais nítido. Igual à "
-                                         "tela: a resolução da sua tela. Dinâmica: o mais nítido que a sua GPU "
-                                         "consegue na taxa de quadros escolhida (60 FPS em Sem limite). 1x a 4x: "
-                                         "múltiplos do 1080p do Switch%s. 25%% a 75%%: uma parte da resolução da "
-                                         "tela, para PCs mais fracos.\n"
-                                         "CPU: nenhum. GPU: alto. Memória de vídeo: 1,8 GB no total em 1080p, 3 GB "
-                                         "em 4K.\n\n"
-                                         "Desenhando em %.0f x %.0f agora."),
-                         hand ? TR(" (720p in Handheld)", " (720p em Portátil)")
-                         : g_gpu_integrated ? TR(" (1x: 720p on this GPU)", " (1x: 720p nesta GPU)") : "", bw * sx, bh * sy);
-        if (g_settings.res_mode == RES_DYNAMIC)
-            snprintf(d + n, sizeof d - n, TR(" Dynamic is at %.0f%% of your display.",
-                                             " A Dinâmica está em %.0f%% da sua tela."),
-                     output_scale_dynamic_factor() * 100);
-#ifndef __APPLE__
-        if (vk_taa_upscaling()) {  // (Output resolution and the upscaler's own share decide: output_scale.c)
-            char now[48];
-            snprintf(now, sizeof now, "%.0f x %.0f", bw * sx, bh * sy);
-            const char *by[] = {now};
-            int z = 0;
-            opt_disable_next();
-            opt_choice(TR("Internal resolution", "Resolução interna"), &z, by, 1, 0,
-                       TR("The size the 3D world is drawn at. DLSS or FSR sets it while it rebuilds the picture at the "
-                          "Output resolution below. To change it, use Output resolution, DLSS mode or FSR mode. "
-                          "Your own choice here comes back when DLSS and FSR are off.",
-                          "O tamanho em que o mundo 3D é desenhado. O DLSS ou o FSR define isto enquanto reconstrói "
-                          "a imagem na Resolução de saída abaixo. Para mudar, use Resolução de saída, Modo do DLSS "
-                          "ou Modo do FSR. A sua escolha aqui volta quando o DLSS e o FSR estiverem "
-                          "desligados."));
-        } else
-#endif
-        if (opt_choice(TR("Internal resolution", "Resolução interna"), &ri, res, NRES, rdef, d, false))
-            g_settings.res_mode = res_mode[ri], g_settings.res_auto = false;
-    }
-    {   // each OS's own upscaler next to bilinear (UPSCALE_SHARP: MetalFX on macOS, AMD FSR 1 on Windows)
-#ifdef __APPLE__
-        const char *ups[] = {TR("Bilinear", "Bilinear"), "MetalFX"};
-        const char *ud = TR("How the picture is enlarged when it is drawn smaller than your display. MetalFX: Apple's "
-                            "upscaler, sharper. Bilinear: simple and blurrier.",
-                            "Como a imagem é ampliada quando é desenhada menor que a sua tela. MetalFX: o upscaler "
-                            "da Apple, mais nítido. Bilinear: simples e mais borrado.");
-        const int n_ups = 2;
-#else
-        // (NVIDIA DLSS: the 3D scene drawn at a share of the internal resolution - DLSS mode below - and rebuilt at the
-        // whole of it by DLSS from several frames, in place of the temporal anti-aliasing: exec.c vk_taa_render_share)
-        // (not offered on another maker's card; an ini that has it still shows it, to leave it)
-        const char *ups[] = {TR("Bilinear", "Bilinear"), "AMD FSR 1", "NVIDIA DLSS"};
-        const int n_ups = nvidia_offered() || g_settings.upscaler == UPSCALE_DLSS ? 3 : 2;
-        const char *ud = TR("How the picture is enlarged when it is drawn smaller than your display. Bilinear: simple "
-                            "and blurry. AMD FSR 1: sharper. NVIDIA DLSS: rebuilds a smaller picture (see DLSS mode) "
-                            "from several frames, for more FPS and smooth edges in place of Temporal anti-aliasing. The "
-                            "HUD stays sharp. It needs an NVIDIA RTX card, "
-#ifdef _WIN32
-                            "nvngx_dlss.dll next to lasrecomp.exe "
-#else
-                            "NVIDIA's driver, libnvidia-ngx-dlss.so.* in the data folder "
-#endif
-                            "and, the first time, a game restart.",
-                            "Como a imagem é ampliada quando é desenhada menor que a sua tela. Bilinear: simples e "
-                            "borrado. AMD FSR 1: mais nítido. NVIDIA DLSS: reconstrói uma imagem menor (veja Modo do "
-                            "DLSS) a partir de vários quadros, com mais FPS e bordas suaves no lugar do Anti-aliasing "
-                            "temporal. O HUD fica nítido. Precisa de uma placa NVIDIA RTX, "
-#ifdef _WIN32
-                            "do nvngx_dlss.dll ao lado do lasrecomp.exe "
-#else
-                            "do driver da NVIDIA, do libnvidia-ngx-dlss.so.* na pasta de dados "
-#endif
-                            "e, na primeira vez, de reiniciar o jogo.");
-#endif
-        int ui = g_settings.upscaler == UPSCALE_BILINEAR ? 0 : g_settings.upscaler == UPSCALE_DLSS ? 2 : 1;
-        char udm[1400];
-        if (g_settings.res_mode == RES_MATCH && g_settings.upscaler != UPSCALE_DLSS
-#ifndef __APPLE__
-            && !vk_taa_upscaling()  // (FSR's Output resolution can be smaller than the window)
-#endif
-        ) {  // (renders at the window's size: nothing to scale up)
-            snprintf(udm, sizeof udm, "%s\n\n%s", ud,
-                     TR("Does nothing now: with Internal resolution on Match display, the picture already has your "
-                        "display's size.",
-                        "Não faz nada agora: com a Resolução interna em Igual à tela, a imagem já tem o tamanho da "
-                        "sua tela."));
-            ud = udm;
-#ifdef __APPLE__
-            opt_disable_next();
-#endif  // (elsewhere DLSS is one of the choices, and it does work at Match display)
-        }
-        if (opt_choice("Upscaler", &ui, ups, n_ups, g_default_upscaler == UPSCALE_BILINEAR ? 0 : 1, ud))
-            g_settings.upscaler = ui == 2 ? UPSCALE_DLSS : ui ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
-#ifndef __APPLE__
-        if (g_settings.upscaler == UPSCALE_DLSS) {
-            if (vk_dlaa_stopped() || vk_taa_up_stopped())
-                opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
-                            "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
-            else if (!vk_dlaa_available())
-                dlss_note(false);
-        }
-#endif
-#ifndef __APPLE__
-        {
-            static const int out_mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
-            enum { NOUT = sizeof out_mode / sizeof out_mode[0] };
-            const bool ho = output_scale_handheld();  // (N times the game's own size)
-            const char *on[] = {TR("Match display", "Igual à tela"), ho ? "1x (1280 x 720)" : "1x (1920 x 1080)",
-                                ho ? "1.5x (1920 x 1080)" : "1.5x (2880 x 1620)", ho ? "2x (2560 x 1440)" : "2x (3840 x 2160)",
-                                ho ? "3x (3840 x 2160)" : "3x (5760 x 3240)", ho ? "4x (5120 x 2880)" : "4x (7680 x 4320)"};
-            int oi = 0;
-            for (int i = 0; i < NOUT; i++)
-                if (out_mode[i] == g_settings.out_mode) oi = i;
-            const bool fsr_up = g_settings.taa >= TAA_FSR2 && g_settings.taa != TAA_DLAA && g_settings.taa_render < 100;
-            if (g_settings.upscaler != UPSCALE_DLSS && !fsr_up) opt_disable_next();
-            if (opt_choice(TR("Output resolution", "Resolução de saída"), &oi, on, NOUT, 0,
-                           TR("The size of the finished picture that DLSS or FSR makes. Match display suits most PCs: a "
-                              "4K display gets a 4K picture however small the world is drawn. Lower is faster and "
-                              "blurrier. Higher than your display is smoother but much heavier. Only used with DLSS, or "
-                              "with FSR below 100%. Otherwise Internal resolution decides.\n"
-                              "CPU: none. GPU: high. Video memory: 1.8 GB in total at 1080p, 3 GB at 4K.",
-                              "O tamanho da imagem final que o DLSS ou o FSR faz. Igual à tela serve para a maioria "
-                              "dos PCs: uma tela 4K recebe uma imagem 4K por menor que o mundo seja desenhado. Menor "
-                              "é mais rápido e mais borrado. Maior que a tela é mais liso, mas bem mais pesado. Só é "
-                              "usada com o DLSS, ou com o FSR abaixo de 100%. Senão, vale a Resolução interna.\n"
-                              "CPU: nenhum. GPU: alto. Memória de vídeo: 1,8 GB no total em 1080p, 3 GB em 4K."), false))
-                g_settings.out_mode = out_mode[oi];
-        }
-        {
-            // NVIDIA's modes (Quality 1.5x, Balanced 1.7x, Performance 2x, Ultra Performance 3x); an ini value between
-            // them shows as the nearest, kept until a pick. Applies at once (exec.c vk_taa_render_share).
-            static const int pcts[] = {67, 58, 50, 33};
-            int r = 0;
-            for (int i = 1; i < 4; i++)
-                if (abs(g_settings.dlss_render - pcts[i]) < abs(g_settings.dlss_render - pcts[r])) r = i;
-            const int r0 = r;
-            char lb[4][64];
-            const char *rs[] = {share_label(lb[0], sizeof lb[0], TR("Quality (67%)", "Qualidade (67%)"), 67),
-                                share_label(lb[1], sizeof lb[1], TR("Balanced (58%)", "Equilibrado (58%)"), 58),
-                                share_label(lb[2], sizeof lb[2], TR("Performance (50%)", "Desempenho (50%)"), 50),
-                                share_label(lb[3], sizeof lb[3], TR("Ultra Performance (33%)", "Ultra desempenho (33%)"), 33)};
-            // (DLSS's own rows only with DLSS chosen, above them: the cursor's row stays where it is)
-            if (g_settings.upscaler == UPSCALE_DLSS &&
-                opt_choice(TR("DLSS mode", "Modo do DLSS"), &r, rs, 4, 0,
-                           TR("How small the world is drawn before DLSS rebuilds it at the Output resolution. Quality "
-                              "is the sharpest, Ultra Performance the fastest and blurriest. For DLAA (NVIDIA's edge "
-                              "smoothing without upscaling), pick another Upscaler and set Temporal anti-aliasing to "
-                              "NVIDIA DLAA.",
-                              "O quão pequeno o mundo é desenhado antes de o DLSS reconstruí-lo na Resolução de "
-                              "saída. Qualidade é o mais nítido, Ultra desempenho o mais rápido e borrado. Para o "
-                              "DLAA (a suavização de bordas da NVIDIA, sem ampliar), escolha outro Upscaler e ponha "
-                              "o Anti-aliasing temporal em NVIDIA DLAA.")))
-                if (r != r0) g_settings.dlss_render = pcts[r];
-            // (the model: DLAA's too, F1 > Temporal anti-aliasing)
-            if (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA) dlss_model_choice();
-        }
-#endif
-    }
+#include "menu_video.h"  // (Resolution, Upscaling, View distance and the graphics preset)
+
+static void row_smaa(bool in_game, bool la) {
+    (void)in_game, (void)la;
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
                TR("Smooths jagged edges in the finished picture. SMAA only touches the edges, so textures stay sharp. "
-                  "It helps most at a low Internal resolution. You don't need it with DLSS, DLAA or FSR 2 and newer.",
+                  "It helps most at a low Resolution. You don't need it with DLSS, DLAA or FSR 2 and newer.",
                   "Suaviza as bordas serrilhadas da imagem pronta. O SMAA só mexe nas bordas, então as texturas "
-                  "continuam nítidas. Ajuda mais numa Resolução interna baixa. Não é necessário com DLSS, DLAA ou "
+                  "continuam nítidas. Ajuda mais numa Resolução baixa. Não é necessário com DLSS, DLAA ou "
                   "FSR 2 e mais novos."));
+}
+
+static void row_shadow_res(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // shadow map size (vulkan/textures.c tex_shadow_scale) and filter width (vulkan/exec.c texture_info)
         const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
         int si = g_settings.shadow_res - 1;
@@ -1582,6 +1464,13 @@ static void tab_display(bool in_game) {
                           "degraus. Muda na hora.\n"
                           "CPU: nenhum. GPU: baixo. Memória de vídeo: 60 MB em 2x, 140 MB em 3x, 240 MB em 4x.")))
             g_settings.shadow_res = si + 1;
+    }
+}
+
+static void row_shadow_sharp(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    {
+        const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
@@ -1597,6 +1486,10 @@ static void tab_display(bool in_game) {
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
     }
+}
+
+static void rows_shadow_kind(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // (vulkan/exec.c sun_twin)
         const bool no = la || vk_soft_known() < 0;
         if (no) opt_disable_next();
@@ -1619,18 +1512,26 @@ static void tab_display(bool in_game) {
                       "Adiciona pequenas sombras do sol onde as coisas se tocam ou quase: sob pés, bancos e grades, entre "
                       "folhas e sob cabelos e roupas. As sombras do próprio jogo são grosseiras demais para mostrar isso.\n"
                       "CPU: nenhum. GPU: muito baixo."));
+}
+
+static void row_sharpen(bool in_game, bool la) {
+    (void)in_game, (void)la;
 #ifndef __APPLE__
     {   // (runtime/nvn/vulkan/exec.c post_process)
         const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
-                   TR("Makes the finished picture crisper (AMD's sharpening from FSR 1). Auto: only when the AMD FSR 1 "
-                      "upscaler enlarges the picture. Low, Medium and High: always, stronger with each step. Off: "
+                   TR("Makes the finished picture crisper (AMD's sharpening from FSR 1). Auto: only when AMD FSR 1 "
+                      "(Scaling filter) enlarges the picture. Low, Medium and High: always, stronger with each step. Off: "
                       "never. Try Low if the picture looks a little blurry.",
-                      "Deixa a imagem pronta mais nítida (a nitidez do AMD FSR 1). Auto: só quando o upscaler AMD "
-                      "FSR 1 amplia a imagem. Baixa, Média e Alta: sempre, mais forte a cada passo. Desligada: "
+                      "Deixa a imagem pronta mais nítida (a nitidez do AMD FSR 1). Auto: só quando o AMD FSR 1 "
+                      "(Filtro de ampliação) amplia a imagem. Baixa, Média e Alta: sempre, mais forte a cada passo. Desligada: "
                       "nunca. Experimente Baixa se a imagem parecer um pouco borrada."));
     }
 #endif
+}
+
+static void row_ao(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
         const char *ao[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
@@ -1642,12 +1543,18 @@ static void tab_display(bool in_game) {
                       "arbustos e personagens e nos cantos (GTAO). Coisas brilhantes ali não refletem mais um céu que não "
                       "veem. Opções mais altas ficam mais lisas.\n"
                       "CPU: nenhum. GPU: baixo a médio, mais em 4K sem upscaler."));
+    }
+}
+
+static void row_ao_strength(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    {
         static const int pct[] = {25, 50, 75, 100};
         const char *ps[] = {"25%", "50%", "75%", "100%"};
         int pi = 3;
         for (int i = 0; i < 4; i++) if (pct[i] == g_settings.gtao_strength) pi = i;
         if (g_settings.gtao == 0) opt_disable_next();
-        if (opt_choice(TR("Ambient occlusion strength", "Intensidade da oclusão ambiente"), &pi, ps, 4, 3,
+        if (opt_choice(TR("Ambient occlusion strength", "Intensidade da oclusão"), &pi, ps, 4, 3,
                        TR("How dark the soft shadows of Ambient occlusion get. 100% is the default, lower is more "
                           "subtle.\n"
                           "CPU: none. GPU: none.",
@@ -1656,6 +1563,10 @@ static void tab_display(bool in_game) {
                           "CPU: nenhum. GPU: nenhum.")))
             g_settings.gtao_strength = pct[pi];
     }
+}
+
+static void rows_game_effects(bool in_game, bool la) {
+    (void)in_game, (void)la;
     if (!la) {  // the game's own effects (runtime/hle/effects.c)
         bool can = !in_game || effects_supported();
         if (!can) opt_disable_next();
@@ -1673,6 +1584,10 @@ static void tab_display(bool in_game) {
                       "aumenta o FPS. Só na versão 2.0.2 do jogo.\n"
                       "CPU: nenhum. GPU: nenhum."));
     }
+}
+
+static void row_ssgi(bool in_game, bool la) {
+    (void)in_game, (void)la;
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
         opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
@@ -1684,6 +1599,12 @@ static void tab_display(bool in_game) {
                       "paredes próximas, com a própria cor. Aparece mais na sombra e perto de paredes coloridas. Só "
                       "o que está na tela reflete luz. Opções mais altas ficam mais lisas.\n"
                       "CPU: nenhum. GPU: baixo, mas alto em 4K sem upscaler."));
+    }
+}
+
+static void row_ssgi_strength(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    {
         static const int gp[] = {50, 100, 150, 200, 300};
         const char *gps[] = {"50%", "100%", "150%", "200%", "300%"};
         int gpi = 1;
@@ -1698,6 +1619,10 @@ static void tab_display(bool in_game) {
                           "CPU: nenhum. GPU: nenhum.")))
             g_settings.ssgi_strength = gp[gpi];
     }
+}
+
+static void rows_water(bool in_game, bool la) {
+    (void)in_game, (void)la;
     opt_toggle(TR("Water reflections", "Reflexos na água"), &g_settings.water_ssr, false,  // (vulkan/exec.c water_apply)
                TR("Fountains, ponds and the sea mirror the buildings, characters and sky around them, with gentle "
                   "moving ripples. You see it most when looking across the water at a low angle. Where the picture has "
@@ -1735,109 +1660,10 @@ static void tab_display(bool in_game) {
                   "This is a stylized look. Off: the game's own colors.",
                   "Deixa a água um pouco mais turquesa e levemente brilhante, para continuar fácil de ver em lugares "
                   "escuros. É um visual estilizado. Desligado: as cores do próprio jogo."));
-#ifndef __APPLE__
-    if (!la) {  // (runtime/nvn/vulkan/exec.c fsr2_copy: applies at once)
-        int t = g_settings.taa;
-        static const char *const taa_name[] = {NULL, "AMD FSR 2", "NVIDIA DLAA", "AMD FSR 3.1", "AMD FSR 4.1.2"};  // (TAA_*)
-#ifdef __linux__
-        const int taa_all = 5;  // (FSR 4.1.2: Linux only, a user-supplied provider - fsr4.cpp)
-#else
-        const int taa_all = 4;
-        if (t == TAA_FSR4) t = TAA_FSR3;  // (an ini from Linux: exec.c taa_kind runs FSR 3.1 for it here)
-#endif
-        const char *taa[5];
-        int taa_of[5], n_taa = 0, ti = 0;  // (the rows' order -> TAA_*: without DLAA on another maker's card, as DLSS above)
-        for (int i = 0; i < taa_all; i++) {
-            if (i == TAA_DLAA && !nvidia_offered() && t != TAA_DLAA) continue;
-            if (i == t) ti = n_taa;
-            taa[n_taa] = i ? taa_name[i] : TR("Game's", "Do jogo"), taa_of[n_taa++] = i;
-        }
-        // Upscaler NVIDIA DLSS (exec.c taa_kind): DLSS resolves the scene, this one waits - greyed out, the choice kept
-        // for when the upscaler changes. (A DLSS that isn't available leaves this one running: it stays open then.)
-        const bool by_dlss = g_settings.upscaler == UPSCALE_DLSS && (vk_dlaa_available() || !vk_dlaa_wanted());
-        if (by_dlss) {
-            int z = 0;
-            const char *by[] = {"NVIDIA DLSS"};
-            opt_disable_next();
-            opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &z, by, 1, 0,
-                       TR("Smooths edges by combining several frames. DLSS already does this while it is the Upscaler, "
-                          "so there is nothing to choose here. To use the game's own, AMD FSR or NVIDIA DLAA, pick "
-                          "another Upscaler. Your earlier choice is kept.",
-                          "Suaviza as bordas combinando vários quadros. O DLSS já faz isso enquanto é o Upscaler, "
-                          "então não há o que escolher aqui. Para usar o do jogo, o AMD FSR ou o NVIDIA DLAA, "
-                          "escolha outro Upscaler. A sua escolha anterior fica guardada."));
-        } else if (opt_choice(TR("Temporal anti-aliasing", "Anti-aliasing temporal"), &ti, taa, n_taa, 0,
-                       TR("Smooths edges over several frames, so fences, leaves and thin lines stop flickering as you "
-                          "move. Game's: the original, simpler smoothing. AMD FSR 3.1 leaves fewer trails behind moving "
-                          "things than FSR 2. "
-#ifdef _WIN32
-                          "NVIDIA DLAA needs an RTX card, nvngx_dlss.dll next to lasrecomp.exe and, the first time, a "
-                          "game restart. "
-#else
-                          "FSR 4.1.2 needs a Radeon RX 7000 or 9000 and your own libamd_fidelityfx_upscaler_vk.so next "
-                          "to lasrecomp. NVIDIA DLAA needs an RTX card, libnvidia-ngx-dlss.so.* in the data folder and, "
-                          "the first time, a game restart. "
-#endif
-                          "With FSR or DLAA on, Anti-aliasing above isn't needed.",
-                          "Suaviza as bordas combinando vários quadros, então grades, folhas e linhas finas param de "
-                          "tremular quando você anda. Do jogo: a suavização original, mais simples. O AMD FSR 3.1 deixa "
-                          "menos rastros atrás de coisas em movimento do que o FSR 2. "
-#ifdef _WIN32
-                          "O NVIDIA DLAA precisa de uma placa RTX, do nvngx_dlss.dll ao lado do lasrecomp.exe e, na "
-                          "primeira vez, de reiniciar o jogo. "
-#else
-                          "O FSR 4.1.2 precisa de uma Radeon RX 7000 ou 9000 e do seu próprio "
-                          "libamd_fidelityfx_upscaler_vk.so ao lado do lasrecomp. O NVIDIA DLAA precisa de uma placa "
-                          "RTX, do libnvidia-ngx-dlss.so.* na pasta de dados e, na primeira vez, de reiniciar o jogo. "
-#endif
-                          "Com FSR ou DLAA ligado, o Anti-aliasing acima não é necessário.")))
-            g_settings.taa = t = taa_of[ti];
-        if (by_dlss) {
-        } else if ((g_settings.taa == TAA_DLAA && vk_dlaa_stopped()) || (g_settings.taa != TAA_GAME && vk_taa_up_stopped()))
-            opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
-                        "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
-#ifdef _WIN32
-        else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
-            dlss_note(true);
-        else if (t == TAA_FSR3)  // (t: an ini's FSR 4.1.2, Linux's, runs FSR 3.1 here)
-            fsr3_note();
-#else
-        else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
-            dlss_note(true);
-        else if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
-            opt_note(TR("FSR 4.1.2 isn't available. libamd_fidelityfx_upscaler_vk.so and the fsr4-assets folder must be "
-                        "next to lasrecomp, and the GPU must support cooperative matrix and shader float8.",
-                        "O FSR 4.1.2 não está disponível. O libamd_fidelityfx_upscaler_vk.so e a pasta fsr4-assets "
-                        "precisam estar ao lado do lasrecomp, e a GPU precisa ter suporte a cooperative matrix e "
-                        "shader float8."));
-#endif
-        const bool fsr = !by_dlss && (g_settings.taa == TAA_FSR2 || g_settings.taa == TAA_FSR3 || g_settings.taa == TAA_FSR4);
-        {   // (exec.c vk_taa_render_share: applies at once)
-            // AMD's FSR modes (Native AA, Quality 1.5x, Balanced 1.7x, Performance 2x; not Ultra Performance's 3x:
-            // temporal_aa_render keeps 50-100). An ini value between them shows as the nearest, kept until a pick.
-            static const int pcts[] = {100, 67, 59, 50};
-            int r = 0;
-            for (int i = 1; i < 4; i++)
-                if (abs(g_settings.taa_render - pcts[i]) < abs(g_settings.taa_render - pcts[r])) r = i;
-            const int r0 = r;
-            char lb[4][64];
-            const char *rs[] = {TR("Native AA (100%)", "AA nativo (100%)"),
-                                share_label(lb[1], sizeof lb[1], TR("Quality (67%)", "Qualidade (67%)"), 67),
-                                share_label(lb[2], sizeof lb[2], TR("Balanced (59%)", "Equilibrado (59%)"), 59),
-                                share_label(lb[3], sizeof lb[3], TR("Performance (50%)", "Desempenho (50%)"), 50)};
-            if (!fsr) opt_disable_next();
-            if (opt_choice(TR("FSR mode", "Modo do FSR"), &r, rs, 4, 0,
-                           TR("How small the world is drawn before AMD FSR rebuilds it at the Output resolution. Lower "
-                              "is faster and blurrier: 67% draws under half of the pixels, 50% a quarter. The HUD and "
-                              "text stay sharp. 100%: FSR only smooths edges, at the Internal resolution.",
-                              "O quão pequeno o mundo é desenhado antes de o AMD FSR reconstruí-lo na Resolução de "
-                              "saída. Mais baixo é mais rápido e mais borrado: 67% desenha menos da metade dos "
-                              "pixels, 50% um quarto. O HUD e os textos ficam nítidos. 100%: o FSR só suaviza as "
-                              "bordas, na Resolução interna.")))
-                if (r != r0) g_settings.taa_render = pcts[r];
-        }
-    }
-#endif
+}
+
+static void rows_compat(bool in_game, bool la) {
+    (void)in_game, (void)la;
 #ifndef __APPLE__
     {   // F1 > Rendering > Compatibility (settings.h GPU_*): GPU features some drivers fail with; from the next start
         opt_section(TR("Compatibility", "Compatibilidade"));
@@ -1910,6 +1736,10 @@ static void tab_display(bool in_game) {
     }
 #endif
 
+}
+
+static void rows_la(bool in_game, bool la) {
+    (void)in_game, (void)la;
     if (la) {
         opt_section("Game");
         opt_toggle("Remove blur", &g_settings.blur_removal, false,
@@ -1917,6 +1747,68 @@ static void tab_display(bool in_game) {
         opt_toggle("Hide Hero Mode icon", &g_settings.hide_hero_icon, false,
                    "Hides the Hero Mode emblem in the corner of the screen while playing a Hero Mode file.");
     }
+}
+
+// The video settings in three pages, as a PC game has them: the screen and how fast it is filled, what the picture
+// looks like, and what is only for tuning or a driver's trouble. (Link's Awakening: all of it on one.)
+static void page_display(bool in_game, bool la) {
+    opt_section(TR("Screen", "Tela"));
+    row_gpu(in_game, la);
+    row_fullscreen(in_game, la);
+    row_resolution(in_game, la);
+    row_aspect(in_game, la);
+    rows_hdr(in_game, la);
+    opt_section(TR("Performance", "Desempenho"));
+    rows_upscaling(in_game, la);
+    row_frame_rate(in_game, la);
+    rows_frame_gen(in_game, la);
+    row_reflex(in_game, la);
+    row_show_fps(in_game, la);
+}
+static void page_graphics(bool in_game, bool la) {
+    if (!la) row_preset(in_game, la);
+    opt_section(TR("World", "Mundo"));
+    row_view_distance(in_game, la);
+    row_full_detail(in_game, la);
+    row_texture_filter(in_game, la);
+    row_textures(in_game, la);
+    opt_section(TR("Light and shadows", "Luz e sombras"));
+    row_shadow_res(in_game, la);
+    rows_shadow_kind(in_game, la);
+    row_ao(in_game, la);
+    row_ssgi(in_game, la);
+    opt_section(TR("Water", "Água"));
+    rows_water(in_game, la);
+    opt_section(TR("Picture", "Imagem"));
+    row_smaa(in_game, la);
+    row_sharpen(in_game, la);
+    rows_game_effects(in_game, la);
+}
+static void page_advanced(bool in_game, bool la) {
+    opt_section(TR("Fine tuning", "Ajuste fino"));
+    rows_distance(in_game, la);
+    row_shadow_sharp(in_game, la);
+    row_ao_strength(in_game, la);
+    row_ssgi_strength(in_game, la);
+    row_scaling_filter(in_game, la);
+#ifndef __APPLE__
+    if (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA) dlss_model_choice();
+#endif
+    row_pacing(in_game, la);
+    row_smooth_anim(in_game, la);
+    row_game_drs(in_game, la);
+    opt_section(TR("HD texture pack", "Pacote de texturas HD"));
+    rows_hd_pack(in_game, la);
+    rows_compat(in_game, la);
+}
+static void tab_video(int page, bool in_game) {
+    const bool la = g_game_is_la && menu_la_tabs;
+    static const char *const id[] = {"##video", "##graphics", "##advanced"};
+    opt_begin(id[page], ImGui::GetFontSize() / 34);
+    if (page == 0 || la) page_display(in_game, la);
+    if (page == 1 || la) page_graphics(in_game, la);
+    if (page == 2 || la) page_advanced(in_game, la);
+    if (la) rows_la(in_game, la);
     opt_end();
 }
 
@@ -2487,15 +2379,16 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     struct Tab { const char *name; int id; bool on; };
     Tab tabs[12];
     int ntabs = 0;
-    // Pokémon Z-A (ZA Recomp's start screen, or the game loaded): Controls, Video, Audio, Game, Quit. Link's Awakening
+    // Pokémon Z-A (ZA Recomp's start screen, or the game loaded): Controls, Display, Graphics, Advanced, Audio, Game, Quit. Link's Awakening
     // keeps its own set (randomizer, cheats, warp, save editor...). (ids stay: test hooks)
     menu_la_tabs = in_game && g_game_is_la;
     if (prelaunch) tabs[ntabs++] = {TR("Files", "Arquivos"), -1, true};
     if (!menu_la_tabs) {
-        const char *names[] = {TR("Controls", "Controles"), TR("Video", "Vídeo"), TR("Audio", "Áudio"), TR("Game", "Jogo"),
+        const char *names[] = {TR("Controls", "Controles"), TR("Display", "Tela"), TR("Graphics", "Gráficos"), TR("Advanced", "Avançado"),
+                               TR("Audio", "Áudio"), TR("Game", "Jogo"),
                                TR("Content", "Conteúdo"), "Online", TR("Quit", "Sair")};
-        static const int ids[] = {8, 0, 1, 10, 12, 11, 9};
-        for (int i = 0; i < 7; i++)
+        static const int ids[] = {8, 0, 13, 14, 1, 10, 12, 11, 9};
+        for (int i = 0; i < 9; i++)
             if ((ids[i] != 9 || !prelaunch) && (ids[i] != 11 || in_game)) tabs[ntabs++] = {names[i], ids[i], true};
     } else {
         static const char *names[] = {"Video", "Audio", "Save Editor", "Randomizer", "Warp", "Cheats", "Gameplay",
@@ -2599,13 +2492,22 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
             ImGui::EndPopup();
         }
     }
+    // Spaces around the names, as many as leave every name whole (a small screen, a language with long words)
+    int room = 3;
+    for (; room > 0; room--) {
+        float w = 0;
+        const float gap = 2 * ImGui::GetStyle().FramePadding.x + ImGui::GetStyle().ItemInnerSpacing.x + 2 * room * ImGui::CalcTextSize(" ").x;
+        for (int k = 0; k < ntabs; k++) w += ImGui::CalcTextSize(tabs[k].name).x + gap;
+        if (w <= ImGui::GetContentRegionAvail().x) break;
+    }
     if (ImGui::BeginTabBar("##tabs", ImGuiTabBarFlags_NoTabListScrollingButtons)) {
         for (int k = 0; k < ntabs; k++) {
             const Tab &t = tabs[k];
             ImGuiTabItemFlags f = g_tab_request == t.id && t.on ? ImGuiTabItemFlags_SetSelected : 0;
             char lbl[80];
             // (the tab's id after ###: its label changes with the language, its selection mustn't)
-            snprintf(lbl, sizeof lbl, menu_la_tabs ? (prelaunch ? " %s ###t%d" : "  %s  ###t%d") : "   %s   ###t%d", t.name, t.id);
+            const int pad = menu_la_tabs ? (prelaunch ? 1 : 2) : room;
+            snprintf(lbl, sizeof lbl, "%*s%s%*s###t%d", pad, "", t.name, pad, "", t.id);
             ImGui::BeginDisabled(!t.on);  // (out of the game: Save Editor, Warp, Cheats)
             // focus (controller / keyboard): the tab lights up a little with a gold bar along its bottom, instead of
             // ImGui's outline (it sits 4 px outside the tab and the tab bar's clipping could cut its top off on macOS)
@@ -2649,7 +2551,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
                 }
                 switch (t.id) {
                 case -1: prelaunch(scale); break;
-                case 0: tab_display(in_game); break;
+                case 0: tab_video(0, in_game); break;
+                case 13: tab_video(1, in_game); break;
+                case 14: tab_video(2, in_game); break;
                 case 1: tab_audio(); break;
                 case 2:
                     if (game_in_play()) save_editor_draw(scale);

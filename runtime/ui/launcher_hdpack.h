@@ -791,9 +791,9 @@ static const char *hdp_blocked(bool in_game) {
     if (here) {
         if (in_game)
             return UI_TR("Only from the start screen: making it needs the whole graphics card, and so does the game. "
-                         "Quit > Quit to Start Screen, then Settings > Video.",
+                         "Quit > Quit to Start Screen, then Settings > Advanced.",
                          "Só na tela inicial: fazer o pacote usa a placa de vídeo inteira, e o jogo também. "
-                         "Sair > Sair para a tela inicial, depois Configurações > Vídeo.");
+                         "Sair > Sair para a tela inicial, depois Configurações > Avançado.");
         if (!check_copied_files(g_root).empty())
             return UI_TR("Set the game up first: the textures come from your game files.",
                          "Prepare o jogo primeiro: as texturas vêm dos seus arquivos do jogo.");
@@ -828,18 +828,18 @@ void hdpack_rows(bool in_game) {
     const char *no = hdp_blocked(in_game);
     const char *cost = UI_TR("\nCPU: none. GPU: low. Video memory: about 150 MB more for menus, portraits and icons, 350 MB for everything.",
                              "\nCPU: nenhum. GPU: baixo. Memória de vídeo: cerca de 150 MB a mais com menus, retratos e ícones, 350 MB com tudo.");
-    const char *names[] = {UI_TR("Menus, portraits and icons", "Menus, retratos e ícones"), UI_TR("Everything", "Tudo")};
+    const char *names[] = {UI_TR("Menus only", "Só os menus"), UI_TR("Everything", "Tudo")};
     std::string d = std::string(UI_TR("What the HD texture pack holds.\n\n"
-                                      "Menus, portraits and icons: clearly sharper on screens above 1080p. About 10 minutes, 2.4 GB.\n\n"
+                                      "Menus only: the portraits and icons too, clearly sharper on screens above 1080p. About 10 minutes, 2.4 GB.\n\n"
                                       "Everything: the city and the characters too, where the difference is small. An hour or more, 8 GB.\n\n"
                                       "Changing this does not start anything.",
                                       "O que o pacote de texturas HD contém.\n\n"
-                                      "Menus, retratos e ícones: bem mais nítidos em telas acima de 1080p. Cerca de 10 minutos, 2,4 GB.\n\n"
+                                      "Só os menus: também os retratos e ícones, bem mais nítidos em telas acima de 1080p. Cerca de 10 minutos, 2,4 GB.\n\n"
                                       "Tudo: também a cidade e os personagens, onde a diferença é pequena. Uma hora ou mais, 8 GB.\n\n"
                                       "Mudar isto não inicia nada.")) + cost;
     int w = g_hdp_want;
     if (no || busy) opt_disable_next();
-    if (opt_choice(UI_TR("HD pack contents", "Conteúdo do pacote HD"), &w, names, 2, 0, d.c_str())) g_hdp_want = w;
+    if (opt_choice(UI_TR("HD pack contents", "Conteúdo do pacote"), &w, names, 2, 0, d.c_str())) g_hdp_want = w;
     if (no) opt_note(no);
 
     // (a pack of everything holds the menus as well; another game language has other lettering)

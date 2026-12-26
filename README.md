@@ -58,7 +58,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
-- Internal resolution from 25% up to 4x (1x = 1080p), plus Dynamic and Match display
+- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native
 - Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
@@ -73,7 +73,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Ambient occlusion (GTAO), indirect light (screen-space GI), soft sun shadows, contact shadows and water
   reflections
 - Sharper shadows (higher shadow map resolution) and high-quality texture filtering
-- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Video, Windows and Linux)
+- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Advanced, Windows and Linux)
 - Graphics API (Windows): Vulkan, or DirectX 12 for cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 
@@ -241,7 +241,7 @@ Press **F1** in game (or open **Settings** on the start screen) for the settings
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
 On its first start, ZA Recomp picks the resolution and frame rate for your PC (from your GPU, CPU and RAM); an
-install from an earlier version is asked once on the start screen whether to use them. **Frame rate** is
+install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
 | Keyboard (default) | Switch |
@@ -426,7 +426,7 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
 - **Logs**: each session writes `logs/play.log` next to the exe (the previous one is kept as `logs/play-anterior.log`).
   Please attach it to any bug report. Playing through a launcher: see [Third-party launchers](#third-party-launchers).
 - **Graphics driver errors** ("Your graphics driver crashed", a GPU page fault): open
-  **Settings > Video > Compatibility** and turn the options off one at a time. They apply from the next start.
+  **Settings > Advanced > Compatibility** and turn the options off one at a time. They apply from the next start.
 - **The game crashes on Vulkan** (often on AMD cards): try **F1 > Display > Graphics API: DirectX 12**
   ([DirectX 12](#directx-12)).
 - **AMD Radeon RX 9000 (RDNA4) with Mesa 27.0-devel**: older mesa-git builds crashed inside `libvulkan_radeon` at

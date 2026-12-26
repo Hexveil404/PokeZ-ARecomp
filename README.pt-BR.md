@@ -56,7 +56,7 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
-- Resolução interna de 25% até 4x (1x = 1080p), além de Dinâmica e Igual à tela
+- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
@@ -72,7 +72,7 @@ para *The Legend of Zelda: Link's Awakening*.
   de contato e reflexos na água
 - Sombras mais nítidas (mapa de sombras em resolução maior) e filtragem de texturas de alta qualidade
 - Pacotes de texturas HD (`textures/hd/`), e um feito no seu PC com seus próprios arquivos do jogo (Configurações >
-  Vídeo, Windows e Linux)
+  Avançado, Windows e Linux)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
 
@@ -240,7 +240,7 @@ Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu 
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
 Na primeira vez que abre, o ZA Recomp escolhe a resolução e o fps para o seu PC (pela placa de vídeo, CPU e RAM); quem
-vem de uma versão anterior recebe uma pergunta única na tela inicial. A **Taxa de quadros** é
+vem de uma versão anterior recebe uma pergunta única na tela inicial. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
 | Teclado (padrão) | Switch |
@@ -386,7 +386,7 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
 - **Logs**: cada sessão grava `logs/play.log` ao lado do exe (o anterior fica como `logs/play-anterior.log`). Anexe esse
   arquivo em qualquer relato de bug. Jogando por um launcher: veja [Launchers de terceiros](#launchers-de-terceiros).
 - **Erros do driver de vídeo** ("Your graphics driver crashed", falha de página da GPU): abra
-  **Configurações > Vídeo > Compatibilidade** e desligue as opções uma de cada vez. Elas valem a partir do próximo
+  **Configurações > Avançado > Compatibilidade** e desligue as opções uma de cada vez. Elas valem a partir do próximo
   início.
 - **O jogo trava no Vulkan** (comum em placas AMD): experimente **F1 > Tela > API gráfica: DirectX 12**
   ([DirectX 12](#directx-12)).

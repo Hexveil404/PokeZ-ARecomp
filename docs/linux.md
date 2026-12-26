@@ -34,7 +34,7 @@ If the AppImage won't start with a FUSE error, install your distribution's `fuse
 
 ### FSR 4.1.2 temporal upscaling (optional, Linux)
 
-F1 > Video > Temporal anti-aliasing > **AMD FSR 4.1.2** runs AMD's FSR 4.1.2 through a user-supplied Linux provider,
+F1 > Display > Upscaling > **AMD FSR 4.1.2** runs AMD's FSR 4.1.2 through a user-supplied Linux provider,
 `libamd_fidelityfx_upscaler_vk.so`, with its `fsr4-assets/` folder. Put both next to `lasrecomp` (or set
 `LARECOMP_FSR4_PATH` to the `.so` or its folder). The provider is not part of this repository: it is built from the
 owner's FidelityFX SDK 2.4.0 copy and the signed AMD binaries/assets are not redistributed here.
@@ -47,9 +47,9 @@ depth directly), so depth-based disocclusion is left to the model's color/motion
 
 ### NVIDIA DLAA and DLSS (optional, Linux)
 
-F1 > Video > Temporal anti-aliasing > **NVIDIA DLAA** (anti-aliasing at the scene's own size) and F1 > Video >
-Upscaler > **NVIDIA DLSS** with its **DLSS mode** (Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33% of
-the internal resolution, rebuilt to the whole of it; DLSS then does the temporal anti-aliasing) run on Linux as on
+F1 > Display > Upscaling > **NVIDIA DLSS** with its **Upscaling quality** (Native AA is DLAA, anti-aliasing at the scene's
+own size; Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33% of the Resolution, rebuilt to the whole of
+it; DLSS then does the temporal anti-aliasing) run on Linux as on
 Windows, through the NGX core of NVIDIA's proprietary driver (`libnvidia-ngx.so.1`, loaded at run time: nothing of
 NVIDIA's is compiled in or shipped). Needs an RTX GPU and the DLSS model library, `libnvidia-ngx-dlss.so.<version>`
 from NVIDIA's DLSS SDK (`lib/Linux_x86_64/rel/` in https://github.com/NVIDIA/DLSS): put it in the data folder
@@ -57,7 +57,7 @@ from NVIDIA's DLSS SDK (`lib/Linux_x86_64/rel/` in https://github.com/NVIDIA/DLS
 device is made, so the first choice of DLAA or DLSS applies from the next start; the log says
 `[dlaa] NGX up; DLSS available` when it runs. `LARECOMP_NGX_LOG=1` adds NGX's own log lines.
 
-F1 > Video > Frame generation works on every card with the built-in engine. For **Frame generation engine > NVIDIA DLSS**
+F1 > Display > Frame generation works on every card with the built-in engine. For **Frame generation engine > NVIDIA DLSS**
 (RTX 40 and newer), put `libnvidia-ngx-dlssg.so.<version>` from the same folder of NVIDIA's DLSS SDK next to the other
 one and restart the game; the log then says `[dlssg] available`. This has not been tried on an RTX 40 card on Linux yet:
 where it doesn't start, F1 says why and the built-in engine makes the frames.

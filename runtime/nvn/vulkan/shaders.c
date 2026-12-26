@@ -1774,8 +1774,8 @@ static const char *builtin_src(const char *name, int *stage) {
     // picture fade out at its edges; past the scene, the sky where it is on screen. prj.z 1: the reflection alone.
     // water_ssr2.frag (exec.c blend kind 6, dual-source: colour = o + dst x o1) also does what prm.y's bits ask: 1 the
     // depth (the light through the water fades per channel with the path to the floor - the depth before the water -,
-    // red first, times prj.x; the water's own colour, lit by the cube's sky, fills in), 2 caustics on that floor (two
-    // warped wave layers, brightest where they cancel, times prj.y and the floor's own light), 4 the vivid look.
+    // red first, times ak.x; the water's own colour, lit by the cube's sky, fills in), 2 caustics on that floor (two
+    // warped wave layers, brightest where they cancel, times ak.y and the floor's own light), 4 the vivid look.
     if (!strcmp(name, "water_ssr.frag") || !strcmp(name, "water_ssr2.frag")) {
         *stage = STAGE_FRAGMENT;
         bool dual = name[9] == '2';
@@ -1827,6 +1827,13 @@ static const char *builtin_src(const char *name, int *stage) {
                 "    }\n"
                 "  return pow(clamp(1.0 - (d2 - d1) * 2.5, 0.0, 1.0), 4.0);\n"
                 "}\n"
+                // (the game's own sky, prm.y bit 32: its turn in prj.y, its light in cam.w. exec.c water_sky_find)
+                "vec3 game_sky(vec3 d) {\n"
+                "  float c = cos(pc.prj.y), s = sin(pc.prj.y);\n"
+                "  uint u = floatBitsToUint(pc.cam.w);\n"
+                "  vec3 t = vec3(u & 1023u, u >> 10 & 1023u, u >> 20 & 1023u) / 1023.0;\n"
+                "  return textureLod(t3, vec3(c * d.x + s * d.z, d.y, s * d.x - c * d.z), 0.0).rgb * t * t * 8.0;\n"
+                "}\n"
                 "float caustic(vec2 p, float t) { return 0.65 * caustic_layer(p * 1.8, t) + 0.35 * caustic_layer(p * 3.1 + 5.0, t * 1.2); }\n"
                 "void main() {\n"
                 "  vec2 uv = gl_FragCoord.xy / pc.sz.zw;\n"
@@ -1860,6 +1867,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 // plane shows at its own uv there. The ripples: the ray's point at the distance the mirror shows, mirrored
                 // and projected with the normal camera. Nothing drawn there: the screen's search, as without the mirror
                 "  bool mir = false;\n"
+                "  float mfade = 1.0;\n"
                 "  vec3 mcol = vec3(0.0);\n"
                 "  int fl0 = int(pc.prm.y + 0.5);\n"
                 "  if ((fl0 & 24) != 0 && abs(P.y - pc.prj.w) < 0.15) {\n"
@@ -1874,6 +1882,8 @@ static const char *builtin_src(const char *name, int *stage) {
                 "      if ((fl0 & 8) != 0 ? fetch_at(t5, q).r > 0.0 : all(greaterThan(textureGather(t4, mir_uv(q), 3), vec4(0.0)))) {\n"
                 "        mir = true;\n"
                 "        mcol = textureLod(t4, mir_uv(q), 0.0).rgb;\n"
+                // (SSPR mirrors what the picture shows: over its last 3 % it fades out)
+                "        if ((fl0 & 16) != 0) { vec2 h = to_uv(vp, P + R * min(dist, 200.0), dz); h = min(h, 1.0 - h); mfade = clamp(min(h.x, h.y) * 30.0, 0.0, 1.0); }\n"
                 "      }\n"
                 "    }\n"
                 "  }\n"
@@ -1917,12 +1927,17 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  }\n"
                 "  vec2 e = min(hit, 1.0 - hit);\n"
                 "  float edge = found * clamp(min(e.x, e.y) * 12.0, 0.0, 1.0);\n"
-                // (off the picture: the game's reflection cube. Its probe sits elsewhere, and at night it holds the lamps
-                // around it as bright spots that would show up where there is no lamp: capped at 3x its face's mean)
-                "  vec3 env = textureLod(t3, R, 0.0).rgb, avg = textureLod(t3, R, 16.0).rgb;\n"
-                "  env *= min(1.0, 3.0 * max(avg.r, max(avg.g, avg.b)) / max(max(env.r, max(env.g, env.b)), 1e-4));\n"
+                // (off the picture: the game's reflection cube. Its probe sits elsewhere: sharp, the water mirrored buildings
+                // that aren't there, so only its 4 x 4 faces - light from about there. At night the lamps around it are
+                // bright spots that would show up where there is no lamp: capped at 3x its face's mean)
+                "  vec3 env = textureLod(t3, R, max(float(textureQueryLevels(t3)) - 3.0, 0.0)).rgb, avg = textureLod(t3, R, 16.0).rgb;\n"
+                "  if ((fl0 & 32) != 0) {\n"  // (weak ones fade out, as the game's do: its shader's 0.8 - looking down, the floor stays clear)
+                "    env = game_sky(R);\n"
+                "    env *= clamp(dot(env, vec3(0.299, 0.587, 0.114)) * F / 0.8, 0.0, 1.0);\n"
+                "  }\n"
+                "  else env *= min(1.0, 3.0 * max(avg.r, max(avg.g, avg.b)) / max(max(env.r, max(env.g, env.b)), 1e-4));\n"
                 "  env = mix(env, textureLod(t2, lit_uv(occ_q), 0.0).rgb * 0.35, hidden);\n"
-                "  vec3 col = mir ? mcol : mix(env, textureLod(t2, lit_uv(hit), 0.0).rgb, edge);\n"
+                "  vec3 col = mir ? mix(env, mcol, mfade) : mix(env, textureLod(t2, lit_uv(hit), 0.0).rgb, edge);\n"
                 "  if (pc.prj.z != 0.0) { o = vec4(pc.prj.z > 1.5 ? env : col, 1.0); return; }\n"  // (2: the cube alone)
                 "  float a = clamp(F * pc.prm.x, 0.0, 1.0);\n"
                 "#ifdef WATER_DUAL\n"
@@ -1931,13 +1946,15 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  float path = db > 0.0 ? length(B - P) : 30.0;\n"  // (through the water to its floor, metres)
                 "  vec3 Tr = vec3(1.0), add = vec3(0.0);\n"
                 "  vec3 sky = textureLod(t3, vec3(0.0, 1.0, 0.0), 16.0).rgb;\n"  // (the light from above: the cube's mean)
+                "  if ((fl & 32) != 0) sky = 0.25 * (game_sky(vec3(0.6, 0.8, 0.0)) + game_sky(vec3(-0.6, 0.8, 0.0)) + game_sky(vec3(0.0, 0.8, 0.6)) + game_sky(vec3(0.0, 0.8, -0.6)));\n"
+                "  vec2 ak = unpackUnorm2x16(floatBitsToUint(pc.prj.x)) * (65535.0 / 4096.0);\n"
                 "  if ((fl & 1) != 0) {\n"  // (deep water keeps part of the game's own colour: the fade's floor)
-                "    Tr = mix(vec3(0.40, 0.50, 0.60), vec3(1.0), exp(-vec3(0.45, 0.12, 0.07) * pc.prj.x * path));\n"
+                "    Tr = mix(vec3(0.40, 0.50, 0.60), vec3(1.0), exp(-vec3(0.45, 0.12, 0.07) * ak.x * path));\n"
                 "    add += (1.0 - Tr) * sky * vec3(0.02, 0.06, 0.10);\n"
                 "  }\n"
                 "  if ((fl & 2) != 0 && db > 0.0) {\n"  // (fading with depth, and none right at the shore)
                 "    float c = caustic(B.xz, tm) * exp(-0.6 * path) * smoothstep(0.03, 0.25, path);\n"
-                "    add += textureLod(t2, lit_uv(uv), 0.0).rgb * c * 0.8 * pc.prj.y * Tr;\n"
+                "    add += textureLod(t2, lit_uv(uv), 0.0).rgb * c * 0.8 * ak.y * Tr;\n"
                 "  }\n"
                 "  if ((fl & 4) != 0) {\n"  // (vivid: less red through it - turquoise - and a faint glow of its own)
                 "    Tr *= vec3(0.88, 0.98, 1.0);\n"

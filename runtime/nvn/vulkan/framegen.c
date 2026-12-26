@@ -246,7 +246,7 @@ void vk_fg_motion(const VkFgMotion *m) {
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[5]){m->depth}, &F.depth, none);
-    const float to[4] = {(float)m->ow / (float)m->w, (float)m->oh / (float)m->h, had};
+    const float to[4] = {(float)m->ow / (float)m->w * (had ? 1 : -1), (float)m->oh / (float)m->h, m->jx, m->jy};
     pass_views(cb, P_MOTION, (VkImageView[5]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], to);
     mo.m = *m, memcpy(mo.vp, m->vp, sizeof mo.vp), mo.m.vp = mo.vp;
     mo.have = true;

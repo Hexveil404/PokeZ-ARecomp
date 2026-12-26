@@ -231,6 +231,8 @@ static const char fg_spread_glsl[] =
 // In two passes, as all candidates at every pixel took 3.5 ms of a 4K picture with the camera turning (RTX 4070): fg_pick
 // finds the one that fits at one point for each 2x2 pixels of the search, fg_synth tries the blend, what the four points
 // around the pixel chose, and zero (together 1.4 ms, the same share of wrong pixels).
+// From a mean difference of 0.12 on, the nearer frame's sample starts to replace the blend, alone from 0.4 (0.08 and 0.25
+// left hard bits of blades and leaves: 0.264 % of the grass off by over 60 of 255, now 0.242 %, and nothing else worse).
 static const char fg_pick_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
@@ -403,7 +405,7 @@ static const char fg_synth_glsl[] =
     "            if (e < best) best = e, best_a = a, best_b = b;\n"
     "        }\n"
     "    }\n"
-    "    float agree = 1.0 - smoothstep(0.08, 0.25, best);\n"
+    "    float agree = 1.0 - smoothstep(0.12, 0.4, best);\n"
     "    vec3 c = mix(t < 0.5 ? best_a : best_b, mix(best_a, best_b, t), agree);\n"
     "    imageStore(dst, g, vec4(c, 1.0));\n"
     "}\n";
@@ -499,18 +501,19 @@ static const char fg_motion_glsl[] =
     "layout(set = 0, binding = 2) uniform sampler2D last;\n"  // what this wrote for the last picture
     "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"
     "layout(push_constant) uniform Params {\n"
-    "    vec4 a;\n"  // x, y: the picture's pixels per pixel of the vectors; z: 1 when there is a `last`
+    "    vec4 a;\n"  // x, y: the picture's pixels per pixel of the vectors (x below 0: there is no `last`); z, w: the scene's jitter
     "} pc;\n"
     "void main() {\n"
-    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), size = imageSize(dst), at = g;\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), size = imageSize(dst);\n"
     "    if (any(greaterThanEqual(g, size))) return;\n"
-    "    float near = texelFetch(depth, g, 0).r;\n"
+    "    ivec2 c = min(ivec2(vec2(g) + 0.5 + pc.a.zw), size - 1), at = c;\n"  // (what the picture shows here was drawn there)
+    "    float near = texelFetch(depth, c, 0).r;\n"
     "    for (int i = 0; i < 9; i++) {\n"
-    "        ivec2 q = clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), size - 1);\n"
+    "        ivec2 q = clamp(c + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), size - 1);\n"
     "        float d = texelFetch(depth, q, 0).r;\n"
     "        if (d > near) near = d, at = q;\n"
     "    }\n"
     "    vec2 v = texelFetch(mv, at, 0).xy, was = vec2(g) + 0.5 + v;\n"
-    "    bool hid = pc.a.z > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThan(was, vec2(size))) && texelFetch(last, ivec2(was), 0).z > near * 1.15 + 1e-5;\n"
-    "    imageStore(dst, g, vec4(-v * pc.a.xy, near, hid ? 1.0 : 0.0));\n"
+    "    bool hid = pc.a.x > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThan(was, vec2(size))) && texelFetch(last, ivec2(was), 0).z > near * 1.15 + 1e-5;\n"
+    "    imageStore(dst, g, vec4(-v * abs(pc.a.xy), near, hid ? 1.0 : 0.0));\n"
     "}\n";

@@ -1,6 +1,7 @@
 #include "settings.h"
 #include <SDL3/SDL.h>
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -196,13 +197,18 @@ void settings_resolve_defaults(bool integrated) {
 }
 
 // ---- recommended video settings (settings.h VideoRec)
-// Players with a modest PC started at the release's 1.5x and 60 fps and got a slow 30 fps game. The profile comes from
-// the GPU first (integrated or dedicated, video memory, the model number in its name), then the CPU's threads (the game
-// code's speed is what 60 fps needs) and the RAM (the game takes 6-8 GB) can only lower it. Light: 75% of the display,
-// 30 fps, plain texture filtering; Medium: 1x (the Switch's 1080p), 30 fps; High: 1x, 60 fps; Ultra: 1.5x, 60 fps.
-// 60 fps is recommended as "60 fps (always)": the experimental mode that falls back to 30 by itself stays the player's
-// own choice (F1), not a recommendation.
-// LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile (tests).
+// The profile comes from the GPU first (integrated or dedicated, video memory, the model number in its name), then the
+// CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
+// a budget of drawn pixels and a frame rate:
+//   Light   1440x810 (75% of a 1080p display), 30 FPS, plain texture filtering, never an upscaler that rebuilds
+//   Medium  1920x1080 (the Switch's), 30 FPS, no such upscaler either
+//   High    1920x1080, 60 FPS
+//   Ultra   2880x1620, 60 FPS, or up to 120 on a faster display if upscaling makes room for it
+// The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
+// budget (rec_picture). Aiming at 60 on a PC that can't always hold it costs evenness, not speed: the game keeps its pace down to
+// 30. So 60 goes to every card at least as fast as the slowest ones that held it in the players' logs (README.md, Measured
+// performance: 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
+// LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile; LARECOMP_VIDEO_DISPLAY=<w>x<h>[@<hz>]: that display (tests).
 VideoRec g_video_rec;
 
 const char *video_profile_name(int profile, bool pt) {
@@ -227,43 +233,117 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
         if ((m = model_after(name, "RTX "))) {
             int gen = m / 100, tier = m % 100;  // 3060 -> 30, 60
             if (gen >= 30 && tier >= 70 && gb >= 10) return VPROF_ULTRA;  // (RTX 3080 / 4070 / 5070 and up)
-            if (gen >= 30 && tier >= 60 && gb >= 8) return VPROF_HIGH;    // (an RTX 4060 Ti: 60 fps at 1x, not 1.5x)
-            return VPROF_MEDIUM;  // (RTX 20, xx50, 6 GB cards)
+            // (from the RTX 2060 and the 6 GB laptop RTX 3050 on; the 3050 Ti Laptop held 60 with 4 GB. The 4 GB 2050 and
+            // 3050 are slower and in no log)
+            if (gen >= 20 && (gb >= 6 || (m == 3050 && strstr(name, "3050 Ti")))) return VPROF_HIGH;
+            return VPROF_MEDIUM;
         }
-        if (model_after(name, "GTX ")) return VPROF_MEDIUM;  // (GTX 10 / 16)
+        if ((m = model_after(name, "GTX ")))  // (GTX 1660 and up; the 1070 and 1080 are no slower. Not the 1650 or 1060)
+            return gb >= 6 && (m >= 1660 || (m >= 1070 && m < 1600)) ? VPROF_HIGH : VPROF_MEDIUM;
     } else if (vendor == 0x1002) {  // AMD
         if ((m = model_after(name, "RX "))) {
-            if (m >= 6000 && m % 1000 >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070+)
-            if (m >= 6000 && m % 1000 >= 600 && gb >= 8) return VPROF_HIGH;    // (RX 6600, 7600, 9060)
-            return VPROF_MEDIUM;  // (RX 400 / 500 / Vega / 5000, 6500...)
+            int tier = m >= 9000 ? m % 100 * 10 : m % 1000;  // 6700 -> 700, 9070 -> 700
+            if (m >= 6000 && tier >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070)
+            if (m >= 5000 && tier >= 600 && gb >= 6) return VPROF_HIGH;    // (RX 5600 XT, as fast as the RTX 2060; 6600, 7600, 9060)
+            return VPROF_MEDIUM;  // (RX 400 / 500, 5500, 6500...)
         }
     }
     return gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;  // (other dedicated GPUs: Intel Arc, unknown names)
 }
 
-void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name) {
-    // (the settings file read first: on Linux a game started with --play makes its window before the boot reads it,
-    // and the defaults' "auto" would have been applied and saved over the player's own file)
-    settings_load();
-    int threads = SDL_GetNumLogicalCPUCores(), ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
-    int p = gpu_profile(vendor, integrated, vram, gpu_name ? gpu_name : "");
-    if (threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 fps needs the game code's speed)
-    if (threads < 6 || ram_gb < 12) p = VPROF_LIGHT;
-    else if (ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
+// The lines of F1's fixed Resolutions (docked: 1080 a step)
+static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
+
+// Above 60 FPS only where there is room for it: Ultra, a faster display, and the 12 threads the logs' 60 FPS had
+static bool room_above_60(const VideoPc *pc, int profile) { return profile == VPROF_ULTRA && pc->hz >= 72 && pc->threads >= 12; }
+
+static void rec_picture(const VideoPc *pc, VideoRec *r) {
+    const double shape = (double)r->w / r->h;
+    const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
+    r->up = VUP_OFF, r->share = 100;
+    if (p == VPROF_LIGHT) {
+        // 75% of the display, as always. A bigger display doesn't make the GPU faster (75% of 4K was 2.3 times the pixels
+        // Medium draws): above 1080p or 1200 lines no more than 1x, which is 1280x720 on an integrated GPU
+        r->size = r->res_mode = r->h > 1200 && r->h * .75 > (pc->integrated ? 720 : 1080) ? 1 : RES_Q75;
+        return;
+    }
+    // What is drawn without upscaling, and never a smaller picture with it
+    r->size = r->res_mode = p == VPROF_ULTRA ? RES_X15 : 1;
+    const double budget = p == VPROF_ULTRA ? 2880.0 * 1620 : 1920.0 * 1080;
+    // DLSS where it runs right now, else FSR 3.1 where it is known to work: with NVIDIA's own driver. On AMD under Windows
+    // the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186, #364), and nobody knows yet why; nobody has
+    // tried AMD's bigger cards on Linux, Intel's, Mesa's driver for NVIDIA or DirectX 12
+    const int up = pc->dlss ? VUP_DLSS : pc->nvidia ? VUP_FSR3 : VUP_OFF;
+    // (not for Medium: what rebuilding the picture costs isn't measured on cards that slow, and below 30 FPS the game slows down)
+    if (up == VUP_OFF || p == VPROF_MEDIUM) return;
+    // The fixed size nearest to the display's lines, but no more than 4K, and 1.5x with less than 8 GB of video memory: a
+    // picture rebuilt at 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms
+    // (DLSS) - several times that on the cards that small. Not Native: the game starts in a 1280x720 window, and Native at
+    // Quality draws 858x482 there
+    int size = r->h > sqrt(1620.0 * 2160) && gb >= 8 ? 2 : r->h > sqrt(1080.0 * 1620) ? RES_X15 : 1;
+    if (size == 1) size = r->size;  // (Ultra on a 1080p display: 1.5x, smoother than its own size)
+    // The best quality that stays within the budget, or at most 15% above it. F1's own steps (menu_video.h) without Ultra
+    // Performance: too blurry to choose for somebody
+    const double lines = size_lines(size);
+    const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
+    int q = 0;
+    while (q < 3 && lines * shape * lines * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
+    if (!q && room_above_60(pc, p)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
+    r->up = up, r->size = size, r->share = pct[q];
+    if (!q) r->res_mode = size;  // (Native AA is drawn at Resolution. Else that one stays for when upscaling is turned off)
+}
+
+void settings_video_pick(const VideoPc *pc, VideoRec *r) {
+    memset(r, 0, sizeof *r);
+    int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "");
+    if (pc->threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 FPS needs the game code's speed)
+    if (pc->threads < 6 || pc->ram_gb < 12) p = VPROF_LIGHT;
+    else if (pc->ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
     const char *e = getenv("LARECOMP_VIDEO_PROFILE");
     if (e && *e)
         for (int i = 0; i < VPROF_N; i++)
             if (!strcasecmp(e, video_profile_name(i, false))) p = i;
-    VideoRec *r = &g_video_rec;
     r->profile = p;
-    r->res_mode = p == VPROF_LIGHT ? RES_Q75 : p == VPROF_ULTRA ? RES_X15 : 1;
-    r->fps60 = p >= VPROF_HIGH;
+    r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
+    rec_picture(pc, r);
+    r->fps_any = p >= VPROF_HIGH ? 60 : 30;
+    // (and only with upscaling that draws the world smaller.) F1's nearest rate below the display's, 120 at the most
+    static const int rates[] = {72, 75, 90, 100, 120};
+    for (int i = 0; i < 5 && r->share < 100 && room_above_60(pc, p); i++)
+        if (rates[i] <= pc->hz) r->fps_any = rates[i];
+    r->fps = r->fps_any;
     r->aniso16 = p != VPROF_LIGHT;
-    snprintf(r->gpu, sizeof r->gpu, "%s", gpu_name ? gpu_name : "");
+    r->dlss_missing = r->up == VUP_FSR3 && !pc->dlss_file && pc->gpu && strstr(pc->gpu, "RTX");
+    snprintf(r->gpu, sizeof r->gpu, "%s", pc->gpu ? pc->gpu : "");
     r->known = true;
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM): resolution %s, %s fps%s\n",
-        video_profile_name(p, false), r->gpu, (unsigned long long)((vram + (512ull << 20)) >> 30), threads, ram_gb,
-        res_name(r->res_mode), r->fps60 ? "60" : "30", g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
+}
+
+static const char *up_name(int up) {
+    static const char *const n[] = {"off", "FSR 2", "FSR 3.1", "FSR 4", "DLSS"};
+    return up >= 0 && up <= VUP_DLSS ? n[up] : "?";
+}
+
+void settings_video_recommend(const VideoPc *gpu) {
+    settings_load();
+    VideoPc pc = *gpu;
+    pc.threads = SDL_GetNumLogicalCPUCores(), pc.ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
+    const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
+    if (e && *e) pc.hz = 60, sscanf(e, "%dx%d@%d", &pc.w, &pc.h, &pc.hz);
+    // (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
+    // one has a 16:9 box: widescreen_allowed_for)
+    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
+    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : pc.h > pc.w ? 16.0 / 9 : 0;
+    if (shape > 0 && pc.w > 0 && pc.h > 0) {
+        if (pc.w > pc.h * shape * 1.02) pc.w = (int)(pc.h * shape + .5);
+        else if (pc.w * 1.02 < pc.h * shape) pc.h = (int)(pc.w / shape + .5);
+    }
+    VideoRec *r = &g_video_rec;
+    settings_video_pick(&pc, r);
+    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
+        "%s, upscaling %s %d%%, %d fps%s\n",
+        video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
+        pc.ram_gb, pc.w, pc.h, pc.hz, res_name(r->size), up_name(r->up), r->share, r->fps,
+        g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
         g_settings.video_rec == VREC_ASK ? " - offered on the start screen" : "");
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
         settings_video_apply_recommended();
@@ -272,19 +352,54 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     }
 }
 
+void settings_video_game(bool any_rate) {
+    const int fps = g_video_rec.fps_any;
+    g_video_rec.fps = any_rate ? fps : fps >= 60 ? 60 : 30;
+}
+
 void settings_video_apply_recommended(void) {
     const VideoRec *r = &g_video_rec;
     if (!r->known) return;
+    const bool had_up = settings_video_now(true).up != VUP_OFF;
     g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
-    g_settings.fps60 = g_settings.fps60_lock = r->fps60;  // (60 fps: "always", not the experimental fallback)
-    g_settings.fps_target = 0;
+    // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
+    if (r->share < 100) g_settings.out_mode = r->size;
+    if (r->up == VUP_DLSS && r->share < 100) {
+        g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
+        g_settings.dlss_render = r->share, g_settings.taa = TAA_GAME;
+    } else {
+        if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
+        g_settings.taa = r->up == VUP_DLSS ? TAA_DLAA : r->up == VUP_FSR3 ? TAA_FSR3 : TAA_GAME;
+        if (r->up == VUP_FSR3) g_settings.taa_render = r->share;
+    }
+    if (r->up != VUP_OFF) g_settings.antialias = AA_OFF;  // (DLSS and FSR 3.1 smooth the edges: SMAA after them only costs)
+    else if (had_up && r->profile != VPROF_LIGHT && g_settings.antialias == AA_OFF) g_settings.antialias = AA_SMAA;
+    // (60 FPS on an older game version: "always", not the experimental fallback to 30. Those take fps60 and leave
+    // fps_target alone, so a first start without a game yet can set both)
+    g_settings.fps60 = g_settings.fps60_lock = r->fps >= 60;
+    g_settings.fps_target = r->fps == 30 || r->fps == 60 ? 0 : r->fps;
     g_settings.aniso16 = r->aniso16;
 }
 
-bool settings_video_matches_recommended(void) {
+VideoChoice settings_video_now(bool any_rate) {
+    VideoChoice c = {.size = g_settings.res_mode, .up = VUP_OFF, .share = 100};
+    if (g_settings.upscaler == UPSCALE_DLSS) c.up = VUP_DLSS, c.share = g_settings.dlss_render;
+    else if (g_settings.taa == TAA_DLAA) c.up = VUP_DLSS;
+    else if (g_settings.taa != TAA_GAME) {
+        c.up = g_settings.taa == TAA_FSR4 ? VUP_FSR4 : g_settings.taa == TAA_FSR3 ? VUP_FSR3 : VUP_FSR2;
+        c.share = g_settings.taa_render;
+    }
+    if (c.share < 100) c.size = g_settings.out_mode;
+    c.fps = g_settings.fps_target && any_rate ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
+    return c;
+}
+
+bool settings_video_matches_recommended(bool any_rate) {
     const VideoRec *r = &g_video_rec;
-    return r->known && g_settings.res_mode == r->res_mode && g_settings.fps60 == r->fps60 && !g_settings.fps_target &&
-           g_settings.fps60_lock == r->fps60 && g_settings.aniso16 == r->aniso16;
+    const VideoChoice c = settings_video_now(any_rate);
+    // (Native and the fixed size of the same lines are one picture in full screen)
+    const bool size = c.size == r->size || (c.size == RES_MATCH && r->size != RES_Q75 && size_lines(r->size) == r->h);
+    return r->known && size && c.up == r->up && c.share == r->share && c.fps == r->fps;
 }
 
 // LARECOMP_FRAME_DT=0 / 1: a test override of the frame_dt setting. Applied to g_settings at load, so F1 shows (and can

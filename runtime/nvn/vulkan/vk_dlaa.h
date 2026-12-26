@@ -17,6 +17,8 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 // NGX is up and DLSS can run on this GPU
 bool vk_dlaa_available(void);
+// NVIDIA's file for it is there now (nvngx_dlss.dll next to lasrecomp.exe; Linux: DLSS_SO)
+bool vk_dlss_there(void);
 // Off after three errors in a row, until the upscaling settings change (F1's note says so)
 bool vk_dlaa_stopped(void);
 // Why it isn't running (F1 says so under the option). *code: DLAA_WHY_DRIVER_DLL, Windows' error loading the driver's

@@ -37,8 +37,10 @@ typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
 #ifdef _WIN32
+#define DLSS_THERE (!dll_check("nvngx_dlss.dll"))
 #define DLSSG_THERE (!dll_check("nvngx_dlssg.dll"))
 #else
+#define DLSS_THERE vk_dlaa_file_there(DLSS_SO)
 #define DLSSG_THERE vk_dlaa_file_there(DLSSG_SO)
 #endif
 #define NGX_APP 231313132ull  // (the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id)
@@ -200,7 +202,13 @@ bool vk_dlaa_wanted(void) {
     static int wanted = -1;
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLAA");
-        wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA || g_settings.upscaler == UPSCALE_DLSS;
+        // (the recommended video settings are about to be applied, at the first start, or asked about, on the start screen:
+        // with the file there NGX says whether DLSS runs, and it runs at once then - device.c recommend_video. Not for
+        // --play, which never asks: NGX takes over a second of the start)
+        extern int g_start_screen;  // (hle/warp.c)
+        wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA || g_settings.upscaler == UPSCALE_DLSS ||
+                                          ((g_settings.video_rec == VREC_AUTO || (g_settings.video_rec == VREC_ASK && g_start_screen)) &&
+                                           DLSS_THERE);
     }
     return wanted;
 }
@@ -525,6 +533,7 @@ bool vk_dlaa_available(void) {
     return vk_dlaa_wanted() && N.available && !N.failed;
 }
 bool vk_dlaa_stopped(void) { return N.available && N.failed; }
+bool vk_dlss_there(void) { return DLSS_THERE; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) {
     *code = N.why_code, *driver_old = N.driver_old;
     return N.why;
@@ -834,6 +843,7 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
 bool vk_dlaa_available(void) { return false; }
 bool vk_dlaa_stopped(void) { return false; }
+bool vk_dlss_there(void) { return false; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_NOT_STARTED; }
 void vk_dlaa_drop(int sl) { (void)sl; }
 void vk_dlaa_idle(bool scene) { (void)scene; }

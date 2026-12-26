@@ -223,24 +223,47 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
 
-// Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and
-// texture filtering. larecomp.ini "video_recommended": auto (the release's file: applied at the first start), done
-// (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
+// Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
+// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size and what upscaling
+// runs here it sets the resolution, upscaling, the frame limit and texture filtering. larecomp.ini "video_recommended":
+// auto (the release's file: applied at the first start), done (applied or declined: never touched again), none / the key
+// missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
+typedef struct {         // the PC, as the rules see it
+    unsigned vendor;     // the GPU's PCI vendor
+    const char *gpu;     // ... its name
+    bool integrated;
+    uint64_t vram;       // bytes
+    int threads, ram_gb;
+    int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
+    bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
+    bool dlss;           // DLSS runs here right now
+    bool dlss_file;      // NVIDIA's file for it is there
+} VideoPc;
+typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
+                                                           // percent (100: Native AA) and Frame limit
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
-    int res_mode;        // RES_*
-    bool fps60, aniso16;
+    int size, up, share; // as in VideoChoice
+    int res_mode;        // RES_*: the size without upscaling (the same as size, unless it draws the world smaller)
+    int fps;             // the frame limit
+    int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
+    bool aniso16;
+    int w, h;            // the display
+    bool dlss_missing;   // FSR 3.1, and with NVIDIA's file this card could run DLSS
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
-void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
+void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
+void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
+void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60 (45: 30)
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
-bool settings_video_matches_recommended(void);
+VideoChoice settings_video_now(bool any_rate);  // what g_settings has
+bool settings_video_matches_recommended(bool any_rate);
 const char *settings_res_name(int res_mode);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise

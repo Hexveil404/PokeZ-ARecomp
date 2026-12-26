@@ -2759,6 +2759,9 @@ void ui_window_init(void) {
     atexit(quick_exit_handler);
     settings_load();
     input_apply_background();  // controllers in the background: "Allow background inputs" (Controls tab)
+    // Text fields bring up our own on-screen keyboard (ui/osk.mm). The menu keeps text input on for as long as it is open, and
+    // SDL showed the system's with it on a PC without a keyboard: Steam's over the menu, on a Steam Deck in Game Mode
+    SDL_SetHintWithPriority(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0", SDL_HINT_OVERRIDE);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
     input_load_user_mappings();
     int win_w = 1280, win_h = 720;

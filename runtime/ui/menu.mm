@@ -2409,6 +2409,22 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     if (!any_popup && !typing) {
         int step = ImGui::IsKeyPressed(ImGuiKey_GamepadR1, false) || ImGui::IsKeyPressed(ImGuiKey_E, false) ? 1
                  : ImGui::IsKeyPressed(ImGuiKey_GamepadL1, false) || ImGui::IsKeyPressed(ImGuiKey_Q, false) ? -1 : 0;
+        // Left / Right with the cursor on the tab bar: the same, past either end too (ImGui's own move stopped there, or
+        // went to the close button). Held down, it stops at the end and goes round with a new press.
+        if (!step && focused_tab != -99 && ImGui::GetCurrentContext()->NavCursorVisible) {
+            auto pressed = [](std::initializer_list<ImGuiKey> keys, bool repeat) {
+                for (ImGuiKey k : keys) if (ImGui::IsKeyPressed(k, repeat)) return true;
+                return false;
+            };
+            const auto left = {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft, ImGuiKey_LeftArrow};
+            const auto right = {ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight, ImGuiKey_RightArrow};
+            int first = 0, last = ntabs - 1;
+            while (first < cur && !tabs[first].on) first++;
+            while (last > cur && !tabs[last].on) last--;
+            if (pressed(left, cur != first)) step = -1;
+            else if (pressed(right, cur != last)) step = 1;
+            if (pressed(left, true) || pressed(right, true)) ImGui::NavMoveRequestCancel();
+        }
         if (step) {
             int i = cur;
             do i = (i + step + ntabs) % ntabs; while (!tabs[i].on);

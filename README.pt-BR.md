@@ -55,18 +55,24 @@ para *The Legend of Zelda: Link's Awakening*.
 ## Recursos
 
 **Desempenho**
-- 60 fps na velocidade normal do jogo, ou 30 fps como no Switch
-- Resolução interna de 25% até 4x (1x = 1080p), além de Dinâmica e Igual à tela
+- Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
+- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
+- NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
+- Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
+  (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
+  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja [docs/linux.md](docs/linux.md))
 
 **Gráficos** (todos opcionais, desligados por padrão)
 - Upscaling com AMD FSR 1, anti-aliasing com SMAA ou AMD FSR 2 (temporal), nitidez
 - AMD FSR 4.1.2 temporal opcional no Linux com um provedor FidelityFX fornecido pelo usuário (RDNA4; veja
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - Saída HDR (HDR10 / scRGB)
-- Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela) e reflexos na água
+- Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela), sombras do sol suaves, sombras
+  de contato e reflexos na água
 - Sombras mais nítidas (mapa de sombras em resolução maior) e filtragem de texturas de alta qualidade
-- Pacotes de texturas HD (`textures/hd/`)
+- Pacotes de texturas HD (`textures/hd/`), e um feito no seu PC com seus próprios arquivos do jogo (Configurações >
+  Avançado, Windows e Linux)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
 
@@ -234,8 +240,8 @@ Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu 
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
 Na primeira vez que abre, o ZA Recomp escolhe a resolução e o fps para o seu PC (pela placa de vídeo, CPU e RAM); quem
-vem de uma versão anterior recebe uma pergunta única na tela inicial. Com 60 fps, **Cair para 30 fps quando preciso**
-(desligado por padrão) volta para 30 fps quando o PC não segura 60, em vez de ficar em câmera lenta.
+vem de uma versão anterior recebe uma pergunta única na tela inicial. O **Limite de quadros** é
+só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
 | Teclado (padrão) | Switch |
 |---|---|
@@ -380,7 +386,7 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
 - **Logs**: cada sessão grava `logs/play.log` ao lado do exe (o anterior fica como `logs/play-anterior.log`). Anexe esse
   arquivo em qualquer relato de bug. Jogando por um launcher: veja [Launchers de terceiros](#launchers-de-terceiros).
 - **Erros do driver de vídeo** ("Your graphics driver crashed", falha de página da GPU): abra
-  **Configurações > Vídeo > Compatibilidade** e desligue as opções uma de cada vez. Elas valem a partir do próximo
+  **Configurações > Avançado > Compatibilidade** e desligue as opções uma de cada vez. Elas valem a partir do próximo
   início.
 - **O jogo trava no Vulkan** (comum em placas AMD): experimente **F1 > Tela > API gráfica: DirectX 12**
   ([DirectX 12](#directx-12)).
@@ -390,7 +396,7 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
   era ligado. O renderizador agora ativa o recurso promovido `VK_EXT_extended_dynamic_state` em dispositivos RADV 1.3,
   o que faz o RADV inicializar o cache. Mesa 26.2.6 (estável) e o mesa-git atual funcionam; não é preciso voltar para
   o driver estável. Veja [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Fps baixo**: diminua a resolução interna ou ligue a resolução Dinâmica, e desligue os recursos gráficos opcionais.
+- **Fps baixo**: diminua a Resolução ou ponha em Dinâmica, e desligue os recursos gráficos opcionais.
 - **Relatar um bug**: [abra uma issue](https://github.com/Hexveil404/PokeZ-ARecomp/issues) com a sua GPU, a versão do
   driver, a versão do jogo e o `logs/play.log`.
 
@@ -450,6 +456,15 @@ São projetos à parte: problemas e versões deles ficam nas páginas de cada um
   [AMD FidelityFX FSR 1 e FSR 2](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
   [LibHac](https://github.com/Thealexbarney/LibHac), [Zig](https://ziglang.org) e as outras listadas em
   [docs/LASRecomp-README.md](docs/LASRecomp-README.md#license).
+- **Pacote de texturas HD** (feito no PC do jogador; nada disto vem incluído, é baixado quando o jogador pede o pacote):
+  [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD 3-Clause) e seu
+  [programa ncnn Vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (MIT), de Xintao Wang e outros, com a
+  biblioteca OpenMP vcomp140.dll do Visual C++ da Microsoft (não é código aberto) no mesmo download,
+  [texconv](https://github.com/microsoft/DirectXTex), da Microsoft (MIT; os dois últimos só no Windows: no Linux o
+  [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo), de Richard Geldreich, Jr. (MIT), incluído, compacta as
+  texturas), e para a cidade o modelo
+  [4xNomosWebPhoto_esrgan](https://github.com/Phhofm/models/releases/tag/4xNomosWebPhoto_esrgan), de Philip Hofmann,
+  sob a licença [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.pt-br) (os pesos são usados sem mudanças).
 
 ## Aviso legal
 
@@ -463,4 +478,9 @@ próprias licenças; veja [docs/LASRecomp-README.md](docs/LASRecomp-README.md#li
 gráfica) roda o mesmo renderizador pelo Dozen do [Mesa](https://mesa3d.org) (Vulkan sobre Direct3D 12, MIT), compilado
 por `tools/dx12/build_dozen.sh` com as correções de `tools/dx12/dozen-za.patch`, com o `dxil.dll` da Microsoft e o
 `D3D12Core.dll` do Agility SDK do Direct3D 12 (arquivos redistribuíveis da Microsoft, sob a licença deles, nas pastas
-`dx12/` e `D3D12/`).
+`dx12/` e `D3D12/`). O NVIDIA Reflex (`runtime/nvn/vulkan/reflex.c`) é adaptado de `vk_reflex.c` e
+`vk_reflex_frame.c` do [mkw-recomp](https://github.com/adriadam10/mkw-recomp) (MIT, © 2026 Adrià; o aviso está no
+arquivo). Os shaders da geração de quadros (`runtime/nvn/vulkan/framegen_glsl.h`) também são do mkw-recomp, a partir dos
+do [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk) (MIT, © 2026 Adrià, © 2026 NotRexed; o aviso está no
+arquivo). O DLSS Frame Generation (`runtime/nvn/vulkan/dlaa.c`) segue o `vk_temporal.c` do mkw-recomp; o
+`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído.

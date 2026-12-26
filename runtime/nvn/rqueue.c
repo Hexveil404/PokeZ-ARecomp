@@ -360,24 +360,44 @@ static void fences_add(Fences *f, uint64_t guest) {
     }
     f->p[f->n++] = guest;
 }
+static void prescan(uint64_t handle, Fences *f, int depth);
+static void prescan_rec(const CmdRec *r, Fences *f, int depth) {
+    if (r->op == CMD_CALL) {
+        const uint64_t *h = (const uint64_t *)r->extra;
+        for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) prescan(h[i], f, depth + 1);
+    } else if (r->op == CMD_FENCE_SYNC && r->x[1])
+        fences_add(f, r->x[1]);
+}
 static void prescan(uint64_t handle, Fences *f, int depth) {
     uint64_t p = handle;
+    const CmdRec *first = (const CmdRec *)(uintptr_t)p;
+    static int all = -1;  // LARECOMP_SUBMIT_MARKS=0: every record is read, as before; =2: both ways, and says when they differ
+    if (all < 0) { const char *e = ENV("LARECOMP_SUBMIT_MARKS"); all = e ? atoi(e) == 0 ? 1 : 2 : 0; }
+    int before = f->n, marked = -1;
+    uint64_t got[32];
+    if (all != 1 && first->op == CMD_BARRIER && first->x[6] == LIST_MARKS(handle)) {
+        for (uint64_t m = first->x[5]; m; m = ((const CmdRec *)(uintptr_t)m)->x[6]) prescan_rec((const CmdRec *)(uintptr_t)m, f, depth);
+        if (!all) return;
+        marked = f->n, f->n = before;
+        for (int i = before; i < marked && i - before < 32; i++) got[i - before] = f->p[i];
+    }
     for (int guard = 0; guard < 10000000; guard++) {
         const CmdRec *r = (const CmdRec *)(uintptr_t)p;
-        switch (r->op) {
-        case CMD_END: return;
-        case CMD_JUMP: p = r->x[0]; continue;
-        case CMD_CALL: {
-            const uint64_t *h = (const uint64_t *)r->extra;
-            for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) prescan(h[i], f, depth + 1);
-            break;
-        }
-        case CMD_FENCE_SYNC:
-            if (r->x[1]) fences_add(f, r->x[1]);
-            break;
-        default: break;
-        }
+        if (r->op == CMD_END) break;
+        if (r->op == CMD_JUMP) { p = r->x[0]; continue; }
+        prescan_rec(r, f, depth);
         p += r->size;
+    }
+    if (all == 2 && depth == 0) {
+        static uint64_t same, other, none;
+        bool ok = marked == f->n;
+        for (int i = before; ok && i < marked && i - before < 32; i++) ok = got[i - before] == f->p[i];
+        if (marked < 0) none++;
+        else if (ok) same++;
+        else other++;
+        if ((same + other + none) % 20000 == 0)
+            LOG("[nvn] submitted lists: %llu with the same fences by the marks, %llu with others, %llu without marks\n",
+                (unsigned long long)same, (unsigned long long)other, (unsigned long long)none);
     }
 }
 

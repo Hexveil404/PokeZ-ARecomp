@@ -37,6 +37,8 @@ mkdir -p build/ooz
     g++ -O2 -include sys/stat.h -c bitknit.cpp -o ../../build/ooz/bitknit.o && g++ -O2 -include sys/stat.h -c lzna.cpp \
     -o ../../build/ooz/lzna.o && g++ -O2 -include sys/stat.h -c oodec.cpp -o ../../build/ooz/oodec.o &&
     cd ../../build/ooz && g++ -static kraken.o bitknit.o lzna.o oodec.o -o oodec.exe -Wl,-u,__mingw_fe_dfl_env)
+mkdir -p build/hd  # (the HD texture pack's helper, --hdpack)
+gcc -O2 -shared -static -o build/hd/hd_native.dll tools/za/hd_native.c
 if [ ! -f build/prompts-venv/.ok2 ]; then  # (.ok2: texture2ddecoder, the team icons' BC7)
     py -3.12 -m venv build/prompts-venv
     build/prompts-venv/Scripts/python.exe -m pip install -q pillow==13.0.0 numpy==2.5.4 fonttools==4.67.0 cffsubr==0.4.0 texture2ddecoder==1.0.6 \

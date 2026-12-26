@@ -945,6 +945,13 @@ static void xbox_layout_before_play(void) {
     rt_launcher_log("[launcher] Xbox battle layout: %s (zaprompts exit %d; textures/xbox-layout.log)\n",
             r == 0 ? "prepared" : "not prepared", r);
 }
+// Full-detail models, Draw, Appear and Loading distance: game version 2.0.2 has them at once, without files
+// (runtime/hle/detail.c, distances.c)
+static bool options_by_files(void) {
+    uint8_t id[8];
+    const char *v = read_build_id(g_root + "/exefs/main", id) ? build_version(id) : NULL;
+    return !v || strcmp(v, "2.0.2");
+}
 // F1 > Full-detail models (#190): cache/maxlod made from the player's own game files by zaprompts --maxlod
 // (tools/za/lod_mod.py: ~1100 models in ~2 min, in the background, ~2 MB) when the setting is on and there is none for
 // this game's data (cache/maxlod.src: the data's size and time; runtime/services/fs.c checks the version again before
@@ -957,9 +964,20 @@ extern "C" int launcher_maxlod_state(void) {  // 0 off / nothing to do, 1 being 
     }
     return file_exists("cache/maxlod.new/.made") || file_exists("cache/maxlod/.made") ? 2 : 0;  // (.new: taken in at the start)
 }
+// The set there is was made by this version's helper (tools/za/lod_mod.py REVISION): one from before is played with until
+// a new one is ready, and an interrupted attempt is made again at the next start
+static bool maxlod_current(void) {
+    char rev[16] = "";
+    FILE *f = fopen("cache/maxlod.new/.made", "rb");
+    if (!f) f = fopen("cache/maxlod/.made", "rb");
+    if (!f) return false;
+    if (fscanf(f, "%*s %15s", rev) != 1) rev[0] = 0;
+    fclose(f);
+    return !strcmp(rev, "r2");
+}
 extern "C" void launcher_maxlod_kick(void) {
     char tool[1100];
-    if (!g_settings.full_detail || g_root.empty() || g_maxlod_proc) return;
+    if (!g_settings.full_detail || g_root.empty() || g_maxlod_proc || !options_by_files()) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[64] = "", had[64] = "";
@@ -967,7 +985,7 @@ extern "C" void launcher_maxlod_kick(void) {
     if (stat(data.c_str(), &sb)) return;
     snprintf(src, sizeof src, "%lld %lld", (long long)sb.st_size, (long long)sb.st_mtime);
     if (FILE *f = fopen("cache/maxlod.src", "rb")) { size_t n = fread(had, 1, sizeof had - 1, f); had[n] = 0; fclose(f); }
-    if (!strcmp(src, had) && launcher_maxlod_state() == 2) return;
+    if (!strcmp(src, had) && maxlod_current()) return;
     if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
         return;
     mkdir("cache", 0755);
@@ -1443,10 +1461,24 @@ static void profiles_prompt(float s) {
     ImGui::EndPopup();
 }
 
+// A helper still making what an earlier choice asked for (the menu steps through 1.5x, 2x, 3x) is stopped for the new
+// one: it used to be left to finish and the new choice was forgotten, so the next start had the wrong one and left the
+// setting off. -> true: the one running is already making the current choice
+static bool helper_busy(PlatProc *p, bool same) {
+    if (!*p) return false;
+    if (plat_proc_wait(*p, false) < 0) {
+        if (same) return true;
+        plat_proc_kill(*p);
+    }
+    *p = 0;
+    return false;
+}
+
 // F1 > Draw distance (#190): cache/drawdist made by zaprompts --drawdist (tools/za/draw_dist.py: the world's LOD /
-// culling tables, ~15 s) when the setting isn't the game's and none was made for this data and distance
+// culling tables, about a second) when the setting isn't the game's and none was made for this data and distance
 // (cache/drawdist.src). Log: cache/drawdist.log.
 static PlatProc g_drawdist_proc;
+static int g_drawdist_making;  // (the distance g_drawdist_proc makes)
 extern "C" int launcher_drawdist_state(void) {  // 0 nothing to do, 1 being made, 2 ready for the setting
     if (g_drawdist_proc) {
         if (plat_proc_wait(g_drawdist_proc, false) < 0) return 1;
@@ -1461,7 +1493,8 @@ extern "C" int launcher_drawdist_state(void) {  // 0 nothing to do, 1 being made
 }
 extern "C" void launcher_drawdist_kick(void) {
     char tool[1100], fac[32];
-    if (g_settings.draw_dist == 100 || g_root.empty() || g_drawdist_proc) return;
+    if (g_settings.draw_dist == 100 || g_root.empty() || !options_by_files() ||
+        helper_busy(&g_drawdist_proc, g_drawdist_making == g_settings.draw_dist)) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[96] = "", had[96] = "";
@@ -1477,8 +1510,51 @@ extern "C" void launcher_drawdist_kick(void) {
     snprintf(fac, sizeof fac, "%g", g_settings.draw_dist / 100.0);
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--drawdist", "cache/drawdist", "--factor", fac, NULL};
     g_drawdist_proc = plat_spawn(argv, "cache/drawdist.log", false);
+    g_drawdist_making = g_settings.draw_dist;
     rt_launcher_log("[launcher] draw distance %d%%: %s\n", g_settings.draw_dist,
                     g_drawdist_proc ? "being made (cache/drawdist.log)" : "zaprompts didn't start");
+}
+
+// F1 > Appear distance, Loading distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
+// about ten seconds) when one isn't the game's and none was made for this data and choice (cache/popin.src). Log:
+// cache/popin.log.
+static PlatProc g_popin_proc;
+static int g_popin_making;  // (what g_popin_proc makes: appear * 1000 + load)
+static int popin_choice(void) { return g_settings.appear_dist * 1000 + g_settings.load_dist; }
+extern "C" int launcher_popin_state(void) {  // 0 nothing to do, 1 being made, 2 ready for the settings
+    if (g_popin_proc) {
+        if (plat_proc_wait(g_popin_proc, false) < 0) return 1;
+        g_popin_proc = 0;
+    }
+    int a = 0, l = 0, rules = 0;
+    FILE *f = fopen("cache/popin.new/.made", "rb");
+    if (!f) f = fopen("cache/popin/.made", "rb");
+    if (f) { if (fscanf(f, "%*s %d+%d+%d", &a, &l, &rules) != 3) a = 0; fclose(f); }
+    return a && rules == POPIN_RULES && a == g_settings.appear_dist && l == g_settings.load_dist ? 2 : 0;
+}
+extern "C" void launcher_popin_kick(void) {
+    char tool[1100], fa[32], fl[32];
+    if ((g_settings.appear_dist == 100 && g_settings.load_dist == 100) || g_root.empty() || !options_by_files() ||
+        helper_busy(&g_popin_proc, g_popin_making == popin_choice())) return;
+    std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
+    std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
+    char src[96] = "", had[96] = "";
+    struct stat sb;
+    if (stat(data.c_str(), &sb)) return;
+    snprintf(src, sizeof src, "%lld %lld %d+%d+%d", (long long)sb.st_size, (long long)sb.st_mtime, g_settings.appear_dist,
+             g_settings.load_dist, POPIN_RULES);
+    if (FILE *f = fopen("cache/popin.src", "rb")) { size_t n = fread(had, 1, sizeof had - 1, f); had[n] = 0; fclose(f); }
+    if (!strcmp(src, had) && launcher_popin_state() == 2) return;
+    if (!rt_resource("zaprompts/zaprompts" PLAT_EXE_SUFFIX, "build/helper/zaprompts/zaprompts" PLAT_EXE_SUFFIX, tool, sizeof tool))
+        return;
+    mkdir("cache", 0755);
+    if (FILE *f = fopen("cache/popin.src", "wb")) fputs(src, f), fclose(f);
+    snprintf(fa, sizeof fa, "%g", g_settings.appear_dist / 100.0), snprintf(fl, sizeof fl, "%g", g_settings.load_dist / 100.0);
+    const char *argv[] = {tool, "--romfs", romfs.c_str(), "--popin", "cache/popin", "--appear", fa, "--load", fl, NULL};
+    g_popin_proc = plat_spawn(argv, "cache/popin.log", false);
+    g_popin_making = popin_choice();
+    rt_launcher_log("[launcher] appear + loading distance %d+%d%%: %s\n", g_settings.appear_dist, g_settings.load_dist,
+                    g_popin_proc ? "being made (cache/popin.log)" : "zaprompts didn't start");
 }
 
 // F1 > Content: cache/content made by zaprompts --content (tools/za/content_mod.py: the item, shop and evolution
@@ -1486,6 +1562,7 @@ extern "C" void launcher_drawdist_kick(void) {
 // Log: cache/content.log.
 extern "C" const char *content_want(void);  // (runtime/services/fs.c: "stones+tradeevo", "stones", "tradeevo" or "")
 static PlatProc g_content_proc;
+static std::string g_content_making;  // (the choice g_content_proc makes)
 extern "C" int launcher_content_state(void) {  // 0 nothing to do / not made, 1 being made, 2 ready for the choice
     if (g_content_proc) {
         if (plat_proc_wait(g_content_proc, false) < 0) return 1;
@@ -1500,7 +1577,7 @@ extern "C" int launcher_content_state(void) {  // 0 nothing to do / not made, 1 
 }
 extern "C" void launcher_content_kick(void) {
     char tool[1100], what[32];
-    if (!*content_want() || g_root.empty() || g_content_proc) return;
+    if (!*content_want() || g_root.empty() || helper_busy(&g_content_proc, g_content_making == content_want())) return;
     std::string romfs = file_exists(g_root + "/romfs.bin") ? g_root + "/romfs.bin" : g_root + "/romfs";
     std::string data = romfs + (is_dir(romfs) ? "/arc/data.trpfs" : "");
     char src[96] = "", had[96] = "";
@@ -1518,6 +1595,7 @@ extern "C" void launcher_content_kick(void) {
     for (char *p = what; *p; p++) if (*p == '+') *p = ',';
     const char *argv[] = {tool, "--romfs", romfs.c_str(), "--content", "cache/content", "--content-what", what, NULL};
     g_content_proc = plat_spawn(argv, "cache/content.log", false);
+    g_content_making = content_want();
     rt_launcher_log("[launcher] content (%s): %s\n", content_want(),
                     g_content_proc ? "being made (cache/content.log)" : "zaprompts didn't start");
 }
@@ -1531,6 +1609,7 @@ extern "C" void launcher_prompts_kick(const char *root) {
     if (prompts_wanted()) make_prompts(false);
     launcher_maxlod_kick();
     launcher_drawdist_kick();
+    launcher_popin_kick();
     launcher_content_kick();
     launcher_verify_kick();
 }
@@ -2581,6 +2660,7 @@ static bool begin_question(const char *id, float s) {
     if (open) ImGui::SetWindowFontScale(1.25f);
     return open;
 }
+#include "launcher_hdpack.h"  // (Video > the HD texture pack: hdpack_rows, hdp_frame)
 static bool aspect_prompt(float s) {
     bool done = false;
     if (begin_question("##aspect", s)) {
@@ -2596,7 +2676,7 @@ static bool aspect_prompt(float s) {
         ImGui::SetItemDefaultFocus();
         if (ImGui::Button(TR("Authentic 16:9", "16:9 original"), ImVec2(bw, 44 * s))) pick = ASPECT_ORIGINAL;
         ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Unlocked (fill the screen)", "Livre (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_UNLOCKED;
+        if (ImGui::Button(TR("Auto (fill the screen)", "Automática (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_AUTO;
         if (pick >= 0) {
             g_settings.aspect = pick;
             g_settings.aspect_asked = true;
@@ -2628,14 +2708,18 @@ static bool video_prompt(float s) {
         ImGui::Spacing();
         ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, g_pt));
         ImGui::Spacing();
-        auto fps_text = [](bool fps60, bool lock) {
-            return !fps60 ? "30 fps" : lock ? TR("60 fps (stays at 60)", "60 fps (sem cair para 30)")
-                                            : TR("60 fps (drops to 30 when needed)", "60 fps (cai para 30 quando preciso)");
+        auto fps_text = [](int fps) {
+            static char text[2][32];
+            static int at;
+            char *t = text[at ^= 1];
+            if (fps >= 1000) return TR("no frame rate cap", "sem limite de fps");
+            snprintf(t, sizeof text[0], "%d fps", fps);
+            return (const char *)t;
         };
         ImGui::Text("%s  %s %s, %s", TR("Recommended:", "Recomendado:"), TR("resolution", "resolução"), res_label(r->res_mode),
-                    fps_text(r->fps60, r->fps60));
+                    fps_text(r->fps60 ? 60 : 30));
         ImGui::TextDisabled("%s  %s %s, %s", TR("Now:", "Agora:"), TR("resolution", "resolução"), res_label(g_settings.res_mode),
-                            fps_text(g_settings.fps60, g_settings.fps60_lock));
+                            fps_text(g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30));
         ImGui::Spacing();
         ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
         ImGui::PopTextWrapPos();
@@ -3163,11 +3247,12 @@ static void shader_code_kick(void) {
 // failed on Windows ("being used by another process"): the old files couldn't be deleted nor written, and the
 // player's new package never took. Every helper that reads the game files is stopped before they're removed.
 static void stop_game_file_helpers(void) {
-    PlatProc *ps[] = {&g_verify_proc, &g_maxlod_proc, &g_drawdist_proc, &g_content_proc, &g_party_icons_proc,
+    PlatProc *ps[] = {&g_verify_proc, &g_maxlod_proc, &g_drawdist_proc, &g_popin_proc, &g_content_proc, &g_party_icons_proc,
                       &g_prompts_proc, &g_shader_code_proc};
     int n = 0;
     for (PlatProc *p : ps)
         if (*p) plat_proc_kill(*p), *p = 0, n++;
+    hdp_stop_wait();  // (the HD texture pack's, on its own thread)
     if (n) {
         rt_launcher_log("[launcher] %d helper(s) reading the game files stopped before they're removed\n", n);
         SDL_Delay(500);  // (their handles closed before the files are deleted)
@@ -3289,6 +3374,7 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
     return 26 + ch;
 }
 
+#include "launcher_script.h"  // (test: script_frame)
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -3297,6 +3383,7 @@ extern "C" void launcher_run(const char *root) {
     lang_update();
     launcher_maxlod_kick();  // (F1 > Full-detail models on and none made for this game yet: made now, in the background)
     launcher_drawdist_kick();  // (F1 > Draw distance: the same)
+    launcher_popin_kick();
     launcher_content_kick();   // (F1 > Content: the same)
     launcher_verify_kick();    // (the game files checked once for each copy: damaged_prompt)
     g_damaged_looked = false;
@@ -3511,8 +3598,9 @@ extern "C" void launcher_run(const char *root) {
                 continue;
             }
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT) exit(0);
+            if (e.type == SDL_EVENT_QUIT) { hdp_stop_wait(); exit(0); }
         }
+        hdp_frame();
         // setup finished: check again
         static bool was_busy;
         if (was_busy && !busy) {
@@ -3560,6 +3648,7 @@ extern "C" void launcher_run(const char *root) {
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected
             if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            script_frame();
             ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;
@@ -3694,6 +3783,9 @@ extern "C" void launcher_run(const char *root) {
             bool ready = status.empty();
             Status bar = {C_GREEN, TR("All set · game files checked · game code built",
                                       "Tudo pronto · arquivos verificados · código do jogo compilado")};
+            const std::string hd_doing = hdp_doing(false);  // (launcher_hdpack.h: said where PLAY is too)
+            const std::string hd_bar = TR("HD texture pack · ", "Pacote de texturas HD · ") + hd_doing + TR(" PLAY stops it for now", " JOGAR interrompe por enquanto");
+            if (!hd_doing.empty()) bar = {C_GOLD, hd_bar.c_str()};
 
             // ================= Play
             if (g_tab == TAB_PLAY) {
@@ -3913,7 +4005,7 @@ extern "C" void launcher_run(const char *root) {
                     if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
                         g_settings.video_rec = VREC_DONE, settings_save();
                     bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
-                    // (no aspect ratio question: "Unlocked", the default, fills an ultrawide screen and F1 > Aspect ratio
+                    // (no aspect ratio question: "Auto", the default, fills an ultrawide screen and F1 > Aspect ratio
                     // changes it; LARECOMP_TIP_TEST=aspect still shows it)
                     if (pressed) {  // first PLAY ever: this PC's video settings, how to reach our menu
                         if (offer_video) ImGui::OpenPopup("##videorec");
@@ -4438,6 +4530,8 @@ extern "C" void launcher_run(const char *root) {
             typed_before = ui_text_busy();
 
             ImGui::Render();
+            if (g_script_play) play = true, g_script_play = false;
+            if (g_script_exit) { SDL_Delay(1000); hdp_stop_wait(); exit(0); }  // (its last picture is written on a thread)
             if (ap_frames && --ap_frames == 0) play = true;  // (test: LARECOMP_LAUNCHER_AUTOPLAY=<n>)
             import_fonts();  // (a pick lands whichever page is shown: the dialog answers on its own thread)
 #ifdef __APPLE__
@@ -4465,7 +4559,8 @@ extern "C" void launcher_run(const char *root) {
             bool shot = shot_at && ++frame == shot_at;
             const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
             if (shot) remove(shot_path);  // (an old one mustn't pass for this one below)
-            vk_frame_end(shot ? shot_path : NULL);
+            vk_frame_end(shot ? shot_path : g_script_shot.empty() ? NULL : g_script_shot.c_str());
+            g_script_shot.clear();
             if (shot) {  // (the PNG is written on a thread of its own: wait for it, or exit could cut it off)
                 for (long last = -1, i = 0; i < 100; i++) {
                     SDL_Delay(50);
@@ -4480,6 +4575,8 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: hand the window to the game
+    hdp_stop_wait();  // (the HD texture pack being made: the game needs the graphics card; it goes on next time)
+    hdp_frame();
     settings_save();
     xbox_layout_before_play();
 #ifdef __APPLE__

@@ -15,8 +15,11 @@
 #include "../../ui/menu.h"
 #include "../rqueue.h"
 #include "vk.h"
+#include "../../dll_check.h"
 #include "record.h"
 #include "vk_dlaa.h"
+#include "vk_framegen.h"
+#include "vk_reflex.h"
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -297,7 +300,7 @@ static void pick_device(void) {
         VkBool32 present = VK_FALSE;
         vkGetPhysicalDeviceSurfaceSupportKHR(g_vk.phys, i, g_vk.surface, &present);
         if ((qp[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (qp[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && present) {
-            g_vk.qfam = i, g_vk.ts_bits = qp[i].timestampValidBits;
+            g_vk.qfam = i, g_vk.ts_bits = qp[i].timestampValidBits, g_vk.qfam_queues = qp[i].queueCount;
             break;
         }
     }
@@ -767,7 +770,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[40];
+    const char *ext[44];
     uint32_t n_ext = 0;
     // Vulkan 1.2: the 1.3 features the driver has as extensions. LARECOMP_VK_COMPAT=1 takes none of them (the compat.c
     // ways), =<names> only leaves out those: rendering, sync, eds, eds2 (e.g. =sync)
@@ -896,7 +899,12 @@ static void create_device(void) {
     // Whether the window really shows the frames presented (present_watch). LARECOMP_NO_PRESENT_WATCH=1: not checked
     bool x_pw = !ENV("LARECOMP_NO_PRESENT_WATCH") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                 has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
-    vk_dlaa_device_exts(ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    // NVIDIA Reflex (reflex.c). Enabled wherever it is offered, so that F1's switch works at once; it does nothing until the
+    // swapchain is made for it. It needs VK_KHR_present_id (the present watch's). LARECOMP_REFLEX=0: not enabled
+    uint32_t rfx_rev = 0;
+    for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
+        if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
+    vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
@@ -955,6 +963,7 @@ static void create_device(void) {
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
     if (x_pw) ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
+    if (rfx_rev) ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
     maxwell_output_layer = have12.shaderOutputLayer;  // (translate.c: without it, those writes are dropped)
     if (!have12.shaderOutputLayer) LOG("[vk] warning: no shaderOutputLayer (vertex shaders choosing the render target layer: layer 0)\n");
     {   // what the driver offers for building pipelines (one line, for #92 reports)
@@ -1169,13 +1178,17 @@ static void create_device(void) {
     b->shaderClipDistance = h->shaderClipDistance;
     b->geometryShader = h->geometryShader;  // (fragment shaders reading gl_Layer: the Geometry capability)
     b->shaderInt16 = g_vk.fsr4 && h->shaderInt16;
-    b->shaderStorageImageExtendedFormats = g_vk.fsr4 && h->shaderStorageImageExtendedFormats;
+    b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // (FSR 4.1.2, frame generation)
     b->shaderStorageImageWriteWithoutFormat = g_vk.fsr4 && h->shaderStorageImageWriteWithoutFormat;
     if (g_vk.fsr4) LOG("[vk] FSR 4.1.2: cooperative matrix and shader float8 enabled on this device\n");
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
-    float prio = 1.0f;
+    float prio[2] = {1.0f, 1.0f};
+    // frame generation's presents get a queue of their own where the family has one (fg_present.c). Asked for with it off as
+    // well, since it can be turned on while playing and a device keeps the queues it was made with; nothing uses it until then
+    uint32_t nq = !g_vk.dozen && g_vk.qfam_queues > 1 && !(ENV("LARECOMP_FG_QUEUE") && !atoi(ENV("LARECOMP_FG_QUEUE"))) &&
+                  !(ENV("LARECOMP_FRAMEGEN") && !atoi(ENV("LARECOMP_FRAMEGEN"))) ? 2 : 1;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,
-                                  .queueCount = 1, .pQueuePriorities = &prio};
+                                  .queueCount = nq, .pQueuePriorities = prio};
     VkDeviceCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .queueCreateInfoCount = 1,
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     if (ab_on) ab_feat.pNext = (void *)di.pNext, di.pNext = &ab_feat;
@@ -1256,8 +1269,14 @@ static void create_device(void) {
             "in each pipeline (vkCmdSetVertexInputEXT missing)");
     }
     LOG("[vk] robust buffer / image access 2: %s\n", x_rb2 ? "yes" : "no");
+    gpu_compat_note(GPU_DYN_VERTEX, g_vk.vids);
+    gpu_compat_note(GPU_ROBUST2, x_rb2);
     g_present_wait = x_pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR") : NULL;
     LOG("[vk] present watch: %s\n", g_present_wait ? "yes" : "no (no VK_KHR_present_wait)");
+    vk_rfx_device(rfx_rev);
+    VkQueue second = VK_NULL_HANDLE;
+    if (nq > 1) vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 1, &second);
+    vk_fg_device(second);
 
     // (VMA's commands from the driver too, as above)
     VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
@@ -1402,6 +1421,7 @@ void vk_pipeline_cache_save(void) {
 }
 
 // ================================================================== swapchain
+static bool swapchain_synced;    // (the swapchain shows a frame a refresh at most: FIFO, chosen or all there is)
 static bool present_fifo_made;  // (the Frame pacing setting the swapchain was made with: vk_frame_begin)
 static VkPresentModeKHR present_mode(void) {
     present_fifo_made = g_settings.present_fifo;
@@ -1456,11 +1476,14 @@ static void create_swapchain(void) {
     bool hdr = g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR");
     VkSurfaceFormatKHR wf = hdr ? hf : sf;
     uint32_t count = caps.minImageCount + 1;
+    if (vk_fg_want() > 1 && count < vk_fg_images()) count = vk_fg_images();
     if (caps.maxImageCount && count > caps.maxImageCount) count = caps.maxImageCount;
-    if (count > 8) count = 8;
+    if (count > SC_MAX) count = SC_MAX;
     VkSwapchainKHR old = g_vk.swapchain;
+    vk_rfx_detach();  // (the old one: no Reflex call names it from here on)
+    VkSwapchainLatencyCreateInfoNV low;
     VkSwapchainCreateInfoKHR ci = {
-        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_vk.surface, .minImageCount = count,
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .pNext = vk_rfx_swapchain_next(&low, NULL), .surface = g_vk.surface, .minImageCount = count,
         .imageFormat = wf.format, .imageColorSpace = wf.colorSpace, .imageExtent = ext, .imageArrayLayers = 1,
         .imageUsage = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
@@ -1506,6 +1529,7 @@ static void create_swapchain(void) {
 #endif
         if (sr != VK_SUCCESS) FATAL("vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain) failed: %d (%s:%d)\n", sr, __FILE__, __LINE__);
     }
+    swapchain_synced = ci.presentMode == VK_PRESENT_MODE_FIFO_KHR || ci.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s%s\n", ext.width, ext.height, count,
         ci.presentMode < 4 ? modes[ci.presentMode] : "other present mode",
@@ -1526,9 +1550,11 @@ static void create_swapchain(void) {
     g_vk.hdr_space = wf.colorSpace;
     g_vk.sc_format = sf.format;
     g_vk.sc_extent = ext;
-    g_vk.sc_count = 8;
+    g_vk.sc_count = SC_MAX;
     VkImage *wimg = hdr ? g_vk.hdr_images : g_vk.sc_images;
     vkGetSwapchainImagesKHR(g_vk.dev, g_vk.swapchain, &g_vk.sc_count, wimg);
+    vk_rfx_attach(g_vk.swapchain);
+    vk_fg_made_swapchain();
     // (an SDR image to draw into: sampled by vk_hdr_encode, copied for the window shots and the overlay's base)
     VkImageCreateInfo ici = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = sf.format,
                              .extent = {ext.width, ext.height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -1564,7 +1590,7 @@ static _Atomic uint64_t g_window_stalls;
 uint64_t vk_window_stalls(void) { return atomic_load(&g_window_stalls); }
 static void recreate_swapchain(void) {
     atomic_fetch_add(&g_window_stalls, 1);
-    rec_drain();  // (every queued present and submission made: the queue is idle for the wait)
+    rec_idle();  // (every queued present and submission made: the queue is idle for the wait)
     vkDeviceWaitIdle(g_vk.dev);
     create_swapchain();
 }
@@ -1583,9 +1609,10 @@ uint64_t g_vk_frame_waits[4];
 
 // ================================================================== frames (start screen and game)
 // Acquire semaphores rotate per frame in flight; a slot is reused once the submission that waited on it is done.
-#define FRAMES 3
-static VkSemaphore acquire_sem[FRAMES], done_sem[8];
-static uint64_t slot_seq[FRAMES];
+// With frame generation each of the game's frames takes several window images, and as many slots
+enum { FRAMES = 3, SLOTS = FRAMES * FG_MAX };
+static VkSemaphore acquire_sem[SLOTS], done_sem[SC_MAX];
+static uint64_t slot_seq[SLOTS];
 static int slot;
 
 static VkSemaphore binary_semaphore(void) {
@@ -1612,6 +1639,40 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, based; uint64_t id; } Frame;
 static Frame cur_frame;
 
+static VkResult acquire_image(void) {
+    VkResult r;
+    if (vk_fg_n() <= 1) {
+        vk_rfx_lock();
+        WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image));
+        vk_rfx_unlock();
+        return r;
+    }
+    // (frame generation: another thread presents, under the same lock, and a present is what sets an image free. So the
+    // lock is never held for a wait)
+    uint64_t t0 = plat_now_ns(), none = 0;
+    for (;;) {
+        vk_rfx_lock();
+        r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
+        vk_rfx_unlock();
+        if ((r != VK_NOT_READY && r != VK_TIMEOUT) || rq_stopping()) break;
+        if (vk_fg_lost()) { r = VK_ERROR_DEVICE_LOST; break; }
+        if (!none) none = plat_now_ns();
+        rq_watch("a window image to come free", 0);
+        SDL_DelayNS(250000);
+        rq_watch(NULL, 0);
+    }
+    // No image was free: all of them still wait to be shown. The game's next frame starts later by the wait, and what it was
+    // late by isn't caught up: else it fills the queue again and waits again. Vsync at 3x went around like that for good,
+    // with 25 ms of delay. (Waited for, a present sleeps with the lock until the display takes one: that is the same wait.
+    // Without vsync it isn't one for an image: a limiter from outside sleeps there)
+    extern void za_pace_waited(uint64_t ns);  // (runtime/hle/framepace.c)
+    uint64_t now = plat_now_ns(), dt = now - t0, since = swapchain_synced ? t0 : none;
+    if (since && now - since > 2000000) za_pace_waited(now - since);
+    g_blocked_ns += dt;
+    __atomic_fetch_add(&g_vk_frame_waits[1], dt, __ATOMIC_RELAXED);
+    return r;
+}
+
 // Acquire the next window image and begin rendering into it (cleared to `clear`). Returns false when there is
 // nothing to draw into (minimised window).
 bool vk_frame_begin(const float clear[4]) {
@@ -1622,26 +1683,26 @@ bool vk_frame_begin(const float clear[4]) {
     if (!w || !h) return false;  // minimised
     // The last present (the recorder's, record.c) must be done before the swapchain is used again - acquire and present
     // on the same swapchain are not allowed at the same time - and it may have asked for a new swapchain
-    WAITING(rec_wait_presents(rec_presents_queued()));
+    // (frame generation: its presents come later, from its own thread; acquire_image keeps the two apart)
+    if (vk_fg_n() <= 1) WAITING(rec_wait_presents(rec_presents_queued()));
     if (rec_present_recreate()) recreate_swapchain();
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
     else if (g_vk.hdr != (g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR"))) recreate_swapchain();  // (HDR switched)
     else if (present_fifo_made != g_settings.present_fifo) recreate_swapchain();  // (Frame pacing switched)
+    else if (vk_rfx_stale() || vk_fg_stale()) recreate_swapchain();  // (NVIDIA Reflex, frame generation switched on or off)
     if (!g_vk.swapchain) return false;
     static int trace = -1;
     if (trace < 0) trace = ENV("LARECOMP_VK_TRACE") != NULL;
     if (trace) LOG("[vk] frame begin %dx%d (swapchain %ux%u)\n", w, h, g_vk.sc_extent.width, g_vk.sc_extent.height);
-    slot = (slot + 1) % FRAMES;
+    slot = (slot + 1) % (FRAMES * vk_fg_n());
     if (!acquire_sem[slot]) acquire_sem[slot] = binary_semaphore();
     WAITING_AT(0, vk_wait_seq(slot_seq[slot]));
-    VkResult r;
     uint64_t acq0 = plat_now_ns();
-    WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image));
+    VkResult r = acquire_image();
     if (plat_now_ns() - acq0 > 250000000ull) atomic_fetch_add(&g_window_stalls, 1);  // (vk_window_stalls)
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
         recreate_swapchain();
-        WAITING_AT(1, r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, UINT64_MAX, acquire_sem[slot], VK_NULL_HANDLE,
-                                          &cur_frame.image));
+        r = acquire_image();
     }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { LOG("[vk] acquire failed: %d\n", r); return false; }
     cur_frame.acquired = acquire_sem[slot];
@@ -1732,9 +1793,9 @@ void *vk_frame_cmd(void) {
 // whenever it touches it. ImGui's own objects (pipeline, buffers, descriptor sets) were only ever used by this thread.
 // The recorder off, LARECOMP_VK_OVERLAY_DIRECT=1, or a second overlay in one frame: ImGui records into the window
 // image's command buffer itself, after rec_drain (a no-op with the recorder off), as before.
-static VkCommandPool ov_pool[FRAMES];
-static VkCommandBuffer ov_cb[FRAMES];
-static uint64_t ov_seq[FRAMES], ov_frame[FRAMES];  // the submission that executed the slot's buffer; the frame it was for
+static VkCommandPool ov_pool[SLOTS];
+static VkCommandBuffer ov_cb[SLOTS];
+static uint64_t ov_seq[SLOTS], ov_frame[SLOTS];  // the submission that executed the slot's buffer; the frame it was for
 static VkCommandBuffer ov_open;                    // (handed out by vk_overlay_begin, until vk_overlay_end)
 static int ov_direct = -1;
 
@@ -2055,6 +2116,7 @@ static void hdr_shot_report(const void *px) {
 
 // End rendering into the window image and present it. shot_path: also save the window image as PNG.
 uint64_t renderer_present_count(void);
+static FgPresent shown;  // (backend_present_now: whose frame this window image shows - frame_id, frame, k, n; none: the start screen's)
 void vk_frame_end(const char *shot_path) {
     if (!cur_frame.ok) return;
     if (ab_on && ENV("LARECOMP_VK_ADDR_TEST") && renderer_present_count() == 600) {  // (test: the report without a fault)
@@ -2103,7 +2165,10 @@ void vk_frame_end(const char *shot_path) {
     // g_vk_frame_waits[2]; an out-of-date result makes the next vk_frame_begin recreate the swapchain). The present
     // watch runs there too, after it (vk_present_watch); what it finds is acted on here.
     static uint64_t present_id;  // (VK_KHR_present_id: increasing over all swapchains)
-    rec_QueuePresentKHR(done_sem[img], g_vk.swapchain, img, g_present_wait ? ++present_id : 0);
+    shown.wait = done_sem[img], shown.swapchain = g_vk.swapchain, shown.image = img, shown.seq = seq;
+    shown.id = g_present_wait ? ++present_id : 0;
+    rec_QueuePresentKHR(&shown);
+    shown = (FgPresent){0};
     atomic_fetch_add(&g_window_frames, 1);
     ui_watch();
     static bool hw_started;
@@ -2330,6 +2395,10 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     // the frame's work goes to the GPU now, in a submission of its own: it starts while we wait for the window's image.
     // Its GPU time is counted, and the window image's submission's from after its wait (exec.c gpu_timer_add)
     renderer_submit();
+    // frame generation: the frames between the last one and this, in a submission of their own as well (framegen.c)
+    int fg_n = vk_fg_n(), made = 0;
+    TexBackend *between[FG_MAX - 1];
+    if (fg_n > 1 && (made = vk_fg_make(t, frame, fg_n, between))) renderer_submit();
     pp_mark(PP_SUBMIT);
     static const float black[4] = {0, 0, 0, 1};
     uint64_t t0 = SDL_GetTicksNS();
@@ -2388,8 +2457,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         float crop[4];  // uv origin and size
         widescreen_present_crop(frame, shape, crop, &vx, &vy, &vw, &vh);
         {   // the game's own crop of its window texture (handheld: 1280x720 of a 1920x1080 texture): only that part is the picture
-            extern int g_present_crop[4], g_present_tex[2];
-            const int *wc = g_present_crop, tw = g_present_tex[0], th = g_present_tex[1];
+            const int *wc = t->crop, tw = (int)t->width, th = (int)t->height;
             if (!ENV("LARECOMP_NO_WINDOW_CROP") && wc[2] > 0 && wc[3] > 0 && tw > 0 && th > 0 && (wc[2] < tw || wc[3] < th || wc[0] || wc[1])) {
                 float cx = (float)wc[0] / tw, cy = (float)wc[1] / th, cw = (float)wc[2] / tw, ch = (float)wc[3] / th;
                 crop[0] = cx + crop[0] * cw; crop[1] = cy + crop[1] * ch; crop[2] *= cw; crop[3] *= ch;
@@ -2399,12 +2467,28 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         extern void renderer_set_alloc_scale(float ax, float ay);
         renderer_set_alloc_scale((float)os.ax, (float)os.ay);
         renderer_set_scale((float)sx, (float)sy);
+        extern void renderer_shadow_frame(void);
+        renderer_shadow_frame();
         extern void vk_sampler_settings(double lines);
         vk_sampler_settings(os.lines);  // (the mip bias of a frame drawn smaller than shown; F1's texture filtering)
         pp_mark(PP_SCALE);
-        VkCommandBuffer cb = vk_cmd();
         float pv[8] = {renderer_origin_lower_left() ? 1.0f : 0.0f, 0, 0, 0, crop[0], crop[1], crop[2], crop[3]};
         memcpy(g_shot_crop, crop, sizeof crop);
+        extern void vk_gpuprof_mark(VkCommandBuffer cb, const char *what);
+        // (the made frames first, each in a window image of its own)
+        for (int k = 0; k < made; k++) {
+            VkCommandBuffer cb = vk_cmd();
+            vk_gpuprof_mark(cb, "a made picture into the window");
+            vk_present_draw(cb, between[k], (float)vx, (float)vy, (float)vw, (float)vh, pv);
+            vk_hdr_mark_base();
+            if (!k) menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
+            else menu_render_again((void *)cb);
+            shown = (FgPresent){.frame_id = vk_rfx_frame_id(frame), .frame = frame, .k = k, .n = fg_n};
+            vk_frame_end(NULL);
+            if (!vk_frame_begin(black)) goto unshown;
+        }
+        VkCommandBuffer cb = vk_cmd();
+        vk_gpuprof_mark(cb, "the picture into the window");
         vk_present_draw(cb, b, (float)vx, (float)vy, (float)vw, (float)vh, pv);
         pp_mark(PP_BLIT);
         static long menu_at = -1;
@@ -2412,11 +2496,15 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         if (menu_at && (long)frame + 1 == menu_at) { extern void menu_test_open(void); menu_test_open(); }
         // (ImGui records through vk_overlay_begin / vk_overlay_end, when it draws anything)
         vk_hdr_mark_base();
-        menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
+        vk_gpuprof_mark(cb, "overlay");
+        if (!made) menu_render((void *)cb, g_vk.sc_extent.width, g_vk.sc_extent.height);
+        else menu_render_again((void *)cb);  // (one overlay for all of them: drawn again as it was)
+        vk_gpuprof_mark(cb, "end of the frame");
         pp_mark(PP_OVERLAY);
         static long win_shot = -1;
         if (win_shot < 0) win_shot = getenv("LARECOMP_WINDOW_SHOT") ? atol(getenv("LARECOMP_WINDOW_SHOT")) : 0;
         bool shot = win_shot && (long)frame + 1 == win_shot;
+        shown = (FgPresent){.frame_id = vk_rfx_frame_id(frame), .frame = frame, .k = fg_n > 1 ? fg_n - 1 : 0, .n = fg_n > 1 ? fg_n : 0};
         vk_frame_end(shot ? "build/window.png" : NULL);
         if (shot && getenv("LARECOMP_EXIT_AFTER_SHOT")) exit_after_shot();
         // (overlap) the game's frame ends here: a fence the game places right after presenting is this item's, so it
@@ -2424,6 +2512,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
         extern void vk_overlap_frame_end(void);
         vk_overlap_frame_end();
     } else {
+    unshown:
         renderer_submit();
     }
     pp_mark(PP_END);
@@ -2634,11 +2723,13 @@ void backend_quit(void) {
     if (atomic_flag_test_and_set(&once)) return;
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
+    vk_rfx_quit();  // (the game's threads go on until the process ends: no Reflex call from them any more)
     if (trace) LOG("[vk] quit: stopping the render thread\n");
     rq_stop();
     if (trace) LOG("[vk] quit: stopping the recorder\n");
     rec_quit();  // (what it still had is dropped, not run: no submission or present after this; the queue idle for the wait)
     if (!g_vk.dev) return;
+    vk_fg_quit();
     if (trace) LOG("[vk] quit: waiting for the GPU\n");
     vkDeviceWaitIdle(g_vk.dev);
     if (trace) LOG("[vk] quit: saving the pipeline cache\n");
@@ -2657,11 +2748,20 @@ static void quick_exit_handler(void) {
 #endif
 }
 
+#ifdef _WIN32
+static bool dx12_no_files;  // (DirectX 12 chosen at the start, its files not there to load)
+// F1 > Graphics API. 1: DirectX 12 runs; -1: chosen at the start, but its files weren't there; 0: Vulkan
+int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
+#endif
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
     settings_load();
     input_apply_background();  // controllers in the background: "Allow background inputs" (Controls tab)
+    // Text fields bring up our own on-screen keyboard (ui/osk.mm). The menu keeps text input on for as long as it is open, and
+    // SDL showed the system's with it on a PC without a keyboard: Steam's over the menu, on a Steam Deck in Game Mode
+    SDL_SetHintWithPriority(SDL_HINT_ENABLE_SCREEN_KEYBOARD, "0", SDL_HINT_OVERRIDE);
     if (!SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD)) FATAL("SDL_Init: %s\n", SDL_GetError());
     input_load_user_mappings();
     int win_w = 1280, win_h = 720;
@@ -2688,14 +2788,23 @@ void ui_window_init(void) {
         bool dx = e ? atoi(e) != 0 : g_settings.dx12;
         char icd[1100];
         if (dx && !getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
-            if (rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd)) {
+            // (vulkan_dzn.dll missing or damaged: the loader found no driver and the start ended in a fatal error)
+            unsigned dzn = dll_check("dx12\\vulkan_dzn.dll");
+            if (dzn) {
+                dx12_no_files = true;
+                if (dzn == DLL_MISSING) LOG("[vk] graphics API: DirectX 12 chosen, but dx12\\vulkan_dzn.dll is missing from %s: Vulkan\n", dll_folder());
+                else LOG("[vk] graphics API: DirectX 12 chosen, but dx12\\vulkan_dzn.dll in %s can't be loaded (error %u): Vulkan\n", dll_folder(), dzn);
+            } else if (rt_resource("dx12/dzn_icd.x86_64.json", NULL, icd, sizeof icd)) {
                 // (backslashes only: the loader finds the json's folder - where its relative library_path points - by
                 // the last backslash, and a mixed path loaded nothing: "doesn't implement VK_KHR_surface")
                 for (char *q = icd; *q; q++) if (*q == '/') *q = '\\';
                 _putenv_s("VK_DRIVER_FILES", icd);
                 LOG("[vk] graphics API: DirectX 12 (Dozen, %s)\n", icd);
                 dx12_chosen = g_settings.dx12 && !e;
-            } else LOG("[vk] graphics API: DirectX 12 chosen, but the dx12 folder isn't next to the exe: Vulkan\n");
+            } else {
+                dx12_no_files = true;
+                LOG("[vk] graphics API: DirectX 12 chosen, but dx12\\dzn_icd.x86_64.json isn't next to the exe: Vulkan\n");
+            }
         }
         if (dx12_chosen) { g_settings.dx12 = false; settings_save(); g_settings.dx12 = true; }
     }
@@ -2738,7 +2847,7 @@ void backend_init(void) {
 void backend_reset(void) {
     if (!g_vk.dev) return;
     rq_drain();  // (the render thread: everything queued ran; it idles while the game is down)
-    rec_drain();  // (the recorder: everything the render thread queued is recorded and submitted)
+    rec_idle();  // (the recorder: everything the render thread queued is recorded, submitted and shown)
     vkDeviceWaitIdle(g_vk.dev);
     extern void vk_textures_reset(void);
     extern void vk_exec_reset(void);
@@ -2788,11 +2897,25 @@ static void window_event_log(const SDL_Event *e) {
     if (n++ < 300) LOG("[window] %s (t=%.1f)\n", what, SDL_GetTicks() / 1000.0);
 }
 
+volatile uint32_t g_display_any_mhz;  // the display's refresh rate, 1/1000 Hz (fg_present.c; 0: not known)
 int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        {   // (the display's refresh rate when the swapchain waits for it, once a second: runtime/hle/framepace.c za_fps_target)
+            extern volatile uint32_t g_display_mhz;
+            static uint64_t looked;
+            if (!looked || SDL_GetTicksNS() - looked > 1000000000ull) {
+                looked = SDL_GetTicksNS();
+                const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+                uint32_t mhz = dm && dm->refresh_rate > 1 ? (uint32_t)(dm->refresh_rate * 1000 + 0.5f) : 0;
+                const char *hz = ENV("LARECOMP_DISPLAY_HZ");  // (test: a hidden window may count as on another display)
+                if (hz) mhz = (uint32_t)atoi(hz) * 1000;
+                g_display_mhz = swapchain_synced ? mhz : 0;
+                g_display_any_mhz = mhz;
+            }
+        }
         SDL_Event e;
         atomic_store(&ui_beat, SDL_GetTicksNS());
         atomic_store(&ui_stage, "waiting for events");

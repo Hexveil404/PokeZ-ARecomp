@@ -285,7 +285,7 @@ static void rom_dir_path(const uint8_t *dmeta, uint32_t dsize, uint32_t dir, cha
 // Pokémon Z-A keeps its files in packs (arc/data.trpfs) listed by arc/data.trpfd, and reads a file from the RomFS
 // only when the list doesn't have it: so the game's data.trpfd is served without the layered files' entries
 // (trpfd_unlist). A mod's own data.trpfd is never used (it's made for the mod's game version).
-static char layer_root[19][1100];  // seed + optional Xbox presentation + 15 user mods + full-detail models + draw distance
+static char layer_root[21][1100];  // seed + optional Xbox presentation + 15 user mods + full-detail models + draw distance + pop-in + content
 static int nlayers = -1;
 static bool trinity;  // the RomFS has arc/data.trpfd
 static uint8_t *xbox_arc;
@@ -368,10 +368,24 @@ static void cache_take_new(const char *dir) {
     plat_remove_tree(old);
     LOG("[fs] %s: the one made in the background taken in\n", dir);
 }
-bool g_drawdist_on;
+// DIR.new taken in only when it was made for the choice now set ("<data size> <choice>" in .made): one made for a choice
+// that was then discarded in the settings replaced the right one, and the option was off until made again
+static void cache_take_new_for(const char *dir, const char *choice) {
+    char p[320], what[32] = "";
+    snprintf(p, sizeof p, "%s.new/.made", dir);
+    FILE *f = fopen(p, "rb");
+    if (!f) return;
+    if (fscanf(f, "%*s %31s", what) != 1) what[0] = 0;
+    fclose(f);
+    if (!strcmp(what, choice)) cache_take_new(dir);
+}
+int g_drawdist_pct = 100;  // (what this session plays with: F1)
+RT_ON_RESET(drawdist_reset) { g_drawdist_pct = 100; }
 static void drawdist_layer(void) {
     if (g_settings.draw_dist == 100) return;
-    cache_take_new("cache/drawdist");
+    char want[16];
+    snprintf(want, sizeof want, "%d", g_settings.draw_dist);
+    cache_take_new_for("cache/drawdist", want);
     unsigned long long made = 0;
     int pct = 0;
     FILE *f = fopen("cache/drawdist/.made", "rb");
@@ -387,8 +401,42 @@ static void drawdist_layer(void) {
         return;
     }
     strlcpy(layer_root[nlayers++], "cache/drawdist/romfs", sizeof *layer_root);
-    g_drawdist_on = true;
+    g_drawdist_pct = pct;
     LOG("[fs] draw distance: %d%% (cache/drawdist)\n", pct);
+}
+
+// F1 > Appear distance, Loading distance: cache/popin/romfs, the world's scenes with their spawn triggers and streaming
+// distances scaled (tools/za/pop_in.py via zaprompts --popin). .made: the data.trpfs size and "<appear>+<load>" percent, "+" the rules it was made by
+int g_popin_appear = 100, g_popin_load = 100;  // (what this session plays with: F1)
+RT_ON_RESET(popin_reset) { g_popin_appear = g_popin_load = 100; }
+static void popin_layer(void) {
+    if (g_settings.appear_dist == 100 && g_settings.load_dist == 100) return;
+    char want[32], had[32] = "";
+    snprintf(want, sizeof want, "%d+%d+%d", g_settings.appear_dist, g_settings.load_dist, POPIN_RULES);
+    cache_take_new_for("cache/popin", want);
+    unsigned long long made = 0;
+    FILE *f = fopen("cache/popin/.made", "rb");
+    if (!f) { LOG("[fs] appear + loading distance %s%%: not made yet (cache/popin.log)\n", want); return; }
+    if (fscanf(f, "%llu %31s", &made, had) != 2) made = 0;
+    fclose(f);
+    RomFile *pack = NULL;
+    for (int i = 0; i < rom_nfiles && !pack; i++)
+        if (!strcmp(rom_files[i].path, "arc/data.trpfs")) pack = &rom_files[i];
+    if (!pack || pack->size != made || strcmp(had, want)) {
+        LOG("[fs] appear + loading distance %s%%: made for another game version or choice (%llu, %s): off until made again\n",
+            want, made, had);
+        return;
+    }
+    strlcpy(layer_root[nlayers++], "cache/popin/romfs", sizeof *layer_root);
+    g_popin_appear = g_settings.appear_dist, g_popin_load = g_settings.load_dist;
+    LOG("[fs] appear + loading distance: %s%% (cache/popin)\n", want);
+}
+
+static void distances_layers(void) {
+    extern bool distances_live(void);
+    if (distances_live()) return;  // (runtime/hle/distances.c scales the game's own numbers instead)
+    drawdist_layer();
+    popin_layer();
 }
 
 // F1 > Content: cache/content/romfs, the item, shop and evolution tables with the Ranked Battle Mega Stones on sale for
@@ -402,7 +450,7 @@ const char *content_want(void) {
 bool g_content_on;  // (this session serves cache/content: F1 says so)
 static void content_layer(void) {
     if (!*content_want()) return;
-    cache_take_new("cache/content");
+    cache_take_new_for("cache/content", content_want());
     unsigned long long made = 0;
     char what[32] = "";
     FILE *f = fopen("cache/content/.made", "rb");
@@ -424,7 +472,8 @@ static void content_layer(void) {
 
 bool g_maxlod_on;  // (this session serves cache/maxlod: F1 says so)
 static void maxlod_layer(void) {
-    if (!g_settings.full_detail) return;
+    extern bool detail_live(void);
+    if (!g_settings.full_detail || detail_live()) return;  // (runtime/hle/detail.c picks the full meshes instead)
     cache_take_new("cache/maxlod");
     unsigned long long made = 0;
     FILE *f = fopen("cache/maxlod/.made", "rb");
@@ -484,7 +533,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { maxlod_layer(); drawdist_layer(); content_layer(); return; }  // (no mods folder: ours still)
+    if (!d) { maxlod_layer(); distances_layers(); content_layer(); return; }  // (no mods folder: ours still)
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -507,7 +556,7 @@ static void layer_init(void) {
         rt_mods_on++;
     }
     maxlod_layer();
-    drawdist_layer();
+    distances_layers();
     content_layer();
 }
 

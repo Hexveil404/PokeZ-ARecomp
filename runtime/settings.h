@@ -4,7 +4,9 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-enum { ASPECT_UNLOCKED = 0, ASPECT_ORIGINAL = 1 };
+#define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
+#define FOV_GAME 66  // (40 degrees up and down)
+enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
 enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /* Windows: AMD FSR 1 */,
@@ -32,7 +34,11 @@ enum { GPU_DYN_VERTEX = 0 /* LARECOMP_VK_DYN_VERTEX */, GPU_OVERLAP /* LARECOMP_
 extern unsigned g_gpu_vendor;
 extern bool g_gpu_dozen;  // (vulkan/device.c) the device is Dozen: DirectX 12 underneath
 bool gpu_feature_on(int feature, const char *env);
+// What a Compatibility option came to this session, told where it is decided: logged, and shown next to Auto in F1
+void gpu_compat_note(int feature, bool on);
+extern signed char g_gpu_compat_auto[];  // (per GPU_*: what Auto came to, 0 / 1; -1: not decided yet, or not on Auto)
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
+enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS, FG_ENGINE_BUILTIN };  // (Settings.fg_engine; auto: DLSS where it runs and makes as many)
 enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4 };  // (Settings.taa)
 enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
@@ -44,10 +50,12 @@ extern const char *const g_language_codes[N_LANGUAGES];  // what the game is tol
 extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto", "Japanese", ..., "Spanish")
 
 typedef struct {
-    int aspect;          // ASPECT_*: unlocked = fill the window (wider/taller views), original = 16:9 with bars
+    int aspect;          // ASPECT_*: auto = the window's own (wider/taller views), original = the game's 16:9, others; bars around it
     int hud_width;       // Pokémon Z-A wider than 16:9: % of the extra width the HUD's sides move out by (0: the 16:9 box)
     bool fullscreen;
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
+    int out_mode;        // RES_MATCH, 1..4, RES_X15: the size DLSS / FSR rebuild the picture at, in place of res_mode while one
+                         // of them does (F1 Output resolution)
     bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
@@ -58,6 +66,8 @@ typedef struct {
     int taa_render;      // with it: the scene's share of the resolution in percent, 50-100 (F1: 67 / 59 / 50, FSR upscales it; 100: anti-aliasing only)
     int dlss_render;     // Upscaler NVIDIA DLSS: the scene's share of the internal resolution in percent, 33-99 (F1 DLSS mode:
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
+    int dlss_model;      // DLSS's and DLAA's model, NVIDIA's render preset: 0 the one DLSS picks for the mode, 6 F (DLSS 3), 11 K
+                         // (DLSS 4), 12 L, 13 M (DLSS 4.5); ini: auto / f / k / l / m
     int gpu_compat[GPU_COMPAT_N];  // GPU_AUTO / GPU_ON / GPU_OFF per GPU_* feature (Compatibility)
     char gpu_name[256];  // Graphics card: the Vulkan device to run on, by name ("": Auto; vulkan/device.c pick_device)
     bool dx12;           // Graphics API (Windows): DirectX 12 through the shipped Dozen (Mesa's Vulkan on Direct3D 12,
@@ -68,17 +78,24 @@ typedef struct {
     bool show_fps;
     bool mystery_gift;   // Pokémon Z-A: Mystery Gift from mystery_gift/ (bcat.c; nifm reports a connection: misc.c)
     bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
+    bool dof, bloom;  // Pokémon Z-A 2.0.2: the game's depth of field and bloom (false: off, runtime/hle/effects.c). At once
+    int fov;       // Pokémon Z-A: the walking camera's horizontal field of view at 16:9, in degrees (60 to 110; FOV_GAME: the
+                   // game's own cameras, runtime/hle/widescreen.c). At once
     bool aniso16;  // Texture filtering High: 16x anisotropic and trilinear on every mipmapped sampler (runtime/nvn/vulkan/textures.c)
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
     bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
-    int opmode;     // the mode the game is told it runs in (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
+    int frame_generation; // vulkan/framegen.c: 0 off, 2 .. 4: frames shown for each of the game's
+    int fg_engine;       // ... and what makes them, FG_ENGINE_*
+    int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost
+    int opmode;     // the mode the game is told it runs in, at once (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
     bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
     int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
     int ssgi_strength;   // its strength, percent (50-300; 100 one physical bounce)
+    bool contact_shadows;  // contact shadows: small sun shadows where things touch (vulkan/exec.c contact_before_lighting)
     bool water_ssr;      // water reflections (vulkan/exec.c water_apply)
     int water_mode;      // how they are found: 0 screen search, 1 mirrored picture (SSPR), 2 mirrored scene (planar)
     bool water_depth;    // water: deeper is darker and bluer (from its real depth), in the same pass
@@ -86,7 +103,8 @@ typedef struct {
     bool water_vivid;    // water: a more turquoise, slightly glowing look (stylized; off: the game's colours)
     int tex_hd_cache_mb;    // HD pack images kept in memory once read (MB; 0: none): vulkan/textures.c hd_pending_process
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
-    int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size, from the next start (vulkan/textures.c)
+    int shadow_res;    // 1-4: shadow maps drawn at that many times the game's size (vulkan/textures.c)
+    bool soft_shadows; // the sun's shadows wider away from what casts them (vulkan/exec.c sun_twin)
     int shadow_sharp;  // 1-4: the game's shadow filter that many times narrower, up to shadow_res (vulkan/exec.c)
     bool dpad_move;      // the d-pad (and arrow keys) move Link like the stick
     bool rumble;         // controller vibration from the game (runtime/hle/input.c)
@@ -98,6 +116,7 @@ typedef struct {
     bool xbox_attack_layout;    // opt-in battle pane presentation overlay; applied on next boot, never remaps input
     int mouse_camera;    // MOUSE_CAM_*: how the mouse turns the camera (runtime/hle/input.c)
     float mouse_sens;    // mouse camera speed, 1 = default
+    bool mouse_direct;   // the mouse turns the camera itself instead of pushing the right stick: runtime/hle/mouse_cam.c
     int rstick_snap;     // degrees: a right stick this close to an axis is put on it (0 = off): runtime/hle/input.c
     int lstick_deadzone; // percent of the left stick's travel read as rest (0 = off, the stick goes raw): runtime/hle/input.c
     int rstick_deadzone; // percent of the right stick's travel read as rest (0 = off, the default): camera drift, #275
@@ -145,17 +164,25 @@ typedef struct {
     char rando_seed[128];  // active randomizer seed (rando/<name>/), empty = vanilla
     char rando_options[48];  // the Randomizer tab's New seed options: a seed ID without its random part (empty = defaults)
     bool fps60_lock;  // with fps60: stays at 60 even when this PC can't hold it (slow motion below; runtime/hle/framepace.c)
+    int fps_target;   // Pokémon Z-A 2.0.2: any frame rate, 30..1000 (= uncapped; runtime/hle/framepace.c za_fps_target). 0: 60 or 30, by fps60
     bool frame_dt;    // Pokémon Z-A: the world's step from a wall-clock accumulator (runtime/hle/framepace.c
                       // rt_za_frame_dt) - the same game speed at any frame rate. Off: the game's own step (slow motion
                       // below 60 fps). On by default; LARECOMP_FRAME_DT=0 / 1 overrides it at load.
     bool smooth_anim; // Pokémon Z-A 2.0.2: distant characters animate every frame (runtime/hle/framepace.c
                       // rt_za_smooth_anim). On by default; LARECOMP_SMOOTH_ANIM=0 / 1 overrides it at load.
+    bool first_step;  // Pokémon Z-A 2.0.2: the player's first step one tick sooner than the game's (runtime/hle/firststep.c)
     bool full_detail; // Pokémon Z-A: every model at its full detail at any distance (cache/maxlod, made from the
                       // player's game files by zaprompts --maxlod: runtime/ui/launcher.mm launcher_maxlod_kick;
-                      // layered by runtime/services/fs.c). Off by default (GPU time); from the next start. #190
+                      // layered by runtime/services/fs.c, from the next start). 2.0.2: at once, without files
+                      // (runtime/hle/detail.c). Off by default (GPU time). #190
     int draw_dist;    // Pokémon Z-A: the world's LOD / culling distances in percent (100: the game's; 150, 200, 300):
                       // cache/drawdist, made from the player's files by zaprompts --drawdist (runtime/ui/launcher.mm
-                      // launcher_drawdist_kick), layered by runtime/services/fs.c. From the next start. #190
+                      // launcher_drawdist_kick), layered by runtime/services/fs.c, from the next start. 2.0.2: at once,
+                      // without files (runtime/hle/distances.c). #190
+    int appear_dist, load_dist;  // Pokémon Z-A: how near the player must be for people, Pokémon and items to appear, and
+                      // for pieces of the world to load, in percent (100: the game's; 150, 200, 300: load's only for Lumiose's
+                      // buildings, the rest stops at 200): cache/popin,
+                      // made as cache/drawdist is (tools/za/pop_in.py), from the next start. 2.0.2: at once, as above
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts
                           // --content: runtime/ui/launcher.mm launcher_content_kick; layered by runtime/services/fs.c).

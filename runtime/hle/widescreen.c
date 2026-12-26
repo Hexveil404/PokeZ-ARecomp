@@ -3,6 +3,7 @@
 #include "../game_addresses.h"
 #include <string.h>
 #include <math.h>
+#include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
 
@@ -36,6 +37,13 @@ float widescreen_effect_stretch(uint64_t fs_hash) {
     return 1.0f;
 }
 
+// Effects over the whole screen drawn straight into the shown image, that are neither a layout pane nor read the scene: taken
+// for a piece of the HUD they stayed in the 16:9 box, with a hard edge above and below (16:10) or at the sides (21:9). They
+// fill the window instead, as they fill the screen at 16:9. By fragment shader hash (g_cur_fs_hash).
+bool widescreen_effect_fills(uint64_t fs_hash) {
+    return !g_game_is_la && fs_hash == 0x7f2ba605c4789f79ull;  // Pokémon Z-A: the red edge when the player is hurt (a particle)
+}
+
 // Untextured quads drawn with a full-screen viewport are taken for fades and flashes and fill the window
 // (runtime/nvn/renderer.m), but a layout pane draws that way too, whatever its size: the speaker-less message box's
 // dark band (622x46 behind the rounded box, "Wow! This looks pretty heavy!...") came out stretched to the window's
@@ -56,15 +64,49 @@ bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float
     }
     return true;
 }
-// F1 > HUD width (vulkan/exec.c): -1 / 1 for a piece on the left / right side of the 16:9 screen, 0 in the middle.
-// A pane by its edges (past 40% of the half-screen, not 10% into the other half: the battle's eye meter, +-35%, stays
-// whole); one wider than the screen (the minimap's map) and text (a 128-byte transform, anchored at its text box: the
-// battle panel's "Lv. 42", -0.71) by their origin, past 40% from the middle (centred messages stay).
-int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2]) {
+#define PLACE_MARK 0.09375f  // (za_place)
+static bool place_mark(float v) { return fabsf(v * 4 - floorf(v * 4) - PLACE_MARK * 4) < 0.004f; }
+// F1 > HUD width (vulkan/exec.c): -1 / 1 for a piece on the left / right side of the 16:9 screen (axis 0; the lower /
+// upper side: axis 1), 0 in the middle. A pane by its edges (past 40% of the half-screen, not 10% into the other half:
+// the battle's eye meter, +-35%, stays whole); one bigger than the screen (the minimap's map) and text (a 128-byte
+// transform, anchored at its text box: the battle panel's "Lv. 42", -0.71) by their origin, past 40% from the middle
+// (centred messages stay).
+// A row along the lower edge that starts at a side goes with that side as a whole: photo mode's button help runs from the
+// right edge past the middle, and by its pieces' own places it was torn apart, buttons here and their names there (21:9).
+// Only pieces that follow each other without a gap from the screen's edge on (the last frame's: g_row), and only those
+// that would have stayed in the middle.
+#define ROW_Y -0.8f
+#define ROW_GAP 0.03f
+static struct { uint64_t frame; int n; float x[96][2], left, right; } g_row = {.left = -2, .right = 2};
+static int row_cmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+static int row_side(float lo, float hi, uint64_t frame) {  // (render thread)
+    if (g_row.frame != frame) {  // the last frame's pieces: how far the rows at the two edges reach
+        int n = g_row.n;
+        g_row.left = -2, g_row.right = 2;
+        qsort(g_row.x, (size_t)n, sizeof g_row.x[0], row_cmp);  // (by their left edge)
+        for (int i = 0; i < n;) {
+            float a = g_row.x[i][0], b = g_row.x[i][1];
+            for (i++; i < n && g_row.x[i][0] < b + ROW_GAP; i++) b = fmaxf(b, g_row.x[i][1]);
+            if (a < -0.9f && b < 0.9f) g_row.left = b;
+            if (b > 0.9f && a > -0.9f) g_row.right = a;
+        }
+        g_row.frame = frame, g_row.n = 0;
+    }
+    if (lo < 1 && hi > -1 && g_row.n < (int)(sizeof g_row.x / sizeof g_row.x[0]))  // (not one that waits outside the screen)
+        g_row.x[g_row.n][0] = lo, g_row.x[g_row.n++][1] = hi;
+    return hi <= g_row.left + 0.001f ? -1 : lo >= g_row.right - 0.001f ? 1 : 0;
+}
+int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame) {
     float o;
-    if (pane && hi[0] - lo[0] > 2.0f) o = u[0] * u[19] + u[1] * u[23] + u[2] * u[27] + u[3];
-    else if (pane) return lo[0] < -0.4f && hi[0] <= 0.1f ? -1 : hi[0] > 0.4f && lo[0] >= -0.1f ? 1 : 0;
-    else if (u && size == 128 && ortho(u)) o = u[3];
+    if (pane ? place_mark(u[19]) && place_mark(u[23]) : u && size == 128 && ortho(u) && place_mark(u[3] * 960) && place_mark(u[7] * 540))
+        return 0;  // (drawn at a place in the world)
+    const float *p = u + 4 * axis;  // (the projection's row)
+    if (pane && hi[axis] - lo[axis] > 2.0f) o = p[0] * u[19] + p[1] * u[23] + p[2] * u[27] + p[3];
+    else if (pane) {
+        int row = !axis && hi[1] < ROW_Y && lo[1] > -1.1f && hi[0] - lo[0] < 0.6f ? row_side(lo[0], hi[0], frame) : 0;
+        return lo[axis] < -0.4f && hi[axis] <= 0.1f ? -1 : hi[axis] > 0.4f && lo[axis] >= -0.1f ? 1 : row;
+    }
+    else if (u && size == 128 && ortho(u)) o = p[3];
     else return 0;
     return o < -0.4f ? -1 : o > 0.4f ? 1 : 0;
 }
@@ -80,66 +122,136 @@ bool widescreen_ui_pane_partial(const float *u, uint64_t size) {  // (the unifor
 // Off in rooms that should keep 16:9 framing (interiors, dungeons) -- see widescreen_update.
 static bool g_allowed = true;
 static bool g_indoor;
-// Pokémon Z-A's wider view: its cameras' projection settings (near, far, fovy, aspect, the 1920x1080 screen's bounds:
-// 0x48 bytes) are the key of a view cache, f_70018b4260(cache, ?, settings) (2.0.2) - a view is made per distinct key,
-// with the projection (and the culling frustum) from it. The screen's cameras say 16:9: their key's aspect (+0x20)
-// becomes the window's on the way in, so the view made matches the wider image. Other shapes (render-to-texture
-// cameras) are left alone. Needs game code with entry pads (built with code mods): without them the window stays
-// 16:9 with bars (widescreen_allowed_for).
+// Pokémon Z-A's wider view and F1 > Field of view: its cameras' projection settings (kind, 0 a perspective one, +0x190,
+// near, far, fovy in radians, aspect +0x1a0), changed as the camera's update (2.0.2 f_70018cff60) begins, which makes the
+// projection from them; the culling (f_70000b3210) and what the shaders are told (f_70018c0820) read the same ones. The
+// screen's cameras say 16:9: theirs becomes the window's. Other shapes (render-to-texture cameras) are left alone. The
+// game writes a camera's settings when they change, not every frame: ours are told from its own by their value, and its
+// own are kept here for the next change of the window or the option.
+// (It was hooked at f_70018b4260 before, a cache of texture samplers, whose keys never said 16:9: the picture was
+// stretched to the window.) Needs game code with entry pads (built with code mods): without them the window stays 16:9
+// with bars (widescreen_allowed_for).
 static GuestFn za_view_body;
-static float za_written;  // (the last aspect written into a key: a window resize rewrites it)
-static void za_view_lookup(Cpu *c) {
-    float *a = (float *)(uintptr_t)(c->x[2] + 0x20), want = 16.0f / 9.0f * (g_wide > 1.0f ? g_wide : 1.0f);
-    // shortcut: a key widened for an earlier window size other than the last one stays at it; track more if seen
-    if (*a != want && (*a == 16.0f / 9.0f || (za_written > 0 && *a == za_written))) *a = want, za_written = want;
+typedef struct { uint64_t cam; float fovy, aspect, set_fovy, set_aspect; unsigned used; } ZaCam;
+typedef struct { float set, own; unsigned used; } ZaSet;
+enum { ZA_CAMS = 64, ZA_SETS = 256 };
+static ZaCam za_cams[ZA_CAMS];
+static ZaSet za_fovys[ZA_SETS], za_aspects[ZA_SETS];
+static unsigned za_tick;  // (in each table the one not used for the longest gives its place up)
+static pthread_mutex_t za_cams_lock = PTHREAD_MUTEX_INITIALIZER;
+static ZaCam *za_cam(uint64_t cam) {
+    ZaCam *old = za_cams;
+    for (ZaCam *e = za_cams; e < za_cams + ZA_CAMS; e++) {
+        if (e->used && e->cam == cam) { e->used = ++za_tick; return e; }
+        if (e->used < old->used) old = e;
+    }
+    *old = (ZaCam){.cam = cam, .set_fovy = -1, .set_aspect = -1, .used = ++za_tick};
+    return old;
+}
+// (the game also copies one camera's angle and shape into another, f_70000ad6c0, f_7001231920, f_7001232840: ours are
+// known by their value wherever they turn up, or they would be widened a second time)
+static float za_own(ZaSet *t, float v) {
+    for (int i = 0; i < ZA_SETS; i++) if (t[i].used && t[i].set == v) { t[i].used = ++za_tick; return t[i].own; }
+    return v;
+}
+static void za_note(ZaSet *t, float set, float own) {
+    if (set == own) return;
+    ZaSet *at = t;
+    for (int i = 0; i < ZA_SETS; i++) {
+        if (t[i].used && t[i].set == set) { at = &t[i]; break; }
+        if (t[i].used < at->used) at = &t[i];
+    }
+    *at = (ZaSet){set, own, ++za_tick};
+}
+static void za_view_update(Cpu *c) {
+    uint64_t cam = c->x[0];
+    float *fovy = (float *)(uintptr_t)(cam + 0x19c), *aspect = (float *)(uintptr_t)(cam + 0x1a0);
+    if (*(const uint32_t *)(uintptr_t)(cam + 0x190) == 0) {
+        pthread_mutex_lock(&za_cams_lock);
+        ZaCam *e = za_cam(cam);
+        bool changed = *fovy != e->set_fovy || *aspect != e->set_aspect;
+        if (*fovy != e->set_fovy) e->fovy = za_own(za_fovys, *fovy);
+        if (*aspect != e->set_aspect) e->aspect = za_own(za_aspects, *aspect);
+        float f = e->fovy, a = e->aspect;
+        if (a == 16.0f / 9.0f) {
+            a *= g_wide;
+            if (g_wide < 1.0f && f > 0.02f && f < 2.8f) f = 2 * atanf(tanf(f / 2) / g_wide);  // (taller: as wide as at 16:9, more above and below)
+            if (g_settings.fov != FOV_GAME && f > 0.02f && f < 2.8f)  // (the walking camera's 66 becomes that, the others scale with it)
+                f = 2 * atanf(tanf(f / 2) * tanf((float)g_settings.fov * (3.14159265f / 360)) / (0.36397f * 16 / 9));  // (tan 20 x 16 / 9)
+        }
+        if (changed && ENV("LARECOMP_LOG_FOV"))
+            LOG("[fov] camera %llx: fovy %g (the game's %g) -> %g, aspect %g (%g) -> %g\n", (unsigned long long)cam, *fovy,
+                e->fovy, f, *aspect, e->aspect, a);
+        za_note(za_fovys, f, e->fovy), za_note(za_aspects, a, e->aspect);
+        *fovy = e->set_fovy = f, *aspect = e->set_aspect = a;
+        pthread_mutex_unlock(&za_cams_lock);
+    }
     za_view_body(c);
 }
-static bool za_view_tried;
-RT_ON_RESET(za_view_reset) { za_view_body = NULL; za_written = 0; za_view_tried = false; }  // (codehooks_reset: the pad)
-
-// The cache's lookup, found by its code (any game version): its key compare (2.0.2 f_70018b5c7c, these first 12
-// instructions: ldrb w8, [x0, #0x6c]; cbz ...; then field by field), the one call to it whose function opens with
-// sub sp, sp, #0x80; stp x29, x30, [sp, #0x30] and keeps the key (mov x21, x2). Each must be the only one: 0 if
-// not, or not found (another build's code: nothing hooked, the window stays 16:9).
-static uint64_t za_view_find(void) {
-    static const uint32_t cmp[12] = {0x3941b008, 0x34000948, 0xb9402008, 0xb9400029, 0x6b09011f, 0x540008c1,
-                                     0xb9402408, 0xb9400429, 0x6b09011f, 0x54000841, 0xb9402808, 0xb9400829};
-    const Module *m = &g_modules[0];
-    const uint32_t *t = (const uint32_t *)(uintptr_t)(m->base + m->text_off);
-    uint64_t n = m->text_size / 4, at = 0, found = 0;
-    int nat = 0, nfound = 0;
-    for (uint64_t i = 0; i + 12 <= n; i++)
-        if (t[i] == cmp[0] && !memcmp(t + i, cmp, sizeof cmp)) at = i, nat++;
-    if (nat != 1) return 0;
-    for (uint64_t i = 0; i < n; i++) {
-        if ((t[i] & 0xFC000000u) != 0x94000000u) continue;  // bl
-        int64_t d = (int32_t)(t[i] << 6) >> 6;
-        if ((int64_t)i + d != (int64_t)at) continue;
-        for (uint64_t s = i; s + 0x80 > i && s > 0; s--)
-            if (t[s] == 0xd10203ff && t[s + 1] == 0xa9037bfd && t[s + 7] == 0xaa0203f5) { found = s, nfound++; break; }
-    }
-    return nfound == 1 ? m->base + m->text_off + found * 4 : 0;
+// Where a place in the world is on the screen, for everything drawn over it (quest markers, name tags, prompts, the
+// target): 2.0.2 f_70001ec8e0(world position) -> x8: its pixel of 1920x1080, +0x10: the same from the middle, +0x20: on
+// screen. Worked out with the camera above, so 1920 x 1080 is the whole window, while the HUD is laid out in a 16:9 box
+// in its middle: places are moved out by as much as the window is bigger than the box. With F1 > HUD width moving the
+// HUD's corners out, what is drawn at a place must not go with them: it is told by the place's fraction of a unit, which
+// the layout's pieces keep (they sit whole and quarter units from it).
+static GuestFn za_place_body;
+static void za_place(Cpu *c) {
+    float *o = (float *)(uintptr_t)c->x[8];
+    za_place_body(c);
+    float w = g_wide;
+    if (w > 1.0f) o[0] = 960 + (o[0] - 960) * w, o[4] *= w;
+    else if (w < 1.0f && w > 0) o[1] = 540 + (o[1] - 540) / w, o[5] /= w;
+    if (w != 1.0f && g_settings.hud_width > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
-static bool wide_wanted(void) { return g_allowed && g_settings.aspect == ASPECT_UNLOCKED && !ENV("LARECOMP_NO_WIDESCREEN"); }
+static bool za_view_tried;
+RT_ON_RESET(za_view_reset) {  // (codehooks_reset: the pads)
+    za_view_body = za_place_body = NULL; za_view_tried = false;
+    memset(za_cams, 0, sizeof za_cams), memset(za_fovys, 0, sizeof za_fovys), memset(za_aspects, 0, sizeof za_aspects);
+}
 
-// (once per boot, and only with the wide view wanted - F1 > Aspect ratio > Unlocked: the search reads all of main's
+// The functions, found by their first instructions (any game version; they must be there once): 0 if not (another build's
+// code: nothing hooked, the window stays 16:9)
+static void za_view_find(uint64_t at[2]) {
+    enum { N = 11 };
+    static const uint32_t code[2][N] = {
+        {0xd10243ff, 0xa9057bfd, 0xf90033f7, 0xa90757f6, 0xa9084ff4, 0x910143fd, 0xf9407408, 0xaa0003f3, 0xb4000308, 0xf9401d14, 0xf9417668},
+        {0xd10243ff, 0xa9047bfd, 0xa90567fa, 0xa9065ff8, 0xa90757f6, 0xa9084ff4, 0x910103fd, 0x6f00e400, 0xaa0803f4, 0x3900811f, 0xad000100}};
+    const Module *m = &g_modules[0];
+    const uint32_t *t = (const uint32_t *)(uintptr_t)(m->base + m->text_off);
+    uint64_t n = m->text_size / 4;
+    int found[2] = {0, 0};
+    for (uint64_t i = 0; i + N <= n; i++)
+        if (t[i] == code[0][0])  // (both begin with it)
+            for (int k = 0; k < 2; k++)
+                if (!memcmp(t + i, code[k], sizeof code[k])) at[k] = m->base + m->text_off + i * 4, found[k]++;
+    for (int k = 0; k < 2; k++) if (found[k] != 1) at[k] = 0;
+}
+
+static bool wide_wanted(void) { return g_allowed && g_settings.aspect != ASPECT_ORIGINAL && !ENV("LARECOMP_NO_WIDESCREEN"); }
+
+// (once per boot, and only with the wide view wanted - F1 > Aspect ratio other than 16:9 - or another field of view: the search reads all of main's
 // code, ~50 MB, on the present thread, and the hook stays in the game's camera code until the next boot; Original 16:9
 // after it puts the keys back to 16:9)
 static void za_view_hook(void) {
-    if (g_game_is_la || za_view_body || za_view_tried || !wide_wanted()) return;
+    if (g_game_is_la || za_view_body || za_view_tried || (!wide_wanted() && g_settings.fov == FOV_GAME)) return;
     za_view_tried = true;
-    uint64_t a = za_view_find();
-    extern GuestFn codehooks_entry(uint64_t addr, GuestFn to);
-    za_view_body = a ? codehooks_entry(a, za_view_lookup) : NULL;
-    LOG("[widescreen] Pokémon Z-A view hook at %llx: %s\n", (unsigned long long)a, za_view_body ? "on" : "not applied (16:9)");
+    uint64_t at[2] = {0, 0};
+    za_view_find(at);
+    extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
+    if (at[0] && at[1] && codehooks_entry_body(at[1], za_place, &za_place_body)) codehooks_entry_body(at[0], za_view_update, &za_view_body);
+    LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s\n", (unsigned long long)at[0],
+        (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)");
 }
 
-// (Link's Awakening: its widescreen hooks. Pokémon Z-A: only with its view hook on, and only wider than 16:9, where
-// that widens the camera - before it, a wider window filled was the 16:9 picture stretched: #176, 3440x1440)
+// (Link's Awakening: its widescreen hooks. Pokémon Z-A: only with its camera hook on - without it a filled window was the
+// 16:9 picture stretched, #176 -, and not in an upright window)
 bool widescreen_allowed_for(double w, double h) {
-    return (g_game_is_la || (za_view_body && w * 9 > h * 16)) && wide_wanted();
+    return (g_game_is_la || (za_view_body && (w >= h || g_settings.aspect != ASPECT_AUTO))) && wide_wanted();
 }
+
+// Pokémon Z-A: its camera was looked for and can't be changed (another build's code): F1 > Field of view says so
+bool widescreen_no_camera(void) { return za_view_tried && !za_view_body; }
 
 void widescreen_set_allowed(bool on) { g_allowed = on; }
 
@@ -152,6 +264,20 @@ RT_ON_RESET(widescreen_reset) { g_indoor = false; g_indoor_streak = g_outdoor_st
 
 void widescreen_frame_end(uint64_t frame) {
     za_view_hook();
+    extern void effects_frame(void);
+    effects_frame();
+    extern void characters_frame(void);
+    characters_frame();
+    extern void distances_frame(void);
+    distances_frame();
+    extern void first_step_frame(void);  // runtime/hle/firststep.c
+    first_step_frame();
+    extern void detail_frame(void);  // runtime/hle/detail.c
+    detail_frame();
+    extern void mouse_cam_frame(void);  // runtime/hle/mouse_cam.c
+    mouse_cam_frame();
+    extern void am_mode_frame(void);  // runtime/services/am.c
+    am_mode_frame();
     bool saw = g_site0_frame == frame;
     if (saw) { g_outdoor_streak++; g_indoor_streak = 0; }
     else { g_indoor_streak++; g_outdoor_streak = 0; }

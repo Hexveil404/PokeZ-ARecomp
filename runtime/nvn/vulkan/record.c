@@ -28,7 +28,7 @@
 //                       packets); T only hands out indices (`rset_next`, T's alone). An index is reused only
 //                       RSETS allocations later, by which time every packet that named it was recorded, since
 //                       packets run in order
-//   the queue           R's alone (submissions, presents); T uses it only after rec_drain (vkDeviceWaitIdle,
+//   the queue           R's alone (submissions, presents); T uses it only after rec_idle (vkDeviceWaitIdle,
 //                       the heap import probe), when R is idle and nothing is queued
 //   Vulkan objects in   images, views, buffers, samplers, pipelines, layouts, query pools: created by T (or the build
 //   packets             workers) before the packet that names them; destroyed by T only once vkWaitSemaphores /
@@ -42,6 +42,7 @@
 //   pipeline objects    (WAIT_PIPES) R reads Pipe.state / .pipe through the resolver: _Atomic state, the handle
 //                       written by the build worker before the state's release store
 #include "record.h"
+#include "vk_reflex.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -288,6 +289,10 @@ void rec_drain(void) {
     if (on <= 0) return;
     publish();
     drain_to(wpos, &st_t.drains, &st_t.drain_ns);
+}
+void rec_idle(void) {
+    rec_drain();
+    vk_fg_flush();
 }
 void rec_drain_published(void) {
     if (on <= 0 || pthread_equal(pthread_self(), rec_thread)) return;  // (an exit from the recorder itself: nothing to wait for)
@@ -557,16 +562,21 @@ typedef struct {
     VkCommandBufferSubmitInfo cbs[2];
     VkSemaphoreSubmitInfo wait, sig[2];
     uint32_t ncb, nwait, nsig;
-    uint64_t seq;
+    uint64_t seq, latency_id;
 } SubmitArgs;
 static void submit_run(const void *p) {
     const SubmitArgs *a = p;
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = a->ncb, .pCommandBufferInfos = a->cbs,
                         .signalSemaphoreInfoCount = a->nsig, .pSignalSemaphoreInfos = a->sig,
                         .waitSemaphoreInfoCount = a->nwait, .pWaitSemaphoreInfos = &a->wait};
+    // (frame generation: the presents are on another queue, so Reflex isn't told by the order whose work this is)
+    VkLatencySubmissionPresentIdNV lat = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV, .presentID = a->latency_id};
+    if (a->latency_id) si.pNext = &lat;
     uint64_t t0 = NOW();
     rq_watch("vkQueueSubmit2", a->seq);  // (a hang dump names it)
+    vk_fg_queue_lock();
     VkResult r = vkQueueSubmit2(g_vk.queue, 1, &si, VK_NULL_HANDLE);
+    vk_fg_queue_unlock();
     rq_watch(NULL, 0);
     uint64_t dt = NOW() - t0;
     if (prof) ADD(r_submit_ns, dt);
@@ -584,7 +594,8 @@ static void submit_run(const void *p) {
     }
 }
 void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
-    SubmitArgs a = {.ncb = si->commandBufferInfoCount, .nwait = si->waitSemaphoreInfoCount, .nsig = si->signalSemaphoreInfoCount, .seq = seq};
+    SubmitArgs a = {.ncb = si->commandBufferInfoCount, .nwait = si->waitSemaphoreInfoCount, .nsig = si->signalSemaphoreInfoCount, .seq = seq,
+                    .latency_id = vk_fg_n() > 1 ? vk_rfx_frame_id_now() : 0};
     if (a.ncb > 2 || a.nwait > 1 || a.nsig > 2 || si->pNext) FATAL("[vk] recorder: a submission it can't carry\n");
     for (uint32_t i = 0; i < a.ncb; i++) a.cbs[i] = si->pCommandBufferInfos[i];
     if (a.nwait) a.wait = si->pWaitSemaphoreInfos[0];
@@ -596,19 +607,26 @@ void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
     ENQ_END();
 }
 
-typedef struct { VkSemaphore wait; VkSwapchainKHR swapchain; uint32_t image; uint64_t id; } PresentArgs;
 void vk_present_watch(uint64_t id);  // (device.c)
-static void present_run(const void *p) {
-    const PresentArgs *a = p;
+// The present itself, on queue q; shared: one that the recorder submits to as well, from another thread (fg_present.c)
+VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &a->id};
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = a->id ? &pid : NULL,
                            .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
                            .swapchainCount = 1, .pSwapchains = &a->swapchain, .pImageIndices = &a->image};
+    vk_rfx_lock();  // (Reflex's sleep request, on the game's thread, names the swapchain too)
+    if (a->n) vk_rfx_late_present_start(a->frame_id);
+    else vk_rfx_present_start(a->frame_id);
+    if (shared) vk_fg_queue_lock();
     uint64_t t0 = NOW();
     rq_watch("vkQueuePresentKHR", a->image);
-    VkResult r = vkQueuePresentKHR(g_vk.queue, &pi);
+    VkResult r = vkQueuePresentKHR(q, &pi);
     rq_watch(NULL, 0);
     uint64_t dt = NOW() - t0;
+    if (shared) vk_fg_queue_unlock();
+    if (a->n) vk_rfx_late_present_end(a->frame_id);
+    else vk_rfx_present_end(a->frame_id);
+    vk_fg_shown(a, t0);
     __atomic_fetch_add(&g_vk_frame_waits[2], dt, __ATOMIC_RELAXED);
     if (dt > 250000000) {  // (FIFO waits for the display, a few ms; this long is a stall in the driver or the compositor)
         static int n;
@@ -622,6 +640,15 @@ static void present_run(const void *p) {
         if (n++ < 10) LOG("[vk] present failed: %d\n", r);
         if (r == VK_ERROR_DEVICE_LOST) { vk_device_fault_report(); FATAL("vkQueuePresentKHR: device lost\n"); }
     }
+    vk_rfx_unlock();
+    return r;
+}
+static void present_run(const void *p) {
+    const FgPresent *a = p;
+    if (vk_fg_n() > 1) {  // (frame generation: its thread presents it, when it is time)
+        if (a->n && a->k == a->n - 1) vk_rfx_present_start(a->frame_id), vk_rfx_present_end(a->frame_id);
+        vk_fg_push(a);
+    } else rec_present_on(g_vk.queue, a, false);
     atomic_fetch_add_explicit(&presents_done, 1, memory_order_release);
     if (on > 0) {
         pthread_mutex_lock(&mu);
@@ -629,8 +656,8 @@ static void present_run(const void *p) {
         pthread_mutex_unlock(&mu);
     }
 }
-void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id) {
-    PresentArgs a = {wait, swapchain, image, present_id};
+void rec_QueuePresentKHR(const FgPresent *p) {
+    FgPresent a = *p;
     presents_queued++;
     if (on <= 0) {  // (the wait is this thread's: idle for the pacer, as before)
         uint64_t t0 = NOW();
@@ -639,7 +666,7 @@ void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t im
         return;
     }
     ENQ_T0();
-    *(PresentArgs *)push(present_run, sizeof a, 0) = a;
+    *(FgPresent *)push(present_run, sizeof a, 0) = a;
     publish();
     ENQ_END();
 }

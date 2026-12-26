@@ -303,6 +303,31 @@
           "label": "30 FPS",
           "set": {
             "fps60": "0",
+            "fps_target": "0",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "40 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "40",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "45 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "45",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "50 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "50",
             "video_recommended": "done"
           }
         },
@@ -310,17 +335,91 @@
           "label": "60 FPS",
           "set": {
             "fps60": "1",
+            "fps_target": "0",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "72 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "72",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "75 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "75",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "90 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "90",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "100 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "100",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "120 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "120",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "144 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "144",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "165 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "165",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "240 FPS",
+          "set": {
+            "fps60": "1",
+            "fps_target": "240",
+            "video_recommended": "done"
+          }
+        },
+        {
+          "label": "Uncapped",
+          "set": {
+            "fps60": "1",
+            "fps_target": "1000",
             "video_recommended": "done"
           }
         }
       ],
       "defaults": {
-        "fps60": "1"
+        "fps60": "1",
+        "fps_target": "0"
       }
     },
     {
       "id": "fps60_lock",
-      "label": "Keep 60 FPS when performance drops",
+      "label": "Keep 60 FPS when performance drops (game 2.0.0 and older)",
       "group": "Display",
       "choices": [
         {

@@ -139,9 +139,12 @@ static void exec_lock_give(void) { pthread_mutex_unlock(&exec_lock); }
 // What the game presents: the crop it set on the window (nvnWindowSetCrop: x, y, w, h in texels) and the size of the window texture, in the game's own
 // units (before the render scale). Handheld mode presents a 1280x720 part of a 1920x1080 texture; the backend shows only that part.
 int g_present_crop[4];
-int g_present_tex[2];
 
 NVN(nvnQueueSubmitCommands) {
+#ifndef __APPLE__
+    extern void vk_rfx_submitted(void);
+    vk_rfx_submitted();  // (NVIDIA Reflex: the game's own part of the frame ends here)
+#endif
     int n = (int)A(1);
     const uint64_t *handles = AP(2);
     bool rq = rq_on();
@@ -827,7 +830,7 @@ static void register_texture(Cpu *c) {
     // (Queued after the lock: enqueue takes the registrations above with it.)
     static int prefetch = -1;
     // (F1 > Compatibility)
-    if (prefetch < 0) prefetch = gpu_feature_on(GPU_TEX_PREFETCH, "LARECOMP_TEX_PREFETCH");
+    if (prefetch < 0) gpu_compat_note(GPU_TEX_PREFETCH, prefetch = gpu_feature_on(GPU_TEX_PREFETCH, "LARECOMP_TEX_PREFETCH"));
     if (prefetch && r.tex && rq_on() && !(r.tex->flags & (0x1 | 0x8 | 0x40))) rq_prefetch_texture(r.tex);
 }
 
@@ -1025,7 +1028,7 @@ NVN(nvnQueueAcquireTexture) {
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
 static void present_pace(int interval) {
     static int forced = -2;
-    static uint64_t next;
+    static _Atomic uint64_t next;  // (present_pace_early: another thread's from then on)
     if (forced == -2) forced = ENV("LARECOMP_PRESENT_INTERVAL") ? atoi(ENV("LARECOMP_PRESENT_INTERVAL")) : -1;
     if (forced >= 0) interval = forced;
     extern bool g_za_mode_dyn, g_za_mode_dyn_interval;  // (framepace.c: the game's 30 fps mode on frames that are behind -
@@ -1034,6 +1037,13 @@ static void present_pace(int interval) {
     if (interval != logged && !g_za_mode_dyn_interval) { logged = interval; LOG("[nvn] present interval %d\n", interval); }
     extern int g_out_present_interval;  // (output_scale.c: dynamic resolution's frame budget)
     g_out_present_interval = interval;
+    extern int za_fps_target(void);  // (framepace.c)
+    extern bool za_uncapped(void);
+    extern void za_pace_wait(void);
+    extern double g_out_frame_vsyncs;
+    int target = za_fps_target();
+    g_out_frame_vsyncs = target && !za_uncapped() ? 60.0 / target : 0;  // (uncapped: dynamic resolution keeps to 60 fps)
+    if (forced < 0 && target) { za_pace_wait(); next = 0; return; }  // (fps_target: one present an update, its own pacing)
     if (interval <= 0) return;
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
@@ -1041,6 +1051,12 @@ static void present_pace(int interval) {
     else next = now;  // (first frame, or more than a period late: no catching up)
     next += period;
 }
+
+// With NVIDIA Reflex on, the same wait where the next frame starts, before the game reads the controller, and none in the
+// present: frames start by the same schedule, so their steps are the same too, but each is shown as soon as it is done
+// (framepace.c rt_za_frame_dt; vulkan/reflex.c). A present no frame start led to (a movie's) still waits here.
+static _Atomic int pace_interval = 1;
+void present_pace_early(void) { present_pace(pace_interval); }
 
 NVN(nvnQueuePresentTexture) {
     NvnWindow *w = HOST(NvnWindow, A(1));
@@ -1054,9 +1070,13 @@ NVN(nvnQueuePresentTexture) {
                 LOG("[present] window texture %dx%d, crop %d,%d %dx%d, interval %d\n", lw, lh, lc[0], lc[1], lc[2], lc[3], (int)w->interval);
             }
             memcpy(g_present_crop, w->crop, sizeof g_present_crop);
-            g_present_tex[0] = pt ? (int)pt->width : 0;
-            g_present_tex[1] = pt ? (int)pt->height : 0;
+            if (pt) memcpy(pt->crop, w->crop, sizeof pt->crop);  // (the render thread may still show the one before)
         }
+        pace_interval = w->interval;
+#ifndef __APPLE__
+        extern bool vk_rfx_paced(void);
+        if (!vk_rfx_paced())
+#endif
         present_pace(w->interval);
         backend_present(HOST(NvnTexture, w->textures[i]));
         // (the fence number of this present: with the render thread an item number, as nvnQueueFenceSync's - the

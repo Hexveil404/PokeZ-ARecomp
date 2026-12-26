@@ -11,6 +11,7 @@
 //   LARECOMP_FRAMEPACE=1     hand the timer the vsyncs elapsed (default: the game's own value)
 //   LARECOMP_FRAME_STEPS_MAX maximum steps per frame (default 4: after a long stall the game doesn't jump ahead)
 //   LARECOMP_FORCE_STEPS=<n> (test) always n
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 #define FPS60_MIN 50
 #define FPS60_SLOW_S 5
 #define FPS60_WARM_S 5
+bool g_za_any_rate;      // (this game code runs at any rate: runtime/ui/menu.mm leaves out the options of the older pacing)
 bool g_za_frame_hook;    // (the game is Pokémon Z-A: exec.c leaves its GPU timing counters alone)
 bool g_fps60_fell_back;  // (60 fps chosen, but this session went back to 30: runtime/ui/menu.mm says so)
 static bool fps60_holds(void) {
@@ -99,8 +101,9 @@ static bool fps60_holds(void) {
     if (slow < FPS60_SLOW_S) return true;
     g_fps60_fell_back = true;
     LOG("[pace] 60 fps not held (%.0f fps for %d s): back to 30 fps - below 60 the game moves in slow motion\n", fps, slow);
-    menu_notice("60 fps turned off: this PC didn't keep 60 fps, and below that the game moves in slow motion. "
-                "Back to 30 fps (choose 60 again in F1 to retry).", 8);
+    menu_notice(UI_TR("Back to 30 FPS: this PC didn't keep 60 FPS. To try again, set Frame limit to 30 FPS and back to 60 FPS.",
+                      "De volta a 30 FPS: este PC não segurou 60 FPS. Para tentar de novo, mude o Limite de quadros para 30 FPS "
+                      "e volte para 60 FPS."), 8);
     return false;
 }
 // ---- Pokémon Z-A: the world step decoupled from the frame rate (tools/za_patches.py FRAME_DT)
@@ -115,6 +118,298 @@ static bool fps60_holds(void) {
 // off hands the game its own duration, as before.
 //   LARECOMP_FRAME_DT_FORCE=<n> (test) always hand the game n (its step is n + 1 ticks)
 //   LARECOMP_FRAME_DT_LOG=1    the first 20 calls and every 60th: the time measured and the step handed on
+// ---- Pokémon Z-A at any frame rate (2.0.2; tools/za_patches.py REAL_RATE)
+// The action clock (f_700013b0c8, once a frame, on channel 0's duration) rounds the duration UP to a class - 60 / 30 / 20
+// / 15 / 12 fps - and action states count ticks, movement and UI timelines scale, by the class. Here the same places get
+// the ticks really owed (whole 1/60 s, the fraction kept for the frames after) and the real rate. 16,666,667 ns gives 1
+// tick and 60.0, 33,333,334 ns gives 2 and 30.0: the game's own values, bit for bit.
+// The few steps the game writes as 1/30 s an update (camera shakes, counting numbers) take the update's own length too.
+// So this game code runs at any rate: a present and one update every 1/n s, every clock channel handed the same duration.
+// F1 > Frame rate: fps_target = <n> in larecomp.ini (30..1000; 0: 60 or 30, as fps60 says). LARECOMP_ZA_FPS=<n> overrides
+// it; =0 takes the pacing further down in this file instead (whole 1/60 s steps, the 30 / 60 modes), which stays for the
+// game versions without these code sites (1.0.0, 2.0.0) and for replays recorded with it.
+static struct {
+    uint32_t ticks, fps_i, part, whole;
+    float ran, len, f[8];
+    uint32_t update;               // (rt_za_ticks, rt_za_past) channel 0's updates,
+    uint64_t before, last, step;   // the time of those before this one, the last one's and this one's
+} g_rate = {2, 30, 0, 2, 0, 2, {30, 1, 1, 1 / 30.f, .35f, .18f, .00025f, 1}, 0, 0, 0, 0};
+static void pace_init(void);          // (a replay's recorded pacing, below)
+static int pace_mode;
+static bool pace_rate;                // (the replay was recorded with this pacing)
+static bool g_rate_sites;             // (rt_za_action_clock has run: this game code has the REAL_RATE sites)
+static uint64_t g_rate_dur;           // (fps_target: this frame's duration, for every channel. 0: off)
+volatile uint32_t g_display_mhz;      // the refresh rate of a display the frames wait for, 1/1000 Hz (the backend's window loop;
+                                      // 0: they don't wait for it, or not known)
+enum { ZA_FPS_MIN = 30, ZA_FPS_MAX = 1000 };  // (the most: F1's "Uncapped". No PC gets there in play; a step is never
+                                              // shorter than 1 ms, so an empty screen doesn't run too fast)
+static int za_fps_chosen(void) {      // (0: off)
+    static int env = -2;
+    if (env == -2) env = ENV("LARECOMP_ZA_FPS") ? atoi(ENV("LARECOMP_ZA_FPS")) : -1;
+    if (!g_rate_sites || !env) return 0;
+    pace_init();
+    if (pace_mode == 2 && !pace_rate) return 0;
+    static int fps = -2;
+    if (fps == -2) fps = ENV("LARECOMP_FPS") ? atoi(ENV("LARECOMP_FPS")) : -1;
+    int n = env > 0 ? env : fps >= 0 ? (fps >= 60 ? 60 : 30) : g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
+    if (n < ZA_FPS_MIN) n = ZA_FPS_MIN;
+    return n < ZA_FPS_MAX ? n : ZA_FPS_MAX;
+}
+bool za_uncapped(void) { return za_fps_chosen() == ZA_FPS_MAX; }
+// (vulkan/fg_present.c) The rate of a game version that only has its own two; 0: any. Asked from the start on, when the action
+// clock hasn't run yet: 2.0.2 has the sites, unless its code was translated by an older build - then channel 0 is stepped
+// without it. (By g_rate_sites alone the window's images were made again twice at every start, and 4x became 2x meanwhile)
+static uint32_t steps_without;        // (rt_za_frame_step: channel 0's, before the action clock has run)
+int za_fps_fixed(void) {
+    extern uint8_t g_main_build_id[8];
+    static const uint8_t unknown[8], v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+    if (za_fps_chosen()) return 0;
+    if (!g_rate_sites && __atomic_load_n(&steps_without, __ATOMIC_RELAXED) < 120 && !(ENV("LARECOMP_ZA_FPS") && !atoi(ENV("LARECOMP_ZA_FPS"))) &&
+        (!memcmp(g_main_build_id, v202, 8) || !memcmp(g_main_build_id, unknown, 8)))
+        return 0;
+    return g_settings.fps60 ? 60 : 30;
+}
+#ifndef __APPLE__
+uint64_t vk_fg_period(void);          // (vulkan/fg_present.c)
+#endif
+int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and objects.c present_pace)
+    int n = za_fps_chosen();
+    int hz = (int)((g_display_mhz + 500) / 1000);  // (a frame a refresh is the most such a display shows)
+    if (hz >= ZA_FPS_MIN && n > hz) n = hz;
+#ifndef __APPLE__
+    uint64_t p = n ? vk_fg_period() : 0;  // (with frame generation each frame takes several refreshes; rounded up here)
+    if (p && (uint64_t)n * p > 1000000000ull) n = (int)((999999999ull + p) / p);
+#endif
+    return n;
+}
+// fps_target is only the most: a PC that makes fewer frames runs the game at its normal speed all the same, each update as
+// long as the frame really took. rate_step keeps those steps even: exactly 1/fps_target s while the cap is reached, a late
+// frame caught up by the next ones coming sooner (za_pace_wait), and else the smoothed frame time. Steps that jump from
+// frame to frame left the player stuck after a roll in game code without the REAL_RATE sites (#237 #388).
+static bool za_resync;                // (za_pace_wait: its schedule starts again from now)
+static uint64_t za_waited;            // (... or that much later: a wait for a window image. vulkan/device.c acquire_image)
+void za_pace_waited(uint64_t ns) { __atomic_fetch_add(&za_waited, ns, __ATOMIC_RELAXED); }
+static uint64_t za_later(uint64_t now, uint64_t most) {
+    // (once the images shown late are gone, the waits end. Waits that go on after 100 ms of it have another reason: then no
+    // more than 1 % of the time)
+    static uint64_t last, sum;
+    uint64_t by = __atomic_exchange_n(&za_waited, 0, __ATOMIC_RELAXED);
+    if (!by) return 0;
+    if (by > most) by = most;
+    uint64_t less = (now - last) / 100;
+    sum = sum > less ? sum - less : 0, last = now;
+    if (sum + by > 100000000) return 0;
+    sum += by;
+    return by;
+}
+static bool za_below;                 // (rate_step: the cap isn't reached, so there is no schedule to catch up with)
+uint64_t za_frame_period(void) {      // (a frame at the cap; 0: fps_target off)
+    uint64_t n = (uint64_t)za_fps_target();
+#ifndef __APPLE__
+    uint64_t p = n ? vk_fg_period() : 0;  // (frame generation's limit isn't always a whole number: 165 Hz at 2x is 82.5)
+    if (n && p * n > 1000000000ull) return p;
+#endif
+    return n ? (1000000000ull + n - 1) / n : 0;  // (rounded up, as the game's own 16,666,667 and 33,333,334: rounded down, 15
+                                                 // frames at 75 fps end just short of an animation's sixth frame)
+}
+// vi.c's timer: twice the rate, so that a late frame can be caught up - za_pace_wait paces. Below the cap twice the frames
+// there are: uncapped, 2000 wakes a second would only take time from a small CPU
+uint64_t za_vsync_period(void) {
+    uint64_t p = za_frame_period(), d = __atomic_load_n(&za_below, __ATOMIC_RELAXED) ? __atomic_load_n(&g_rate_dur, __ATOMIC_RELAXED) : 0;
+    return p ? (d > p ? d : p) / 2 : 16666667ull;
+}
+// The present's wait: to a schedule of whole periods. Up to 100 ms late the schedule stands and the frames after come
+// without a wait until they are back on it; later than that (a load) it starts again from now
+void za_pace_wait(void) {
+    static _Atomic uint64_t next;  // (the game's render thread's; with NVIDIA Reflex on, its frame thread's)
+    uint64_t now = plat_now_ns(), period = za_frame_period(), later = za_later(now, period / 4);
+    bool again = __atomic_exchange_n(&za_resync, false, __ATOMIC_RELAXED);
+    if (later && next < now + period) next = (next > now ? next : now) + later;
+    if (!again && next > now && next - now <= 2 * period) plat_sleep_until_ns(next);
+    else if (again || next > now || now - next > (__atomic_load_n(&za_below, __ATOMIC_RELAXED) ? period / 8 : 100000000ull)) next = now;
+    next += period;
+}
+uint32_t rt_za_rate_u(uint32_t i) { return i == 0 ? g_rate.ticks : i == 1 ? g_rate.fps_i : i == 2 ? g_rate.part : g_rate.whole != 0; }
+float rt_za_rate_f(uint32_t i) { return g_rate.f[i < 8 ? i : 0]; }
+// The part of the way something goes each update, as written for 60 fps: less of it in a shorter update, the same in a second
+uint32_t rt_za_ease(float part) {
+    if (g_rate.f[7] < 1) part = 1 - powf(1 - part, g_rate.f[7]);
+    uint32_t bits;
+    memcpy(&bits, &part, 4);
+    return bits;
+}
+// The ticks for one state's counter (`key`: its address), which stands at `at`: the whole 1/60 s since that counter started,
+// less those it has. The ticks owed by the clock (g_rate.ticks) carry a fraction over from before a state started, so above
+// 60 fps a state of n ticks ended up to a tick before its time - and its animation, started with it, before its last frame
+// (a ladder's rungs show what comes of that). At 60 and 30 fps both are 1 and 2 an update, as in the game.
+typedef struct { uint64_t key, from; uint32_t at, n, update; } TickCount;
+static TickCount tick_counts[1024];
+static pthread_mutex_t tick_lock = PTHREAD_MUTEX_INITIALIZER;
+static TickCount *tick_find(uint64_t key, bool add) {  // (tick_lock held; NULL: none, or no room)
+    TickCount *room = NULL;
+    for (uint32_t i = (uint32_t)(key >> 3 ^ key >> 13), k = 0; k < 16; i++, k++) {
+        TickCount *e = &tick_counts[i % 1024];
+        if (e->key == key) return e;
+        if (!room && (!e->key || g_rate.update - e->update > 2)) room = e;  // (its state is over)
+    }
+    if (!add || !room) return NULL;
+    *room = (TickCount){.key = key, .at = UINT32_MAX};
+    return room;
+}
+uint32_t rt_za_ticks(uint64_t key, uint32_t at) {
+    const uint64_t tick = 16666667;
+    pthread_mutex_lock(&tick_lock);
+    TickCount *e = tick_find(key, true);
+    uint32_t n = g_rate.ticks;
+    if (e && !(e->update == g_rate.update && e->at == at)) {
+        if (e->at + e->n != at || g_rate.update - e->update > 1) e->from = g_rate.before - at * tick;  // (a new one, or set by the game)
+        uint64_t whole = (g_rate.before + g_rate.step - e->from + 8) / tick;
+        n = g_rate.step && whole > at ? (uint32_t)(whole - at) : 0;
+        e->at = at, e->n = n, e->update = g_rate.update;
+    } else if (e) n = e->n;
+    pthread_mutex_unlock(&tick_lock);
+    return n;
+}
+uint32_t rt_za_ticked(uint64_t key) {  // what this update has added to it
+    pthread_mutex_lock(&tick_lock);
+    TickCount *e = tick_find(key, false);
+    uint32_t n = e && e->update == g_rate.update ? e->n : 0;
+    pthread_mutex_unlock(&tick_lock);
+    return n;
+}
+// A number of 30 fps frames counted up (its bits, and those of the number it ends on): the frames that passed, ending on
+// that number exactly
+uint32_t rt_za_count(uint32_t at, uint32_t end) {
+    float a, e;
+    memcpy(&a, &at, 4), memcpy(&e, &end, 4);
+    float n = a + g_rate.f[1];
+    if (a < e && n > e) n = e;
+    memcpy(&at, &n, 4);
+    return at;
+}
+// A count of ticks the game compares before it adds this update's own (a ladder's rungs, f_70005556a4; `who`: that state):
+// `end` ticks and an update more. That is end + 1 ticks at 60 fps and end + 2 at 30, but hardly more than end above 60: a
+// rung of 200 ms from 75 fps on, where the game's own are 217 and 233. A rung's clip has to play to its sixth frame, 200 ms;
+// one that ends just short of it takes most of the next one's rise with it, so the player climbed fast and slow in turns, and
+// fell from the top where that next one was the climb over the edge. So always end + 1 ticks (at 60 and 30 the game's own
+// update), and never before the clip has played `end` of them. The clip starts with the whole update that starts the count
+// and hasn't had this one yet, so with this one longer than that one (the frame rate falls) the ticks alone come too soon.
+bool rt_za_past(uint64_t who, uint32_t at, uint32_t end, bool runs) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t was, from;
+    static uint32_t was_at, was_update;
+    pthread_mutex_lock(&lock);
+    // (a new count: its first update was the one before. After updates without this state - a pause - it is still the same one)
+    if (who != was || at < was_at || (!at && g_rate.update - was_update > 1))
+        from = g_rate.before - g_rate.last - at * 16666667ull;
+    bool over = at + (runs ? g_rate.ticks : 0) > end && (g_rate.before - from) * 3 >= end * 50000000ull;
+    was = who, was_at = over ? UINT32_MAX : at, was_update = g_rate.update;
+    pthread_mutex_unlock(&lock);
+    return over;
+}
+// A glide (f_700019ada0): somebody is moved to a spot, 1/n of the way that is left an update, n a byte that counts down. The
+// byte holds the updates of the 60 fps class at any rate, 1/60 s each (so it always fits), and n is what is left of them,
+// the part of one that has run taken off, in updates as long as this one.
+float rt_za_glide(uint32_t left) {
+    float n = ((float)left - g_rate.ran) / g_rate.len;
+    return n > 1 ? n : 1;
+}
+uint32_t rt_za_glide_left(uint32_t left) {
+    return (float)left - g_rate.ran > g_rate.len && left > g_rate.whole ? left - g_rate.whole : 0;
+}
+// A duration the game looks up by class: the frame's own with fps_target
+uint64_t rt_za_period(uint64_t by_class) {
+    uint64_t d = __atomic_load_n(&g_rate_dur, __ATOMIC_RELAXED);
+    return d ? d : by_class;
+}
+static float rate_fps(uint64_t ns) { return (float)(1e9 / (double)ns); }
+static void glide_clock(int64_t d, int64_t tick) {  // (rt_za_glide's part of an update that has run, this one's length, the whole ones over)
+    static int64_t acc;
+    g_rate.ran = (float)acc / (float)tick, g_rate.len = (float)d / (float)tick;
+    acc += d;
+    g_rate.whole = (uint32_t)((acc + 8) / tick);
+    acc -= (int64_t)g_rate.whole * tick;
+}
+// Channel 0's duration in, the duration the game classes by out: under 33 ms the 60 fps class with fps_target (its
+// remaining uses are waits of a frame more, and flags: too long is safe, too short isn't), else the game's own rule
+uint64_t rt_za_action_clock(uint64_t ns) {
+    static int64_t acc;
+    g_rate_sites = g_za_any_rate = true;
+    const int64_t tick = 16666667;
+    g_rate.before += g_rate.step, g_rate.last = g_rate.step, g_rate.update++;
+    g_rate.step = (int64_t)ns <= 0 ? 0 : ns > 100000000ull ? 100000000ull : ns;
+    if ((g_rate.step + 8) % (uint64_t)tick <= 16) g_rate.step = (g_rate.step + 8) / (uint64_t)tick * (uint64_t)tick;  // (50,000,000 is three)
+    if ((int64_t)ns <= 0) {  // (paused: the counters check that themselves too; a glide counts updates, paused or not)
+        uint64_t real = __atomic_load_n(&g_rate_dur, __ATOMIC_RELAXED);
+        glide_clock(real ? (int64_t)real : tick, tick);
+        g_rate.ticks = 0;
+        return ns;
+    }
+    const int64_t d = (int64_t)g_rate.step;
+    glide_clock(d, tick);
+    acc += d;
+    int64_t n = (acc + 8) / tick;  // (+8: 50,000,000 ns, the game's own three ticks, is 1 ns short of them)
+    acc -= n * tick;
+    g_rate.ticks = (uint32_t)n;
+    g_rate.part = (ns + 8) % (uint64_t)tick > 16;  // (not whole ticks: a count of them can run a fraction ahead)
+    float fps = rate_fps(ns), s = 30.f / fps;
+    g_rate.fps_i = (uint32_t)(fps + .5f);
+    g_rate.f[0] = fps, g_rate.f[1] = s, g_rate.f[2] = fps / 30.f, g_rate.f[3] = (float)((double)ns / 1e9);
+    g_rate.f[4] = .35f * s, g_rate.f[5] = .18f * s, g_rate.f[6] = .00025f * (s * s), g_rate.f[7] = fps > 60.01f ? 60.f / fps : 1.f;
+    // (33.37 ms, frame generation on a 59.94 Hz display: rounded up as the game does, that would be its 20 fps class)
+    return !za_fps_target() ? ns : ns < 33000000ull ? 16666667ull : ns > 33333334ull && ns < 33800000ull ? 33333334ull : ns;
+}
+static __thread uint64_t t_timeline_ns;
+void rt_za_timeline_dur(uint64_t ns) { t_timeline_ns = ns; }
+float rt_za_timeline_fps(void) { return (int64_t)t_timeline_ns > 0 ? rate_fps(t_timeline_ns) : 60.f; }
+// This frame's step with fps_target. At the cap: exactly its period. Below it (25 ms behind for 0.25 s, or 60 ms): the frame
+// time, smoothed, plus a little of what the game still owes the clock (at most 15%), so that the world keeps real time and no
+// step differs much from the one before. At the cap again after 0.5 s there.
+// Smoothed: the last nine frames without the longest and the shortest say soon what a new place takes; how much longer or
+// shorter than that the frames are over 0.7 s goes on top. The nine alone are off for good where frames come in a pattern:
+// 50 fps on a 60 Hz display that waits for its refresh is four frames of 16.7 ms and one of 33.3.
+// Never longer than 1/30 s, the Switch's own frame, so below 30 fps the game slows down as it does there: a move's hit is
+// checked once an update, and a dash moved further than that passes through its target (#222).
+static uint64_t rate_step(uint64_t dt, uint64_t period, bool restart) {
+    enum { N = 9 };
+    static uint64_t last[N], late, good;
+    static unsigned at;
+    static double avg, all, mid, rest, owed, more;
+    static bool below;
+    const double p = (double)period, most = period > 33000000ull ? p : 32900000.;  // (33 ms and up: the game's own 30 fps mode)
+    if (restart) {
+        for (int i = 0; i < N; i++) last[i] = period;
+        avg = all = mid = p, rest = 1, owed = more = 0, late = good = 0, below = p < 2e6;  // (uncapped: nothing to be late for)
+    }
+    if (dt <= 100000000ull) {  // (longer: a load, a shader build - the world skips it)
+        last[at++ % N] = dt;
+        uint64_t sum = 0, lo = last[0], hi = last[0];
+        for (int i = 0; i < N; i++) sum += last[i], lo = last[i] < lo ? last[i] : lo, hi = last[i] > hi ? last[i] : hi;
+        avg += ((double)(sum - lo - hi) / (N - 2) - avg) * 0.2;
+        double w = fmin(avg / 7e8, 0.2);
+        all += ((double)dt - all) * w, mid += (avg - mid) * w;
+        rest += (all / mid - rest) * 0.1;
+        owed += (double)dt;
+    } else owed = below ? avg * rest : p;
+    double mean = avg * rest, step = p;
+    if (!below) {
+        owed -= (owed - p) * (double)dt / 1e10;  // (a display a little slower than its name, 59.94 Hz: not below the cap)
+        late = owed - p > 2.5e7 ? late + dt : 0;
+        if (late > 250000000ull || owed - p > 6e7) below = true, good = 0, more = 0;
+    } else {
+        good = mean < p * 1.003 ? good + dt : 0;
+        if (good > 500000000ull) below = false, late = 0, owed = p, __atomic_store_n(&za_resync, true, __ATOMIC_RELAXED);
+    }
+    if (below) {
+        more += (fmin(fmax((owed - mean) * 0.1, -0.15 * mean), 0.15 * mean) - more) * 0.1;
+        step = fmin(fmax(mean + more, p), most);
+    }
+    // (updates that come faster than the cap, with nothing shown to wait for: the world doesn't run ahead of the clock)
+    if (!below && owed - step < -3 * p) step = fmax(owed + 3 * p, 1e5);
+    owed = fmin(owed - step, 1e8);
+    __atomic_store_n(&za_below, below, __ATOMIC_RELAXED);
+    return (uint64_t)step;
+}
 static uint32_t za_step_n;  // (the game thread) this frame's accumulator step (rt_za_frame_step hands it on)
 // ---- The pacing a recorded play had (runtime/hle/input.c LARECOMP_RECORD / LARECOMP_REPLAY): one line a frame in
 // <recording>.pace - the accumulator's step, whether the 60 fps mode held, and the game's time step. Replayed, the
@@ -125,6 +420,8 @@ typedef struct { uint8_t n, on, vstep; } PaceRec;
 static FILE *pace_rec;
 static PaceRec *pace_tab;
 static size_t pace_n, pace_at;
+static uint64_t *pace_dur;  // (fps_target: the updates' lengths)
+static size_t pace_nd, pace_dur_at;
 static int pace_mode = -1;  // 0 off, 1 recording, 2 replaying
 static void pace_init(void) {
     if (pace_mode >= 0) return;
@@ -141,9 +438,19 @@ static void pace_init(void) {
             if (pace_n == cap) pace_tab = realloc(pace_tab, (cap = cap ? cap * 2 : 65536) * sizeof *pace_tab);
             pace_tab[pace_n++] = (PaceRec){(uint8_t)n, (uint8_t)on, (uint8_t)vs};
         }
+        int rate;  // (then, with fps_target: "rate <n>" where it was set, and the length of every update after it, ns)
+        unsigned long long d;
+        size_t cap_d = 0;
+        for (;;) {
+            if (fscanf(f, " rate %d", &rate) == 1) pace_rate = true;
+            else if (pace_rate && fscanf(f, "%llu", &d) == 1) {
+                if (pace_nd == cap_d) pace_dur = realloc(pace_dur, (cap_d = cap_d ? cap_d * 2 : 65536) * sizeof *pace_dur);
+                pace_dur[pace_nd++] = d;
+            } else break;
+        }
         fclose(f);
         pace_mode = 2;
-        LOG("[replay] pacing of %zu frames from %s\n", pace_n, path);
+        LOG("[replay] pacing of %zu frames from %s\n", pace_n + pace_nd, path);
     } else if (r && *r) {
         snprintf(path, sizeof path, "%s.pace", r);
         if ((pace_rec = fopen(path, "wb"))) pace_mode = 1;
@@ -166,6 +473,40 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
     static int64_t acc;  // (signed: below zero, the world is ahead of the clock - see below)
     static uint64_t last_ns;
     static bool was_on;
+#ifndef __APPLE__
+    {   // NVIDIA Reflex (vulkan/reflex.c): the cap's wait, then the driver's, before the game reads the controller. The cap
+        // isn't left to the driver (its minimumIntervalUs): it doesn't know our schedule, by which a late frame is caught up
+        extern bool vk_rfx_on(void), vk_rfx_new_frame(void);
+        extern void vk_rfx_frame_start(bool paced), present_pace_early(void);
+        if (vk_rfx_new_frame()) {
+            bool early = vk_rfx_on();
+            if (early) present_pace_early();
+            vk_rfx_frame_start(early);
+        }
+    }
+#endif
+    {
+        static uint64_t rate_last;
+        static int rate_was;
+        int target = za_fps_target();
+        if (target) {
+            uint64_t t = plat_now_ns();
+            uint64_t d = rate_step(rate_last ? t - rate_last : za_frame_period(), za_frame_period(), target != rate_was);
+            if (pace_mode == 2 && pace_dur_at < pace_nd) d = pace_dur[pace_dur_at++];
+            __atomic_store_n(&g_rate_dur, d, __ATOMIC_RELAXED);
+            if (target != rate_was) LOG("[pace] at most %d fps: every clock channel on the frame's own duration\n", target);
+            if (pace_mode == 1) {
+                pthread_mutex_lock(&pace_lock);
+                if (pace_rec && target != rate_was) fprintf(pace_rec, "rate %d\n", target);
+                if (pace_rec) fprintf(pace_rec, "%llu\n", (unsigned long long)d), fflush(pace_rec);
+                pthread_mutex_unlock(&pace_lock);
+            }
+            rate_last = t, rate_was = target, was_on = false, za_step_n = 0;
+            return 0;
+        }
+        rate_last = 0, rate_was = 0;
+        __atomic_store_n(&g_rate_dur, 0, __ATOMIC_RELAXED);
+    }
     if (!g_settings.frame_dt) { was_on = false, za_step_n = 0; return real_ns; }
     uint64_t now = plat_now_ns();
     if (!was_on) { was_on = true, last_ns = now, acc = 0; }  // (turned on: nothing owed from before)
@@ -562,6 +903,8 @@ static uint32_t frame_step(uint32_t game_step, uint32_t channel, bool on) {
 bool g_za_step_hook;  // (rt_za_frame_step has run: this game code hands each clock channel its step through it)
 uint32_t rt_za_frame_step(uint32_t game_step, uint32_t channel) {
     g_za_step_hook = true;
+    if (channel == 0 && !g_rate_sites) __atomic_fetch_add(&steps_without, 1, __ATOMIC_RELAXED);
+    if (g_rate_dur) { g_cam_dur = 0, g_ch0_smooth = false, g_ch0_restart = true; return 0; }  // (rt_za_period: the duration)
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_FRAME_STEP"); on = !e || atoi(e) != 0; }
     static uint32_t last_channel;
@@ -581,6 +924,28 @@ uint32_t rt_za_frame_step(uint32_t game_step, uint32_t channel) {
     return r;
 }
 
+// Tests, once a frame: a PC slower than this one
+static void test_slow_pc(void) {
+    {   // LARECOMP_TEST_FPS_CAP=<fps> (test, #224): the game's frames no faster than that - a machine that holds ~37 fps
+        // (a Xeon E5-2697A v4: two ticks on ~60% of the frames), on any PC. A steady cap, not a fixed sleep.
+        static double cap = -1;
+        static uint64_t next;
+        if (cap < 0) cap = ENV("LARECOMP_TEST_FPS_CAP") ? atof(ENV("LARECOMP_TEST_FPS_CAP")) : 0;
+        if (cap > 0) {
+            uint64_t now = plat_now_ns(), per = (uint64_t)(1e9 / cap);
+            if (next > now) plat_sleep_until_ns(next), now = next;
+            next = (next && now - next < per) ? next + per : now + per;
+        }
+    }
+    static uint64_t frames;
+    frames++;
+    {   // LARECOMP_ZA_SLOW_MS=<ms> (test): the game thread sleeps that long every frame - a machine at 40-55 fps
+        static long slow = -1;
+        if (slow < 0) slow = ENV("LARECOMP_ZA_SLOW_MS") ? atol(ENV("LARECOMP_ZA_SLOW_MS")) : 0;
+        if (slow > 0 && frames > 1800) plat_sleep_until_ns(plat_now_ns() + (uint64_t)slow * 1000000);
+    }
+}
+
 // (60 fps with frame_dt; LARECOMP_FRAME_MODE_DYN, default 1) A frame the accumulator says is behind (rt_za_frame_dt's
 // step 1+, read earlier in the same function) runs in the game's own 30 fps mode, the rest in its 60 fps mode. The
 // per-channel catch-up (rt_za_frame_step) alone gave channel 1 - the world's speed - two ticks while the game believed
@@ -592,8 +957,19 @@ uint32_t rt_za_frame_step(uint32_t game_step, uint32_t channel) {
 // LARECOMP_FRAME_MODE_DYN=0: off (the 60 fps mode on every frame); =2 keeps the game's interval on those frames (a
 // frame that moved the world two ticks stays on screen two vsyncs; no visible difference on the Deck).
 bool g_za_mode_dyn, g_za_mode_dyn_interval;
+static void anim_frame(uint64_t dur);  // (below: how often distant characters are animated)
 int32_t rt_za_frame_cfg(int32_t cfg) {
     g_za_frame_hook = true;
+    anim_frame(g_rate_dur);
+    test_slow_pc();
+    if (g_rate_dur) {
+        extern uint64_t g_game_vsyncs;
+        g_za_mode_dyn = g_za_mode_dyn_interval = false, za_dyn30 = za_dyn30_prev = false;
+        static uint64_t acc;  // (the 1/60 s ticks of the updates: a replay's clock, see below)
+        acc += g_rate_dur;
+        g_game_vsyncs += (acc + 8) / 16666667, acc = (acc + 8) % 16666667 > 8 ? (acc + 8) % 16666667 - 8 : 0;
+        return g_rate_dur > 33000000ull;  // (30 fps: the game's own 30 fps mode)
+    }
     const char *e = ENV("LARECOMP_FPS");
     const PaceRec *pr = pace_replayed();
     bool on = pr ? pr->on != 0 : e ? atoi(e) >= 60 : fps60_holds();
@@ -611,22 +987,6 @@ int32_t rt_za_frame_cfg(int32_t cfg) {
     if (hook_known && !g_za_step_hook && dyn == 1 && !ENV("LARECOMP_FRAME_MODE_DYN")) {
         LOG("[pace] no per-channel step in this game code: the game's 30 fps mode is not used per frame (#188)\n");
         dyn = 0;
-    }
-    {   // LARECOMP_TEST_FPS_CAP=<fps> (test, #224): the game's frames no faster than that - a machine that holds ~37 fps
-        // (a Xeon E5-2697A v4: two ticks on ~60% of the frames), on any PC. A steady cap, not a fixed sleep.
-        static double cap = -1;
-        static uint64_t next;
-        if (cap < 0) cap = ENV("LARECOMP_TEST_FPS_CAP") ? atof(ENV("LARECOMP_TEST_FPS_CAP")) : 0;
-        if (cap > 0) {
-            uint64_t now = plat_now_ns(), per = (uint64_t)(1e9 / cap);
-            if (next > now) plat_sleep_until_ns(next), now = next;
-            next = (next && now - next < per) ? next + per : now + per;
-        }
-    }
-    {   // LARECOMP_ZA_SLOW_MS=<ms> (test): the game thread sleeps that long every frame - a machine at 40-55 fps
-        static long slow = -1;
-        if (slow < 0) slow = ENV("LARECOMP_ZA_SLOW_MS") ? atol(ENV("LARECOMP_ZA_SLOW_MS")) : 0;
-        if (slow > 0 && frames > 1800) plat_sleep_until_ns(plat_now_ns() + (uint64_t)slow * 1000000);
     }
     g_za_mode_dyn = dyn && on && g_settings.frame_dt && cfg > 0;
     g_za_mode_dyn_interval = g_za_mode_dyn && dyn == 2;
@@ -675,24 +1035,66 @@ uint64_t g_game_vsyncs;  // (see rt_za_frame_cfg)
 // result at ctx+0x1f8 / +0x1fc, vtable +0x50). A policy updates the entity only when its rank (by distance and view) is
 // within a limit both policies share, and the second advances it: that is what moves distant characters and Pokemon in
 // visible steps. The option lowers the rank to the limit for the duration of each policy call, so both channels update
-// every frame together, each policy keeping its own timing, accumulators and skip rules. Until #187 it forced only the
-// first channel's flag (tools/za_patches.py SMOOTH_ANIM, the byte at 0x7001dcdf60): the second stayed at the reduced
-// rate and the two disagreed - the café's blonde woman's head and an Eevee alternated between two poses every frame
-// (#187, #270; reproduced on NVIDIA too, every report on 2.0.2). Cause and approach from MonZaMac by @lucabravi
-// (lucabravi/MonZaMac#178, a Totodile's head). The four policies are found by their code (2.0.2 only); not recognised,
-// the old flag forcing stays. LARECOMP_SMOOTH_POLICY=0: the old flag forcing, for comparison.
+// every frame together, each policy keeping its own timing, accumulators and skip rules. A character that isn't drawn
+// (the policies' third argument: f_7001e66780 squares its rank then, up to one update in 60 frames) keeps the game's
+// rate: nobody sees it, and updating it every frame was work for nothing (LARECOMP_SMOOTH_HIDDEN=1: as before, for
+// comparison). Until #187 it forced only the first channel's flag (tools/za_patches.py SMOOTH_ANIM, the byte at
+// 0x7001dcdf60): the second stayed at the reduced rate and the two disagreed - the café's blonde woman's head and an
+// Eevee alternated between two poses every frame (#187, #270; reproduced on NVIDIA too, every report on 2.0.2). Cause
+// and approach from MonZaMac by @lucabravi (lucabravi/MonZaMac#178, a Totodile's head). The four policies are found by
+// their code (2.0.2 only); not recognised, the old flag forcing stays. LARECOMP_SMOOTH_POLICY=0: the old flag forcing,
+// for comparison.
+// On a processor with few threads (up to 4) every frame is too much: two cores, a street with Appear distance at 3x:
+// 117 fps, 126 at the game's own rate. There the option gives a distant character 60 updates a second at least, and one
+// so far away that the game would skip three frames or more for it 30 (its own rate on the Switch: 7 or fewer), 124 fps:
+// at 60 fps those are every frame and every second one, at 120 every second and every fourth. With 4 cores or more it
+// made no difference: every frame. Which of the frames goes by the character, so that each has its share of them (all in
+// the same one would make that a long one); the policies add up the time between, so nothing slows down. Both channels
+// ask within one frame and get the same answer: the frame's number and the rates are set by the game thread before the
+// updates start (anim_frame). LARECOMP_SMOOTH_HZ=<updates a second>[,<far away>] for any processor, 0: every frame.
+#define ANIM_FAR 3  // (frames the game skips)
+static uint32_t g_anim_every[2] = {1, 1}, g_anim_frame;
+static void anim_frame(uint64_t dur) {  // (dur: this frame's length in ns; 0: the game's own 60 or 30 fps)
+    static double mean;
+    static int hz[2] = {-1, -1};
+    if (hz[0] < 0) {
+        const char *e = ENV("LARECOMP_SMOOTH_HZ");
+        int n = plat_cpu_count();
+        bool few = n && n <= 4;
+        hz[0] = few ? 60 : 0, hz[1] = few ? 30 : 0;
+        if (e && sscanf(e, "%d,%d", &hz[0], &hz[1]) == 1) hz[1] = hz[0];
+    }
+    if (!hz[0] && !hz[1]) return;
+    __atomic_store_n(&g_anim_frame, g_anim_frame + 1, __ATOMIC_RELAXED);
+    if (!dur || dur > 100000000ull) return;
+    mean = mean > 0 ? mean + ((double)dur - mean) / 32 : (double)dur;
+    for (int i = 0; i < 2; i++) {
+        uint32_t every = g_anim_every[i];
+        // (up as soon as the rate is reached, a hair of slack for caps of 119.88 fps; down only when clearly below it)
+        while (hz[i] > 0 && every < 8 && 1e9 / mean >= (double)hz[i] * (every + 1) * 0.995) every++;
+        while (every > 1 && 1e9 / mean < (double)hz[i] * every * 0.92) every--;
+        __atomic_store_n(&g_anim_every[i], hz[i] > 0 ? every : 1, __ATOMIC_RELAXED);
+    }
+}
+static bool anim_turn(uint64_t who, uint32_t rank) {  // (who: an address of the character's own; rank: the frames the game skips)
+    uint32_t every = __atomic_load_n(&g_anim_every[rank >= ANIM_FAR], __ATOMIC_RELAXED);
+    return every < 2 || (__atomic_load_n(&g_anim_frame, __ATOMIC_RELAXED) + (uint32_t)((who >> 4) * 0x9e3779b97f4a7c15ull >> 40)) % every == 0;
+}
 static GuestFn g_anim_policy_orig[4];
 static bool g_anim_policies;  // (the four policies are overridden: the flag read below stays the game's)
 static void anim_policy(Cpu *c, int i) {
-    uint64_t rank_p = c->x[3], limit_pp = c->x[5];
+    uint64_t hidden_p = c->x[2], rank_p = c->x[3], limit_pp = c->x[5];
     uint32_t rank = 0;
     bool lowered = false;
-    if (g_settings.smooth_anim && rank_p >> 36 == 7 && !(rank_p & 3) && limit_pp >> 36 == 7 && !(limit_pp & 7)) {
+    static int hidden_too = -1;
+    if (hidden_too < 0) hidden_too = ENV("LARECOMP_SMOOTH_HIDDEN") != NULL;
+    const bool hidden = !hidden_too && hidden_p >> 36 == 7 && *(const uint8_t *)(uintptr_t)hidden_p & 1;
+    if (g_settings.smooth_anim && !hidden && rank_p >> 36 == 7 && !(rank_p & 3) && limit_pp >> 36 == 7 && !(limit_pp & 7)) {
         uint64_t limit_p = *(const uint64_t *)(uintptr_t)limit_pp;
         if (limit_p >> 36 == 7 && !(limit_p & 3)) {
             rank = *(const uint32_t *)(uintptr_t)rank_p;
             int32_t limit = *(const int32_t *)(uintptr_t)limit_p;
-            if ((int32_t)rank > limit) {  // (the rank is a stack local of the caller, read by the policy synchronously)
+            if ((int32_t)rank > limit && anim_turn(limit_p, rank)) {  // (the rank is a stack local of the caller, read by the policy synchronously)
                 *(int32_t *)(uintptr_t)rank_p = limit;
                 lowered = true;
             }

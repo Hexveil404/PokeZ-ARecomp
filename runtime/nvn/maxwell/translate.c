@@ -18,6 +18,7 @@
 #else
 #include <sys/stat.h>  // mkdir
 #endif
+#include <ctype.h>
 #include <dirent.h>
 #include <math.h>
 #include <pthread.h>
@@ -151,6 +152,10 @@ typedef struct {
     bool tex_weak[64];            // slot type only guessed (from a size query): the next sample decides
     bool fail;
     bool branchy;  // program uses the pc state machine
+    bool slot_reg[256];  // (slot_trace) the register's value comes from a storage slot's address
+    bool slot_insn;      // the instruction reads such an address, or a register that has one
+    bool slot_data;      // it loads global memory: what it gets is data, no slot's address
+    bool gmem_stray;     // a load from an address that doesn't
     int ipa_mode;  // interpolation mode of the IPA being translated (-1 for plain loads)
     int ipa_mul;   // its multiplier register (mode 1: the result is the "pass" value attr/w times this register)
     // GLSL (fields kept last: the MSL path's layout, including its out-of-range reg_used writes, is unchanged)
@@ -214,6 +219,7 @@ static bool cs_bda(const Ctx *c) {
 static const char *cbuf_ref(Ctx *c, int idx, int64_t off, const char *dyn, char *buf) {
     c->info->cbuf_mask |= 1u << idx;
     if (idx == 0) {  // a storage buffer binding: which slot (any, when indexed with a register)
+        if (dyn || (((off >= 0x110 && off < 0x210) || (off >= 0x510 && off < 0x610)) && ((off - 0x110) & 15) < 8)) c->slot_insn = true;
         if (dyn) c->info->ssbo_read = 0xFFFF;
         else if (off >= 0x110 && off < 0x210) c->info->ssbo_read |= (uint16_t)(1u << ((off - 0x110) >> 4));
         else if (off >= 0x510 && off < 0x610) c->info->ssbo_read |= (uint16_t)(1u << ((off - 0x510) >> 4));
@@ -763,7 +769,8 @@ static const char *alayer(Ctx *c, const char *r, int slot, char *buf) {
 static const char *uv2(Ctx *c, int slot, const char *x, const char *y, char *buf) {
     if (c->stage == STAGE_VERTEX) { snprintf(buf, 700, "%s2(%s, %s)", c->glsl ? "vec" : "float", x, y); return buf; }
     c->uses_rscale = true;
-    snprintf(buf, 700, "uvs(%s2(%s, %s), rscale[%d])", c->glsl ? "vec" : "float", x, y, slot + 1);
+    if (c->glsl) snprintf(buf, 700, "uvs(vec2(%s, %s), rscale[%d], tsize%d(0))", x, y, slot + 1, slot);
+    else snprintf(buf, 700, "uvs(float2(%s, %s), rscale[%d], uint2(t%d.get_width(), t%d.get_height()))", x, y, slot + 1, slot, slot);
     return buf;
 }
 #define UV2(slot, x, y) uv2(c, (slot), (x), (y), alloca(700))
@@ -798,7 +805,7 @@ static void glsl_sample(Ctx *c, char *out, int slot, const char *const *co, cons
     } else if (n == 2) {
         if (off) snprintf(xs, sizeof xs, "(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy))", co[0], co[1], off, slot, L);
         else snprintf(xs, sizeof xs, "vec2(%s, %s)", co[0], co[1]);
-        if (c->stage != STAGE_VERTEX) { char w[1700]; snprintf(w, sizeof w, "uvs(%s, rscale[%d])", xs, slot + 1); strcpy(xs, w); c->uses_rscale = true; }
+        if (c->stage != STAGE_VERTEX) { char w[1700]; snprintf(w, sizeof w, "uvs(%s, rscale[%d], tsize%d(0))", xs, slot + 1, slot); strcpy(xs, w); c->uses_rscale = true; }
     } else {
         if (off && !cube) snprintf(xs, sizeof xs, "vec3(vec2(%s, %s) + vec2(%s) / vec2(tsize%d(%s).xy), %s)", co[0], co[1], off, slot, L, co[2]);
         else snprintf(xs, sizeof xs, "vec3(%s, %s, %s)", co[0], co[1], co[2]);  // cube lookups take no offset
@@ -1057,7 +1064,7 @@ static int gather_bias(void) {
 static void gather_uv(Ctx *c, int slot, char *xy, size_t n) {
     char w[700];
     if (c->stage != STAGE_VERTEX) {
-        snprintf(w, sizeof w, "uvs(%s, rscale[%d])", xy, slot + 1);
+        snprintf(w, sizeof w, "uvs(%s, rscale[%d], tsize%d(0))", xy, slot + 1, slot);
         snprintf(xy, n, "%s", w);
         c->uses_rscale = true;
     }
@@ -1310,8 +1317,8 @@ static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     }
     if (dc) { c->reg_used[pr] = 1; sprintf(dref, "as_type<float>(r%d)", pr); pr++; }
     const char *vec = ncoord == 1 ? "" : ncoord == 2 ? "float2" : "float3";
-    char cexpr[420], call[1024];
-    if (ncoord == 2 && c->stage != STAGE_VERTEX) { snprintf(cexpr, sizeof cexpr, "uvs(float2(%s), rscale[%d])", coords, slot + 1); c->uses_rscale = true; }
+    char cexpr[520], call[1124];
+    if (ncoord == 2 && c->stage != STAGE_VERTEX) { snprintf(cexpr, sizeof cexpr, "uvs(float2(%s), rscale[%d], uint2(t%d.get_width(), t%d.get_height()))", coords, slot + 1, slot, slot); c->uses_rscale = true; }
     else snprintf(cexpr, sizeof cexpr, "%s(%s)", vec, coords);
     if (dc)
         sprintf(call, "float4(t%d.sample_compare(s%d, %s%s%s, %s%s%s))", slot, slot, cexpr, array ? ", " : "",
@@ -2001,6 +2008,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         int size = (int)bits(w, 48, 3);
         int64_t off = sbits(w, 20, 24);
         c->info->uses_gmem = true;
+        if (a == RZ || !c->slot_reg[a] || (wide && !c->slot_reg[a + 1])) c->gmem_stray = true;
+        c->slot_data = true;
         char addr[256];
         if (a == RZ) sprintf(addr, "ulong(%lld)", (long long)off);
         else if (wide) sprintf(addr, "((ulong(%s) << 32 | ulong(%s)) + ulong(%lld))", R(a + 1), R(a), (long long)off);
@@ -2438,14 +2447,19 @@ static const char glsl_prelude[] =
     "float fswzadd(float a, float b, uint swz, uint lane) { uint m = (swz >> ((lane & 3u) * 2u)) & 3u; float ma = m == 1u ? -1.0f : (m == 3u ? 0.0f : 1.0f); float mb = m == 2u ? -1.0f : 1.0f; return a * ma + b * mb; }\n"
     "uvec2 rsc(uvec2 c, vec4 s) { return (s.x == 1.0f && s.y == 1.0f) ? c : uvec2(floor((vec2(c) + 0.5f) * s.xy)); }\n"
     // a scaled texture whose contents occupy its top-left part (Dynamic resolution): sample that part
-    "vec2 uvs(vec2 uv, vec4 s) { return (s.z == 1.0f && s.w == 1.0f) ? uv : min(uv, 1.0f) * s.zw; }\n"
+    // - up to half a texel inside it (z: the image's size), where the game's clamp to the edge stops too: at its border a
+    // filter took in the texel past it, which isn't drawn (a gather: a little more than half, or it still would)
+    "vec2 uvp(vec2 uv, vec4 s, ivec3 z) { vec2 n = vec2(z.xy); return min(uv * s.zw, (floor(s.zw * n + 0.5f) - 0.504f) / n); }\n"
+    "#define uvs(UV_, RS_, SZ_) ((RS_).z == 1.0f && (RS_).w == 1.0f ? (UV_) : uvp(UV_, RS_, SZ_))\n"
     // A fragment shader's texel fetch from a texture at its render target's scale (r = rscale[0]: the target's scale,
     // offset; p = the pixel's host position): the s x s host pixels of one guest pixel each read their own texel of
     // the guest texel, not all the same one. Deferred lighting reads its G-buffer at the pixel's own guest coordinate,
-    // so with rsc() every 2 x 2 block at 2x came out one colour (the scene at 1x, pixel-doubled).
+    // so with rsc() every 2 x 2 block at 2x came out one colour (the scene at 1x, pixel-doubled). (The two parts are added
+    // before rounding: each rounded by itself, a scale with a fraction - 4K at DLSS 67%, 1440p - read the texel to the
+    // left or above for more than half of the pixels.)
     "uvec2 rscf(uvec2 c, vec4 s, vec4 r, vec2 p) { if (s.x == 1.0f && s.y == 1.0f) return c;"
     " if (any(notEqual(s.xy, r.xy))) return uvec2(floor((vec2(c) + 0.5f) * s.xy));"
-    " return uvec2(floor(vec2(c) * s.xy) + floor(fract((p - r.zw) / r.xy) * s.xy)); }\n";
+    " return uvec2(floor((vec2(c) + fract((p - r.zw) / r.xy)) * s.xy)); }\n";
 // The half <-> float helpers (glsl_finish: glsl_h2f_exact or glsl_h2f_native, then glsl_prelude_half).
 // Half -> float in vertex (and other pre-raster) shaders: by bits, not unpackHalf2x16. NVIDIA's driver recognises
 // unpacked halves and runs some of the fp32 math after them in native fp16, differently per shader, so a depth
@@ -2716,11 +2730,33 @@ static int maxwell_flat_on(void) {
 
 bool maxwell_flat_state(void) { return maxwell_flat_on() != 0; }  // (vulkan/device.c: the device fault's state line)
 
+// Which registers hold an address out of a storage slot (or a sum with one), from the text the instruction became: every
+// "r<n> = " in it takes what the instruction read; under a predicate the old value may stay, so both have to be one, and
+// a choice between two has to be between addresses.
+// (straight code only: glsl_finish doesn't ask a program with branches)
+static void slot_trace(Ctx *c, size_t at) {
+    const char *t = c->body.buf ? c->body.buf + at : "";
+    bool set[256] = {0}, from = c->slot_insn, other = false, may = strstr(t, "if (") != NULL;
+    for (const char *p = t; (p = strchr(p, 'r')); p++) {
+        if (p[1] < '0' || p[1] > '9' || (p > t && (isalnum((unsigned char)p[-1]) || p[-1] == '_'))) continue;
+        char *e;
+        long n = strtol(p + 1, &e, 10);
+        if (n > 254 || isalpha((unsigned char)*e) || *e == '_') continue;
+        if (!strncmp(e, " = ", 3)) set[n] = true;
+        else if (c->slot_reg[n]) from = true;
+        else other = true;
+    }
+    if (c->slot_data || (other && strstr(t, " ? "))) from = false;
+    for (int n = 0; n < 255; n++)
+        if (set[n]) c->slot_reg[n] = from && (!may || c->slot_reg[n]);
+}
+
 static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     ShaderInfo *info = c->info;
     const ShaderKey *key = c->key;
     int stage = c->stage;
     bool xfb = stage == STAGE_VERTEX && key && (key->xfb_count[0] | key->xfb_count[1] | key->xfb_count[2] | key->xfb_count[3]);
+    info->gmem_unknown = info->uses_gmem && (c->gmem_stray || any_branch || c->uses_gmem_store);
     if (xfb) { info->uses_gmem = true; c->uses_gmem_store = true; info->uses_gmem_store = true; }
     Str body = {0};
     glsl_rewrite(c, &body, c->body.buf ? c->body.buf : "");
@@ -3263,7 +3299,10 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         uint32_t pc = (uint32_t)(i * 8);
         if (any_branch && label[i]) sp(&c->body, "  case %uu:\n", pc);
         if (annotate) sp(&c->body, "    // pc %x: %016llx\n", pc, (unsigned long long)((const uint64_t *)code)[i]);
+        size_t at = c->body.len;
+        c->slot_insn = c->slot_data = false;
         emit_insn(c, ((const uint64_t *)code)[i], pc);
+        slot_trace(c, at);
         light_tiles_fix(c, (const uint64_t *)code, end, pc);
         if (dbg && pc == maxwell_dbg_pc) {
             int rr = maxwell_dbg_reg % 1000, half = maxwell_dbg_reg / 1000;  // +1000: low f16, +2000: high f16
@@ -3289,10 +3328,11 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     sp(&s, "static inline uint bfi(uint ins, uint ctl, uint base) { uint pos = ctl & 0xFFu, len = (ctl >> 8) & 0xFFu; if (len == 0u || pos >= 32u) return base; return insert_bits(base, ins, pos, min(len, 32u - pos)); }\n");
     sp(&s, "static inline float fswzadd(float a, float b, uint swz, uint lane) { uint m = (swz >> ((lane & 3u) * 2u)) & 3u; float ma = m == 1u ? -1.0f : (m == 3u ? 0.0f : 1.0f); float mb = m == 2u ? -1.0f : 1.0f; return a * ma + b * mb; }\n");
     sp(&s, "static inline uint2 rsc(uint2 c, float4 s) { return (s.x == 1.0f && s.y == 1.0f) ? c : uint2(floor((float2(c) + 0.5f) * s.xy)); }\n");
-    sp(&s, "static inline float2 uvs(float2 uv, float4 s) { return (s.z == 1.0f && s.w == 1.0f) ? uv : min(uv, 1.0f) * s.zw; }\n");
+    sp(&s, "static inline float2 uvs(float2 uv, float4 s, uint2 z) { if (s.z == 1.0f && s.w == 1.0f) return uv; float2 n = float2(z);"
+           " return min(uv * s.zw, (floor(s.zw * n + 0.5f) - 0.504f) / n); }\n");
     sp(&s, "static inline uint2 rscf(uint2 c, float4 s, float4 r, float2 p) { if (s.x == 1.0f && s.y == 1.0f) return c;"
            " if (any(s.xy != r.xy)) return uint2(floor((float2(c) + 0.5f) * s.xy));"
-           " return uint2(floor(float2(c) * s.xy) + floor(fract((p - r.zw) / r.xy) * s.xy)); }\n");
+           " return uint2(floor((float2(c) + fract((p - r.zw) / r.xy)) * s.xy)); }\n");
     sp(&s, "static inline float2 hx(uint v, uint swz) { if (swz == 1u) return float2(as_type<float>(v)); float2 h = float2(as_type<half2>(v)); return swz == 2u ? h.xx : swz == 3u ? h.yy : h; }\n");
     // merges on half2 lanes rather than with integer masks: on an M1 (macOS 15.0.1) the Metal compiler miscompiled
     // (old & 0xFFFF0000u) | lo in Link's body shader - the merged low half read back as a constant 512.0 and Link

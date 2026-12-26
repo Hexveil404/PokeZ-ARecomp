@@ -25,6 +25,7 @@ void menu_render(id<MTLDevice> dev, id<MTLCommandBuffer> cb, id<MTLTexture> targ
 #elif !defined(__APPLE__)
 // Render thread, inside the window image's rendering (Vulkan command buffer cmd).
 void menu_render(void *cmd, uint32_t target_w, uint32_t target_h);
+void menu_render_again(void *cmd);  // the same once more, in another window image (frame generation)
 #endif
 
 #ifdef __cplusplus

@@ -29,8 +29,8 @@ jobs:
             libvulkan-memory-allocator-dev \
             libx11-dev libxext-dev libxrandr-dev libxcursor-dev libxi-dev libxss-dev libxfixes-dev libxtst-dev \
             libxkbcommon-dev libwayland-dev wayland-protocols libdecor-0-dev libegl-dev libgl-dev libdrm-dev libgbm-dev \
-            libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev
-          # (SDL's video / audio / input backends: the same -dev packages as tools/linux/Containerfile)
+            libpulse-dev libasound2-dev libpipewire-0.3-dev libdbus-1-dev libudev-dev libibus-1.0-dev python3-numpy
+          # (SDL's video / audio / input backends: the same -dev packages as tools/linux/Containerfile; numpy: tools/za/pop_in.py)
       # SDL3 3.4 or newer (PNG load / save); Ubuntu ships an older one: the AppImage's pinned version
       # (tools/linux/build_deps.sh), built once and cached
       - name: SDL3 cache
@@ -90,6 +90,14 @@ jobs:
         run: python3 tools/test_pace.py
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
         run: python3 tools/test_frame_step.py
+      - name: Faster first step (a stand-in for the game's animators)
+        run: python3 tools/test_first_step.py
+      - name: Appear and loading distance, draw distance (made-up scene files)
+        run: python3 tools/test_pop_in.py
+      - name: Loading distance on the city's blocks (made-up groups)
+        run: python3 tools/test_distances.py
+      - name: Frame generation (rates, pacing, camera cuts)
+        run: python3 tools/test_framegen.py
       - name: Update notes' game-code marker (the start screen's "compiled again" warning)
         run: |
           clang -std=gnu11 -O1 tools/test_update_marker.c -o build/test-update-marker
@@ -102,6 +110,11 @@ jobs:
         run: python3 tools/test_draw_dist.py
       - name: Content generator (synthetic item, shop and evolution tables)
         run: python3 tools/test_content_mod.py
+      # (numpy and Pillow: the versions tools/za/dist.sh packs)
+      - name: HD texture pack maker (synthetic textures and materials, stand-ins for the upscaler and the encoder)
+        run: |
+          python3 -m venv build/hd-venv && build/hd-venv/bin/pip install -q pillow==13.0.0 numpy==2.5.4
+          CC=clang build/hd-venv/bin/python tools/test_hd_pack.py
       - name: Controller light colours
         run: |
           clang -std=gnu11 -O1 tools/test_led.c -lm -o build/test-led
@@ -213,6 +226,10 @@ jobs:
           build/test-rumble.exe
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
         run: python tools/test_frame_step.py
+      - name: Faster first step (a stand-in for the game's animators)
+        run: python tools/test_first_step.py
+      - name: Frame generation (rates, pacing, camera cuts)
+        run: python tools/test_framegen.py
       - name: Update notes' game-code marker (the start screen's "compiled again" warning)
         run: |
           clang -std=gnu11 -O1 tools/test_update_marker.c -o build/test-update-marker.exe

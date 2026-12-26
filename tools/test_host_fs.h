@@ -38,6 +38,8 @@ static ssize_t test_write(int fd, const void *p, size_t n, off_t off) {
 #define fsync test_sync
 #define pwrite test_write
 #include "../runtime/services/fs.c"
+bool distances_live(void) { return false; }  // (runtime/hle/distances.c, detail.c: fs.c asks them)
+bool detail_live(void) { return false; }
 #undef pwrite
 #undef fsync
 const char *g_romfs_dir;

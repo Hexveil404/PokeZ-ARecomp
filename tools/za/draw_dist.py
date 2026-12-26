@@ -55,6 +55,10 @@ def scene_path(pack, fh):
     some tail name_<n>.trscn, the slashes go back into the rest where the hash says
     (world/ik_scene/parts/common_resident_/common_resident_0.trscn)"""
     base = re.sub(r'^arc/', '', re.sub(r'\.trpak$', '', pack))
+    # (as every one of them is: <folders>/<name>_/<name>_<n>.trscn. Only the short start is searched for slashes then -
+    # all of them at once, where the search below took 5 s for each)
+    m = re.fullmatch(r'(.+?)([a-z0-9][a-z0-9_]*)_\2_(\d+)\.trscn', base)
+    if m and (path := lod_mod.slashes(m[1], f'/{m[2]}_/{m[2]}_{m[3]}.trscn', fh)): return path
     for k in range(len(base) - 8, 0, -1):
         if not re.fullmatch(r'[a-z0-9][a-z0-9_]*_\d+\.trscn', base[k:]): continue
         path = lod_mod.slashes(base[:k], '/' + base[k:], fh, most=4)
@@ -69,8 +73,8 @@ def make(trpfs, trpfd, unpack, out, factor, log=print):
     want = {i for i, h in enumerate(phash) if 'scene' in names.get(h, '') and
             re.search(r'graphics_setting|lod_setting|common_resident', names.get(h, ''))}
     files = dists = miss = 0
-    for pi, fh, d in lod_mod.pack_files(trpfs, unpack, 4 << 20):
-        if pi not in want or not any(t in d for t in TYPES): continue
+    for pi, fh, d in lod_mod.pack_files(trpfs, unpack, 4 << 20, want):
+        if not any(t in d for t in TYPES): continue
         data, n = scale_scene(d, factor)
         if not n: continue
         path = scene_path(names[phash[pi]], fh)

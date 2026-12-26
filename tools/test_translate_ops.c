@@ -186,13 +186,51 @@ static int write_glsl(const char *dir) {
     return bad != 0;
 }
 
+// ShaderInfo.gmem_unknown: false only when every global memory address surely comes out of a storage slot
+// (vulkan/exec.c xm_reads trusts the slots then).
+static uint64_t ldg(int d, int a, int size) { return 0xeed0000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | 1ull << 45 | (uint64_t)size << 48; }
+static uint64_t stg(int d, int a) { return 0xeed8000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | 1ull << 45 | 4ull << 48; }
+static uint64_t iadd32i(int d, int a, uint32_t v) { return 0x1c00000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)v << 20; }
+static uint64_t slot(int d) { return ldc(d, 255, 0, 0x110, 5); }  // the first storage slot's address
+static uint64_t other(int d) { return ldc(d, 255, 3, 0, 5); }     // a pointer from c3
+static uint64_t on_p0(uint64_t w) { return w & ~(15ull << 16); }
+static int slots(void) {
+    const struct { const char *name; bool unknown; uint64_t insn[5]; } t[] = {
+        {"a slot", false, {slot(0), ldg(2, 0, 4)}},
+        {"a slot plus an offset", false, {slot(0), iadd32i(0, 0, 16), ldg(2, 0, 4)}},
+        {"a pointer from c3", true, {other(4), ldg(6, 4, 4)}},
+        {"a slot and a pointer from c3", true, {slot(0), ldg(2, 0, 4), other(4), ldg(6, 4, 4)}},
+        {"a pointer read from a slot", true, {slot(0), ldg(2, 0, 5), ldg(4, 2, 4)}},
+        {"a slot's register reused", true, {slot(0), ldg(2, 0, 4), other(0), ldg(3, 0, 4)}},
+        {"a pointer from c3 over a slot, @P0", true, {slot(0), on_p0(other(0)), ldg(2, 0, 4)}},
+        {"a slot over a pointer from c3, @P0", true, {other(0), on_p0(slot(0)), ldg(2, 0, 4)}},
+        {"a store to a slot", true, {slot(0), stg(2, 0)}},
+    };
+    int bad = 0, n = (int)(sizeof t / sizeof *t);
+    for (int i = 0; i < n; i++) {
+        Case k = {.name = t[i].name};
+        memcpy(k.insn, t[i].insn, sizeof t[i].insn);
+        uint64_t prog[16 + 16] = {0};  // (a graphics shader's header first)
+        int m = program(&k, prog + 16);
+        ShaderKey key = {.glsl = 1};
+        ShaderInfo *s = maxwell_translate((const uint8_t *)prog, (size_t)(16 + m) * 8, STAGE_VERTEX, &key);
+        if (!s->msl || !s->uses_gmem || s->gmem_unknown != t[i].unknown) {
+            printf("FAIL gmem_unknown, %s: %s\n", t[i].name, s->msl ? s->gmem_unknown ? "true" : "false" : s->error);
+            bad++;
+        }
+        maxwell_free(s);
+    }
+    printf("%d address cases, %d failures\n", n, bad);
+    return bad;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && !strcmp(argv[1], "--glsl")) return write_glsl(argv[2]);
     if (argc < 2) { fprintf(stderr, "usage: %s <out.cpp> | --glsl <dir>\n", argv[0]); return 2; }
     FILE *o = fopen(argv[1], "w");
     if (!o) { perror(argv[1]); return 2; }
     fputs(prelude, o);
-    int n, bad = 0;
+    int n, bad = slots();
     const Case *cs = cases(&n);
     for (int i = 0; i < n; i++) {
         uint64_t prog[16];

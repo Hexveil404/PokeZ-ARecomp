@@ -57,18 +57,23 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 ## Features
 
 **Performance**
-- 60 fps at the game's normal speed, or 30 fps as on the Switch
-- Internal resolution from 25% up to 4x (1x = 1080p), plus Dynamic and Match display
+- Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
+- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native
 - Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
+- NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
+- Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
+  card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
+  to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md))
 
 **Graphics** (all optional, off by default)
 - Upscaling with AMD FSR 1, anti-aliasing with SMAA or AMD FSR 2 (temporal), sharpening
 - Optional AMD FSR 4.1.2 temporal upscaling on Linux with a user-supplied FidelityFX provider (RDNA4; see
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
 - HDR output (HDR10 / scRGB)
-- Ambient occlusion (GTAO), indirect light (screen-space GI) and water reflections
+- Ambient occlusion (GTAO), indirect light (screen-space GI), soft sun shadows, contact shadows and water
+  reflections
 - Sharper shadows (higher shadow map resolution) and high-quality texture filtering
-- HD texture packs (`textures/hd/`)
+- HD texture packs (`textures/hd/`), and one made on your PC from your own game files (Settings > Advanced, Windows and Linux)
 - Graphics API (Windows): Vulkan, or DirectX 12 for cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 
@@ -236,8 +241,8 @@ Press **F1** in game (or open **Settings** on the start screen) for the settings
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
 On its first start, ZA Recomp picks the resolution and frame rate for your PC (from your GPU, CPU and RAM); an
-install from an earlier version is asked once on the start screen whether to use them. With 60 fps, **Drop to 30 fps
-when needed** (off by default) goes back to 30 fps when your PC can't keep 60, instead of slow motion.
+install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
+only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
 | Keyboard (default) | Switch |
 |---|---|
@@ -421,7 +426,7 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
 - **Logs**: each session writes `logs/play.log` next to the exe (the previous one is kept as `logs/play-anterior.log`).
   Please attach it to any bug report. Playing through a launcher: see [Third-party launchers](#third-party-launchers).
 - **Graphics driver errors** ("Your graphics driver crashed", a GPU page fault): open
-  **Settings > Video > Compatibility** and turn the options off one at a time. They apply from the next start.
+  **Settings > Advanced > Compatibility** and turn the options off one at a time. They apply from the next start.
 - **The game crashes on Vulkan** (often on AMD cards): try **F1 > Display > Graphics API: DirectX 12**
   ([DirectX 12](#directx-12)).
 - **AMD Radeon RX 9000 (RDNA4) with Mesa 27.0-devel**: older mesa-git builds crashed inside `libvulkan_radeon` at
@@ -430,7 +435,7 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: lower the internal resolution or turn on Dynamic resolution, and turn off the optional graphics
+- **Low frame rate**: lower the Resolution or set it to Dynamic, and turn off the optional graphics
   features.
 - **Mystery Gift says "We aren't able to retrieve that gift right now"** or lists nothing: check
   **F1 > Online > Mystery Gift** is on and look at the `[mystery-gift]` lines in `logs/play.log` (the gifts listed, or
@@ -495,6 +500,15 @@ They are separate projects: their issues and releases are on their own pages.
   [AMD FidelityFX FSR 1 and FSR 2](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
   [LibHac](https://github.com/Thealexbarney/LibHac), [Zig](https://ziglang.org) and the others listed in
   [docs/LASRecomp-README.md](docs/LASRecomp-README.md#license).
+- **HD texture pack** (made on the player's PC; nothing of these is included, they are downloaded when the player asks
+  for the pack): [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD 3-Clause) and its
+  [ncnn Vulkan program](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (MIT) by Xintao Wang and others, with
+  Microsoft's OpenMP library vcomp140.dll from Visual C++ (not open source) in the same download,
+  [texconv](https://github.com/microsoft/DirectXTex) by Microsoft (MIT; the last two on Windows only: on Linux
+  [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo) by Richard Geldreich, Jr. (MIT), included, packs the
+  textures), and for the city the model
+  [4xNomosWebPhoto_esrgan](https://github.com/Phhofm/models/releases/tag/4xNomosWebPhoto_esrgan) by Philip Hofmann,
+  licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/) (its weights are used unchanged).
 
 ## Legal
 
@@ -510,4 +524,10 @@ Direct3D 12 Agility SDK's `D3D12Core.dll` (Microsoft's redistributable files, un
 `dx12/` and `D3D12/`). The NVIDIA DLAA integration
 (`runtime/nvn/vulkan/dlaa.c`) follows [totk-pc-recomp](https://github.com/valentderah/totk-pc-recomp)'s
 `runtime/vk_dlaa.c` (MIT). DLAA uses NVIDIA DLSS: `nvngx_dlss.dll` is NVIDIA's (NVIDIA RTX SDK license) and isn't
-included; NVIDIA, DLSS and DLAA are trademarks of NVIDIA Corporation.
+included; NVIDIA, DLSS, DLAA and Reflex are trademarks of NVIDIA Corporation. NVIDIA Reflex
+(`runtime/nvn/vulkan/reflex.c`) is adapted from [mkw-recomp](https://github.com/adriadam10/mkw-recomp)'s
+`vk_reflex.c` and `vk_reflex_frame.c` (MIT, © 2026 Adrià; the notice is in the file). Frame generation's shaders
+(`runtime/nvn/vulkan/framegen_glsl.h`) are mkw-recomp's too, after
+[SkyboundTotk](https://github.com/NotRexed/SkyboundTotk)'s (MIT, © 2026 Adrià, © 2026 NotRexed; the notice is in the
+file). DLSS Frame Generation (`dlaa.c` as well) follows mkw-recomp's `vk_temporal.c`; `nvngx_dlssg.dll` is NVIDIA's (same
+license as `nvngx_dlss.dll`) and isn't included either.

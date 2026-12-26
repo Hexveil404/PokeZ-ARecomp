@@ -9,6 +9,7 @@
 // What the two threads share, and how (the whole table is in record.c's header comment).
 #pragma once
 #include "vk.h"
+#include "vk_framegen.h"
 
 // Submissions in flight (exec.c's ring of Sub slots; the recorder's descriptor pools follow them). A frame is ~10
 // submissions with the render thread (LARECOMP_CHUNK_PASSES) plus the window's; with the game's frame fence waited
@@ -26,11 +27,12 @@ void rec_EndCommandBuffer(VkCommandBuffer cb);
 // Submits si (up to 2 command buffers, 1 wait, 2 signals; nothing chained). seq: the timeline value it signals, which
 // rec_submitted() reaches once the driver has it. dl_trace: LARECOMP_VK_DEVLOST_TRACE's dump runs on a device loss.
 void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq);
-// vkQueuePresentKHR(image of swapchain, after wait). The result reaches rec_present_recreate(); the wait inside the
-// driver (FIFO: until the display) is the recorder's, counted in g_vk_frame_waits[2]. present_id (VK_KHR_present_id, 0:
-// none): after a successful present, the recorder runs vk_present_watch(present_id) - vkWaitForPresentKHR needs the
+// vkQueuePresentKHR(p->image of p->swapchain, after p->wait). The result reaches rec_present_recreate(); the wait inside the
+// driver (FIFO: until the display) is the recorder's, counted in g_vk_frame_waits[2]. p->id (VK_KHR_present_id, 0:
+// none): after a successful present, the recorder runs vk_present_watch(p->id) - vkWaitForPresentKHR needs the
 // swapchain synchronised with the presents (device.c).
-void rec_QueuePresentKHR(VkSemaphore wait, VkSwapchainKHR swapchain, uint32_t image, uint64_t present_id);
+// With frame generation on (p->n) the recorder hands it to that presenter instead (fg_present.c).
+void rec_QueuePresentKHR(const FgPresent *p);
 bool rec_present_recreate(void);  // (and clears it) the last present asked for a new swapchain (OUT_OF_DATE / SUBOPTIMAL)
 
 // ---- descriptor sets (the translating thread only)
@@ -50,8 +52,11 @@ void rec_wait_submitted(uint64_t seq); // until the driver has submission seq (s
 void rec_wait_presents(uint64_t n);    // until the recorder made n presents (rec_presents_queued() counts them)
 uint64_t rec_presents_queued(void);
 // Everything queued so far is recorded and submitted (the translating thread): before vkDeviceWaitIdle, before
-// recording into a command buffer directly (ImGui), before using the queue outside the ring.
+// recording into a command buffer directly (ImGui). Not before anything that uses the queues: rec_idle.
 void rec_drain(void);
+// ... and what frame generation still had to show is shown (fg_present.c's threads present after the recorder): no thread
+// uses a queue until this one queues more. Before vkDeviceWaitIdle, before using the queue outside the ring.
+void rec_idle(void);
 void rec_drain_published(void);  // (any thread, exit) what the translating thread had published so far
 // Quitting (device.c backend_quit, after rq_stop; any thread): from now on the recorder makes no driver call - the
 // packets it still has or gets are dropped, so nothing is submitted or presented after the window closed - and this

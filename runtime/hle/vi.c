@@ -14,11 +14,13 @@ uint64_t g_native_window;
 
 static void *vsync_thread(void *arg) {
     (void)arg;
-    const uint64_t period = 16666667;
+    extern uint64_t za_vsync_period(void);  // (framepace.c: 1/60 s, or half a frame with Pokémon Z-A's fps_target)
+    uint64_t period = za_vsync_period();
     plat_thread_realtime(period);
     plat_thread_perf_core(PLAT_PERF_VSYNC);
     uint64_t next = plat_now_ns();
     for (;;) {
+        period = za_vsync_period();
         next += period;
         plat_sleep_until_ns(next);
         uint64_t now = plat_now_ns();

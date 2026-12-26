@@ -232,26 +232,28 @@ static bool tex_scalable(const NvnTexture *t) {
 // Shadow maps (square depth render targets, also arrays: Pokemon Z-A's cascades are 1024x1024 x 3) keep the game's size
 // at any render scale, so their texels get bigger on screen as the image gets sharper: soft, blocky shadow edges at
 // 1.5x-4x. F1 > Shadow resolution (shadow_resolution in the ini; LARECOMP_SHADOW_SCALE=<1-4> overrides it): they're
-// drawn at that many times the size instead, from the next start (the size is taken once, before the first one is
-// made). Shaders sample them with normalized coordinates (texel-based reads get the scale like the HD pack's textures:
+// drawn at that many times the size instead. A change is taken between two frames, and each map made anew at its next
+// use (tex_backend), as the screen's targets are at another output resolution. Shaders sample them with normalized coordinates (texel-based reads get the scale like the HD pack's textures:
 // renderer_texture_scale), and their passes' viewports follow it as for the scaled targets. A colour target drawn in
 // the same pass must have the same size (Z-A's: an 8-bit 1024x1024 x 3 next to the cascades - left as it was, only a
 // quarter of the bigger map was drawn), so square render-target arrays of 2-4 layers are scaled too, depth or not.
 // Z-A at 4x: 4096x4096 x 3, ~240 MB of GPU memory for the two (15 MB at the game's size); RTX 4060, 1.5x, the shadow
 // passes 3.1-3.4 -> 3.7 ms a frame. 1 (the game's size) by default.
+static uint8_t g_shadow_res;  // this frame's (0: before the first one)
+void renderer_shadow_frame(void) {  // (the present, with the frame's scale)
+    static int env = -1;
+    if (env < 0) { const char *e = getenv("LARECOMP_SHADOW_SCALE"); env = e ? atoi(e) : 0; }
+    int k = env ? env : g_settings.shadow_res;
+    g_shadow_res = (uint8_t)(k < 1 ? 1 : k > 4 ? 4 : k);
+}
 static float tex_shadow_scale(const NvnTexture *t) {
-    static int k = -1;
-    if (k < 0) {
-        const char *e = getenv("LARECOMP_SHADOW_SCALE");
-        k = e ? atoi(e) : g_settings.shadow_res;
-        if (k < 1) k = 1;
-        if (k > 4) k = 4;
-    }
+    if (!g_shadow_res) renderer_shadow_frame();
+    int k = g_shadow_res;
     if (k == 1 || !(t->flags & 8) || t->samples > 1 || t->width != t->height || t->width < 256 || t->width * k > 8192) return 1;
     bool array = t->target == 4 && t->depth >= 2 && t->depth <= 4;
     if (!array && !(t->target == 1 && renderer_format_is_depth(t->format))) return 1;
     static int nlog;
-    if (nlog++ < 4) LOG("[vk] shadow map %s %ux%u (%u layers) drawn at %ux%u\n", renderer_format_is_depth(t->format) ? "depth" : "colour", t->width, t->height, t->target == 4 ? t->depth : 1,
+    if (nlog++ < 12) LOG("[vk] shadow map %s %ux%u (%u layers) drawn at %ux%u\n", renderer_format_is_depth(t->format) ? "depth" : "colour", t->width, t->height, t->target == 4 ? t->depth : 1,
                         t->width * k, t->height * k);
     return (float)k;
 }
@@ -492,6 +494,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         ai.flags = 0;
         r = vmaCreateImage(g_vk.vma, &ci, &ai, &b->image, &b->mem, NULL);
     }
+    if (r != VK_SUCCESS && b->shadow_k > 1) {  // (F1 > Shadow resolution raised with the video memory full: the game's own size)
+        LOG("[vk] no memory for a shadow map of %ux%u (%d): drawn at the game's size\n", ci.extent.width, ci.extent.height, r);
+        b->shadow_k = 1;
+        create_image(t, b);
+        return;
+    }
     if (r != VK_SUCCESS) {
         // (the Vulkan side too: a driver can refuse a format / usage / tiling combination with "out of device memory",
         // issue #45 - a GTX 1060 failing a 1920x1080 image with plenty of memory free)
@@ -618,12 +626,21 @@ static TexBackend *tex_backend(NvnTexture *t) {
             destroy_image(b);
             create_image(t, b);
         }
+        if (b->shadow_of != g_shadow_res) {  // F1 > Shadow resolution changed: a shadow map is made anew
+            float k = tex_shadow_scale(t);
+            b->shadow_of = g_shadow_res;
+            if (k != b->shadow_k) {
+                destroy_image(b);
+                b->shadow_k = k;
+                create_image(t, b);
+            }
+        }
         return b;
     }
     vk_collect_dead();
     b = calloc(1, sizeof *b);
     b->scalable = tex_scalable(t);
-    b->shadow_k = tex_shadow_scale(t);
+    b->shadow_k = tex_shadow_scale(t), b->shadow_of = g_shadow_res;
     create_image(t, b);
     t->backend = b;
     live_add(t, b);
@@ -651,10 +668,11 @@ void backend_texture_destroyed(NvnTexture *t) {
 
 // Reboot (device.c backend_reset; GPU idle): every game texture and its views go. A backend whose texture no longer
 // exists (or names another backend) is released on its own, its texture not touched.
-static void hd_prompts_reset(void);
+static void hd_prompts_reset(void), hd_pack_reset(void);
 void vk_textures_reset(void) {
     int n = g_nlive, stale = 0;
     hd_prompts_reset();
+    hd_pack_reset();
     extern void vk_alias_reset(void);
     extern bool nvn_texture_exists(NvnTexture *t);
     vk_alias_reset();
@@ -682,8 +700,10 @@ void vk_textures_reset(void) {
 // instead (any size; RGBA8, mipmaps made here), the shaders told its size over the game's as for render targets at the
 // internal resolution (texel fetches and size queries stay in the game's units). Textures the game rewrites go back to
 // its own data. Setting tex_hd = 0 / LARECOMP_TEX_HD=0: packs off; F1 > Textures switches them while playing.
-// A pack texture can also be <hash>.dds (BC7 / BC1 / BC3 with its mip levels, as tools/za/hd_pack.py makes them):
-// smaller in GPU memory and quicker to load than a PNG, and preferred when both are there.
+// A pack texture can also be <hash>.dds (BC7 / BC1 / BC3, or BC4 / BC5 for the UI's one and two channel shapes, with its
+// mip levels, as tools/za/hd_pack.py makes them): smaller in GPU memory and quicker to load than a PNG, and preferred
+// when both are there. A BC4 / BC5 one has the game texture's own channels: the view's swizzle (white + the shape as
+// alpha, for most of the UI) applies to it as to the game's.
 // The same way, whatever the HD setting: the game's own button icons relabelled for the prompts' style
 // (textures/prompts/<style>, runtime/hle/pl.c pl_prompt_set; made by tools/za/prompt_textures.py), ahead of the pack.
 static int hd_on = -1, hd_dump = -1;
@@ -708,6 +728,10 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
     snprintf(s->fold[me], sizeof s->fold[me], "%s", dir);
     char (*sub)[400] = malloc(64 * sizeof *sub);  // (heap: the render thread's stack is small)
     int nsub = 0;
+    // textures/hd/made, the pack made on this PC (tools/za/hd_pack.py), comes after the player's own: for a texture in
+    // two folders the first one found is used, and by name it stood before most (textures/hd/MyPack)
+    const bool made = depth == 0 && s == &hd_sets[1];
+    bool last = false;
     for (struct dirent *de; (de = readdir(d));) {
         unsigned long long h;
         char ext[8] = "";
@@ -716,6 +740,7 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
             (*e)[s->n++] = (HdEnt){h, me};
             continue;
         }
+        if (made && !strcasecmp(de->d_name, "made")) { last = true; continue; }
         if (!sub || de->d_name[0] == '.' || depth >= 4 || nsub == 64) continue;
         char p[400];
         struct stat st;
@@ -725,6 +750,8 @@ static void hd_scan_dir(HdSet *s, const char *dir, int depth, HdEnt **e, int *ca
     closedir(d);
     for (int i = 0; i < nsub; i++) hd_scan_dir(s, sub[i], depth + 1, e, cap);
     free(sub);
+    char p[400];
+    if (last && snprintf(p, sizeof p, "%s/made", dir) < (int)sizeof p) hd_scan_dir(s, p, depth + 1, e, cap);
 }
 
 static void hd_scan(HdSet *s, const char *dir) {
@@ -774,6 +801,9 @@ static void hd_init(void) {
     if (hd_on) hd_scan(&hd_sets[1], "textures/hd");
 }
 
+// (F1: the textures the HD pack has; 0: none installed, -1: not looked for yet)
+int vk_tex_hd_count(void) { return hd_on > 0 ? hd_sets[1].n : -1; }
+
 static const HdSet *hd_find(uint64_t h) {
     for (int i = 0; i < (hd_on > 0 ? 2 : 1); i++)
         if (hd_sets[i].n && bsearch(&h, hd_sets[i].h, hd_sets[i].n, sizeof h, hd_cmp)) return &hd_sets[i];
@@ -788,6 +818,16 @@ static void hd_prompts_reset(void) {
     hd_prompts_ready = false;
     hd_prompts_set[0] = 0;
 }
+// Reboot: textures/hd is looked through again at the first texture - the start screen can make or remove a pack
+// (runtime/ui/launcher_hdpack.h). The reader's queue has its own copies of the folders' names
+static void hdc_reset(void);
+static void hd_pack_reset(void) {
+    hdc_reset();
+    HdSet *s = &hd_sets[1];
+    free(s->h), free(s->f), free(s->fold);
+    memset(s, 0, sizeof *s);
+    hd_on = -1;
+}
 static bool hd_prompt_listed(uint64_t h) { return hd_sets[0].n && bsearch(&h, hd_sets[0].h, hd_sets[0].n, sizeof h, hd_cmp); }
 
 // plain 2D colour textures the game fills from the CPU (not render targets, video frames or linear / changing ones)
@@ -801,8 +841,8 @@ static bool hd_candidate(const NvnTexture *t, const TexBackend *b) {
 // (buf + off, total bytes), or a .png's RGBA8 pixels, tightly packed (png: mip levels made on the GPU)
 typedef struct { uint8_t *buf; uint64_t off, total; uint32_t w, h, levels, bpb; VkFormat vf; bool png; } HdData;
 
-// A .dds pack texture: block-compressed, every mip level in the file (DX10 header: BC7 / BC1 / BC3, sRGB or not; or
-// the legacy DXT1 / DXT5 codes). False: no such file (quietly), or not one we can use (logged)
+// A .dds pack texture: block-compressed, every mip level in the file (DX10 header: BC7 / BC1 / BC3, sRGB or not, BC4 /
+// BC5; or the legacy DXT1 / DXT5 / ATI1 / ATI2 codes). False: no such file (quietly), or not one we can use (logged)
 static bool hd_read_dds(const char *path, HdData *o) {
     FILE *f = fopen(path, "rb");
     if (!f) return false;
@@ -822,6 +862,8 @@ static bool hd_read_dds(const char *path, HdData *o) {
     if (!memcmp(&fourcc, "DX10", 4)) { memcpy(&dxgi, d + 128, 4); off = 148; }
     else if (!memcmp(&fourcc, "DXT1", 4)) dxgi = 71;
     else if (!memcmp(&fourcc, "DXT5", 4)) dxgi = 77;
+    else if (!memcmp(&fourcc, "ATI1", 4) || !memcmp(&fourcc, "BC4U", 4)) dxgi = 80;
+    else if (!memcmp(&fourcc, "ATI2", 4) || !memcmp(&fourcc, "BC5U", 4)) dxgi = 83;
     VkFormat vf;
     uint32_t bpb = 16;
     switch (dxgi) {
@@ -831,9 +873,15 @@ static bool hd_read_dds(const char *path, HdData *o) {
     case 72: vf = VK_FORMAT_BC1_RGBA_SRGB_BLOCK; bpb = 8; break;
     case 77: vf = VK_FORMAT_BC3_UNORM_BLOCK; break;
     case 78: vf = VK_FORMAT_BC3_SRGB_BLOCK; break;
+    case 80: vf = VK_FORMAT_BC4_UNORM_BLOCK; bpb = 8; break;
+    case 83: vf = VK_FORMAT_BC5_UNORM_BLOCK; break;
     default: free(d); LOG("[tex] %s: unsupported DDS format %u\n", path, dxgi); return false;
     }
     if (!levels) levels = 1;
+    if (!w || !hh || w > 16384 || hh > 16384) { free(d); LOG("[tex] %s: %u x %u is no size for a texture\n", path, w, hh); return false; }
+    uint32_t most = 1;
+    while (w >> most || hh >> most) most++;
+    if (levels > most) levels = most;  // (more than the size has: a damaged header)
     uint64_t total = 0;
     for (uint32_t lv = 0; lv < levels; lv++) {
         uint32_t lw = w >> lv ? w >> lv : 1, lh = hh >> lv ? hh >> lv : 1;
@@ -872,6 +920,13 @@ static bool hd_read(uint64_t h, const char *folder, HdData *o) {
 static bool hd_apply(NvnTexture *t, TexBackend *b, uint64_t h, const HdData *d) {
     uint32_t w = d->w, hh = d->h, levels = d->levels;
     VkFormat vf = d->vf;
+    if (!d->png) {  // sRGB or not as the game's own texture (the same bytes can be both: one file for the two)
+        static const VkFormat pair[][2] = {{VK_FORMAT_BC7_UNORM_BLOCK, VK_FORMAT_BC7_SRGB_BLOCK},
+                                           {VK_FORMAT_BC1_RGBA_UNORM_BLOCK, VK_FORMAT_BC1_RGBA_SRGB_BLOCK},
+                                           {VK_FORMAT_BC3_UNORM_BLOCK, VK_FORMAT_BC3_SRGB_BLOCK}};
+        for (int i = 0; i < 3; i++)
+            if (vf == pair[i][0] || vf == pair[i][1]) { vf = pair[i][vk_format_is_srgb(fmt_of(t->format).vf)]; break; }
+    }
     if (d->png) {
         levels = 1;
         for (uint32_t m = w > hh ? w : hh; m > 1; m >>= 1) levels++;
@@ -950,7 +1005,8 @@ typedef struct { uint64_t h; int state; HdData d; uint64_t last_use, req_ns; } H
 static HdCacheEnt *hdc;
 static uint32_t hdc_cap, hdc_used;
 static uint64_t hdc_bytes;  // the images held (READY)
-typedef struct { uint64_t h; char folder[400]; } HdReq;
+static uint32_t hdc_gen;    // (one more at each hdc_reset: an image asked for before it is let go when read)
+typedef struct { uint64_t h; uint32_t gen; char folder[400]; } HdReq;
 #define HDQ_CAP 1024
 static HdReq hdq[HDQ_CAP];
 static uint32_t hdq_head, hdq_n;
@@ -990,6 +1046,19 @@ static HdCacheEnt *hdc_get(uint64_t h, bool add) {  // (hdc_lock held)
     }
     return NULL;
 }
+// Reboot (the uploading thread is idle): the images are those of the pack as it was, and the table was made for its size.
+// Kept, a small pack's was too small for the 8900 textures of a whole one made since: past 768 all were read at the
+// upload, with a stutter each, until ZA Recomp was started again
+static void hdc_reset(void) {
+    pthread_mutex_lock(&hdc_lock);
+    for (uint32_t i = 0; hdc && i < hdc_cap; i++)
+        if (hdc[i].state == HDC_READY) free(hdc[i].d.buf);
+    free(hdc);
+    hdc = NULL, hdc_cap = hdc_used = 0, hdc_bytes = 0;
+    hdq_head = hdq_n = 0, hdc_gen++;
+    hd_wait_n = 0;
+    pthread_mutex_unlock(&hdc_lock);
+}
 static void *hd_worker(void *arg) {
     (void)arg;
     for (;;) {
@@ -1001,7 +1070,7 @@ static void *hd_worker(void *arg) {
         HdData d;
         bool ok = hd_read(r.h, r.folder, &d);
         pthread_mutex_lock(&hdc_lock);
-        HdCacheEnt *e = hdc_get(r.h, false);
+        HdCacheEnt *e = r.gen == hdc_gen ? hdc_get(r.h, false) : NULL;
         if (e && e->state == HDC_QUEUED) {
             e->state = ok ? HDC_READY : HDC_FAILED;
             if (ok) {
@@ -1023,7 +1092,7 @@ static void hd_queue_read(HdCacheEnt *e, uint64_t h) {  // (hdc_lock held; the q
     }
     if (hdq_n == HDQ_CAP) return;
     HdReq *r = &hdq[(hdq_head + hdq_n) % HDQ_CAP];
-    r->h = h;
+    r->h = h, r->gen = hdc_gen;
     snprintf(r->folder, sizeof r->folder, "%s", hd_folder(&hd_sets[1], h));
     hdq_n++;
     e->state = HDC_QUEUED, e->req_ns = plat_now_ns();

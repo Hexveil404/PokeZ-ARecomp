@@ -34,7 +34,7 @@ If the AppImage won't start with a FUSE error, install your distribution's `fuse
 
 ### FSR 3.1 (Linux)
 
-F1 > Video > Temporal anti-aliasing > **AMD FSR 3.1** works without any file: AMD's FSR 3.1.4 source is built in
+F1 > Display > Upscaling > **AMD FSR 3.1** works without any file: AMD's FSR 3.1.4 source is built in
 (`third_party/fsr3`, from the FidelityFX SDK 1.1.4). If it can't start, FSR 2 is used and the log says why. On AMD cards FSR
 2 and 3.1 run their shaders in 16 bits where AMD's code has them: `LARECOMP_FSR_FP16=0` turns that off, `=1` turns it on for
 other cards.
@@ -276,7 +276,7 @@ player's own packages (base game + update).
 
 ### Known limitations and untested
 - Not yet tested: DualShock 4 and other controllers (rumble / LEDs / gyro need access to `/dev/hidraw*`, usually
-  Steam's udev rules), saving and loading, mods, other GPUs (AMD / NVIDIA desktop), long sessions, and the AppImage's
+  Steam's udev rules), saving and loading, mods, desktop GPUs of AMD and Intel, and the AppImage's
   own full setup flow ("Prepare the game": zaimport + lasgen + zig inside the app; it picks
   `min(cores, RAM GB - 2)` jobs, 5 on an 8 GB machine).
 - `za-default.ini` sets `resolution = 1.5x`, chosen for dedicated GPUs; on an integrated one `match` ran about 50 %

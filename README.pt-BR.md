@@ -36,6 +36,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - [Saves](#saves)
 - [Mods](#mods)
 - [Multiplayer (teste)](#multiplayer-teste)
+- [DirectX 12](#directx-12)
 - [Solução de problemas](#solução-de-problemas)
 - [Compilando o código-fonte](#compilando-o-código-fonte)
 - [Ferramentas de desenvolvimento](#ferramentas-de-desenvolvimento)
@@ -56,22 +57,35 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
-- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa
+- Upscaling: NVIDIA DLSS em placas RTX, AMD FSR 2 e 3.1 em qualquer placa. O jogo desenha menos pixels e o upscaler
+  reconstrói a imagem, com mais FPS, principalmente em 1440p e 4K. O DLSS precisa do `nvngx_dlss.dll` da NVIDIA (não incluído) ao
+  lado do `lasrecomp.exe` (Linux: veja [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
+- AMD FSR 4.1.2 no Linux com um provedor FidelityFX fornecido por você (RDNA4; veja
+  [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
+- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa, ajustada à janela com o AMD FSR 1
 - Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
-  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja [docs/linux.md](docs/linux.md))
+  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
+  [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
 
-**Gráficos** (todos opcionais, desligados por padrão)
-- Upscaling com AMD FSR 1, anti-aliasing com SMAA ou AMD FSR 2 (temporal), nitidez
-- AMD FSR 3.1 (temporal), no Windows e no Linux
-- AMD FSR 4.1.2 temporal opcional no Linux com um provedor FidelityFX fornecido pelo usuário (RDNA4; veja
-  [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
+**Imagem**
+- Uma imagem realmente larga em telas 21:9 e 32:9 (32:9 com **Proporção: Auto**), e mais alta em 16:10 e 4:3: o jogo
+  mostra mais do mundo e nada é esticado. Você escolhe até onde o HUD vai para as bordas
+- Campo de visão de 60 a 110 graus (o jogo usa 66)
 - Saída HDR (HDR10 / scRGB)
-- Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela), sombras do sol suaves, sombras
-  de contato e reflexos na água
+- As fotos tiradas no modo de foto do jogo são salvas como arquivos PNG em `screenshots/`
+
+**Gráficos** (todos opcionais; a maioria vem desligada)
+- Predefinições (Médio, Alto, Ultra) que ajustam a maioria destas opções juntas, ou cada uma sozinha
+- Anti-aliasing com AMD FSR ou NVIDIA DLAA em resolução total (**Modo do upscaling: AA nativo**), ou SMAA, e nitidez
+- Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela), sombras do sol suaves e sombras de contato
+- Reflexos, profundidade e cáusticas na água, e uma cor mais viva
 - Sombras mais nítidas (mapa de sombras em resolução maior) e filtragem de texturas de alta qualidade
+- Distâncias maiores: até onde as coisas são desenhadas, a que distância pessoas e Pokémon aparecem (com até 40 ao mesmo
+  tempo em vez de 20 na versão 2.0.2 do jogo), a que distância a cidade e as zonas selvagens carregam com detalhe, e modelos sempre detalhados
+- A profundidade de campo e o bloom do próprio jogo podem ser desligados (versão 2.0.2 do jogo)
 - Pacotes de texturas HD (`textures/hd/`), e um feito no seu PC com seus próprios arquivos do jogo (Configurações >
   Avançado, Windows e Linux)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas cujo driver Vulkan trava o jogo (veja
@@ -79,14 +93,20 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Controles**
 - Qualquer controle do SDL3: Xbox, PlayStation (DualShock 4 / DualSense), Switch Pro, Steam Deck e outros
-- Teclado e mouse, com câmera pelo mouse
+- Teclado e mouse, com câmera pelo mouse. **Controles > Mouse > Câmera direta** (desligada por padrão, versão 2.0.2 do
+  jogo) gira a câmera direto com o mouse em vez de imitar um analógico
 - Todos os botões e teclas podem ser remapeados; os ícones dos botões seguem o seu controle (Xbox, PlayStation,
   Nintendo, Steam Deck, teclado)
-- Golpes por posição e encaixe do analógico direito no eixo
+- Golpes por posição, encaixe do analógico direito no eixo, e um toque no analógico direito troca o alvo no modo foco
+- Um primeiro passo mais rápido (versão 2.0.2 do jogo, desligado por padrão): o jogador se move no mesmo quadro que lê o
+  analógico. Coloque `first_step = 1` no `larecomp.ini`
 
 **Tela inicial**
 - Prepara o jogo a partir dos seus arquivos e compila uma única vez no seu PC
-- Gerenciador de mods (mods de romfs), importação / exportação de saves e backups
+- Escolhe as configurações de vídeo para o seu PC no primeiro início
+- Gerenciador de mods (mods de romfs), importação / exportação de saves e backups, perfis com saves e configurações próprios
+- Faz o pacote de texturas HD e grava uma sessão para relatar um bug. No Windows, também atualiza o ZA Recomp ou volta a
+  uma versão anterior
 - Inglês e português (Brasil)
 
 ## Requisitos
@@ -108,7 +128,8 @@ No Mac, use o [MonZaMac](https://github.com/lucabravi/MonZaMac), do
 
 **Como foi medido:** a partir dos `play.log` que os jogadores anexaram nas issues deste repositório (dezembro de 2026:
 310 logs, 45 PCs diferentes que jogaram pelo menos 5 minutos no mundo do jogo). Cada log registra a CPU, a RAM, a GPU e
-o driver do PC, e o FPS a cada 2 segundos; menus e telas de carregamento ficam de fora. Muitos PCs aparecem com
+o driver do PC, e o FPS a cada 2 segundos; menus e telas de carregamento ficam de fora. Os logs são de versões anteriores
+à v0.1.34, que deixou o jogo e várias opções gráficas mais rápidos. Muitos PCs aparecem com
 exatamente 30 FPS porque o FPS estava limitado a 30 (pelo jogador ou pelas configurações recomendadas), então nesses
 casos 30 é o que foi pedido, não necessariamente o limite da máquina.
 
@@ -126,8 +147,7 @@ Abaixo de 30 FPS nos logs: Radeon Vega integradas com pouca memória de vídeo r
 5700G: 26-27 FPS), Ryzen 5 7520U (~24 FPS), Intel HD Graphics 620 (~16 FPS) e a opção DirectX 12 em gráficos integrados
 AMD (~9 FPS).
 
-Problemas conhecidos em parte desse hardware: o FPS caindo em sessões longas em GPUs AMD (#340), o mundo escuro na Intel
-HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plus (#378).
+Problemas conhecidos em parte desse hardware: o mundo escuro na Intel HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plus (#378).
 
 ## Instalação
 
@@ -190,8 +210,10 @@ quiser e abra `./zarecomp`), e prepare o jogo como no passo 3 abaixo. Senão, vo
 scripts fazem tudo).
 
 **Testado até agora:** Linux Mint 22.3 com GPU integrada Intel UHD e 8 GB de RAM, Pokémon Legends: Z-A 2.0.2. Cutscenes,
-áudio e movimentação funcionam; nessa GPU integrada as cenas 3D rodam a cerca de 15-26 fps (menus a 60). Controles,
-saves, mods, outras GPUs e sessões longas ainda não foram testados - relatos são bem-vindos.
+áudio e movimentação funcionam; nessa GPU integrada as cenas 3D rodam a cerca de 15-26 fps (menus a 60). Depois disso
+também um Steam Deck OLED (modo desktop, mais de 95 minutos de jogo, a maior parte com comandos gravados) e um notebook
+com uma NVIDIA RTX 3060, incluindo o upscaling por DLSS. Placas AMD de desktop, Intel Arc e mods foram pouco testados:
+relatos são bem-vindos.
 
 **Precisa de:** uma distribuição 64 bits com glibc 2.35 ou mais nova (Ubuntu 22.04+, Linux Mint 21+, Debian 12, Fedora,
 Arch...), driver Vulkan 1.3 (Mesa ou o da NVIDIA), CPU com AVX2, 8 GB de RAM e cerca de 12 GB livres. Os comandos abaixo
@@ -376,8 +398,9 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
 - **Como funciona**: usa o Dozen do [Mesa](https://mesa3d.org) (uma implementação de Vulkan sobre o Direct3D 12),
   compilado com as correções para este jogo e incluído na pasta `dx12`, mais o Agility SDK do Direct3D 12 na pasta
   `D3D12`. Mantenha as duas pastas ao lado do `lasrecomp.exe`.
-- **Situação**: novo e experimental. Numa RTX 4060 Ti ele desenha a mesma imagem que o Vulkan, na mesma velocidade;
-  ainda não foi testado em placas AMD nem Intel - conte pra gente como roda na sua.
+- **Situação**: experimental, e pensado para placas AMD. Em placas NVIDIA e Intel o jogo volta sozinho para o Vulkan e diz
+  por quê: ele congelou numa RTX 4050 Laptop e desenhou os modelos errados numa Intel Arc. `LARECOMP_DX12=1` no ambiente
+  mantém o DirectX 12 mesmo assim. O DLSS e a geração de quadros precisam do Vulkan. Em gráficos integrados AMD ele foi lento (cerca de 9 fps no log de um jogador).
 - **Primeiro início**: o primeiro início no DirectX 12 prepara uma vez os shaders que você já viu no jogo (pode levar
   alguns minutos); depois disso leva menos de um segundo.
 - **Logs**: o `logs/play.log` tem uma linha `graphics API: DirectX 12 (Dozen, ...)` quando ele está ligado.
@@ -397,7 +420,11 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
   era ligado. O renderizador agora ativa o recurso promovido `VK_EXT_extended_dynamic_state` em dispositivos RADV 1.3,
   o que faz o RADV inicializar o cache. Mesa 26.2.6 (estável) e o mesa-git atual funcionam; não é preciso voltar para
   o driver estável. Veja [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Fps baixo**: diminua a Resolução ou ponha em Dinâmica, e desligue os recursos gráficos opcionais.
+- **Fps baixo**: ligue **F1 > Tela > Upscaling** (DLSS em placas RTX, senão FSR 3.1) ou diminua a qualidade dele, depois
+  desligue os recursos gráficos opcionais ou escolha uma **Predefinição gráfica** mais baixa. O texto de ajuda da maioria
+  das opções diz quanto elas custam.
+- **O DLSS ou a geração de quadros dele não funciona**: o menu F1 diz qual arquivo falta ou por que a placa não
+  consegue. Coloque o arquivo ao lado do `lasrecomp.exe` e abra o jogo de novo.
 - **Relatar um bug**: [abra uma issue](https://github.com/Hexveil404/PokeZ-ARecomp/issues) com a sua GPU, a versão do
   driver, a versão do jogo e o `logs/play.log`.
 

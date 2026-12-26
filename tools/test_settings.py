@@ -60,7 +60,8 @@ with tempfile.TemporaryDirectory() as directory:
                                ('1', ['deck-dock'], shipped), ('0', ['other-4k'], 'resolution = auto\nvideo_recommended = done\n')]:
         if before:
             ini.write_text(before)
-        subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck), check=True, capture_output=True)
+        for more in [{}, {'LARECOMP_VIDEO_PROFILE': 'steam deck'}] if mode == ['other-4k'] else [{}]:  # (also with the Deck's profile)
+            subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck, **more), check=True, capture_output=True)
         count += 1
     # its Resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays
     own, tv = '1280x800@90', '3840x2160@60'

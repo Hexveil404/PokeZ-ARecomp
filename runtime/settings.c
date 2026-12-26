@@ -945,6 +945,7 @@ void settings_deck_leave(void) {
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
         s->present_fifo = b->present_fifo, s->frame_generation = b->frame_generation;
         s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode;
+        deck_follow();  // (docked or undocked since)
     }
     g_deck_have = false;
 }

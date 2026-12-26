@@ -89,6 +89,14 @@ int main(int argc, char **argv) {
         assert(g_settings.res_mode == RES_MATCH && g_video_rec.w == 1280);
         settings_video_display(3840, 2160);
         assert(g_settings.res_mode == 1 && g_default_res_mode == 1 && settings_deck_matches() && settings_video_matches_recommended(true));
+        assert(g_video_rec.size == 1 && g_video_rec.w == 3840 && g_video_rec.h == 2160);  // (what the start screen's question shows)
+        g_settings.aspect = ASPECT_4_3;  // (a box in the display counts, not all of it: 1067x800 of 1920x800)
+        settings_video_display(1920, 800);
+        assert(g_settings.res_mode == RES_MATCH && g_video_rec.w == 1067);
+        g_settings.aspect = ASPECT_AUTO;
+        settings_video_display(1280, 800);
+        settings_deck_enter(), settings_video_display(3840, 2160), settings_deck_leave();  // (the preset's row left on the TV)
+        assert(g_settings.res_auto && g_settings.res_mode == 1);
         settings_video_display(1280, 800);
         assert(g_settings.res_mode == RES_MATCH && settings_deck_matches());
         g_settings.res_mode = RES_X15, g_settings.res_auto = false;  // (picked in F1)

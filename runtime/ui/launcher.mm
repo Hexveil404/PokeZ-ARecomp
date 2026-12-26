@@ -948,6 +948,8 @@ static void xbox_layout_before_play(void) {
 // Full-detail models, Draw, Appear and Loading distance: game version 2.0.2 has them at once, without files
 // (runtime/hle/detail.c, distances.c)
 static bool options_by_files(void) {
+    // (the runtime's own file fallbacks forced: the files must be there for it, as on other versions)
+    if (getenv("LARECOMP_DETAIL_FILES") || getenv("LARECOMP_DISTANCES_FILES")) return true;
     uint8_t id[8];
     const char *v = read_build_id(g_root + "/exefs/main", id) ? build_version(id) : NULL;
     return !v || strcmp(v, "2.0.2");

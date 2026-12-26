@@ -269,7 +269,8 @@ bool vk_dlssg_wanted(void) {
     static int wanted = -1;
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLSSG");
-        wanted = !(e && !atoi(e)) && g_settings.fg_engine != FG_ENGINE_BUILTIN && DLSSG_THERE;
+        wanted = !(e && !atoi(e)) && g_settings.frame_generation >= 2 && g_settings.fg_engine != FG_ENGINE_BUILTIN && DLSSG_THERE;
+        // (frame generation off: NGX and DLSS-G's device extensions stay out of the start; turning it on asks for a restart)
     }
     return wanted;
 }

@@ -582,10 +582,10 @@ extern "C" bool vk_taa_upscaling(void);
 // The model of DLSS (upscaling) and DLAA, by NVIDIA's names; applies at once (dlaa.c makes the feature again)
 static void dlss_model_choice(void) {
     static const int presets[] = {0, 6, 11, 13, 12};
-    int m = 2;
+    int m = 0;
     for (int i = 0; i < 5; i++) if (g_settings.dlss_model == presets[i]) m = i;
     const char *ms[] = {TR("Auto (chosen by DLSS)", "Auto (escolhido pelo DLSS)"), "F (DLSS 3)", "K (DLSS 4)", "M (DLSS 4.5)", "L (DLSS 4.5)"};
-    if (opt_choice(TR("DLSS model", "Modelo do DLSS"), &m, ms, 5, 2,
+    if (opt_choice(TR("DLSS model", "Modelo do DLSS"), &m, ms, 5, 0,
                    TR("Which of NVIDIA's AI models DLSS and DLAA use. F is the oldest and lightest, M and L are the "
                       "newest and heaviest, above all on RTX 20 and 30 cards. Auto lets DLSS choose, currently K for "
                       "Quality, Balanced and DLAA, M for Performance and L for Ultra Performance.\n"

@@ -4182,7 +4182,9 @@ static void resolve_feedback(Prog *pr) {
                 if (t->width && t->height) ew = (uint32_t)ceilf(ew * (float)src->width / t->width), eh = (uint32_t)ceilf(eh * (float)src->height / t->height);
                 Snap *sp = NULL;
                 for (int k = 0; k < nsnaps; k++) if (snaps[k].key == t) sp = &snaps[k];
-                if (region && sp && ew && eh) {
+                // (Direct3D 12 copies depth only whole: CopyTextureRegion takes no box there, and Dozen passes ours on)
+                bool whole = g_vk.dozen && (src->aspect & VK_IMAGE_ASPECT_DEPTH_BIT);
+                if (region && !whole && sp && ew && eh) {
                     if (ew > sp->reg_w) sp->reg_w = ew;
                     if (eh > sp->reg_h) sp->reg_h = eh;
                     if (sp->reg_w < cw) cw = sp->reg_w;

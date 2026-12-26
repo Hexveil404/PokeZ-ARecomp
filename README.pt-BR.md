@@ -61,7 +61,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
-  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe`
+  `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja [docs/linux.md](docs/linux.md))
 
 **Gráficos** (todos opcionais, desligados por padrão)
 - Upscaling com AMD FSR 1, anti-aliasing com SMAA ou AMD FSR 2 (temporal), nitidez

@@ -24,9 +24,15 @@ bool vk_dlaa_stopped(void);
 enum {
     DLAA_WHY_NOT_STARTED,  // not asked for at the start: from the next one
     DLAA_WHY_DX12, DLAA_WHY_CARD /* not NVIDIA's */, DLAA_WHY_NO_DRIVER /* no NGX core */, DLAA_WHY_DRIVER_DLL,
-    DLAA_WHY_MODEL /* nvngx_dlss.dll was missing or damaged at the start */, DLAA_WHY_REFUSED
+    DLAA_WHY_MODEL /* nvngx_dlss.dll (Linux: its .so) was missing or damaged at the start */, DLAA_WHY_REFUSED
 };
 int vk_dlaa_why(unsigned *code, bool *driver_old);
+#ifdef __linux__
+// Linux: is NVIDIA's library (either, <name>.<version>) in one of the folders they are looked for in, now?
+#define DLSS_SO "libnvidia-ngx-dlss.so"
+#define DLSSG_SO "libnvidia-ngx-dlssg.so"
+bool vk_dlaa_file_there(const char *name);
+#endif
 // The caller threw away the command buffer slot's last vk_dlaa_record went into: its feature is made again when needed
 void vk_dlaa_drop(int slot);
 // Once a frame; scene: DLSS is what resolves the scene now. Lets go of features not in use
@@ -35,10 +41,11 @@ void vk_dlaa_idle(bool scene);  // (and of frame generation's, not used for ten 
 // (f->reactive unused); false: not done (logged)
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 
-// ---- DLSS Frame Generation, the engine "dlss" of framegen.c: Windows, an NVIDIA card that has it (RTX 40 and newer), and
-// nvngx_dlssg.dll next to lasrecomp.exe (NVIDIA's file, not ours to ship). It needs NGX up at the start as DLAA does, so NGX
-// is brought up for it whenever the file is there and F1 > Frame generation engine isn't Built-in: then F1 can turn it on
-// while playing. LARECOMP_DLSSG=0: never.
+// ---- DLSS Frame Generation, the engine "dlss" of framegen.c: an NVIDIA card that has it (RTX 40 and newer), and
+// nvngx_dlssg.dll next to lasrecomp.exe (NVIDIA's file, not ours to ship; Linux: DLSSG_SO, where the model's library is
+// looked for. Written without such a card: tried on an RTX 3060, where NGX answers that it isn't supported). It needs NGX up
+// at the start as DLAA does, so NGX is brought up for it whenever the file is there and F1 > Frame generation engine isn't
+// Built-in: then F1 can turn it on while playing. LARECOMP_DLSSG=0: never.
 bool vk_dlssg_wanted(void);
 int vk_dlssg_most(void);      // how many frames it can make between two of the game's (RTX 40: 1); 0: it doesn't run
 int vk_dlssg_card(void);      // the same, also after it stopped

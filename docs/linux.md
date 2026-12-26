@@ -57,6 +57,11 @@ from NVIDIA's DLSS SDK (`lib/Linux_x86_64/rel/` in https://github.com/NVIDIA/DLS
 device is made, so the first choice of DLAA or DLSS applies from the next start; the log says
 `[dlaa] NGX up; DLSS available` when it runs. `LARECOMP_NGX_LOG=1` adds NGX's own log lines.
 
+F1 > Video > Frame generation works on every card with the built-in engine. For **Frame generation engine > NVIDIA DLSS**
+(RTX 40 and newer), put `libnvidia-ngx-dlssg.so.<version>` from the same folder of NVIDIA's DLSS SDK next to the other
+one and restart the game; the log then says `[dlssg] available`. This has not been tried on an RTX 40 card on Linux yet:
+where it doesn't start, F1 says why and the built-in engine makes the frames.
+
 ## Building from source
 Ubuntu / Debian packages (other distributions: the same libraries under their names). SDL3 must be 3.4 or newer
 (LAS Recomp loads and saves PNGs through it); where the distribution ships an older one (Debian 13 has 3.2), build SDL3

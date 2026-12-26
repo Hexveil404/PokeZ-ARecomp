@@ -74,15 +74,14 @@ extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Tempo
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
 extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
-#ifdef _WIN32
-#define DLSS_FILE "nvngx_dlss.dll"
-#else
-#define DLSS_FILE "libnvidia-ngx-dlss.so.*"
-#endif
 extern "C" bool vk_fsr4_available(void);
 #ifdef _WIN32
 #include "../dll_check.h"
+#endif
+#ifndef __APPLE__
 #include "../nvn/vulkan/vk_dlaa.h"  // (vk_dlaa_why)
+#endif
+#ifdef _WIN32
 #include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
 extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
 #endif
@@ -790,6 +789,90 @@ static void dx12_note(void) {
                            : TR("It needs a game restart.", "Precisa reiniciar o jogo."));
     problem_note(text);
 }
+#elif defined(__linux__)
+static void problem_note(const char *text) {
+    static std::vector<std::string> logged;  // (once each: this runs every frame)
+    if (std::find(logged.begin(), logged.end(), text) == logged.end()) logged.push_back(text), LOG("[menu] %s\n", text);
+    opt_note(text);
+}
+
+// Whether NVIDIA's library is there (looked for every two seconds, not every frame); fg: frame generation's
+static bool so_there(bool fg) {
+    static Uint64 next[2];
+    static bool there[2];
+    if (SDL_GetTicks() >= next[fg]) next[fg] = SDL_GetTicks() + 2000, there[fg] = vk_dlaa_file_there(fg ? DLSSG_SO : DLSS_SO);
+    return there[fg];
+}
+static void so_missing(char *say, size_t n, const char *name) {
+    const char *dir = rt_data_root(), *home = getenv("HOME");
+    const size_t h = home ? strlen(home) : 0;
+    const bool in = h > 1 && !strncmp(dir, home, h) && dir[h] == '/';
+    const bool fits = strlen(dir) - (in ? h : 0) <= 80;
+    snprintf(say, n, TR("%s.<version> is missing. Put it in %s%s. It is NVIDIA's file (from its DLSS page on GitHub) and doesn't "
+                        "come with ZA Recomp.",
+                        "Falta o %s.<versão>. Coloque-o em %s%s. É um arquivo da NVIDIA (da página do DLSS no GitHub) e não vem "
+                        "com o ZA Recomp."),
+             name, fits && in ? "~" : "", !fits ? TR("ZA Recomp's data folder", "a pasta de dados do ZA Recomp") : in ? dir + h : dir);
+}
+
+// DLSS (the Upscaler) or DLAA (aa) chosen and not running: what is missing, and where it goes (docs/linux.md)
+static void dlss_note(bool aa) {
+    unsigned code;
+    bool old;
+    const int why = vk_dlaa_why(&code, &old);
+    const char *what = aa ? TR("DLAA isn't running (the game's own smoothing is used).",
+                               "O DLAA não está ativo (a suavização do jogo é usada).")
+                          : TR("DLSS isn't running (Bilinear is used).", "O DLSS não está ativo (o Bilinear é usado).");
+    char say[1200];
+    if (why == DLAA_WHY_CARD || why == DLAA_WHY_NO_DRIVER)
+        snprintf(say, sizeof say, "%s", TR("It needs an NVIDIA RTX card and NVIDIA's own driver.",
+                                           "Ele precisa de uma placa NVIDIA RTX e do driver da própria NVIDIA."));
+    else if (!so_there(false))
+        so_missing(say, sizeof say, DLSS_SO);
+    else if (!vk_dlaa_wanted())
+        snprintf(say, sizeof say, "%s", TR("It needs a game restart.", "Precisa reiniciar o jogo."));
+    else if (why == DLAA_WHY_MODEL)
+        snprintf(say, sizeof say, "%s", TR("NVIDIA's file is there now. Restart the game to use it.",
+                                           "O arquivo da NVIDIA já está lá. Reinicie o jogo para usá-lo."));
+    else if (old)
+        snprintf(say, sizeof say, "%s", TR("NVIDIA's driver is too old. Update it.", "O driver da NVIDIA é antigo demais. Atualize-o."));
+    else if (code)
+        snprintf(say, sizeof say, TR("NVIDIA's DLSS didn't start (error %08x). Update the driver.",
+                                     "O DLSS da NVIDIA não iniciou (erro %08x). Atualize o driver."), code);
+    else
+        snprintf(say, sizeof say, "%s", TR("The card or driver doesn't offer DLSS, or libnvidia-ngx-dlss.so is not the right file.",
+                                           "A placa ou o driver não oferece DLSS, ou o libnvidia-ngx-dlss.so não é o arquivo certo."));
+    problem_note((std::string(what) + " " + say).c_str());
+}
+
+// Frame generation: DLSS chosen and not what makes the frames. With Auto (chosen false) only where somebody has put the
+// file there and it doesn't work
+static void dlssg_note(bool chosen) {
+    if (!chosen && !so_there(true)) return;
+    unsigned code;
+    bool old;
+    const int why = vk_dlssg_why(&code, &old);
+    char say[1200];
+    if (vk_dlssg_stopped())
+        snprintf(say, sizeof say, "%s", TR("It stopped after errors. Restart the game to start it again.", "Ele parou após erros. Reinicie o jogo para iniciá-lo de novo."));
+    else if (why == DLAA_WHY_CARD || why == DLAA_WHY_NO_DRIVER)
+        snprintf(say, sizeof say, "%s", TR("It needs an NVIDIA RTX 40 card or newer and NVIDIA's own driver.",
+                                           "Ele precisa de uma placa NVIDIA RTX 40 ou mais nova e do driver da própria NVIDIA."));
+    else if (!so_there(true))
+        so_missing(say, sizeof say, DLSSG_SO);
+    else if (!vk_dlssg_wanted())
+        snprintf(say, sizeof say, "%s", TR("It needs a game restart.", "Precisa reiniciar o jogo."));
+    else if (old)
+        snprintf(say, sizeof say, "%s", TR("NVIDIA's driver is too old. Update it.", "O driver da NVIDIA é antigo demais. Atualize-o."));
+    else
+        snprintf(say, sizeof say, why == DLSSG_WHY_CARD_OLD
+                     ? TR("NVIDIA's driver doesn't offer it here (error %08x). It needs an RTX 40 card or newer.",
+                          "O driver da NVIDIA não o oferece aqui (erro %08x). Ele precisa de uma placa RTX 40 ou mais nova.")
+                     : TR("NVIDIA's DLSS didn't start (error %08x). Update the driver.",
+                          "O DLSS da NVIDIA não iniciou (erro %08x). Atualize o driver."), code);
+    problem_note((std::string(TR("DLSS isn't making the frames (the built-in engine does).",
+                                 "O DLSS não está gerando os quadros (o motor embutido gera).")) + " " + say).c_str());
+}
 #endif
 
 static void tab_display(bool in_game) {
@@ -1145,8 +1228,8 @@ static void tab_display(bool in_game) {
         int m = g_settings.frame_generation < 2 ? 0 : (g_settings.frame_generation < most ? g_settings.frame_generation : most) - 1;
         if (st != FG_READY) opt_disable_next();
         if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, most, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
-#ifdef _WIN32
-        if (m && st == FG_READY) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file next to the game
+#ifndef __APPLE__
+        if (m && st == FG_READY) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file
             const bool dlss = vk_fg_dlss(m + 1) && !(vk_fg_n() == m + 1 && vk_fg_engine_now() == FG_ENGINE_BUILTIN);
             const char *engines[] = {dlss ? TR("Auto (DLSS)", "Auto (DLSS)") : TR("Auto (built-in)", "Auto (embutido)"), "NVIDIA DLSS",
                                      TR("Built-in", "Embutido")};
@@ -1408,14 +1491,7 @@ static void tab_display(bool in_game) {
                 opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
                             "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
             else if (!vk_dlaa_available())
-#ifdef _WIN32
                 dlss_note(false);
-#else
-                opt_note(vk_dlaa_wanted() ? TR("DLSS isn't available: it needs an NVIDIA RTX card and " DLSS_FILE ".",
-                                               "O DLSS não está disponível: ele precisa de uma placa NVIDIA RTX e do " DLSS_FILE ".")
-                                          : TR("DLSS needs a game restart.",
-                                               "Reinicie o jogo para usar o DLSS."));
-#endif
         }
 #endif
 #ifndef __APPLE__
@@ -1681,14 +1757,7 @@ static void tab_display(bool in_game) {
             fsr3_note();
 #else
         else if (g_settings.taa == TAA_DLAA && !vk_dlaa_available())
-            // (DirectX 12: Dozen's device isn't NVIDIA's Vulkan one, NGX can't start on it - #169)
-            opt_note(vk_dlaa_wanted() && g_settings.dx12
-                         ? TR("DLAA needs Graphics API set to Vulkan.",
-                              "O DLAA precisa da API gráfica em Vulkan.")
-                     : vk_dlaa_wanted() ? TR("DLAA isn't available: it needs an NVIDIA RTX card and " DLSS_FILE ".",
-                                             "O DLAA não está disponível: ele precisa de uma placa NVIDIA RTX e do " DLSS_FILE ".")
-                                        : TR("DLAA needs a game restart.",
-                                             "Reinicie o jogo para usar o DLAA."));
+            dlss_note(true);
         else if (g_settings.taa == TAA_FSR4 && !vk_fsr4_available())
             opt_note(TR("FSR 4.1.2 isn't available. libamd_fidelityfx_upscaler_vk.so and the fsr4-assets folder must be "
                         "next to lasrecomp, and the GPU must support cooperative matrix and shader float8.",

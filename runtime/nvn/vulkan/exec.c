@@ -11331,7 +11331,7 @@ static float gtao_env(const char *name, float def) {
 
 // The effects' passes in the camera's own axes (shaders.c view_common). LARECOMP_FX_LEAN=<bits>: which of them, the ones
 // before for the rest
-enum { FX_AO = 1, FX_AO_BLUR, FX_GI, FX_GI_END, FX_APPLY };
+enum { FX_AO = 1, FX_AO_BLUR, FX_GI, FX_GI_END, FX_APPLY, FX_LIT11 };
 static bool fx_lean(int b) {
     static int on = -2;
     if (on == -2) on = ENV("LARECOMP_FX_LEAN") ? atoi(ENV("LARECOMP_FX_LEAN")) : -1;
@@ -11720,7 +11720,7 @@ static void ssgi_apply(TexBackend *tb) {
     if (g_ssgi_half < 0) g_ssgi_half = !ENV("LARECOMP_SSGI_HALF") || atoi(ENV("LARECOMP_SSGI_HALF")) != 0;
     if (g_ssgi_half) {
         bool pyr = pyr_on();
-        TexBackend *hd = pyr_image(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = pyr_image(11, iw, ih, VK_FORMAT_R16G16B16A16_SFLOAT);
+        TexBackend *hd = pyr_image(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = pyr_image(11, iw, ih, fx_lean(FX_LIT11) && tb->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? tb->format : VK_FORMAT_R16G16B16A16_SFLOAT);  // (the lit image's own format, half the bytes)
         if (pyr) pyr_area(hw, hh);
         if (!gtao.half_depth) post_pass(cb, pyr ? "gtao_pyr.frag" : "gtao_down.frag", in, 1, hd, NULL, false), gtao.half_depth = true;
         post_pass(cb, pyr ? "ssgi_pyr.frag" : "ssgi_down.frag", in, 2, hc, NULL, false);

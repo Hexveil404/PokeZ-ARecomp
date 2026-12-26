@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define POPIN_RULES 1  // (cache/popin: tools/za/pop_in.py REVISION)
+#define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };

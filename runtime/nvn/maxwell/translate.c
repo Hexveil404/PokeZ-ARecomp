@@ -223,6 +223,7 @@ static bool cs_bda(const Ctx *c) {
 }
 
 static const char *cbuf_ref(Ctx *c, int idx, int64_t off, const char *dyn, char *buf) {
+    if (idx >= 18) { fail(c, "cbuf index out of range"); idx = 0; }  // (before the arrays below are written with it)
     c->info->cbuf_mask |= 1u << idx;
     if (idx == 0) {  // a storage buffer binding: which slot (any, when indexed with a register)
         if (dyn) c->info->ssbo_read = 0xFFFF;
@@ -1432,6 +1433,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         for (int i = 0; i < n; i++) attr_store(c, d + i, addr + 4 * i);
     } else if (OPM(0xef90000000000000ull, 0xfff8000000000000ull)) {  // LD c[idx][reg + imm]
         int idx = (int)bits(w, 36, 5);
+        if (idx >= 18) { fail(c, "cbuf index out of range"); return; }
         int64_t off = (int64_t)bits(w, 20, 16);  // unsigned (Ryujinx InstLdc.CbufOffset)
         int sz = (int)bits(w, 48, 3);
         int n = sz == 5 ? 2 : 1;

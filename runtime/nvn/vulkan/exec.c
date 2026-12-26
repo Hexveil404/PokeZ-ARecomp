@@ -7378,6 +7378,7 @@ static void gpl_probe(void);
 static void gpl_probe_note(Pipe *pp);
 static bool prep_release_on(void);
 static void prep_release(void);
+void renderer_prepare_all_cores(bool on) { run_job_all_cores(on); }
 void renderer_prepare_end(void) {
     vk_pipeline_cache_save();  // (otherwise only kept at exit)
     static bool logged;        // (the counts: once per process, the background preparation runs once)

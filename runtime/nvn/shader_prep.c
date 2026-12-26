@@ -584,6 +584,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     } else list = strdup(shader_prep_shipped_list());
     if (!list || !*list) { free(list); LOG("[shader] preparation: no variant list\n"); return false; }
     if (!renderer_prepare_begin()) { free(list); LOG("[shader] preparation: no GPU device yet\n"); return false; }
+    if (renderer_prepare_all_cores) renderer_prepare_all_cores(true);
     uint64_t seen_game;
     char *seen = shader_seen_read(&seen_game);  // (the player's own list: after the shipped one)
     int total = 0;
@@ -658,6 +659,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         struct timespec ts = {0, 5000000};
         nanosleep(&ts, NULL);
     }
+    if (renderer_prepare_all_cores) renderer_prepare_all_cores(false);  // (skipped: what is left builds beside the game)
     if (!(cancel && *cancel)) renderer_prepare_end();
     if (progress) progress(total + 1, total + 1);
     for (int i = 0; i < idx_nfiles; i++) if (files[i]) fclose(files[i]);

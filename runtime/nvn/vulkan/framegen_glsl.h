@@ -321,7 +321,8 @@ static const char fg_pick_glsl[] =
 // Not mkw-recomp's: the game's motion carried to a made frame, coarsely, so that fg_synth learns what may have come in front of a
 // pixel there. Each 4x4 pixels of fg_motion's go, with the nearest of them, to where that one is at time t: into one of the cells
 // of 8x8 of its pixels, the nearest of all that land in it. (Kept by an atomic maximum, whatever the order: how near in the
-// upper bits, 128 steps for each doubling, and which 4x4 in the lower 21, enough for a scene of 7680x4320.)
+// upper bits, 128 steps for each doubling, and which 4x4 in the lower 21, enough for a scene of 7680x4320. In a larger one the
+// blocks and cells are twice or four times as wide, pc.a.y, and every second or fourth pixel is looked at.)
 static const char fg_carry_glsl[] =
     "#version 450\n"
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
@@ -329,24 +330,28 @@ static const char fg_carry_glsl[] =
     "layout(set = 0, binding = 1) uniform sampler2D fb;\n"  // (for the picture's size)
     "layout(set = 0, binding = 5, r32ui) uniform uimage2D dst;\n"  // (cleared before)
     "layout(push_constant) uniform Params {\n"
-    "    vec4 a;\n"  // x: t
+    "    vec4 a;\n"  // x: t, y: the pixels from one that is looked at to the next
     "} pc;\n"
+    // (how many cells what the picture's edge cuts off is continued at most: with the camera turning fast a block in a corner
+    // would fill the whole picture, one cell after the other)
+    "const int FAR = 32;\n"
     "void main() {\n"
     "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), cells = imageSize(dst), hi = textureSize(motion, 0) - 1;\n"
     "    if (any(greaterThanEqual(g, cells))) return;\n"
+    "    int e = int(pc.a.y);\n"
     "    vec2 k = (1.0 - pc.a.x) * vec2(hi + 1) / vec2(textureSize(fb, 0));\n"
     "    for (int b = 0; b < 4; b++) {\n"
     "        ivec2 blk = g * 2 + ivec2(b & 1, b >> 1), at = ivec2(0);\n"
     "        vec4 m = vec4(0.0);\n"
     "        for (int i = 0; i < 16; i++) {\n"
-    "            ivec2 q = min(blk * 4 + ivec2(i & 3, i >> 2), hi);\n"
+    "            ivec2 q = min((blk * 4 + ivec2(i & 3, i >> 2)) * e, hi);\n"
     "            vec4 o = texelFetch(motion, q, 0);\n"
     "            if (o.z > m.z) m = o, at = q;\n"
     "        }\n"
-    "        ivec2 to = ivec2(floor(clamp((vec2(at) + 0.5 - k * m.xy) / 8.0, -9999.0, 9999.0)));\n"
+    "        ivec2 to = ivec2(floor(clamp((vec2(at) + 0.5 - k * m.xy) / float(8 * e), -9999.0, 9999.0)));\n"
     "        uint key = uint(clamp(log2(m.z) * 128.0 + 2048.0, 1.0, 2047.0)) << 21 | (uint(blk.y * cells.x * 2 + blk.x) & 0x1fffffu);\n"
-    // (what the picture's edge cuts off goes on behind it: from there to the edge as well)
-    "        ivec2 lo = max(mix(to, ivec2(0), equal(blk, ivec2(0))), 0), up = min(mix(to, cells, greaterThanEqual(blk * 4 + 4, hi + 1)), cells - 1);\n"
+    // (what the picture's edge cuts off goes on behind it: from there towards the edge as well)
+    "        ivec2 lo = max(mix(to, to - FAR, equal(blk, ivec2(0))), 0), up = min(mix(to, to + FAR, greaterThanEqual((blk * 4 + 4) * e, hi + 1)), cells - 1);\n"
     "        for (int y = lo.y; y <= up.y && m.z > 0.0; y++)\n"
     "            for (int x = lo.x; x <= up.x; x++) imageAtomicMax(dst, ivec2(x, y), key);\n"
     "    }\n"
@@ -358,16 +363,20 @@ static const char fg_near_glsl[] =
     "layout(local_size_x = 8, local_size_y = 8) in;\n"
     "layout(set = 0, binding = 0) uniform sampler2D motion;\n"
     "layout(set = 0, binding = 1) uniform usampler2D carry;\n"
-    "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"
+    "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"  // (always one for 8x8 pixels)
+    "layout(push_constant) uniform Params {\n"
+    "    vec4 a;\n"  // (as fg_carry's)
+    "} pc;\n"
     "void main() {\n"
-    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), cells = imageSize(dst), hi = textureSize(motion, 0) - 1;\n"
-    "    if (any(greaterThanEqual(g, cells))) return;\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), cells = textureSize(carry, 0), hi = textureSize(motion, 0) - 1;\n"
+    "    if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
+    "    int e = int(pc.a.y);\n"
     "    uint most = 0u;\n"
-    "    for (int i = 0; i < 9; i++) most = max(most, texelFetch(carry, clamp(g + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), cells - 1), 0).r);\n"
+    "    for (int i = 0; i < 9; i++) most = max(most, texelFetch(carry, clamp(g / e + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), cells - 1), 0).r);\n"
     "    int blk = int(most & 0x1fffffu);\n"
     "    vec4 m = vec4(0.0);\n"
     "    for (int i = 0; i < 16 && most != 0u; i++) {\n"
-    "        vec4 o = texelFetch(motion, min(ivec2(blk % (cells.x * 2), blk / (cells.x * 2)) * 4 + ivec2(i & 3, i >> 2), hi), 0);\n"
+    "        vec4 o = texelFetch(motion, min((ivec2(blk % (cells.x * 2), blk / (cells.x * 2)) * 4 + ivec2(i & 3, i >> 2)) * e, hi), 0);\n"
     "        if (o.z > m.z) m = o;\n"
     "    }\n"
     "    imageStore(dst, g, m);\n"

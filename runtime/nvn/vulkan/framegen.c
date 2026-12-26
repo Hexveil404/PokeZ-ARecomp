@@ -312,9 +312,12 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     pass(cb, P_MEDIAN, (TexBackend *[N_IN]){&v[4]}, &v[5], none);
     // (the game's own motion, if it is this frame's and fills the picture)
     TexBackend *own = mo.have && mo.m.frame == j->frame && mo.m.ow == j->w && mo.m.oh == j->h && !mo.m.reset ? &F.motion[mo.at] : NULL;
-    const uint32_t cw = (mo.m.w + 7) / 8, ch = (mo.m.h + 7) / 8;
-    if (own && (!image_for(&F.carry, VK_FORMAT_R32_UINT, cw, ch, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
-                !image(&F.near, VK_FORMAT_R16G16B16A16_SFLOAT, cw, ch)))
+    // (fg_carry numbers its blocks, four to a cell, with 21 bits: larger ones above 7680x4320)
+    uint32_t wide = 1;
+    while (own && (uint64_t)((mo.m.w + 8 * wide - 1) / (8 * wide)) * ((mo.m.h + 8 * wide - 1) / (8 * wide)) * 4 > 1u << 21) wide *= 2;
+    if (own && (!image_for(&F.carry, VK_FORMAT_R32_UINT, (mo.m.w + 8 * wide - 1) / (8 * wide), (mo.m.h + 8 * wide - 1) / (8 * wide),
+                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+                !image(&F.near, VK_FORMAT_R16G16B16A16_SFLOAT, (mo.m.w + 7) / 8, (mo.m.h + 7) / 8)))
         own = NULL;
     for (int k = 0; k < j->count; k++) {
         // (0.12 and 0.08: the fewest wrong pixels against real frames; at 0.01 the paving again found stones that fit
@@ -328,8 +331,9 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
             static const VkImageSubresourceRange all = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
             rec_CmdClearColorImage(cb, F.carry.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
             vk_full_barrier(cb);
-            pass(cb, P_CARRY, (TexBackend *[N_IN]){own, j->b}, &F.carry, pc);
-            pass(cb, P_NEAR, (TexBackend *[N_IN]){own, &F.carry}, &F.near, pc);
+            const float to[4] = {pc[0], (float)wide};
+            pass(cb, P_CARRY, (TexBackend *[N_IN]){own, j->b}, &F.carry, to);
+            pass(cb, P_NEAR, (TexBackend *[N_IN]){own, &F.carry}, &F.near, to);
         }
         const float pc2[4] = {pc[0], pc[1], own && !mo.had ? -pc[2] : pc[2], pc[3]};
         pass(cb, P_SYNTH, (TexBackend *[N_IN]){j->a, j->b, &v[5], &F.pick, own, own ? &F.near : NULL, own && mo.had ? &F.motion[mo.at ^ 1] : NULL},

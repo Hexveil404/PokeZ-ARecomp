@@ -1426,6 +1426,53 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n";
         return src ? src : (src = view_shader(body));
     }
+    // ssgi_blur.frag and ssgi_hist.frag in one (view_common): t0 the raw light, t1 the last frames', t2 the half-size depth.
+    // x, y, z: the camera's axes in the last picture's clip space (x, y, w), m.xyz: its place there; m.w: how much of this
+    // frame's own light goes in; n.x: the flip
+    if (!strcmp(name, "ssgi_fin.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(pc.sz.zw) - 1;\n"
+            "  float d = texelFetch(t2, ip, 0).r, w = view_w(d);\n"
+            "  o = vec4(0.0);\n"
+            "  vec3 ray = ray_at(vec2(ip) * 2.0 + 0.5);\n"
+            "  float far = length(ray), lim = -far / (0.03 * w * far + 0.01), n = 0.0;\n"
+            "  vec3 now = vec3(0.0);\n"
+            "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+            "    ivec2 q = clamp(ip + ivec2(x, y), ivec2(0), last);\n"
+            "    float a = exp(abs(view_w(texelFetch(t2, q, 0).r) - w) * lim) / (1.0 + float(x * x + y * y) * 0.25);\n"
+            "    now += texelFetch(t0, q, 0).rgb * a;\n"
+            "    n += a;\n"
+            "  }\n"
+            "  now /= n;\n"
+            "  if (!all(lessThan(abs(now), vec3(6e4)))) now = vec3(0.0);\n"
+            "  o = vec4(now, d <= 0.0 ? 0.0 : w);\n"
+            "  if (d <= 0.0 || pc.m.w >= 1.0) return;\n"
+            // (where this point was, and the four texels around it that saw the same spot)
+            "  vec3 c = (ray.x * pc.x.xyz + ray.y * pc.y.xyz + pc.z.xyz) * w + pc.m.xyz;\n"
+            "  if (c.z <= 0.0) return;\n"
+            "  vec2 h = (c.xy / c.z * vec2(1.0, pc.n.x) * 0.5 + 0.5) * pc.sz.xy;\n"
+            "  if (any(lessThan(h, vec2(0.0))) || any(greaterThanEqual(h, pc.sz.xy))) return;\n"
+            "  h = (h - 0.5) * 0.5;\n"
+            "  vec2 b = floor(h), f = h - b;\n"
+            "  vec3 old = vec3(0.0);\n"
+            "  n = 0.0;\n"
+            "  for (int i = 0; i < 4; i++) {\n"
+            "    ivec2 o2 = ivec2(i & 1, i >> 1), at = ivec2(b) + o2;\n"
+            "    if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) continue;\n"
+            "    vec4 v = texelFetch(t1, at, 0);\n"
+            "    float k = (o2.x == 1 ? f.x : 1.0 - f.x) * (o2.y == 1 ? f.y : 1.0 - f.y) * step(abs(v.a - c.z), 0.04 * c.z + 0.02);\n"
+            "    old += k * v.rgb; n += k;\n"
+            "  }\n"
+            "  if (n > 0.05) o.rgb = mix(old / n, now, mix(1.0, pc.m.w, min(n * 2.0, 1.0)));\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     if (!strcmp(name, "ssgi_hist.frag")) {
         *stage = STAGE_FRAGMENT;
         static char *src;

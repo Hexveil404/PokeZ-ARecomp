@@ -11331,7 +11331,7 @@ static float gtao_env(const char *name, float def) {
 
 // The effects' passes in the camera's own axes (shaders.c view_common). LARECOMP_FX_LEAN=<bits>: which of them, the ones
 // before for the rest
-enum { FX_AO = 1, FX_AO_BLUR, FX_GI };
+enum { FX_AO = 1, FX_AO_BLUR, FX_GI, FX_GI_END };
 static bool fx_lean(int b) {
     static int on = -2;
     if (on == -2) on = ENV("LARECOMP_FX_LEAN") ? atoi(ENV("LARECOMP_FX_LEAN")) : -1;
@@ -11649,8 +11649,11 @@ static TexBackend *ssgi_new(VkCommandBuffer cb, const VkImageView in[4], VkImage
     v[20] = pc[12], v[21] = pc[17], v[22] = pc[14], v[23] = pc[15], v[24] = pc[16], v[25] = pc[13];
     post_pc_big = lean && fx_lean(FX_GI) ? v : pc;
     post_pass(cb, post_pc_big == v ? "ssgi_n.frag" : "ssgi_v.frag", (VkImageView[]){in[0], normals, in[2], in[3]}, 4, raw, NULL, false);
-    post_pc_big = gpc;
-    post_pass(cb, "ssgi_blur.frag", (VkImageView[]){post_view(raw), in[0]}, 2, filt, NULL, false);
+    lean = lean && fx_lean(FX_GI_END);
+    if (!lean) {
+        post_pc_big = gpc;
+        post_pass(cb, "ssgi_blur.frag", (VkImageView[]){post_view(raw), in[0]}, 2, filt, NULL, false);
+    }
     // where a point was: the world from the camera now, plus the camera's place, through the last frame's
     static const int xyw[3] = {0, 1, 3};
     for (int i = 0; i < 3; i++) {
@@ -11661,8 +11664,20 @@ static TexBackend *ssgi_new(VkCommandBuffer cb, const VkImageView in[4], VkImage
     TexBackend *old = post_image_f(19 + cur, raw->width, raw->height, VK_FORMAT_R16G16B16A16_SFLOAT), *out = post_image_f(20 - cur, raw->width, raw->height, VK_FORMAT_R16G16B16A16_SFLOAT);
     bool have = now - frame <= 2 && lw == w && lh == h && old->image == from;
     pc[31] = have ? gtao_env("LARECOMP_SSGI_HIST", 0.12f) : 1;
-    post_pc_big = pc;
-    post_pass(cb, "ssgi_hist.frag", (VkImageView[]){post_view(filt), post_view(old), in[0]}, 3, out, NULL, false);
+    if (lean) {  // (the filter and the mix in one pass)
+        for (int k = 0; k < 3; k++)
+            for (int i = 0; i < 3; i++) {
+                double s = 0;
+                for (int r = 0; r < 3; r++) s += (double)gtao.view[k * 4 + r] * pc[12 + r * 4 + i];
+                v[k * 4 + i] = (float)s;
+            }
+        v[20] = pc[15], v[21] = pc[19], v[22] = pc[23], v[23] = pc[31], v[24] = pc[28];
+        post_pc_big = v;
+        post_pass(cb, "ssgi_fin.frag", (VkImageView[]){post_view(raw), post_view(old), in[2]}, 3, out, NULL, false);
+    } else {
+        post_pc_big = pc;
+        post_pass(cb, "ssgi_hist.frag", (VkImageView[]){post_view(filt), post_view(old), in[0]}, 3, out, NULL, false);
+    }
     post_pc_big = gpc;
     memcpy(last, inv, sizeof last);
     frame = now, lw = w, lh = h, cur = 1 - cur, from = out->image;

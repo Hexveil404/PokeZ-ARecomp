@@ -181,7 +181,12 @@ static void rs_apply(void) {
     menu_notice(TR("Saved. Restart the game to use these changes.",
                    "Salvo. Reinicie o jogo para usar essas mudanças."), 6);
 }
-static void rs_discard(void) { rs_put(&g_rs); settings_save(); }
+static void rs_discard(void) {
+    // (before 2.0.2 the Steam Deck preset's distances go back: the resolution, frame limit... it brought too)
+    if (!distances_live() && (g_rs.appear_dist != g_settings.appear_dist || g_rs.draw_dist != g_settings.draw_dist)) settings_deck_leave();
+    rs_put(&g_rs);
+    settings_save();
+}
 extern "C" void menu_test_open(void) {
     set_open(true);
     if (getenv("LARECOMP_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("LARECOMP_MENU_TAB")); }
@@ -1126,15 +1131,15 @@ static void rows_distance(bool in_game, bool la) {
                                TR("How far away people and Pokémon appear, as a multiple of the original distance "
                                   "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
                                   "keep the original distance. More are shown at once too: up to 25, 30 or 40 instead of "
-                                  "20, the nearest first. Changes at once; turned down, whoever is there stays until you "
-                                  "walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
+                                  "20 (not on a Steam Deck), the nearest first. Changes at once; turned down, whoever is "
+                                  "there stays until you walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
                                   "in about ten seconds, and needs a game restart.\n"
                                   "CPU: medium at 2x, high at 3x. GPU: low.",
                                   "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
                                   "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
                                   "itens aleatórios ficam na distância original. Também aparecem mais ao mesmo tempo: "
-                                  "até 25, 30 ou 40 em vez de 20, os mais próximos primeiro. Muda na hora; ao diminuir, "
-                                  "quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
+                                  "até 25, 30 ou 40 em vez de 20 (não no Steam Deck), os mais próximos primeiro. Muda na "
+                                  "hora; ao diminuir, quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
                                   "20 ao mesmo tempo, feito a partir dos seus arquivos do jogo em cerca de dez "
                                   "segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: médio em 2x, alto em 3x. GPU: baixo.")))

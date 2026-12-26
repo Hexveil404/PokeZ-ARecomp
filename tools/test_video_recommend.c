@@ -41,9 +41,9 @@ int main(int argc, char **argv) {
         char line[256], gpu[96];
         while (fgets(line, sizeof line, stdin)) {
             VideoPc pc = {.gpu = gpu};
-            int igpu, mb, nvidia, dlss, file;
-            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
-                          &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file) == 12);
+            int igpu, mb, nvidia, dlss, file;  // (and the Steam Deck model, DECK_*)
+            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
+                          &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file, &pc.deck) == 13);
             pc.integrated = igpu, pc.vram = (uint64_t)mb << 20, pc.nvidia = nvidia, pc.dlss = dlss, pc.dlss_file = file;
             VideoRec *r = &g_video_rec;
             settings_video_pick(&pc, r);

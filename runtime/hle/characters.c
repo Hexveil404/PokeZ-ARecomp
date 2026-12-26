@@ -71,8 +71,10 @@ static bool choosing(void) { return distances_appear() > 100 && !ENV("LARECOMP_C
 
 static const Limits GAME_LIMITS = {20, 17, 22, 25};
 // (measured in a street with 54 of them, 720p: 30 cost 0.8 ms a frame and 40 1.7 ms, on two cores 0.9 and 2.7 ms)
+// A Steam Deck stays at 20: in a busy park 30 cost it 8 of 48 fps, its CPU being the limit there. The choice of who is
+// shown stays, and they still appear from farther away.
 static Limits limits_wanted(void) {
-    int d = distances_appear(), n = !choosing() ? 20 : d >= 300 ? 40 : d >= 200 ? 30 : 25;
+    int d = distances_appear(), n = !choosing() || settings_deck_model() ? 20 : d >= 300 ? 40 : d >= 200 ? 30 : 25;
     if (choosing() && ENV("LARECOMP_CHARACTERS")) n = atoi(ENV("LARECOMP_CHARACTERS"));
     return n == 20 ? GAME_LIMITS : (Limits){n, n - 3, n + n * 3 / 4, n + n * 3 / 4 + 5};
 }

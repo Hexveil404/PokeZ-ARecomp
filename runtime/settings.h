@@ -229,7 +229,8 @@ void settings_resolve_defaults(bool integrated);
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none / the key
 // missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
-enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_DECK, VPROF_N };
+enum { DECK_NO = 0, DECK_LCD, DECK_OLED };
 enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
 typedef struct {         // the PC, as the rules see it
     unsigned vendor;     // the GPU's PCI vendor
@@ -237,6 +238,7 @@ typedef struct {         // the PC, as the rules see it
     bool integrated;
     uint64_t vram;       // bytes
     int threads, ram_gb;
+    int deck;            // DECK_*: a Steam Deck, by its model (settings_video_recommend fills it in)
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
     bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
     bool dlss;           // DLSS runs here right now
@@ -264,6 +266,12 @@ void settings_video_game(bool any_rate);      // the game's version is known: 2.
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 bool settings_video_matches_recommended(bool any_rate);
+// The Steam Deck's own settings (F1 > Graphics preset, and what a Deck starts with at its first start): settings.c
+bool settings_deck_model(void);    // this PC is a Steam Deck (LARECOMP_STEAM_DECK=0, 1 OLED, 2 LCD: test)
+void settings_deck_apply(void);    // into g_settings (not saved)
+bool settings_deck_matches(void);  // all of them are set
+void settings_deck_enter(void);    // the menu's preset row: applied, what they replace remembered ...
+void settings_deck_leave(void);    // ... and put back as the row moves on
 const char *settings_res_name(int res_mode);
 extern int g_default_upscaler;  // UPSCALE_*: what the menu shows as the default
 extern int g_default_res_mode;  // RES_*: likewise

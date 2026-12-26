@@ -18,6 +18,8 @@ GTX1650 = (NV, 'NVIDIA GeForce GTX 1650', 0, 4 * GB, 12, 16)
 GTX1660 = (NV, 'NVIDIA GeForce GTX 1660 SUPER', 0, 6 * GB, 12, 16)
 RTX3060 = (NV, 'NVIDIA GeForce RTX 3060 Ti', 0, 8 * GB, 12, 16)
 RTX4070 = (NV, 'NVIDIA GeForce RTX 4070', 0, 12 * GB, 16, 32)
+DECK = (AMD, 'AMD Custom GPU 0932 (RADV VANGOGH)', 1, 8 * GB, 8, 16)
+LCD, OLED = 1, 2  # DECK_*
 UHD770 = (INTEL, 'Intel(R) UHD Graphics 770', 1, 16 * GB, 16, 32)
 
 # (vendor, name, integrated, video memory MB, threads, RAM GB), display, driver ->
@@ -83,7 +85,7 @@ PCS = [
     ((INTEL, 'Intel(R) Arc(TM) A770 Graphics', 0, 16 * GB, 16, 32), QHD, MESA, ('High', '1x', OFF, 100, 60)),
     ((NV, 'NVIDIA GeForce RTX 4070 (NVK AD104)', 0, 12 * GB, 16, 32), QHD, MESA, ('Ultra', '1.5x', OFF, 100, 60)),
     # Light: never an upscaler that rebuilds; 75% as before, on bigger displays no more than 1x (integrated: 1280x720)
-    ((AMD, 'AMD Custom GPU 0932 (RADV VANGOGH)', 1, 8 * GB, 8, 16), (1280, 800, 90), MESA, ('Light', '75%', OFF, 100, 30)),
+    (DECK, (1280, 800, 90), MESA, ('Light', '75%', OFF, 100, 30)),  # (another PC with the Deck's GPU)
     (UHD770, FHD, MESA, ('Light', '75%', OFF, 100, 30)),
     (UHD770, (1920, 1200, 60), MESA, ('Light', '75%', OFF, 100, 30)),
     (UHD770, QHD, MESA, ('Light', '1x', OFF, 100, 30)),
@@ -92,6 +94,10 @@ PCS = [
     ((NV, 'NVIDIA GeForce GTX 750 Ti', 0, 2 * GB, 8, 16), UHD, NO_FILE, ('Light', '1x', OFF, 100, 30)),
     ((NV, 'NVIDIA GeForce RTX 3060', 0, 12 * GB, 4, 16), FHD, NO_FILE, ('Light', '75%', OFF, 100, 30)),
     (RTX4070[:4] + (16, 8), FHD, RUNS, ('Light', '75%', OFF, 100, 30)),
+    # a Steam Deck, by its model: its own settings, also with the RAM the graphics card leaves it
+    (DECK, (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),
+    (DECK, (1280, 800, 60), MESA, ('Steam Deck', 'match', OFF, 100, 30), LCD),
+    (DECK[:5] + (11,), (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),
     # a display that isn't known: as 1080p at 60 Hz
     (RTX4070, (0, 0, 0), RUNS, ('Ultra', '1.5x', DLSS, 100, 60)),
 ]
@@ -111,10 +117,11 @@ with tempfile.TemporaryDirectory() as directory:
                     'runtime/settings.c', 'runtime/cosmetic_colour.c', 'runtime/nvn/output_scale.c',
                     'tools/test_video_recommend.c', '-o', str(exe), '-lm'], cwd=ROOT, check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
-    lines = ''.join('|'.join(map(str, card + display + driver)) + '\n' for card, display, driver, _ in PCS)
+    env['LARECOMP_STEAM_DECK'] = '0'  # (run on one: the PCs below aren't)
+    lines = ''.join('|'.join(map(str, card + display + driver + (tuple(deck) or (0,)))) + '\n' for card, display, driver, _, *deck in PCS)
     out = subprocess.run([str(exe), 'pick'], input=lines, env=env, check=True, capture_output=True, text=True).stdout.splitlines()
     assert len(out) == len(PCS), out
-    for (card, display, driver, want), line in zip(PCS, out):
+    for (card, display, driver, want, *_), line in zip(PCS, out):
         profile, size, up, share, fps, whole, aniso, missing, *drawn = line.split('|')
         case = (card[1], display, line)
         up, share = int(up), int(share)
@@ -123,7 +130,7 @@ with tempfile.TemporaryDirectory() as directory:
         # the line about NVIDIA's file: where FSR 3.1 is taken only because the file isn't there
         assert int(missing) == (up == FSR3 and driver == NO_FILE and 'RTX' in card[1]), case
         window, full, old_window, old_full = [(int(drawn[i]), int(drawn[i + 1])) for i in range(0, 8, 2)]
-        if size != '75%':  # the same in the 1280x720 window that the game starts in and in full screen (Auto: its shape)
+        if size not in ('75%', 'match'):  # the same in the 1280x720 window that the game starts in and in full screen (Auto: its shape)
             assert abs(window[1] - full[1]) <= 1, case
         # never smaller than v0.1.34 drew it by more than the upscaler's own share. (Light on a big display: meant to be)
         assert window[1] >= old_window[1] * share // 100 - 1, case

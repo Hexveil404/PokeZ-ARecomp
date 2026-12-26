@@ -51,6 +51,16 @@ with tempfile.TemporaryDirectory() as directory:
         if mode == 'upscaler-auto':
             assert 'upscaler = auto\n' in ini.read_text()
         count += 1
+    # a Steam Deck's first start gets its own settings, once, and later ones keep the player's; a file from before is only
+    # asked about them. Another PC with the same GPU gets what it did
+    ini = directory / 'test.ini'
+    shipped = 'antialias = smaa\nresolution = 1.5x\nvideo_recommended = auto\n'
+    for deck, mode, before in [('0', ['not-deck'], shipped), ('2', ['deck', 'lcd'], shipped), ('1', ['deck', 'ask'], 'volume = 1\n'),
+                               ('1', ['deck', 'first'], shipped), ('1', ['deck', 'next'], None), ('1', ['deck', 'changed'], None)]:
+        if before:
+            ini.write_text(before)
+        subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck), check=True, capture_output=True)
+        count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),

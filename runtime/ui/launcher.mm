@@ -2758,6 +2758,9 @@ static bool video_prompt(float s) {
             ImGui::EndTable();
         }
         ImGui::Spacing();
+        if (r->profile == VPROF_DECK)
+            ImGui::TextUnformatted(TR("It also sets the graphics options: the Steam Deck preset, measured on one.",
+                                      "Também ajusta as opções gráficas: a predefinição Steam Deck, medida em um."));
         if (r->share < 100)
             ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it.",
                                       "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele."));
@@ -2781,7 +2784,7 @@ static bool video_prompt(float s) {
         ImGui::SameLine(0, gap);
         if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
         if (pick >= 0) {
-            if (pick) settings_video_apply_recommended();
+            if (pick) settings_video_apply_recommended(), launcher_drawdist_kick(), launcher_popin_kick();
             rt_launcher_log("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
             g_settings.video_rec = VREC_DONE;
             settings_save();
@@ -4064,6 +4067,8 @@ extern "C" void launcher_run(const char *root) {
                     }
                     party_icons_kick();
                     shader_code_kick();
+                    static bool dists;  // (a Steam Deck's first start chose its distances as the window was made, and
+                    if (!dists) dists = true, launcher_drawdist_kick(), launcher_popin_kick();  // the game files may have come after that)
                     float party_y = ty + 68 + 34;
                     {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
                         // and any released one installed like an update (versions_prompt)

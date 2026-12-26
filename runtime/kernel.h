@@ -42,11 +42,22 @@ struct KThread {
     WaitKind wait_kind;
     uint64_t wait_addr, wait_mutex;
     uint32_t wait_tag, wait_result;
-    KThread *wnext;
+    KThread *wnext;        // in waiters[wbucket] (kernel.c), wseq: since when, in order
+    unsigned wbucket;
+    uint64_t wseq;
+    bool watching;         // (g_klock) awake, looking at wait_kind: a wake needs no system call (watch_wake)
+    uint8_t watch_miss[8], watch_fail[8];  // (watch_learn)
     KThread *snext;        // in WaitSynchronization (g_syncwaiters)
     const uint32_t *sync_hs;  // and on these handles (LARECOMP_WAIT_DUMP)
     int sync_n;
-    pthread_cond_t cond;   // each thread sleeps on its own condition; wakers signal it directly
+    // each thread sleeps on a condition of its own; wakers signal it directly
+#ifdef _WIN32
+    // (an auto-reset event: one system call to sleep, one to wake. winpthreads' condition takes several, and rounds a
+    // timeout to milliseconds; wake_timer: from the first timed wait on)
+    void *wake_event, *wake_timer;
+#else
+    pthread_cond_t cond;
+#endif
     // in-place reboot (kernel_stop_threads): thread_main's setjmp point, where the thread unwinds to and ends
     jmp_buf unwind;
     bool started, finished;
@@ -72,7 +83,6 @@ typedef struct {
 } KTransferMem;
 
 extern pthread_mutex_t g_klock;
-extern KThread *g_waitlist;
 
 KObject *handle_get(uint32_t h);
 uint32_t kernel_new_handle(KObject *o);

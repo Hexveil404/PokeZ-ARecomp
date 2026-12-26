@@ -1,4 +1,5 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
@@ -69,12 +70,37 @@ static void handle_close(uint32_t h) {
 // Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
 static KThread *g_syncwaiters;
 
-static void wake(KThread *t) { pthread_cond_signal(&t->cond); }
+// (g_klock) On Windows a wake can come before the sleep: the event keeps it, and every sleeper checks what it waits for
+// again when it wakes.
+#ifdef _WIN32
+static void wake(KThread *t) { if (!t->watching) SetEvent(t->wake_event); }
+static void wake_init(KThread *t) { t->wake_event = CreateEventW(NULL, FALSE, FALSE, NULL); }
+static void wake_free(KThread *t) {
+    CloseHandle(t->wake_event);
+    if (t->wake_timer) CloseHandle(t->wake_timer);
+}
+#else
+static void wake(KThread *t) { if (!t->watching) pthread_cond_signal(&t->cond); }
+static void wake_init(KThread *t) { pthread_cond_init(&t->cond, NULL); }
+static void wake_free(KThread *t) { pthread_cond_destroy(&t->cond); }
+#endif
+
+// Whether t's WaitSynchronization is about o. (Every signal used to wake every thread in one, a dozen of them, each to
+// find its own objects as they were and sleep again.) A closed handle: woken too, to return with the error.
+static bool sync_waits_on(KThread *t, KObject *o) {
+    const uint32_t *hs = (const uint32_t *)(uintptr_t)t->sync_handles;
+    for (int i = 0; i < t->sync_count; i++) {
+        KObject *x = hs[i] == PSEUDO_THREAD ? &t->obj : handle_get(hs[i]);
+        if (!x || x == o) return true;
+    }
+    return false;
+}
 
 void kernel_signal(KObject *o) {
     // caller holds g_klock
     o->signaled = true;
-    for (KThread *t = g_syncwaiters; t; t = t->snext) wake(t);
+    for (KThread *t = g_syncwaiters; t; t = t->snext)
+        if (sync_waits_on(t, o)) wake(t);
 }
 
 // ------------------------------------------------------------------ time
@@ -102,9 +128,32 @@ static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
 __thread uint64_t g_blocked_ns;
 
 static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
-    pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
     uint64_t t0 = plat_now_ns();
     bool r = true;
+#ifdef _WIN32
+    if (t_cur) {
+        DWORD ms = INFINITE;
+        HANDLE h[2] = {t_cur->wake_event, NULL};
+        if (timeout_ns >= 0) {  // (never before its time: up to the next 0.1 us of a timer, or the next millisecond without one)
+            struct timespec now;
+            clock_gettime(CLOCK_REALTIME, &now);
+            int64_t left = (int64_t)((uint64_t)(ts->tv_sec - now.tv_sec) * 1000000000 + (uint64_t)(ts->tv_nsec - now.tv_nsec));
+            if (!t_cur->wake_timer) t_cur->wake_timer = CreateWaitableTimerExW(NULL, NULL, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
+            LARGE_INTEGER due = {.QuadPart = -(left / 100 + (left % 100 != 0))};
+            if (left <= 0) ms = 0;
+            else if (t_cur->wake_timer && SetWaitableTimer(t_cur->wake_timer, &due, 0, NULL, NULL, FALSE)) h[1] = t_cur->wake_timer;
+            else ms = left / 1000000 < 0x7ffffffe ? (DWORD)((left + 999999) / 1000000) : 0x7ffffffe;
+        }
+        pthread_mutex_unlock(&g_klock);
+        r = WaitForMultipleObjects(h[1] ? 2 : 1, h, FALSE, ms) == WAIT_OBJECT_0;
+        pthread_mutex_lock(&g_klock);
+        g_blocked_ns += plat_now_ns() - t0;
+        return r;
+    }
+    pthread_cond_t *cv = &g_nothread_cond;
+#else
+    pthread_cond_t *cv = t_cur ? &t_cur->cond : &g_nothread_cond;
+#endif
     if (timeout_ns < 0) pthread_cond_wait(cv, &g_klock);
     else r = pthread_cond_timedwait(cv, &g_klock, ts) == 0;
     g_blocked_ns += plat_now_ns() - t0;
@@ -363,7 +412,7 @@ static void *thread_main(void *arg) {
 
 static KThread *thread_new(uint64_t entry, uint64_t arg, uint64_t stack_top, int prio, int core) {
     KThread *t = calloc(1, sizeof *t);
-    pthread_cond_init(&t->cond, NULL);
+    wake_init(t);
     t->obj.type = KOBJ_THREAD;
     t->entry = entry;
     t->prio = prio;
@@ -444,6 +493,40 @@ uint64_t kernel_current_thread_id(void) { return t_cur ? t_cur->id : 0; }
 
 static uint32_t *u32p(uint64_t a) { return (uint32_t *)(uintptr_t)a; }
 
+// The threads blocked on a mutex, a condition variable or an address (g_klock), by what they wait for: a waker looks at
+// one bucket. (One list of them all had to be walked for every unlock and signal, a cache miss for each of Pokémon
+// Z-A's hundred sleeping threads, with the kernel lock held.) A waker takes the most urgent and, among equals, the
+// longest waiting, as Horizon (first in, first out within a priority): `wseq`, not the place in the bucket.
+#define WAIT_BUCKETS 64
+static KThread *waiters[WAIT_BUCKETS];
+static unsigned wait_bucket(uint64_t addr) { return (unsigned)(addr >> 2 ^ addr >> 8 ^ addr >> 14) % WAIT_BUCKETS; }
+static void waiters_link(KThread *t) {
+    t->wbucket = wait_bucket(t->wait_addr);
+    t->wnext = waiters[t->wbucket];
+    waiters[t->wbucket] = t;
+}
+static void waiters_unlink(KThread *t) {
+    for (KThread **p = &waiters[t->wbucket]; *p; p = &(*p)->wnext)
+        if (*p == t) { *p = t->wnext; return; }
+}
+static void waiters_add(KThread *t) {
+    static uint64_t seq;
+    t->wseq = ++seq;
+    waiters_link(t);
+}
+// The next one to wake of those waiting on addr this way, and how many there are.
+static KThread *waiters_best(WaitKind kind, uint64_t addr, int *count) {
+    KThread *best = NULL;
+    int n = 0;
+    for (KThread *t = waiters[wait_bucket(addr)]; t; t = t->wnext) {
+        if (t->wait_kind != kind || t->wait_addr != addr) continue;
+        n++;
+        if (!best || t->prio < best->prio || (t->prio == best->prio && t->wseq < best->wseq)) best = t;
+    }
+    if (count) *count = n;
+    return best;
+}
+
 // Try to take mutex `m` for `tag`, or mark it contended. Returns true if acquired. Uses CAS so a
 // concurrent user-space unlock (owner storing 0) is never overwritten.
 static bool mutex_acquire_or_mark(uint64_t m, uint32_t tag) {
@@ -461,14 +544,8 @@ static bool mutex_acquire_or_mark(uint64_t m, uint32_t tag) {
 
 // Pick a thread waiting on mutex `addr` and give it ownership. Caller holds g_klock.
 static void mutex_release(uint64_t addr) {
-    KThread *next = NULL;
-    int count = 0;
-    for (KThread *t = g_waitlist; t; t = t->wnext) {
-        if (t->wait_kind == WAIT_MUTEX && t->wait_addr == addr) {
-            if (!next || t->prio < next->prio) next = t;
-            count++;
-        }
-    }
+    int count;
+    KThread *next = waiters_best(WAIT_MUTEX, addr, &count);
     if (!next) {
         __atomic_store_n(u32p(addr), 0, __ATOMIC_SEQ_CST);
         return;
@@ -479,24 +556,65 @@ static void mutex_release(uint64_t addr) {
     wake(next);
 }
 
-KThread *g_waitlist;
 uint64_t g_program_id = 0x01006BB00C6F0000ull;
 int g_game_is_la = 1;
 uint64_t g_system_resource_size;
 static uint64_t g_user_exception_ctx;  // GetInfo 20 (in the HLE heap: gone with it on a reboot)
 RT_ON_RESET(user_exception_ctx_reset) { g_user_exception_ctx = 0; }
 
-// At the end: the wakers take the most urgent waiter and, among equals, the first found - the longest waiting, as
-// Horizon (first in, first out within a priority). Added at the head, the latest waiter won every tie.
-static void waitlist_add(KThread *t) {
-    KThread **p = &g_waitlist;
-    while (*p) p = &(*p)->wnext;
-    t->wnext = NULL;
-    *p = t;
+// A wait that is over almost at once: the game's main thread and its job threads hand work to each other dozens of times
+// a frame, and each time the waiter went to sleep and was woken again, a system call on both sides and the time the OS
+// takes to run it again. So where a thread's waits have been short lately, it first looks for its wake for up to
+// WATCH_NS without the kernel lock. It stays a waiter like any other to the game and to whoever wakes it.
+// Most waits are longer, and a watch that ends in a sleep is wasted work on a core another thread may want: each thread
+// remembers, by what it waits for, whether that was short (watch_learn), few watch at a time, and with two cores or
+// fewer nobody does. LARECOMP_WAIT_WATCH=<us>: how long, 0 = sleep at once.
+#define WATCH_WAKE_NS 20000  // (a sleep that ends this soon after the watch would have: too close to tell, sleep instead)
+static _Atomic int watchers;
+static uint64_t watch_ns(int *most) {
+    static uint64_t ns;
+    static int max = -1;
+    if (max < 0) {
+        const char *e = getenv("LARECOMP_WAIT_WATCH");
+        int us = e && *e ? atoi(e) : 40, cpus = plat_cpu_count();
+#ifndef _WIN32
+        if (cpus <= 0) cpus = (int)sysconf(_SC_NPROCESSORS_ONLN);  // (macOS has no affinity masks)
+#endif
+        ns = us <= 0 ? 0 : (uint64_t)(us < 200 ? us : 200) * 1000;
+        max = cpus <= 2 ? 0 : cpus < 8 ? 1 : 3;
+    }
+    *most = max;
+    return max ? ns : 0;
 }
-static void waitlist_remove(KThread *t) {
-    for (KThread **p = &g_waitlist; *p; p = &(*p)->wnext)
-        if (*p == t) { *p = t->wnext; return; }
+static void cpu_relax(void) {
+#if defined(__x86_64__)
+    __builtin_ia32_pause();
+#elif defined(__aarch64__)
+    __asm__ volatile("yield");
+#endif
+}
+// g_klock held, and again on return. Whether the wake came.
+static bool watch_wake(KThread *t, uint64_t ns) {
+    t->watching = true;
+    pthread_mutex_unlock(&g_klock);
+    uint64_t t0 = plat_now_ns();
+    for (unsigned i = 1; __atomic_load_n(&t->wait_kind, __ATOMIC_ACQUIRE) != WAIT_NONE && !g_rt_unwind; i++) {
+        cpu_relax();
+        if (i % 8 == 0 && plat_now_ns() - t0 >= ns) break;
+    }
+    pthread_mutex_lock(&g_klock);
+    t->watching = false;
+    g_blocked_ns += plat_now_ns() - t0;
+    return t->wait_kind == WAIT_NONE;
+}
+// After a wait of ns: watched 0 = no, 1 = and the wake came, 2 = in vain
+static void watch_learn(KThread *t, unsigned slot, int watched, uint64_t ns, uint64_t most) {
+    uint8_t *miss = &t->watch_miss[slot], *fail = &t->watch_fail[slot];
+    bool brief = t->wait_result == R_OK && ns <= most + WATCH_WAKE_NS;
+    if (watched == 1) *fail = 0;
+    if (watched == 2 && (brief || ++*fail >= 4)) *miss = 64, *fail = 0;  // (four in vain with none that helped: leave it for a while)
+    else if (watched == 1 || (brief && !watched)) *miss -= *miss > 0;
+    else if (*miss < 3) ++*miss;
 }
 
 // Block until wait_kind is cleared by a waker, timeout, or a reboot. Caller holds g_klock.
@@ -509,7 +627,15 @@ static uint32_t block_current(int64_t timeout_ns) {
     struct timespec ts;
     if (timeout_ns >= 0) deadline(&ts, timeout_ns);
     t->wait_since = plat_now_ns();
-    waitlist_add(t);
+    waiters_add(t);
+    int most, watched = 0;
+    uint64_t watch = watch_ns(&most);
+    unsigned slot = (unsigned)(((t->wait_addr ^ (uint64_t)t->wait_kind << 60) * 0x9E3779B97F4A7C15ull) >> 61);
+    if (watch && t->watch_miss[slot] < 2) {
+        if (atomic_fetch_add(&watchers, 1) < most)
+            watched = watch_wake(t, timeout_ns >= 0 && (uint64_t)timeout_ns < watch ? (uint64_t)timeout_ns : watch) ? 1 : 2;
+        atomic_fetch_sub(&watchers, 1);
+    }
     while (t->wait_kind != WAIT_NONE) {
         if (g_rt_unwind) {  // reboot: give up the wait (the thread unwinds when its svc returns)
             t->wait_kind = WAIT_NONE;
@@ -523,7 +649,8 @@ static uint32_t block_current(int64_t timeout_ns) {
             break;
         }
     }
-    waitlist_remove(t);
+    waiters_unlink(t);
+    if (watch) watch_learn(t, slot, watched, plat_now_ns() - t->wait_since, watch);
     return t->wait_result;
 }
 
@@ -618,13 +745,10 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
     pthread_mutex_lock(&g_klock);
     uint32_t kbefore = rdw(key);
     int woken = 0;
-    bool any_left = false;
+    int left;
     for (;;) {
-        if (count > 0 && woken >= count) break;
-        KThread *best = NULL;
-        for (KThread *t = g_waitlist; t; t = t->wnext)
-            if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key && (!best || t->prio < best->prio)) best = t;
-        if (!best) break;
+        KThread *best = waiters_best(WAIT_CONDVAR, key, &left);
+        if (!best || (count > 0 && woken >= count)) break;
         woken++;
         // the woken thread must reacquire its mutex
         uint64_t m = best->wait_mutex;
@@ -633,13 +757,13 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
             best->wait_kind = WAIT_NONE;
             wake(best);
         } else {
+            waiters_unlink(best);
             best->wait_kind = WAIT_MUTEX;
             best->wait_addr = m;
+            waiters_link(best);
         }
     }
-    for (KThread *t = g_waitlist; t; t = t->wnext)
-        if (t->wait_kind == WAIT_CONDVAR && t->wait_addr == key) any_left = true;
-    if (!any_left) __atomic_store_n(u32p(key), 0, __ATOMIC_SEQ_CST);
+    if (!left) __atomic_store_n(u32p(key), 0, __ATOMIC_SEQ_CST);
     if (!kt_timed_key(key, false)) kt(KT_SIGNAL, key, 0, kbefore, rdw(key), (uint32_t)woken, (uint32_t)count);
     pthread_mutex_unlock(&g_klock);
 }
@@ -675,9 +799,7 @@ static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value
 static int arbiter_wake(uint64_t addr, int32_t count) {  // (the most urgent waiters first, as Horizon)
     int woken = 0;
     while (count <= 0 || woken < count) {
-        KThread *best = NULL;
-        for (KThread *t = g_waitlist; t; t = t->wnext)
-            if (t->wait_kind == WAIT_ARBITER && t->wait_addr == addr && (!best || t->prio < best->prio)) best = t;
+        KThread *best = waiters_best(WAIT_ARBITER, addr, NULL);
         if (!best) break;
         best->wait_kind = WAIT_NONE;
         best->wait_result = R_OK;
@@ -702,9 +824,8 @@ static uint32_t svc_signal_to_address(uint64_t addr, uint32_t type, int32_t valu
         if (!arbiter_update(addr, value, value + 1)) r = R_INVALID_STATE;
         else arbiter_wake(addr, count);
     } else if (type == ARB_SIGNAL_MOD_EQ) {
-        int waiting = 0;
-        for (KThread *t = g_waitlist; t; t = t->wnext)
-            if (t->wait_kind == WAIT_ARBITER && t->wait_addr == addr) waiting++;
+        int waiting;
+        waiters_best(WAIT_ARBITER, addr, &waiting);
         int32_t nv;
         if (count <= 0) nv = waiting > 0 ? value - 2 : value + 1;
         else nv = waiting == 0 ? value + 1 : (waiting <= count ? value - 1 : value);
@@ -1311,12 +1432,12 @@ void kernel_reset(void) {
     pthread_mutex_lock(&g_klock);
     for (KThread *t = g_threads, *next; t; t = next) {
         next = t->anext;
-        pthread_cond_destroy(&t->cond);
+        wake_free(t);
         free(t);
     }
     g_threads = NULL;
     g_main_thread = NULL;
-    g_waitlist = NULL;
+    memset(waiters, 0, sizeof waiters);
     g_syncwaiters = NULL;
     memset(handles, 0, sizeof handles);
     nregions = 0;

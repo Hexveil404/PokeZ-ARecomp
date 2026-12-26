@@ -91,6 +91,9 @@ typedef struct {
                             // (c0 0x110 + 16 * i vertex, 0x510 + 16 * i fragment): the slots it actually uses
     bool uses_rscale;       // reads the resolution-scale table (fragment/compute buffer 18): float4 [0] = render
                             // target scale, [1 + i] = allocation scale of texture i
+    bool gmem_unknown;      // the program's own code (not its transform feedback output) stores to global memory, or loads
+                            // from it at an address that isn't surely one of ssbo_read's: what it touches can't be told
+                            // from the bindings
     uint32_t local_mem;     // bytes of local memory
     uint32_t num_insts;
     char error[256];        // set when translation fails

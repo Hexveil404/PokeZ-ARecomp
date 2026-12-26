@@ -26,6 +26,7 @@ volatile uint64_t g_vsync_count;
 bool g_fps60_fell_back;
 Settings g_settings;
 uint64_t renderer_present_count(void) { return 0; }
+int plat_cpu_count(void) { return 8; }
 static double gpu_ms = -1, gpu_done;  // (the GPU's time a frame; -1: no GPU timer)
 int64_t pace_gpu_ns(void) { return gpu_ms >= 0 ? (int64_t)gpu_done : -1; }
 uint64_t renderer_shader_builds(void) { return 0; }

@@ -15,6 +15,8 @@ Module g_rtld;
 void hooks_capture(void) { abort(); }  // (code mods: their views at svcUnmapProcessMemory)
 uint32_t vi_vsync_handle(void) { abort(); }
 void rt_fatal_trace(void) { abort(); }
+void rt_host_fpcr(const Cpu *c) { (void)c; abort(); }
+int plat_cpu_count(void) { return 8; }
 void rt_fatal_msg(const char *fmt, ...) { (void)fmt; abort(); }
 void plat_thread_guest(int prio) { (void)prio; abort(); }
 void plat_commit(uint64_t addr, uint64_t size) { abort(); }
@@ -40,13 +42,19 @@ uint64_t plat_now_ns(void) {
 static uint32_t mutex_word, condition_word;
 static KThread waiter;
 static int contended;
+static int waiting(void) {  // (g_klock, or nobody else running) every blocked thread, in all the buckets
+    int n = 0;
+    for (int i = 0; i < WAIT_BUCKETS; i++)
+        for (KThread *t = waiters[i]; t; t = t->wnext) n++;
+    return n;
+}
 static void *signal_waiter(void *unused) {
     (void)unused;
     // Wait until the real waiter has atomically released its mutex and joined
     // the condition queue; do not depend on a scheduling delay in the test.
     for (;;) {
         pthread_mutex_lock(&g_klock);
-        bool ready = g_waitlist == &waiter && waiter.wait_kind == WAIT_CONDVAR;
+        bool ready = waiting() == 1 && waiter.wait_kind == WAIT_CONDVAR;
         if (ready && contended) mutex_word = 0x222;
         pthread_mutex_unlock(&g_klock);
         if (ready) break;
@@ -73,16 +81,70 @@ static void *arbiter_adder(void *unused) {
     return NULL;
 }
 
+// Threads asleep on one condition variable, on addresses that share a bucket with it, and on events: who is woken, and
+// in which order.
+enum { SLEEPERS = 6 };
+static KThread sleepers[SLEEPERS];
+static uint32_t sleeper_mutex, sleeper_keys[1024];
+static int woken_order[SLEEPERS], nwoken;
+static uint32_t *sleeper_key(int i) { return i < 4 ? &sleeper_keys[0] : &sleeper_keys[i == 4 ? 1 : 2]; }
+static void *sleeper(void *arg) {
+    int i = (int)(intptr_t)arg;
+    t_cur = &sleepers[i];
+    uint32_t tag = sleepers[i].handle;
+    pthread_mutex_lock(&g_klock);
+    assert(mutex_acquire_or_mark((uint64_t)&sleeper_mutex, tag));
+    pthread_mutex_unlock(&g_klock);
+    assert(svc_wait_process_wide_key((uint64_t)&sleeper_mutex, (uint64_t)sleeper_key(i), tag, -1) == R_OK);
+    assert((sleeper_mutex & ~WAITERS_BIT) == tag);
+    woken_order[nwoken++] = i;  // (under the guest mutex)
+    svc_arbitrate_unlock((uint64_t)&sleeper_mutex);
+    return NULL;
+}
+static void wait_for(int n) {
+    for (bool ok = false; !ok; sched_yield()) {
+        pthread_mutex_lock(&g_klock);
+        ok = waiting() == n;
+        pthread_mutex_unlock(&g_klock);
+    }
+}
+static KObject *events[2];
+static volatile int event_done[2];
+static void *event_waiter(void *arg) {
+    int i = (int)(intptr_t)arg;
+    t_cur = &sleepers[i];
+    uint32_t h = kernel_new_handle(events[i]);
+    int32_t idx = -1;
+    assert(svc_wait_synchronization((uint64_t)&h, 1, -1, &idx) == R_OK && idx == 0);
+    event_done[i] = 1;
+    return NULL;
+}
+
+enum { TURNS = 20000 };
+static uint32_t turn;
+static void *turns(void *arg) {
+    int me = (int)(intptr_t)arg;
+    if (me) t_cur = &sleepers[0];
+    for (int i = 0; i < TURNS; i++) {
+        for (uint32_t v; ((v = __atomic_load_n(&turn, __ATOMIC_SEQ_CST)) & 1) != (uint32_t)me;)
+            svc_wait_for_address((uint64_t)&turn, ARB_WAIT_EQ, (int32_t)v, -1);
+        if (i % 50 == 0) usleep(300);
+        uint32_t v = turn;
+        assert(svc_signal_to_address((uint64_t)&turn, ARB_SIGNAL_INC_EQ, (int32_t)v, 1) == R_OK);
+    }
+    return NULL;
+}
+
 int main(void) {
     waiter.handle = 0x130;
     waiter.prio = 46;
-    pthread_cond_init(&waiter.cond, NULL);
+    wake_init(&waiter);
     t_cur = &waiter;
     for (int i = 0; i < 40; i++) {
         mutex_word = waiter.handle;
         uint32_t r = svc_wait_process_wide_key((uint64_t)&mutex_word,
             (uint64_t)&condition_word, waiter.handle, i ? 1000000 : 0);
-        assert(r == R_TIMEOUT && mutex_word == 0 && g_waitlist == NULL);
+        assert(r == R_TIMEOUT && mutex_word == 0 && waiting() == 0);
         // This is what the real SDK does after receiving R_TIMEOUT. The old
         // kernel had already taken ownership, so this would fail/deadlock.
         assert(mutex_acquire_or_mark((uint64_t)&mutex_word, waiter.handle));
@@ -94,7 +156,7 @@ int main(void) {
         assert(pthread_create(&signaler, NULL, signal_waiter, NULL) == 0);
         uint32_t r = svc_wait_process_wide_key((uint64_t)&mutex_word,
             (uint64_t)&condition_word, waiter.handle, -1);
-        assert(r == R_OK && mutex_word == waiter.handle && g_waitlist == NULL);
+        assert(r == R_OK && mutex_word == waiter.handle && waiting() == 0);
         pthread_join(signaler, NULL);
         mutex_release((uint64_t)&mutex_word);
     }
@@ -126,8 +188,76 @@ int main(void) {
         pthread_join(adder, NULL);
         assert(arbiter_word == (uint32_t)(2 * arbiter_adds + kernel_delta));
     }
-    pthread_cond_destroy(&waiter.cond);
+    {   // The most urgent waiter first and, among equals, the longest waiting; a waiter on another key is left alone,
+        // whichever bucket it's in.
+        pthread_t th[SLEEPERS];
+        static const int prio[SLEEPERS] = {44, 40, 44, 40, 20, 20};
+        for (int i = 0; i < SLEEPERS; i++) {
+            sleepers[i].handle = 0x200 + (uint32_t)i;
+            sleepers[i].prio = prio[i];
+            wake_init(&sleepers[i]);
+            pthread_create(&th[i], NULL, sleeper, (void *)(intptr_t)i);
+            wait_for(i + 1);
+        }
+        svc_signal_process_wide_key((uint64_t)sleeper_key(0), 1);
+        pthread_join(th[1], NULL);
+        assert(nwoken == 1 && woken_order[0] == 1 && *sleeper_key(0) == 1);
+        svc_signal_process_wide_key((uint64_t)sleeper_key(0), -1);
+        pthread_join(th[3], NULL), pthread_join(th[0], NULL), pthread_join(th[2], NULL);
+        assert(nwoken == 4 && woken_order[1] == 3 && woken_order[2] == 0 && woken_order[3] == 2 && *sleeper_key(0) == 0);
+        assert(waiting() == 2);
+        svc_signal_process_wide_key((uint64_t)sleeper_key(4), -1);
+        svc_signal_process_wide_key((uint64_t)sleeper_key(5), -1);
+        pthread_join(th[4], NULL), pthread_join(th[5], NULL);
+        assert(nwoken == 6 && waiting() == 0 && sleeper_mutex == 0);
+    }
+    {   // An object's signal reaches the thread that waits for it, and no other.
+        pthread_t th[2];
+        for (int i = 0; i < 2; i++) {
+            events[i] = calloc(1, sizeof *events[i]);
+            events[i]->type = KOBJ_EVENT;
+            pthread_create(&th[i], NULL, event_waiter, (void *)(intptr_t)i);
+        }
+        for (int n = 0; n != 2; sched_yield()) {
+            pthread_mutex_lock(&g_klock);
+            n = 0;
+            for (KThread *t = g_syncwaiters; t; t = t->snext) n++;
+            assert(n < 2 || (sync_waits_on(&sleepers[0], events[0]) && !sync_waits_on(&sleepers[0], events[1])));
+            pthread_mutex_unlock(&g_klock);
+        }
+        for (int i = 1; i >= 0; i--) {
+            pthread_mutex_lock(&g_klock);
+            kernel_signal(events[i]);
+            pthread_mutex_unlock(&g_klock);
+            pthread_join(th[i], NULL);
+            assert(event_done[i] && event_done[0] == (i == 0));
+        }
+        for (int i = 0; i < SLEEPERS; i++) wake_free(&sleepers[i]);
+    }
+    {   // Two threads that hand a turn to each other 20,000 times: no wake is lost, whether the waiter still watches for it
+        // or sleeps (every 50th turn comes late).
+        pthread_t th;
+        sleepers[0].handle = 0x300, sleepers[0].prio = 44;
+        wake_init(&sleepers[0]);
+        pthread_create(&th, NULL, turns, (void *)(intptr_t)1);
+        turns((void *)(intptr_t)0);
+        pthread_join(th, NULL);
+        assert(turn == 2 * TURNS && waiting() == 0 && atomic_load(&watchers) == 0);
+        wake_free(&sleepers[0]);
+        t_cur = &waiter;
+    }
+    {   // A timed wait doesn't end before its time.
+        for (int us = 100; us < 6000; us += 300) {
+            mutex_word = waiter.handle;
+            uint64_t t0 = plat_now_ns();
+            assert(svc_wait_process_wide_key((uint64_t)&mutex_word, (uint64_t)&condition_word, waiter.handle, us * 1000) == R_TIMEOUT);
+            uint64_t took = plat_now_ns() - t0;
+            assert(took + 1000 >= (uint64_t)us * 1000);  // (1 us: two clocks)
+            if (getenv("TEST_TIMES")) printf("asked %d us, took %d us\n", us, (int)(took / 1000));
+        }
+    }
+    wake_free(&waiter);
     puts("PASS: timeout returns unlocked; repeated SDK reacquire; signal returns owned; contended ownership transfer; "
-         "cancel kept for WaitSynchronization; atomic address arbiter updates");
+         "cancel kept for WaitSynchronization; atomic address arbiter updates; wake order; only the threads concerned");
     return 0;
 }

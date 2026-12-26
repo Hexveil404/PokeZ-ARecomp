@@ -10184,6 +10184,8 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     uint32_t sly = src->has_view && (src->view.setmask & 2) ? src->view.min_layer : 0;
     uint32_t dly = dst->has_view && (dst->view.setmask & 2) ? dst->view.min_layer : 0;
     if (slv >= s->levels || dlv >= d->levels || sly >= s->layers || dly >= d->layers) return;
+    enum { COPY_EDGE = 32 };
+    int pw = 0, ph = 0;  // (not 0: the part of a whole-image copy that holds the picture)
     {   // whole-image regions are the contents' extent in the level, and every region stays inside its level: scaled
         // allocations (internal resolution below 1x) round guest regions past the edge, and out-of-bounds copies /
         // blits are undefined in Vulkan (garbage that changed every frame on NVIDIA: flicker in the depth pyramid's
@@ -10199,8 +10201,14 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
         if (!sr[4]) sh = sch - sy0;
         if (!dr[3]) dw = dcw - dx0;
         if (!dr[4]) dh = dch - dy0;
-        if (same_part && sx0 == 0 && sy0 == 0 && dx0 == 0 && dy0 == 0 && sw == scw && sh == sch && dw == dcw && dh == dch)
-            sw = dw = slw, sh = dh = slh;  // (the same part of images of one size: the whole image, which may alias)
+        if (same_part && sx0 == 0 && sy0 == 0 && dx0 == 0 && dy0 == 0 && sw == scw && sh == sch && dw == dcw && dh == dch) {
+            // (the same part of images of one size: the whole image, which may alias; copied after all: below)
+            // (Direct3D 12 copies depth only whole)
+            bool part = !(g_vk.dozen && ((s->aspect | d->aspect) & VK_IMAGE_ASPECT_DEPTH_BIT));
+            if (part && scw + COPY_EDGE < slw) pw = scw + COPY_EDGE;
+            if (part && sch + COPY_EDGE < slh) ph = sch + COPY_EDGE;
+            sw = dw = slw, sh = dh = slh;
+        }
         if (sx0 + sw > slw) sw = slw - sx0;
         if (sy0 + sh > slh) sh = slh - sy0;
         if (dx0 + dw > dlw) dw = dlw - dx0;
@@ -10218,6 +10226,11 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
         return;
     }
     alias_before_write(dt, 0, "copy dst");
+    // Not an alias (Z-A's scene depth: its source has more than one level): only the part drawn, at 4K with DLSS at 50% a
+    // quarter of the image. COPY_EDGE texels more, for a filter or a gather with an offset at its border: a shader's own
+    // coordinates stay inside it (translate.c uvp())
+    if (pw) sw = dw = pw;
+    if (ph) sh = dh = ph;
     if (naliases) s = alias_read(st_)->backend;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);

@@ -131,7 +131,7 @@ static void emit_recolour(Str *s, const char *c, const char *v3, const char *v4)
     sp(s, "    %s.rgb = mix(%s.rgb, rc_r, %s(rc_m));\n  }\n", c, c, v3);
 }
 
-typedef struct {  // track_w: which registers hold the position's w (1) or 1 / w (2)
+typedef struct {  // track_w: which registers hold the position's w (1) or 1 / w (2); in a vertex shader the marks of track_zero
     uint8_t reg[256];    // here
     uint8_t (*at)[256];  // at each label, by the branches to it so far; idx: which one an instruction is, from 1
     uint32_t *idx, *pop; // pop: where a SYNC or BRK goes
@@ -3508,13 +3508,59 @@ static void w_label(Ctx *c, size_t i) {  // instruction i is a branch target
     }
     t->dead = false;
 }
+// Vertex shaders: registers that surely hold 0 (Z_ZERO). The hardware has no whole number division: the game's compiler writes
+// n / d with the divisor's reciprocal as a float, lowered by two units, and two rounds of multiply, cut off and take the rest.
+// It left 0 / d in as well (Z-A: 6,666 of 9,088 divisions, in 1,585 vertex shaders), and a driver has to keep that: 0.0 * x
+// isn't 0 for an infinite x or a NaN. But this x is neither, whatever d is: 1 / d is infinite for d = 0 at most, and two units
+// below that is a finite number. So the product is written as 0, and the driver works out the rest of the chain itself.
+// -> what register w's instruction sets is afterwards; zero: a product to be written as 0. Compares whole words: always done, no
+// condition codes, no modifiers but these.
+enum { Z_ZERO = 3, Z_LOW, Z_FLOAT, Z_RCP, Z_FINITE };  // Z_LOW: the low half is 0; Z_FLOAT: float(a uint); Z_FINITE: 1 / that - 2 units
+static int track_zero(const WTrack *t, uint64_t w, bool *zero) {
+    const int ra = (int)bits(w, 8, 8), rb = (int)bits(w, 20, 8), rc = (int)bits(w, 39, 8);
+    const int a = ra == RZ ? Z_ZERO : t->reg[ra], b = rb == RZ ? Z_ZERO : t->reg[rb], c = rc == RZ ? Z_ZERO : t->reg[rc];
+    const uint64_t A = 0xFFull << 8, B = 0xFFull << 20, C = 0xFFull << 39, op = w & ~0xFFull;
+    switch (op & ~B) {
+    case 0x5c98078000070000ull: return b;                                       // MOV
+    case 0x5cb8000000070a00ull:                                                 // I2F.F32.U32
+    case 0x5cb8018000070a00ull: return b == Z_ZERO ? Z_ZERO : Z_FLOAT;          // I2F.F32.U32.TRUNC
+    case 0x5cb0118000070a00ull: return b == Z_ZERO ? Z_ZERO : 0;                // F2I.FTZ.U32.F32.TRUNC
+    }
+    switch (op & ~A) {
+    case 0x5080000000470000ull: return a == Z_FLOAT || a == Z_ZERO ? Z_RCP : 0; // MUFU.RCP
+    case 0x1c0fffffffe70000ull: return a == Z_RCP ? Z_FINITE : 0;               // IADD32I -2
+    }
+    switch (op & ~(A | B)) {
+    case 0x5c68118000070000ull:                                                 // FMUL.FTZ.TRUNC
+        *zero = (a == Z_ZERO && b == Z_FINITE) || (a == Z_FINITE && b == Z_ZERO);
+        return *zero ? Z_ZERO : 0;
+    case 0x5b007f8000070000ull: return a == Z_ZERO || b == Z_ZERO ? Z_ZERO : 0; // XMAD a, b, RZ
+    case 0x5b007fa800070000ull: return b == Z_ZERO ? Z_ZERO : a == Z_ZERO ? Z_LOW : 0;  // XMAD.MRG a, b.H1, RZ
+    case 0x5c10000000070000ull:                                                 // IADD a, b; a, -b; -a, b
+    case 0x5c11000000070000ull:
+    case 0x5c12000000070000ull: return a == Z_ZERO && b == Z_ZERO ? Z_ZERO : 0;
+    }
+    if ((op & ~(A | B | C)) == 0x5b30001800070000ull)                           // XMAD.PSL.CBCC a.H1, b.H1, c
+        return c == Z_ZERO && (b == Z_ZERO || (b == Z_LOW && a == Z_ZERO)) ? Z_ZERO : 0;
+    return 0;
+}
 static void track_w(Ctx *c, size_t at, uint64_t w, uint32_t pc) {
-    if (!c->body.buf || c->stage != STAGE_FRAGMENT) return;
+    if (!c->body.buf || (c->stage != STAGE_FRAGMENT && c->stage != STAGE_VERTEX)) return;
     WTrack *t = &c->w;
     const char *s = c->body.buf + at;
     if (!strncmp(s, "    // pc ", 10) && strchr(s, '\n')) s = strchr(s, '\n') + 1;  // (LARECOMP_SAVE_MSL's note)
     int d = -1, a = -1, n = 0, set = 0;
-    if (sscanf(s, "    r%d = as_type<uint>(in.pos[3]);%n", &d, &n) == 1 && n && s[n] == '\n' && !s[n + 1]) set = 1;
+    if (c->stage == STAGE_VERTEX) {
+        bool zero = false;
+        d = (int)bits(w, 0, 8), set = d == RZ ? 0 : track_zero(t, w, &zero);
+        if (set && zero) {
+            c->body.len = (size_t)(s - c->body.buf);
+            sp(&c->body, "    r%d = 0u;\n", d);
+            if (!c->body.buf) return;
+            s = c->body.buf + at;
+        }
+    }
+    else if (sscanf(s, "    r%d = as_type<uint>(in.pos[3]);%n", &d, &n) == 1 && n && s[n] == '\n' && !s[n + 1]) set = 1;
     else if ((n = 0, sscanf(s, "    r%d = as_type<uint>((1.0f / as_type<float>(r%d)));%n", &d, &a, &n)) == 2 && n && s[n] == '\n' && !s[n + 1] &&
              a >= 0 && a < 256 && t->reg[a] == 1) set = 2;
     for (const char *p = s; (p = strchr(p, 'r')); p++) {  // every register this instruction sets

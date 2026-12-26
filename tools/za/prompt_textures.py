@@ -50,6 +50,10 @@ ap.add_argument('--appear', type=float, default=1, help='with --popin')
 ap.add_argument('--load', type=float, default=1, help='with --popin')
 ap.add_argument('--content', metavar='DIR', help='DIR/romfs: the tables F1 > Content changes (content_mod.py)')
 ap.add_argument('--content-what', default='stones,tradeevo', help='with --content: stones, tradeevo or both')
+ap.add_argument('--hdpack', metavar='DIR', help='the HD texture pack into DIR (hd_pack.py, which has more options; then make nothing else)')
+ap.add_argument('--unzip', metavar='ZIP', help='take a .zip apart into --out (the start screen on Linux, where not every system has '
+                                               'a program for it; then make nothing else)')
+ap.add_argument('--unzip-what', action='append', metavar='PATTERN', help='with --unzip: only the files whose name matches (more than once)')
 ap.add_argument('--verify', metavar='FILE', help="data.trpfs checked pack by pack against the known good copies "
                                                   '(verify_files.py): the result into FILE (then make nothing else)')
 ap.add_argument('--shader-code', metavar='FILE', help="the code of the shaders --shader-need names, from the game's packs, "
@@ -58,10 +62,17 @@ ap.add_argument('--shader-need', metavar='FILE', help='with --shader-code: the s
 ap.add_argument('--xbox-attack-layout', action='store_true', help='prepare the optional battle layout during setup')
 ap.add_argument('--xbox-attack-layout-only', action='store_true', help='prepare only the battle layout (release smoke test)')
 ap.add_argument('--xbox-attack-layout-version', action='store_true', help='check the frozen helper includes battle layout support')
-args = ap.parse_args()
+args, more = ap.parse_known_args()
+if more and not args.hdpack: ap.error('unrecognized arguments: ' + ' '.join(more))
 if args.xbox_attack_layout_version:
     from xbox_attack_layout import FORMAT_VERSION
     print('XboxAttackLayout schema', FORMAT_VERSION)
+    sys.exit(0)
+if args.unzip:  # (runtime/ui/launcher_hdpack.h; extract() keeps a name with .. in it inside --out)
+    import fnmatch, zipfile
+    with zipfile.ZipFile(args.unzip) as z:
+        for n in z.namelist():
+            if not args.unzip_what or any(fnmatch.fnmatchcase(n, p) for p in args.unzip_what): z.extract(n, args.out)
     sys.exit(0)
 args.romfs = args.romfs or ['extracted/romfs' if os.path.isdir('extracted/romfs') else 'extracted/romfs.bin']
 FINAL = args.out
@@ -304,6 +315,12 @@ if args.popin:
     with open(os.path.join(new, '.made'), 'w') as f:
         f.write('%d %d+%d+%d\n' % (len(trpfs), round(args.appear * 100), round(args.load * 100), pop_in.REVISION))
     sys.exit(0)
+
+# The HD texture pack (F1 > Textures): tools/za/hd_pack.py, from the player's own game files, straight into DIR. Each
+# file is whole or not there, so the game may be playing with the pack meanwhile, and a stopped run goes on later.
+if args.hdpack:
+    import hd_pack
+    sys.exit(hd_pack.main(args.romfs[0], args.hdpack, args.mods, open_game, unpack, more))
 
 # F1 > Content (runtime/ui/launcher.mm launcher_content_kick): tools/za/content_mod.py, the ranked Mega Stones in the
 # Mega Shard exchange and the trade evolutions without a trade, into DIR.new (.made: data.trpfs's size and what was

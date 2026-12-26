@@ -35,6 +35,7 @@ extern "C" int g_popin_appear, g_popin_load;
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
 extern "C" bool g_content_on;
+void hdpack_rows(bool in_game);  // runtime/ui/launcher_hdpack.h: the HD texture pack made on this PC
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -1354,6 +1355,7 @@ static void tab_display(bool in_game) {
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1, d))
             g_settings.tex_hd = tx == 1;
     }
+    hdpack_rows(in_game);
     {   // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
         static const int mb[] = {0, 256, 512, 1024, 2048};
         const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB"};

@@ -2660,6 +2660,7 @@ static bool begin_question(const char *id, float s) {
     if (open) ImGui::SetWindowFontScale(1.25f);
     return open;
 }
+#include "launcher_hdpack.h"  // (Video > the HD texture pack: hdpack_rows, hdp_frame)
 static bool aspect_prompt(float s) {
     bool done = false;
     if (begin_question("##aspect", s)) {
@@ -3251,6 +3252,7 @@ static void stop_game_file_helpers(void) {
     int n = 0;
     for (PlatProc *p : ps)
         if (*p) plat_proc_kill(*p), *p = 0, n++;
+    hdp_stop_wait();  // (the HD texture pack's, on its own thread)
     if (n) {
         rt_launcher_log("[launcher] %d helper(s) reading the game files stopped before they're removed\n", n);
         SDL_Delay(500);  // (their handles closed before the files are deleted)
@@ -3372,6 +3374,7 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
     return 26 + ch;
 }
 
+#include "launcher_script.h"  // (test: script_frame)
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -3595,8 +3598,9 @@ extern "C" void launcher_run(const char *root) {
                 continue;
             }
             if (!launcher_pad_event(e)) ImGui_ImplSDL3_ProcessEvent(&e);
-            if (e.type == SDL_EVENT_QUIT) exit(0);
+            if (e.type == SDL_EVENT_QUIT) { hdp_stop_wait(); exit(0); }
         }
+        hdp_frame();
         // setup finished: check again
         static bool was_busy;
         if (was_busy && !busy) {
@@ -3644,6 +3648,7 @@ extern "C" void launcher_run(const char *root) {
             // controller presses launcher_pad_event fed in and turns gamepad navigation off: set it again while a
             // controller is connected
             if (SDL_HasGamepad()) io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+            script_frame();
             ImGui::NewFrame();
 
             ImVec2 ds = io.DisplaySize;
@@ -3778,6 +3783,9 @@ extern "C" void launcher_run(const char *root) {
             bool ready = status.empty();
             Status bar = {C_GREEN, TR("All set · game files checked · game code built",
                                       "Tudo pronto · arquivos verificados · código do jogo compilado")};
+            const std::string hd_doing = hdp_doing(false);  // (launcher_hdpack.h: said where PLAY is too)
+            const std::string hd_bar = TR("HD texture pack · ", "Pacote de texturas HD · ") + hd_doing + TR(" PLAY stops it for now", " JOGAR interrompe por enquanto");
+            if (!hd_doing.empty()) bar = {C_GOLD, hd_bar.c_str()};
 
             // ================= Play
             if (g_tab == TAB_PLAY) {
@@ -4522,6 +4530,8 @@ extern "C" void launcher_run(const char *root) {
             typed_before = ui_text_busy();
 
             ImGui::Render();
+            if (g_script_play) play = true, g_script_play = false;
+            if (g_script_exit) { SDL_Delay(1000); hdp_stop_wait(); exit(0); }  // (its last picture is written on a thread)
             if (ap_frames && --ap_frames == 0) play = true;  // (test: LARECOMP_LAUNCHER_AUTOPLAY=<n>)
             import_fonts();  // (a pick lands whichever page is shown: the dialog answers on its own thread)
 #ifdef __APPLE__
@@ -4549,7 +4559,8 @@ extern "C" void launcher_run(const char *root) {
             bool shot = shot_at && ++frame == shot_at;
             const char *shot_path = getenv("LARECOMP_SHOT_PATH") ? getenv("LARECOMP_SHOT_PATH") : "build/launcher.png";
             if (shot) remove(shot_path);  // (an old one mustn't pass for this one below)
-            vk_frame_end(shot ? shot_path : NULL);
+            vk_frame_end(shot ? shot_path : g_script_shot.empty() ? NULL : g_script_shot.c_str());
+            g_script_shot.clear();
             if (shot) {  // (the PNG is written on a thread of its own: wait for it, or exit could cut it off)
                 for (long last = -1, i = 0; i < 100; i++) {
                     SDL_Delay(50);
@@ -4564,6 +4575,8 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: hand the window to the game
+    hdp_stop_wait();  // (the HD texture pack being made: the game needs the graphics card; it goes on next time)
+    hdp_frame();
     settings_save();
     xbox_layout_before_play();
 #ifdef __APPLE__

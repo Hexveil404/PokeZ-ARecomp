@@ -2,7 +2,7 @@
 # flatbuffers), SARC archives (the UI layouts) and BNTX texture containers. Oodle through ooz built as a library
 # (https://github.com/powzix/ooz, a C export `int ooz_decompress(src, src_len, dst, dst_len)`; see
 # prompt_textures.py's header). Used by tools/za/hd_pack.py.
-import ctypes, mmap, os, struct
+import ctypes, os, struct
 
 
 class Oodle:
@@ -30,32 +30,6 @@ class FB:  # flatbuffers, just what the tables here need
         return s.u32(v), v + 4
 
 
-def pack_files(path, oodle, max_size=64 << 20):
-    """every file in data.trpfs, decompressed: yields (pack index, file hash, bytes)"""
-    f = open(path, 'rb')
-    m = mmap.mmap(f.fileno(), 0, access=mmap.ACCESS_READ)
-    fb = FB(m)
-    assert m[:8] == b'ONEPACK\0', 'not a ONEPACK file'
-    root = fb.u64(8)
-    n, op = fb.vec(fb.table(root + fb.u32(root))[1])
-    for i in range(n):
-        off = fb.u64(op + 8 * i)
-        t = fb.table(off + fb.u32(off))
-        nh, hp = fb.vec(t[0])
-        nf, fp = fb.vec(t[1])
-        for j in range(nf):
-            e = fp + 4 * j
-            ft = fb.table(e + fb.u32(e))
-            comp = m[ft[1]] if len(ft) > 1 and ft[1] else 0xFF
-            size = fb.u64(ft[3]) if len(ft) > 3 and ft[3] else 0
-            dn, dp = fb.vec(ft[4])
-            if size > max_size: continue
-            try:
-                yield i, fb.u64(hp + 8 * j), oodle.unpack(comp, size, m[dp:dp + dn])
-            except ValueError:
-                continue
-
-
 def sarc_files(d):
     """(name, bytes) of each file in a SARC archive"""
     sfat = struct.unpack_from('<H', d, 4)[0]
@@ -77,7 +51,8 @@ class Tex:
 
 def bntx_textures(d):
     """the textures of a BNTX file: name, format, size, mip count, array layers, depth, block height (log2) and their
-    data (every mip level, as stored: what the game hands the GPU)"""
+    data (every mip level, as stored: what the game hands the GPU); order: which channel the shader reads as red, green,
+    blue, alpha (0 zero, 1 one, 2..5 the texture's r, g, b, a)"""
     cnt = struct.unpack_from('<I', d, 0x24)[0]
     infos = struct.unpack_from('<Q', d, 0x28)[0]
     for i in range(cnt):
@@ -90,26 +65,5 @@ def bntx_textures(d):
         no = struct.unpack_from('<Q', d, t + 0x60)[0]
         m0 = struct.unpack_from('<Q', d, struct.unpack_from('<Q', d, t + 0x70)[0])[0]
         name = d[no + 2:no + 2 + struct.unpack_from('<H', d, no)[0]].decode('latin1')
-        yield Tex(name=name, fmt=fmt, w=w, h=h, mips=mips, depth=depth, layers=layers, bh=bh, data=d[m0:m0 + size])
-
-
-def all_textures(romfs, oodle, mods=None):
-    """every texture of the game (packs: standalone BNTX files and the UI's SARC archives), then the mods' UI archives
-    and BNTX files: yields (where, Tex)"""
-    for pi, fh, d in pack_files(os.path.join(romfs, 'arc', 'data.trpfs'), oodle):
-        if d[:4] == b'BNTX':
-            for t in bntx_textures(d): yield 'pack%d' % pi, t
-        elif d[:4] == b'SARC':
-            for name, f in sarc_files(d):
-                if f[:4] == b'BNTX':
-                    for t in bntx_textures(f): yield 'pack%d/%s' % (pi, name), t
-    for root, _, names in os.walk(mods) if mods and os.path.isdir(mods) else ():
-        for nm in names:
-            p = os.path.join(root, nm)
-            with open(p, 'rb') as f: d = f.read()
-            if d[:4] == b'BNTX':
-                for t in bntx_textures(d): yield p, t
-            elif d[:4] == b'SARC':
-                for name, f2 in sarc_files(d):
-                    if f2[:4] == b'BNTX':
-                        for t in bntx_textures(f2): yield p, t
+        yield Tex(name=name, fmt=fmt, w=w, h=h, mips=mips, depth=depth, layers=layers, bh=bh, data=d[m0:m0 + size],
+                  order=d[t + 0x58:t + 0x5C])

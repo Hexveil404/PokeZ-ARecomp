@@ -70,7 +70,8 @@ para *The Legend of Zelda: Link's Awakening*.
 - Saída HDR (HDR10 / scRGB)
 - Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela) e reflexos na água
 - Sombras mais nítidas (mapa de sombras em resolução maior) e filtragem de texturas de alta qualidade
-- Pacotes de texturas HD (`textures/hd/`)
+- Pacotes de texturas HD (`textures/hd/`), e um feito no seu PC com seus próprios arquivos do jogo (Configurações >
+  Vídeo, Windows e Linux)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
 
@@ -454,6 +455,15 @@ São projetos à parte: problemas e versões deles ficam nas páginas de cada um
   [AMD FidelityFX FSR 1 e FSR 2](https://github.com/GPUOpen-Effects), [XeGTAO](https://github.com/GameTechDev/XeGTAO),
   [LibHac](https://github.com/Thealexbarney/LibHac), [Zig](https://ziglang.org) e as outras listadas em
   [docs/LASRecomp-README.md](docs/LASRecomp-README.md#license).
+- **Pacote de texturas HD** (feito no PC do jogador; nada disto vem incluído, é baixado quando o jogador pede o pacote):
+  [Real-ESRGAN](https://github.com/xinntao/Real-ESRGAN) (BSD 3-Clause) e seu
+  [programa ncnn Vulkan](https://github.com/xinntao/Real-ESRGAN-ncnn-vulkan) (MIT), de Xintao Wang e outros, com a
+  biblioteca OpenMP vcomp140.dll do Visual C++ da Microsoft (não é código aberto) no mesmo download,
+  [texconv](https://github.com/microsoft/DirectXTex), da Microsoft (MIT; os dois últimos só no Windows: no Linux o
+  [bc7enc_rdo](https://github.com/richgel999/bc7enc_rdo), de Richard Geldreich, Jr. (MIT), incluído, compacta as
+  texturas), e para a cidade o modelo
+  [4xNomosWebPhoto_esrgan](https://github.com/Phhofm/models/releases/tag/4xNomosWebPhoto_esrgan), de Philip Hofmann,
+  sob a licença [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.pt-br) (os pesos são usados sem mudanças).
 
 ## Aviso legal
 

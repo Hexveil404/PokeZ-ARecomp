@@ -205,14 +205,14 @@ static void row_scaling_filter(bool in_game, bool la) {
         g_settings.upscaler = f ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 }
 
-// Draw, Appear and Loading distance as one (each on its own under Advanced). Loading goes up to 2x.
+// Draw, Appear and Loading distance as one (each on its own under Advanced)
 static void view_distance_set(int pct) {
-    g_settings.draw_dist = g_settings.appear_dist = pct, g_settings.load_dist = pct < 200 ? pct : 200;
+    g_settings.draw_dist = g_settings.appear_dist = g_settings.load_dist = pct;
     launcher_drawdist_kick(), launcher_popin_kick();
 }
 static int view_distance(void) {  // (0: they differ)
     const int d = g_settings.draw_dist;
-    return g_settings.appear_dist == d && g_settings.load_dist == (d < 200 ? d : 200) ? d : 0;
+    return g_settings.appear_dist == d && g_settings.load_dist == d ? d : 0;
 }
 static void row_view_distance(bool in_game, bool la) {
     extern bool g_za_frame_hook;

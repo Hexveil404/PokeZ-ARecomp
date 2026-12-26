@@ -461,6 +461,12 @@ extern "C" void controls_tab_draw(float scale) {
         opt_choice(TR("Confirm button", "Botão de confirmar"), &g_settings.menu_confirm, names, 2, MENU_CONFIRM_CONTROLLER,
                    TR("Which button confirms in ZA Recomp's menus.", "Qual botão confirma nos menus do ZA Recomp."));
     }
+    if (!menu_la_rows())  // (runtime/hle/firststep.c: takes effect at once)
+        opt_toggle(TR("Faster first step", "Primeiro passo mais rápido"), &g_settings.first_step, false,
+                   TR("You start to walk one frame sooner when you push the stick: 33 ms at 30 FPS, 17 ms at 60 FPS. The "
+                      "original game waits that one frame. Needs game version 2.0.2.",
+                      "Você começa a andar um quadro antes ao mover o analógico: 33 ms a 30 FPS, 17 ms a 60 FPS. O jogo "
+                      "original espera esse quadro. Precisa da versão 2.0.2 do jogo."));
 
     stick_mouse_rows();
     opt_end();

@@ -176,6 +176,7 @@ void input_led_poll(void) {
 // Host keys / buttons held by a test script (LARECOMP_HOST_INPUT, input_frame): they go through the bindings
 static uint8_t test_keys[SDL_SCANCODE_COUNT];
 static _Atomic uint32_t test_pad;
+static _Atomic uint32_t test_sdl;  // (buttons down as real events: sdlpad)
 static _Atomic int32_t test_lx, test_ly;  // (a resting stick's drift: "lstick" in LARECOMP_HOST_INPUT)
 static _Atomic int32_t test_rx, test_ry;  // ("rstick": a stick pushed sideways that also reads a little up)
 static bool host_test;  // (then a real controller is left out: the player's own pad must not spoil the test)
@@ -216,14 +217,52 @@ static uint64_t pad_bits(int host);
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
 static bool pad_by_pos;  // (battle_abxy_position: ZL held at the last recompute_pad)
 static int pad_host(int i, bool by_pos) { return by_pos && i <= BIND_Y ? bind_pad_default(i) : g_bind_pad[i]; }
-static void recompute_pad(void) {
-    uint32_t host = test_pad;
+static uint32_t pad_held(void) {  // the controller's buttons as they are now, the triggers too
+    uint32_t host = test_pad | test_sdl;
     if (pad && !host_test) {
         for (int i = 0; i < SDL_GAMEPAD_BUTTON_COUNT; i++)
             if (SDL_GetGamepadButton(pad, (SDL_GamepadButton)i)) host |= 1u << i;
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) > 16000) host |= 1u << PADB_LTRIGGER;
         if (SDL_GetGamepadAxis(pad, SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) > 16000) host |= 1u << PADB_RTRIGGER;
     }
+    return host;
+}
+// Back + Start opens and closes our menu (runtime/ui/menu.mm), and the game got the two as well: the one that comes down
+// first when it did (the menu is there only with the second), and whatever was still held once the menu was closed. In
+// Pokémon Z-A that opened the photo mode along with the menu. So
+//  - a press of Back or Start waits PAIR_NS for the other one. The game gets it after that, or as soon as it is let go
+//    (note_press: a short press is never lost), so only holding one of them down is late;
+//  - what is held when the menu opens or closes (input_reset), the B that closes it too, is not the game's until it is let go.
+#define PAIR_NS 250000000ull
+static _Atomic uint64_t pair_wait, pair_until;  // the game's buttons on the two, and until when they wait
+static _Atomic uint32_t pad_spent;              // host buttons
+static uint64_t pad_given(void) { return SDL_GetTicksNS() < pair_until ? pad_buttons & ~pair_wait : pad_buttons; }
+
+static uint64_t pad_bits(int host);
+// Pokémon Z-A holds the next target with ZL when the right stick is flicked: from exactly 0 to over 99% of its travel in
+// at most 0.15 s, with no dead zone of its own there. The console's controllers read 0 at rest and full at the end, but a
+// PC controller rests a few percent off center, so the 0.15 s were always over and no flick counted, and some stop short
+// of 99% (#334). Near rest (10%) the stick reads 0 and near the end (92%) full. In between it is left as it is, but for the
+// last part (from 80%), which goes up to the full evenly, so that the camera's speed has no step there.
+static void rstick_ends(int32_t *rx, int32_t *ry) {
+    double m = sqrt((double)*rx * *rx + (double)*ry * *ry), n = m;
+    if (m < 32767 * 0.10) n = 0;
+    else if (m > 32767 * 0.80) n = fmin(32767, 32767 * 0.80 + (m - 32767 * 0.80) * (0.20 / 0.12));
+    if (n == m) return;
+    *rx = (int32_t)lround(*rx * n / m), *ry = (int32_t)lround(*ry * n / m);
+}
+static void recompute_pad(void) {
+    uint32_t host = pad_held();
+    host &= ~atomic_fetch_and(&pad_spent, host);
+    // (here, not at the press's own event: SDL's state is ahead of the events still to come, so a stick's event before it
+    // finds the button down already. Both, as the second one's event, which opens the menu, comes after it is seen too)
+    const uint32_t two = 1u << SDL_GAMEPAD_BUTTON_BACK | 1u << SDL_GAMEPAD_BUTTON_START;
+    static uint32_t two_were;
+    if (host & two & ~two_were) {
+        pair_wait = pad_bits(SDL_GAMEPAD_BUTTON_BACK) | pad_bits(SDL_GAMEPAD_BUTTON_START);
+        pair_until = SDL_GetTicksNS() + PAIR_NS;
+    }
+    two_were = host & two;
     // battle_abxy_position: Pokémon Z-A's moves are used only with ZL held and sit where the Switch's A/B/X/Y are,
     // so with A/B/X/Y bound by letter (Xbox A = the Switch's A) they read swapped. While ZL is held those four go by
     // position, as in the defaults; the rest of the game keeps the player's bindings (#26). (Moves without ZL: above.)
@@ -271,7 +310,7 @@ static void recompute_pad(void) {
         }
     }
     // rstick_deadzone (#275): a right stick that doesn't center (drift) turned the camera on its own. A radial dead zone
-    // like the left stick's, the rest rescaled to the full range; 0 (the default) leaves the stick raw.
+    // like the left stick's, the rest rescaled to the full range; 0 (the default): only the stick's ends (rstick_ends).
     if (pad && !host_test && g_settings.rstick_deadzone > 0 && (rx || ry)) {
         double m = sqrt((double)rx * rx + (double)ry * ry), dz = 32767.0 * g_settings.rstick_deadzone / 100;
         double n = m <= dz ? 0 : fmin((m - dz) / (32767.0 - dz) * 32767.0, 32767.0);
@@ -287,6 +326,7 @@ static void recompute_pad(void) {
         rx = (int32_t)copysign(m * cos(a * M_PI / 180), rx);
         ry = (int32_t)copysign(m * sin(a * M_PI / 180), ry);
     }
+    rstick_ends(&rx, &ry);
     pad_rx = rx, pad_ry = ry;
 }
 
@@ -314,8 +354,9 @@ static void note_press(uint64_t down, uint64_t up) {
     }
 }
 
-// Forget held keys (the menu took focus); the gamepad is re-read on its next event.
+// The menu took the focus or gave it back: forget held keys and buttons; the sticks are re-read on their next event.
 void input_reset(void) {
+    pad_spent = pad_held(), pad_buttons = 0;
     press_unseen = 0, tap_buttons = 0;
     rumble_clear();
     memset(keys_down, 0, sizeof keys_down);
@@ -650,6 +691,7 @@ void input_handle_event(const SDL_Event *e) {
         if (!host_test || e->gbutton.which == TEST_DEVICE) {  // (the press as the event has it, before reading the pad)
             if (e->gbutton.down) pad_press(e->gbutton.button);
             uint64_t b = pad_bits(e->gbutton.button);
+            if (!e->gbutton.down) pad_spent &= ~(1u << e->gbutton.button);  // (let go: also when it is down again already)
             note_press(e->gbutton.down ? b : 0, e->gbutton.down ? 0 : b);
         }
         recompute_pad();
@@ -809,6 +851,8 @@ static void test_push(uint64_t frame, unsigned long start, unsigned long len, co
         if (b < 0 || b >= SDL_GAMEPAD_BUTTON_COUNT || (frame != start && frame != start + len)) return;
         e.type = frame == start ? SDL_EVENT_GAMEPAD_BUTTON_DOWN : SDL_EVENT_GAMEPAD_BUTTON_UP;
         e.gbutton.which = TEST_DEVICE, e.gbutton.button = (Uint8)b, e.gbutton.down = frame == start;
+        if (frame == start) test_sdl |= 1u << b;  // (as SDL's own state: changed before the event is handled)
+        else test_sdl &= ~(1u << b);
         SDL_PushEvent(&e);
         return;
     }
@@ -1005,7 +1049,8 @@ void input_frame(uint64_t frame) {
 
 extern bool menu_input_captured(void);  // runtime/ui/menu.mm: overlay menu or name entry up (it has the keys / pad)
 
-// Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies).
+// Buttons held right now (keyboard, gamepad, test script), independent of whether the game polls (movies: Back / Start
+// at once, a short press of them is not seen here otherwise).
 uint64_t input_buttons_now(void) { return (menu_input_captured() ? 0 : key_buttons | pad_buttons) | script_buttons; }
 
 // Recorded play (tools/za/replay-record.sh / replay-play.sh, docs/dev-tools.md): LARECOMP_RECORD=<file> writes player 1's state as
@@ -1131,6 +1176,20 @@ static void record_state(uint64_t read, uint64_t *b, int32_t *lx, int32_t *ly, i
 
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
+// The player's buttons for one read of the game's: held, or pressed and let go since the last read
+static uint64_t player_buttons(void) {
+    extern uint64_t renderer_present_count(void);
+    uint64_t held = key_buttons | pad_given() | mouse_buttons;
+    atomic_fetch_and(&press_unseen, ~held);  // (the game sees these now)
+    static uint64_t tap, tap_frame;  // (pressed and released since the last poll: held for the rest of this frame)
+    uint64_t t = atomic_exchange(&tap_buttons, 0), f = renderer_present_count();
+    if (t) {
+        tap |= t, tap_frame = f;
+        if (getenv("LARECOMP_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
+    } else if (f > tap_frame) tap = 0;
+    return held | tap;
+}
+
 // NpadFullKeyState / NpadHandheldState / NpadJoy*State share this layout (0x28 bytes):
 // {int64 sampling, u64 buttons, AnalogStick L {x,y}, AnalogStick R {x,y}, u32 attributes}
 static void fill_state(Cpu *c) {
@@ -1174,18 +1233,8 @@ static void fill_state(Cpu *c) {
         LOG("[input] watching controller object %llx\n", c->x[1] - 8);
     }
     bool menu = menu_input_captured();  // the overlay menu / name entry has the controls (typing there isn't for the game)
-    uint64_t held = key_buttons | pad_buttons | mouse_buttons;
-    atomic_fetch_and(&press_unseen, ~held);  // (the game sees these now)
-    static uint64_t tap, tap_frame;  // (pressed and released since the last poll: held for the rest of this frame)
-    {
-        extern uint64_t renderer_present_count(void);
-        uint64_t t = atomic_exchange(&tap_buttons, 0), f = renderer_present_count();
-        if (t) {
-            tap |= t, tap_frame = f;
-            if (getenv("LARECOMP_INPUT")) LOG("[input] short press %#llx\n", (unsigned long long)t);
-        } else if (f > tap_frame) tap = 0;
-    }
-    uint64_t b = menu ? script_buttons : held | tap | script_buttons;
+    uint64_t player = player_buttons();
+    uint64_t b = menu ? script_buttons : player | script_buttons;
     {   // injected Plus: held for ~10 presented frames (the game polls several times per frame)
         extern uint64_t renderer_present_count(void);
         static uint64_t until;

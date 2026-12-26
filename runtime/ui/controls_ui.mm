@@ -97,10 +97,10 @@ static void stick_mouse_rows() {
     {
         float rdz = (float)g_settings.rstick_deadzone;
         if (opt_slider(TR("Dead zone", "Zona morta"), &rdz, 0, 30, 1, 0, "%g%%",
-                       TR("How far the stick must move before it turns the camera (0 = off: the stick goes to the game as it "
-                          "is). Raise it if the camera turns on its own with the stick at rest (stick drift).",
-                          "O quanto o analógico precisa se mover para girar a câmera (0 = desligado: o analógico vai ao jogo "
-                          "como está). Aumente se a câmera gira sozinha com o analógico parado (drift)."))) {
+                       TR("How far the stick must move before it turns the camera (0 = off: only the game's own dead "
+                          "zone). Raise it if the camera turns on its own with the stick at rest (stick drift).",
+                          "O quanto o analógico precisa se mover para girar a câmera (0 = desligado: só a zona morta do "
+                          "próprio jogo). Aumente se a câmera gira sozinha com o analógico parado (drift)."))) {
             g_settings.rstick_deadzone = (int)rdz;
             changed = true;
         }

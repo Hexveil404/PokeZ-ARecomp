@@ -1092,11 +1092,17 @@ static void create_device(void) {
     // (the 1.3 feature struct was filled before the extension feature structs above were added to tail; the extended
     // dynamic state bit has to reach it when the promoted extension is enabled on a 1.3 device - see x_ds)
     if (v13 && x_ds) fds.pNext = f13.pNext, f13.pNext = &fds;
+    // FSR 2's and 3.1's shaders in 16 bits, as AMD writes them for its GPUs: two operations at once there. AMD only unless
+    // LARECOMP_FSR_FP16=1 (0: off): not tried on the others, and AMD's own FSR 2 leaves its heaviest pass at 32 on NVIDIA
+    {
+        const char *e = ENV("LARECOMP_FSR_FP16");
+        g_vk.fp16 = have12.shaderFloat16 && have.features.shaderInt16 && (e && *e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002);
+    }
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .timelineSemaphore = VK_TRUE, .shaderInt8 = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
                                             .uniformAndStorageBuffer8BitAccess = VK_TRUE, .storageBuffer8BitAccess = VK_TRUE,
                                             .scalarBlockLayout = VK_TRUE, .bufferDeviceAddress = g_vk.bda,
-                                            .shaderFloat16 = g_vk.fsr4 && have12.shaderFloat16,
+                                            .shaderFloat16 = (g_vk.fsr4 || g_vk.fp16) && have12.shaderFloat16,
                                             .vulkanMemoryModel = g_vk.fsr4 && have12.vulkanMemoryModel,
                                             .vulkanMemoryModelDeviceScope = g_vk.fsr4 && have12.vulkanMemoryModelDeviceScope,
                                             .shaderOutputLayer = have12.shaderOutputLayer,
@@ -1173,6 +1179,8 @@ static void create_device(void) {
     b->shaderStorageImageExtendedFormats = g_vk.fsr4 && h->shaderStorageImageExtendedFormats;
     b->shaderStorageImageWriteWithoutFormat = g_vk.fsr4 && h->shaderStorageImageWriteWithoutFormat;
     if (g_vk.fsr4) LOG("[vk] FSR 4.1.2: cooperative matrix and shader float8 enabled on this device\n");
+    if (g_vk.fp16) b->shaderInt16 = h->shaderInt16;  // (FSR 2 and 3.1 in 16 bits)
+    b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // (their images' formats too)
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
     float prio = 1.0f;
     VkDeviceQueueCreateInfo qi = {.sType = VK_STRUCTURE_TYPE_DEVICE_QUEUE_CREATE_INFO, .queueFamilyIndex = g_vk.qfam,

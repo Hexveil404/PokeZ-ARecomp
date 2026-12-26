@@ -194,6 +194,23 @@ FSR2_OBJ := $(B)/fsr2/ffx_fsr2.o $(B)/fsr2/ffx_assert.o $(B)/fsr2/vk/ffx_fsr2_vk
 ifeq ($(PLATFORM),linux)
 $(FSR2_OBJ) $(B)/rt/nvn/vulkan/fsr2.o $(B)/rt/nvn/vulkan/fsr2_shaders.o: CXXFLAGS += -DFFX_GCC
 endif
+# AMD FSR 3.1's upscaler (third_party/fsr3, MIT), as FSR 2 above. Linux only: AMD's signed DLL on Windows (fsr3.cpp), no FSR on macOS.
+# Its symbols share names with FSR 2's library (ffxGetDeviceVK...): prefixed, in every file that sees them.
+ifeq ($(PLATFORM),linux)
+FSR3_SHADERS := $(wildcard third_party/fsr3/shaders/*.glsl third_party/fsr3/FidelityFX/gpu/*.h third_party/fsr3/FidelityFX/gpu/*/*.h)
+$(B)/inc/fsr3_shaders.inc: $(FSR3_SHADERS)
+	@mkdir -p $(dir $@)
+	for f in $(FSR3_SHADERS); do echo "{\"$$(basename $$f)\","; LC_ALL=C tr -d '\r' < $$f | LC_ALL=C tr '\200-\377' '?' | \
+	  sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/^/"/' -e 's/$$/\\n"/'; echo "},"; done > $@
+$(B)/rt/nvn/vulkan/fsr3_shaders.o: $(B)/inc/fsr3_shaders.inc
+FSR3_OBJ := $(patsubst third_party/fsr3/src/%.cpp,$(B)/fsr3/%.o,$(wildcard third_party/fsr3/src/*.cpp))
+$(FSR3_OBJ) $(B)/rt/nvn/vulkan/fsr3.o $(B)/rt/nvn/vulkan/fsr3_shaders.o: CXXFLAGS += -DFFX_GCC -I$(B)/inc -Ithird_party/fsr3 \
+  -Ithird_party/fsr3/src -include third_party/fsr3/prefix.h -Wno-unused-function -Wno-unused-variable -Wno-deprecated-declarations
+$(FSR3_OBJ) $(B)/rt/nvn/vulkan/fsr3.o $(B)/rt/nvn/vulkan/fsr3_shaders.o: third_party/fsr3/prefix.h
+$(B)/fsr3/%.o: third_party/fsr3/src/%.cpp
+	@mkdir -p $(dir $@)
+	$(CXX) $(CXXFLAGS) -c $< -o $@
+endif
 $(B)/fsr2/%.o: third_party/fsr2/%.cpp
 	@mkdir -p $(dir $@)
 	$(CXX) $(CXXFLAGS) -Wno-absolute-value -c $< -o $@
@@ -224,7 +241,7 @@ $(B)/rt/%.o: runtime/%.m $(RT_HDRS)
 # linked to a temp file, then renamed over: a copy of the game still running keeps its (old) file - relinking in
 # place gets running copies killed by macOS (code signature of the changed pages). The temp file keeps the real name
 # (in a folder of its own): on Windows the import library records the name the game code library loads it by.
-$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(if $(filter %vulkan/exec.o,$(BACKEND_OBJ)),$(FSR2_OBJ))
+$(EXE): $(RT_OBJ) $(BACKEND_OBJ) $(UI_OBJ) $(IMGUI_OBJ) $(if $(filter %vulkan/exec.o,$(BACKEND_OBJ)),$(FSR2_OBJ) $(FSR3_OBJ))
 	@mkdir -p $(dir $@)link
 	$(CXX) -o $(dir $@)link/$(notdir $@) $^ $(LDFLAGS)
 	mv -f $(dir $@)link/$(notdir $@) $@

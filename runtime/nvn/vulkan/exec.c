@@ -678,6 +678,14 @@ static void gp_mark(VkCommandBuffer cb, const char *fmt, ...) {
     gp_n++;
 }
 void vk_gpuprof_mark(VkCommandBuffer cb, const char *what) { gp_mark(cb, "%s", what); }  // (device.c)
+// (a row inside a command buffer its caller records itself, not the recorder's: fsr3.cpp's passes)
+void vk_gpuprof_mark_direct(VkCommandBuffer cb, const char *what) {
+    if (!g_gpuprof_frame || !gp_qp || !gp_n || gp_n >= 511) return;
+    vkCmdWriteTimestamp2(cb, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, gp_qp, (uint32_t)gp_n);
+    snprintf(gp_label[gp_n], sizeof gp_label[0], "%s", what);
+    gp_draws[gp_n] = 0, gp_cs[gp_n] = 0, gp_n++;
+}
+bool vk_fsr_fp16(void) { return g_vk.fp16; }
 // (the compute sweep, below with the compute programs: #315)
 static int csw_state, csw_variant, csw_samples;  // (csw_samples: the variant's profiled frames so far)
 static bool gp_sweep;
@@ -10854,12 +10862,15 @@ static bool fsr2_copy(Prog *pr) {
     int kind = taa_kind();
     static int last_kind;
     if (kind != last_kind) fr.reset = true, last_kind = kind;
+    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
+    const int gp_before = gp_n;  // (FSR 3.1's passes add rows of their own, in sec)
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = kind == TAA_DLAA ? vk_dlaa_record(g_vk.dev, sec, &fr)
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
               : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
     if (!ok) {
+        gp_n = gp_before;  // (rows of a command buffer that never runs: the report would wait for them)
         // (a failed dispatch: its first commands - clearing its images - go with sec, never executed. A new context for
         // the next frame, the old one gone only now that sec is ended; nothing to do without one, or for DLSS)
         if (kind == TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
@@ -10870,7 +10881,6 @@ static bool fsr2_copy(Prog *pr) {
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
     // renderer_texture_frame_fresh - which would wipe the copy below. Taken as done here.)
     renderer_texture_frame_fresh(dst), renderer_texture_level_fresh(dst), renderer_texture_first_write(dst);
-    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
     rec_CmdExecuteCommands(cb, 1, &sec);
     if (g_gpuprof_frame) gp_mark(cb, "upscaled picture's copy %ux%u", ow, oh);
     vk_full_barrier(cb);

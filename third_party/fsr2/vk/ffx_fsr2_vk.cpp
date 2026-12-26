@@ -1322,6 +1322,7 @@ FfxErrorCode CreatePipelineVK(FfxFsr2Interface* backendInterface, FfxFsr2Pass pa
     flags |= (supportedFP16 && (pass != FFX_FSR2_PASS_RCAS)) ? FSR2_SHADER_PERMUTATION_ALLOW_FP16 : 0;
 
     const Fsr2ShaderBlobVK shaderBlob = fsr2GetPermutationBlobByIndexVK(pass, flags);
+    if (!shaderBlob.data) return FFX_ERROR_BACKEND_API_ERROR;  // (ZA Recomp: it didn't compile; an empty one crashed the driver)
     FFX_ASSERT(shaderBlob.data && shaderBlob.size);
 
     // populate the pass.

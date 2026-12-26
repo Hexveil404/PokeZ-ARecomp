@@ -13337,17 +13337,20 @@ static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) 
 // The sky the game's own water mirrors: a cube of its own (the widest one its shader reads: sky and clouds, nothing else),
 // turned about the vertical axis (constant buffer 6, row 48: cosine, sine), in the light of the hour (the rest). The
 // lighting's cube, used where a shader has none, is a street somewhere else at noon. (the shaders' constant buffer k: k - 3)
-static struct { VkImageView view; float angle, tint[3]; } water_sky;
+static struct { VkImageView view; float angle, tint[3], light; } water_sky;  // (light: what tint has beside the sky's own colour)
 static const float *water_row(int cb, int row) {
     const Range *r = &st.ubuf[1][cb - 3];
     return r->addr && r->size >= (uint64_t)(row + 1) * 16 ? (const float *)(uintptr_t)r->addr + row * 4 : NULL;
 }
 static void water_sky_find(Prog *pr) {
     memset(&water_sky, 0, sizeof water_sky);
-    const float *turn = water_row(6, 48), *a = water_row(4, 42), *b = water_row(4, 44), *l = water_row(4, 26), *e = water_row(3, 271);
-    if (!turn || !a || !b || !l || !e || !(fabsf(turn[0] * turn[0] + turn[1] * turn[1] - 1) < 0.01f)) return;
+    const float *turn = water_row(6, 48), *a = water_row(4, 42), *b = water_row(4, 44), *l = water_row(4, 26), *e = water_row(3, 271),
+                *g = water_row(3, 28);
+    if (!turn || !a || !b || !l || !e || !g || !(fabsf(turn[0] * turn[0] + turn[1] * turn[1] - 1) < 0.01f)) return;
     for (int c = 0; c < 3; c++) {
-        water_sky.tint[c] = (a[c] + (b[c] - a[c]) * b[3]) * l[c] * e[c];
+        const float w[3] = {0.299f, 0.587f, 0.114f};
+        water_sky.tint[c] = (a[c] + (b[c] - a[c]) * b[3]) * l[c] * e[c] * g[0];
+        water_sky.light += w[c] * l[c] * e[c] * g[0];
         if (!(water_sky.tint[c] >= 0 && water_sky.tint[c] < 64)) return;
     }
     water_sky.angle = atan2f(turn[1], turn[0]);
@@ -13363,7 +13366,10 @@ static void water_sky_find(Prog *pr) {
 static void water_before(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
-    if (water.frame == frame + 1) return;  // (the frame's first water only)
+    if (water.frame == frame + 1) {  // (the frame's first water only; its sky from the first that has one)
+        if (water.pending && !water_sky.view) water_sky_find(pr);
+        return;
+    }
     water.frame = frame + 1;
     water_sky_find(pr);
     TexBackend *db = st.rt.depth->backend, *cb = gtao.target->backend;
@@ -13425,8 +13431,11 @@ static void water_apply_pending(void) {
     if (sky) {  // (its turn, and its colour in 3 x 10 bits, square roots up to 8)
         uint32_t t = 0;
         for (int c = 0; c < 3; c++) t |= (uint32_t)(sqrtf(fminf(water_sky.tint[c] / 8, 1)) * 1023 + 0.5f) << 10 * c;
-        pc[21] += 32, pc[29] = water_sky.angle;
         memcpy(&pc[19], &t, 4);
+        // (16 bits each: the turn, and the root of the light up to 64. Below 0x7F80 on top no float is a NaN)
+        t = (uint32_t)((water_sky.angle / 6.2831853f + 0.5f) * 65535 + 0.5f) | (uint32_t)(sqrtf(fminf(fmaxf(water_sky.light, 0), 64)) * 4000 + 0.5f) << 16;
+        memcpy(&pc[29], &t, 4);
+        pc[21] += 32;
     }
     post_pc_big = pc;
     // (inputs 4, 5: the mirror image and its depth - planar_inputs -, or stand-ins the shader doesn't read: bit 8 off)

@@ -1766,7 +1766,7 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // ---- water reflections (exec.c water_apply), with GTAO's camera (gtao_common; sz.zw = the picture's size, sz.xy the fraction of t4 / t5 it takes):
     // t0 = the depth now (the water's surface in it), t1 = the depth before the water, t2 = the lit image before it,
-    // t3 = the lighting's reflection cube (where the ray leaves the picture).
+    // t3 = where the ray leaves the picture: the game's own water sky (prm.y bit 32), else the lighting's reflection cube.
     // Where the water drew (its depth in front of the one before), the mirror ray from its surface is marched in the
     // world and projected into the picture (the camera's view-projection: the inverse of the depth -> world matrix)
     // until it passes behind the scene without the water: that colour is what the water reflects, blended over it with
@@ -1827,9 +1827,9 @@ static const char *builtin_src(const char *name, int *stage) {
                 "    }\n"
                 "  return pow(clamp(1.0 - (d2 - d1) * 2.5, 0.0, 1.0), 4.0);\n"
                 "}\n"
-                // (the game's own sky, prm.y bit 32: its turn in prj.y, its light in cam.w. exec.c water_sky_find)
+                // (the game's own sky, prm.y bit 32: its turn in prj.y's lower half, its light in cam.w. exec.c water_sky_find)
                 "vec3 game_sky(vec3 d) {\n"
-                "  float c = cos(pc.prj.y), s = sin(pc.prj.y);\n"
+                "  float w = (unpackUnorm2x16(floatBitsToUint(pc.prj.y)).x - 0.5) * 6.2831853, c = cos(w), s = sin(w);\n"
                 "  uint u = floatBitsToUint(pc.cam.w);\n"
                 "  vec3 t = vec3(u & 1023u, u >> 10 & 1023u, u >> 20 & 1023u) / 1023.0;\n"
                 "  return textureLod(t3, vec3(c * d.x + s * d.z, d.y, s * d.x - c * d.z), 0.0).rgb * t * t * 8.0;\n"
@@ -1882,8 +1882,8 @@ static const char *builtin_src(const char *name, int *stage) {
                 "      if ((fl0 & 8) != 0 ? fetch_at(t5, q).r > 0.0 : all(greaterThan(textureGather(t4, mir_uv(q), 3), vec4(0.0)))) {\n"
                 "        mir = true;\n"
                 "        mcol = textureLod(t4, mir_uv(q), 0.0).rgb;\n"
-                // (SSPR mirrors what the picture shows: over its last 3 % it fades out)
-                "        if ((fl0 & 16) != 0) { vec2 h = to_uv(vp, P + R * min(dist, 200.0), dz); h = min(h, 1.0 - h); mfade = clamp(min(h.x, h.y) * 30.0, 0.0, 1.0); }\n"
+                // (SSPR mirrors what the picture shows: at its top and bottom it fades out, over a 30th of it. Not at its sides: a level mirror keeps the column)
+                "        if ((fl0 & 16) != 0) { float h = to_uv(vp, P + R * min(dist, 200.0), dz).y; mfade = clamp(min(h, 1.0 - h) * 30.0, 0.0, 1.0); }\n"
                 "      }\n"
                 "    }\n"
                 "  }\n"
@@ -1931,15 +1931,19 @@ static const char *builtin_src(const char *name, int *stage) {
                 // that aren't there, so only its 4 x 4 faces - light from about there. At night the lamps around it are
                 // bright spots that would show up where there is no lamp: capped at 3x its face's mean)
                 "  vec3 env = textureLod(t3, R, max(float(textureQueryLevels(t3)) - 3.0, 0.0)).rgb, avg = textureLod(t3, R, 16.0).rgb;\n"
+                "  float k = 1.0;\n"
                 "  if ((fl0 & 32) != 0) {\n"  // (weak ones fade out, as the game's do: its shader's 0.8 - looking down, the floor stays clear)
                 "    env = game_sky(R);\n"
-                "    env *= clamp(dot(env, vec3(0.299, 0.587, 0.114)) * F / 0.8, 0.0, 1.0);\n"
+                "    float g = unpackUnorm2x16(floatBitsToUint(pc.prj.y)).y * (65535.0 / 4000.0);\n"  // (its light's root)
+                "    k = clamp(dot(env, vec3(0.299, 0.587, 0.114)) / max(g * g, 1e-6) * F / 0.8, 0.0, 1.0);\n"
                 "  }\n"
                 "  else env *= min(1.0, 3.0 * max(avg.r, max(avg.g, avg.b)) / max(max(env.r, max(env.g, env.b)), 1e-4));\n"
                 "  env = mix(env, textureLod(t2, lit_uv(occ_q), 0.0).rgb * 0.35, hidden);\n"
-                "  vec3 col = mir ? mix(env, mcol, mfade) : mix(env, textureLod(t2, lit_uv(hit), 0.0).rgb, edge);\n"
+                "  k = mix(k, 1.0, hidden);\n"
+                "  float wm = mir ? mfade : edge, al = mix(k, 1.0, wm);\n"  // (al: a sky that fades lets the water below through)
+                "  vec3 col = mix(env * k, mir ? mcol : textureLod(t2, lit_uv(hit), 0.0).rgb, wm) / max(al, 1e-4);\n"
                 "  if (pc.prj.z != 0.0) { o = vec4(pc.prj.z > 1.5 ? env : col, 1.0); return; }\n"  // (2: the cube alone)
-                "  float a = clamp(F * pc.prm.x, 0.0, 1.0);\n"
+                "  float a = clamp(F * pc.prm.x, 0.0, 1.0) * al;\n"
                 "#ifdef WATER_DUAL\n"
                 "  int fl = int(pc.prm.y + 0.5);\n"
                 "  vec3 B = wpos(uv, db);\n"

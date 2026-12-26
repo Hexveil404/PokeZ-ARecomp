@@ -34,6 +34,7 @@ bool plat_mem_usage(uint64_t *process, uint64_t *guest);
 #ifdef _WIN32
 void plat_mem_free(uint64_t *phys, uint64_t *commit);  // (Windows, the game code build's failures) free RAM and commit, bytes
 #endif
+bool plat_mem_out(void);  // the system gives this process no more memory (Windows; elsewhere an allocation doesn't fail)
 // (profiling, LARECOMP_SAMPLE_EXEC: Windows) the calling thread is the one to sample; a no-op elsewhere
 void plat_sample_focus(void);
 #ifdef __linux__

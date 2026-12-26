@@ -11331,7 +11331,7 @@ static float gtao_env(const char *name, float def) {
 
 // The effects' passes in the camera's own axes (shaders.c view_common). LARECOMP_FX_LEAN=<bits>: which of them, the ones
 // before for the rest
-enum { FX_AO = 1, FX_AO_BLUR, FX_GI, FX_GI_END };
+enum { FX_AO = 1, FX_AO_BLUR, FX_GI, FX_GI_END, FX_APPLY };
 static bool fx_lean(int b) {
     static int on = -2;
     if (on == -2) on = ENV("LARECOMP_FX_LEAN") ? atoi(ENV("LARECOMP_FX_LEAN")) : -1;
@@ -11593,9 +11593,12 @@ static void gtao_apply_pending(void) {
         pc[26] = (float)cw; pc[27] = (float)ch;  // (apply: the lit picture's size)
         VkCommandBuffer cb = vk_cmd();
         post_pc_big = pc;
-        VkImageView ain[2] = {gtao.ao, gtao.depth};
+        VkImageView ain[3] = {gtao.ao, gtao.depth, gtao.hdep};
+        float v[32];
+        bool lean = gtao.lean && gtao.hdep && gtao.view[16] == (float)cw && gtao.view[17] == (float)ch && fx_lean(FX_APPLY);
+        if (lean) memcpy(v, gtao.view, sizeof v), v[20] = pc[21], post_pc_big = v;
         post_area_w = cw, post_area_h = ch;
-        post_pass_ex(cb, "gtao_apply.frag", ain, 2, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
+        post_pass_ex(cb, lean ? "gtao_vapply.frag" : "gtao_apply.frag", ain, lean ? 3 : 2, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
         post_area_w = post_area_h = 0;
         post_pc_big = NULL;
     }
@@ -11736,9 +11739,12 @@ static void ssgi_apply(TexBackend *tb) {
         post_pass(cb, "ssgi_blur.frag", bin, 2, filt, NULL, false);
         done = filt;
     }
-    VkImageView ain[3] = {post_view(done), gtao.depth, ssgi.albedo};
+    VkImageView ain[4] = {post_view(done), gtao.depth, ssgi.albedo, in[2]};
+    float v[32];
+    bool lean = gtao.lean && gtao.half_depth && in[2] && pc[30] == 0 && gtao.view[16] == (float)w && gtao.view[17] == (float)h && fx_lean(FX_APPLY);
+    if (lean) memcpy(v, gtao.view, sizeof v), v[20] = pc[21], post_pc_big = v;
     post_area_w = w, post_area_h = h;
-    post_pass_ex(cb, "ssgi_apply.frag", ain, 3, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 4);
+    post_pass_ex(cb, lean ? "ssgi_vapply.frag" : "ssgi_apply.frag", ain, lean ? 4 : 3, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 4);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
     static int nlog;

@@ -940,6 +940,30 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n";
         return src ? src : (src = view_shader(body));
     }
+    // gtao_apply.frag so: t0 the AO, t1 the scene depth, t2 the half-size depth; m.x the strength. The four half-size texels
+    // around the pixel in one gather, the depths they were made from beside them
+    if (!strcmp(name, "gtao_vapply.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), far = length(ray_at(gl_FragCoord.xy)), lim = -far / (0.02 * w * far + 0.02);\n"
+            "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = clamp(floor(hp), vec2(0.0), pc.sz.zw - 2.0), f = min(hp - b, 1.0);\n"
+            "  vec4 td = textureGather(t2, (b + 1.0) / vec2(textureSize(t2, 0)), 0);\n"  // (x: below left, y: below right, z: right, w: this one)
+            "  vec4 k = (vec4(1.0 - f.x, f.x, f.x, 1.0 - f.x) * vec4(f.y, f.y, 1.0 - f.y, 1.0 - f.y) + 1e-3) * exp(abs(1.0 / (td * pc.ray.z + pc.ray.w) - w) * lim);\n"
+            "  float n = dot(k, vec4(1.0));\n"
+            // (none of them at this depth: the pixel's own)
+            "  if (n <= 1e-5) k = vec4(0.0, 0.0, 0.0, 1.0), n = 1.0, b = vec2(ip >> 1);\n"
+            "  k /= n;\n"
+            "  float v = dot(textureGather(t0, (b + 1.0) / vec2(textureSize(t0, 0)), 0), k);\n"
+            "  o = vec4(vec3(max(mix(1.0, v, pc.m.x), 0.0)), 1.0);\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     if (!strcmp(name, "gtao_down.frag")) {  // t0 = the scene depth: half size, each 2x2's top-left depth (R32F)
         *stage = STAGE_FRAGMENT;
         static char *src;
@@ -1470,6 +1494,30 @@ static const char *builtin_src(const char *name, int *stage) {
             "    old += k * v.rgb; n += k;\n"
             "  }\n"
             "  if (n > 0.05) o.rgb = mix(old / n, now, mix(1.0, pc.m.w, min(n * 2.0, 1.0)));\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
+    // ssgi_apply.frag so: t0 the light, t1 the scene depth, t2 the G-buffer's albedo, t3 the half-size depth; m.x the strength
+    if (!strcmp(name, "ssgi_vapply.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy);\n"
+            "  float w = view_w(texelFetch(t1, ip, 0).r), far = length(ray_at(gl_FragCoord.xy)), lim = -far / (0.02 * w * far + 0.02);\n"
+            "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = clamp(floor(hp), vec2(0.0), pc.sz.zw - 2.0), f = min(hp - b, 1.0);\n"
+            "  vec4 td = textureGather(t3, (b + 1.0) / vec2(textureSize(t3, 0)), 0);\n"  // (x: below left, y: below right, z: right, w: this one)
+            "  vec4 k = (vec4(1.0 - f.x, f.x, f.x, 1.0 - f.x) * vec4(f.y, f.y, 1.0 - f.y, 1.0 - f.y) + 1e-3) * exp(abs(1.0 / (td * pc.ray.z + pc.ray.w) - w) * lim);\n"
+            "  float n = dot(k, vec4(1.0));\n"
+            "  if (n <= 1e-5) k = vec4(0.0, 0.0, 0.0, 1.0), n = 1.0, b = vec2(ip >> 1);\n"
+            "  k /= n;\n"
+            "  ivec2 q = ivec2(b), r = min(q + 1, ivec2(pc.sz.zw) - 1);\n"  // (never past the part drawn: nothing was ever written there)
+            "  vec3 gi = texelFetch(t0, ivec2(q.x, r.y), 0).rgb * k.x + texelFetch(t0, r, 0).rgb * k.y + texelFetch(t0, ivec2(r.x, q.y), 0).rgb * k.z + texelFetch(t0, q, 0).rgb * k.w;\n"
+            "  o = vec4(texelFetch(t2, ip, 0).rgb * gi * pc.m.x, 1.0);\n"
             "}\n";
         return src ? src : (src = view_shader(body));
     }

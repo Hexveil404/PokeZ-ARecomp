@@ -693,13 +693,14 @@ void plat_sample_focus(void) { if (!g_focus_tid) g_focus_tid = GetCurrentThreadI
 static DWORD WINAPI stack_sampler(double dur) {
     bool all = !strcmp(getenv("LARECOMP_SAMPLE_EXEC"), "all");
     HANDLE hs[256];
+    uint32_t tids[256] = {0}, busy[256] = {0}, rounds = 0;  // (all: how often each thread was found running, of all the looks)
     int nh = 0;
     if (all) {
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
         THREADENTRY32 te = {.dwSize = sizeof te};
         for (BOOL ok = Thread32First(snap, &te); ok && nh < 256; ok = Thread32Next(snap, &te))
             if (te.th32OwnerProcessID == GetCurrentProcessId() && te.th32ThreadID != GetCurrentThreadId())
-                if ((hs[nh] = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID))) nh++;
+                if ((hs[nh] = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID))) tids[nh++] = te.th32ThreadID;
         CloseHandle(snap);
     } else {
         while (!g_focus_tid) Sleep(10);
@@ -717,7 +718,9 @@ static DWORD WINAPI stack_sampler(double dur) {
     size_t cap = (size_t)(dur * 1100) * (all ? 8 : 1) + 64, n = 0;
     uint64_t (*stk)[STK_DEPTH] = calloc(cap, sizeof *stk);
     ULONGLONG end = GetTickCount64() + (ULONGLONG)(dur * 1000);
+    uint8_t *who = calloc(cap, 1);
     while (GetTickCount64() < end && n < cap) {
+        rounds++;
         for (int t = 0; t < nh && n < cap; t++) {
             HANDLE h = hs[t];
             CONTEXT c = {.ContextFlags = CONTEXT_FULL};
@@ -734,7 +737,7 @@ static DWORD WINAPI stack_sampler(double dur) {
                     DWORD64 ef;
                     RtlVirtualUnwind(UNW_FLAG_NHANDLER, base, c.Rip, fe, &c, &hd, &ef, NULL);
                 }
-                if (!waiting) n++;
+                if (!waiting) busy[t]++, who[n++] = (uint8_t)t;
             }
             ResumeThread(h);
         }
@@ -752,7 +755,9 @@ static DWORD WINAPI stack_sampler(double dur) {
                 if (K32GetModuleInformation(GetCurrentProcess(), mods[i], &mi, sizeof mi) && GetModuleFileNameA(mods[i], path, sizeof path))
                     fprintf(f, "M %llx %lx %s\n", (unsigned long long)(uintptr_t)mi.lpBaseOfDll, mi.SizeOfImage, path);
             }
+        for (int t = 0; t < nh; t++) if (busy[t]) fprintf(f, "T %d %u %u %u\n", t, tids[t], busy[t], rounds);  // (its number, its id, running, looks)
         for (size_t i = 0; i < n; i++) {
+            if (all) fprintf(f, "N %d\n", who[i]);  // (the thread of the next line)
             fputc('S', f);
             for (int d = 0; d < STK_DEPTH && stk[i][d]; d++) fprintf(f, " %llx", (unsigned long long)stk[i][d]);
             fputc('\n', f);

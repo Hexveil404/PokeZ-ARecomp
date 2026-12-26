@@ -4625,6 +4625,39 @@ static uint64_t mr_addr;          // (the same) the game's records
 static bool mr_due;               // (the render thread) this dispatch uses the copy
 static uint64_t stat_mr_scans, stat_mr_ns, stat_mr_recs, stat_mr_starts;  // (cullwatch.h)
 static void mr_reset(void) { atomic_store(&mr_gen, 0); mr_addr = 0; }
+// The copy in video memory. The culling reads each batch's record several times and counts in it, every one of those a trip
+// across PCIe while the copy lies in the ring; only the GPU uses it, so on a card with memory of its own it lies there: 256 KB.
+// The shaders know the copy by its place in the ring (cull_records_patch): what they address there they find in a buffer of its
+// own. The copy moves as a whole, between two dispatches: back to the ring for good if a culling shader comes that doesn't know.
+// Not where the GPU shares the processor's memory (integrated ones; a guest memory import the GPU calls its own): nothing to gain.
+// LARECOMP_CULL_RECORDS=0: in the ring, as before.
+int g_cull_records = -2;          // (1: in video memory, 0: in the ring)
+static VkBuffer mr_vbuf;
+static VmaAllocation mr_vmem;
+static bool mr_vram;              // the copy is there now
+static bool mr_novram;            // (a shader that doesn't know it: no more)
+static bool mr_cs;                // (the render thread) the dispatch's shader looks for the copy in the buffer: stage_set binds it
+static bool mr_vram_can(void) {
+    static int can = -1;
+    if (can < 0) {
+        const VkPhysicalDeviceMemoryProperties *mp;
+        vmaGetMemoryProperties(g_vk.vma, &mp);
+        bool own = false;         // (a heap that isn't the GPU's: the processor's memory is another)
+        for (uint32_t i = 0; i < mp->memoryHeapCount; i++) own |= !(mp->memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT);
+        can = own && g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+        if (can) {
+            VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = MR_SIZE,
+                                     .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT};
+            VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+            can = vmaCreateBuffer(g_vk.vma, &bi, &ai, &mr_vbuf, &mr_vmem, NULL) == VK_SUCCESS;
+        }
+    }
+    return can;
+}
+static int cull_records(void) {
+    if (g_cull_records == -2) { const char *e = ENV("LARECOMP_CULL_RECORDS"); g_cull_records = !e || atoi(e) != 0; }
+    return g_cull_records;
+}
 static bool mr_on(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_MESH_RECORDS") || atoi(ENV("LARECOMP_MESH_RECORDS")) != 0;
@@ -6105,6 +6138,7 @@ static bool gmerge_init(void) {
     return true;
 }
 
+static VkDescriptorBufferInfo mr_info(void);
 static VkDescriptorBufferInfo gfast_info(void) {
     if (!gfast_buf) {
         VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = GFAST_SIZE,
@@ -7003,7 +7037,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
-            bi[n] = b->binding == GFAST_BUFFER_INDEX ? gfast_info()
+            bi[n] = b->binding == GFAST_BUFFER_INDEX ? stage == 5 && mr_cs ? mr_info() : gfast_info()
                   : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, XM_SIZE} : gmem_info();
             w[n].pBufferInfo = &bi[n];
         } else {
@@ -7079,7 +7113,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
 }
 
 // ================================================================== compute
-typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], shared; uint64_t code, gh, hash; _Atomic int used; int variant; bool wide; } CsProg;  // (variant: the compute sweep's)  // (gh: the GLSL's hash, first_use)
+typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], shared; uint64_t code, gh, hash; _Atomic int used; int variant; bool wide; uint64_t records; } CsProg;  // (variant: the compute sweep's)  // (gh: the GLSL's hash, first_use)
 
 // Compute programs run in 32-lane subgroups, as Maxwell's warps do. The game's compute shaders use ballot / shuffle / vote on a 32-lane warp (Pokémon Z-A's GPU culling
 // counts the visible instances of a batch with ballot + a leader's atomicAdd); AMD drivers run compute in 64-lane waves by default (RADV), where those counts are wrong:
@@ -7316,6 +7350,56 @@ static bool cull_wide_patch(CsProg *cp) {
         cull_wide() > 0 && (uint32_t)cull_wide() < CW_MAX ? (uint32_t)cull_wide() : CW_MAX);
     return true;
 }
+// The mesh records' copy in video memory (mr_vram_can): all three culling shaders look at every address, and what lies in
+// the copy's place in the ring they read, write and count in the buffer at GFAST_BUFFER_INDEX, which these shaders don't
+// use otherwise. Other addresses go on as before, so records in place (no overlap) work with the same text.
+static void cull_records_patch(CsProg *cp) {  // (cp->records: the place in the ring its text knows, 0: none)
+    if (cp->hash != 0x4c5d6d7796545cefull && cp->hash != 0x9a12db944c6b4c38ull && cp->hash != 0x826ecaa3e76a5962ull) return;
+    if (!mr_on() || !snap_base || !mr_vram_can()) return;
+    uint64_t own = snap_base + 2 * SNAP_HALF, lo, len;
+    gmem_window_get(&lo, &len);
+    static const char add1[] = "atomicAdd(gmem_.w[", addw[] = "GMA_ADD(";
+    const char *t = cp->si->msl, *m = strstr(t, "void main() {");
+    const bool win = m && !strstr(m, add1);
+    // (in main only plain loads, stores and additions, one word each)
+    if (!m || own < lo || strstr(t, "gfast_") || strstr(m, "GMAND(") || strstr(m, "GMOR(") || strstr(m, "GMCAS(") || (win && strstr(m, "gmem_.")) || !strstr(m, "GMR(")) {
+        LOG("[compute] culling shader %016llx: its text isn't as expected, the mesh records stay in the ring\n", (unsigned long long)cp->hash);
+        return;
+    }
+    char *o = malloc(strlen(t) + 1024), *w = o;
+    memcpy(w, t, (size_t)(m - t)), w += m - t;
+    w += sprintf(w, "layout(std430, set = 0, binding = %d) buffer MRec { uint w[]; } mrec_;\n"
+                    "uint mr_r(uint i) { uint o = i - %lluu; return o < %uu ? mrec_.w[o] : GMR(i); }\n"
+                    "void mr_w(uint i, uint v) { uint o = i - %lluu; if (o < %uu) mrec_.w[o] = v; else GMW(i, v); }\n"
+                    "uint mr_a(uint i, uint v) { uint o = i - %lluu; if (o < %uu) return atomicAdd(mrec_.w[o], v); return %s; }\n",
+                 GFAST_BUFFER_INDEX, (unsigned long long)(own - lo) / 4, MR_SIZE / 4, (unsigned long long)(own - lo) / 4, MR_SIZE / 4,
+                 (unsigned long long)(own - lo) / 4, MR_SIZE / 4, win ? "GMA_ADD(i, v)" : "atomicAdd(gmem_.w[i], v)");
+    bool ok = true;
+    for (const char *q = m; *q;) {
+        if (!strncmp(q, "GMR(", 4)) { memcpy(w, "mr_r", 4), w += 4, q += 3; continue; }
+        if (!strncmp(q, "GMW(", 4)) { memcpy(w, "mr_w", 4), w += 4, q += 3; continue; }
+        if (win && !strncmp(q, addw, sizeof addw - 1)) { memcpy(w, "mr_a", 4), w += 4, q += sizeof addw - 2; continue; }
+        if (!win && !strncmp(q, add1, sizeof add1 - 1)) {  // atomicAdd(gmem_.w[<word>], <value>)
+            q += sizeof add1 - 1;
+            const char *e = strchr(q, ']');
+            if (!e || memchr(q, '\n', (size_t)(e - q))) { ok = false; break; }
+            memcpy(w, "mr_a(", 5), w += 5;
+            memcpy(w, q, (size_t)(e - q)), w += e - q;
+            q = e + 1;
+            continue;
+        }
+        *w++ = *q++;
+    }
+    *w = 0;
+    if (!ok || (!win && strstr(strstr(o, "void main() {"), "gmem_."))) {
+        LOG("[compute] culling shader %016llx: an access to memory isn't as expected, the mesh records stay in the ring\n", (unsigned long long)cp->hash);
+        free(o);
+        return;
+    }
+    free((void *)cp->si->msl);
+    cp->si->msl = o;
+    cp->records = own;
+}
 // (an indirect draw, its parameters at pa) one of the culled batches, with blending?
 static void cull_wide_draw(uint64_t pa) {
     if (!cw_args || pa < cw_args || pa - cw_args >= CW_ARGS * 32 || !(st.color_state[0] & 0xFF)) return;
@@ -7381,6 +7465,7 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     }
     maxwell_cs_no_gfast = maxwell_cs_uniform_pc = false;
     if (cp->si->msl && cull_wide() != 0) cp->wide = cull_wide_patch(cp);
+    if (cp->si->msl && cull_records() != 0) cull_records_patch(cp);
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.comp
         mkdir("build/glsl", 0755);
         char path[96];
@@ -7996,9 +8081,25 @@ static void mr_bind(void) {
     b[1].addr = own;
     mr_due = true;
 }
-// (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item
-static void mr_apply(VkCommandBuffer cb) {
+static VkDescriptorBufferInfo mr_info(void) {  // (records in place, no copy in use: no address of theirs leads here)
+    return mr_vram || !mr_due ? (VkDescriptorBufferInfo){mr_vbuf, 0, MR_SIZE} : (VkDescriptorBufferInfo){gmem_buf, GM_OFF(sbufs(5)[1].addr), MR_SIZE};
+}
+// (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item.
+// knows: the dispatch's shader finds the copy in video memory
+static void mr_apply(VkCommandBuffer cb, bool knows) {
     if (!mr_due) return;
+    if (!knows && mr_vram) mr_novram = true, LOG("[vk] a culling shader reads the mesh records in the ring: their copy goes back there\n");
+    bool vram = knows && !mr_novram && cull_records() > 0;
+    if (vram != mr_vram) {
+        VkBufferCopy all = {vram ? GM_OFF(sbufs(5)[1].addr) : 0, vram ? 0 : GM_OFF(sbufs(5)[1].addr), MR_SIZE};
+        rec_CmdCopyBuffer(cb, vram ? gmem_buf : mr_vbuf, vram ? mr_vbuf : gmem_buf, 1, &all);
+        vk_full_barrier(cb);
+        mr_vram = vram;
+        static bool logged;
+        if (vram && !logged) logged = true, LOG("[vk] the culling's mesh records: the GPU's copy is in video memory, %u KB (LARECOMP_CULL_RECORDS=0: in the ring)\n", MR_SIZE >> 10);
+    }
+    const VkBuffer to = mr_vram ? mr_vbuf : gmem_buf;
+    const uint64_t at = mr_vram ? 0 : GM_OFF(sbufs(5)[1].addr);
     extern uint64_t rq_current_item(void);
     uint64_t game = st.sbuf[5][1].addr, own = sbufs(5)[1].addr, q = rq_current_item();
     static VkBufferCopy rg[1024];
@@ -8011,8 +8112,8 @@ static void mr_apply(VkCommandBuffer cb) {
         if (!*b && !(*b = malloc(MR_SIZE))) FATAL("out of memory for the mesh records\n");
         memcpy(*b, (const void *)(uintptr_t)game, MR_SIZE);
         VkSpan sp = vk_transient_copy(*b, MR_SIZE, 16);
-        rg[n++] = (VkBufferCopy){sp.off, GM_OFF(own), MR_SIZE};
-        rec_CmdCopyBuffer(cb, sp.buf, gmem_buf, n, rg);
+        rg[n++] = (VkBufferCopy){sp.off, at, MR_SIZE};
+        rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
         atomic_store(&mr_tail, atomic_load(&mr_head));
         mr_base = *b, mr_addr = game;
         atomic_store(&mr_lost, false);
@@ -8046,13 +8147,13 @@ static void mr_apply(VkCommandBuffer cb) {
                 if (!(bits >> w & 1)) { w++; continue; }
                 uint32_t e = w + 1;
                 while (e < MR_REC / 4 && (bits >> e & 1)) e++;
-                if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, gmem_buf, n, rg), n = 0;
-                rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, GM_OFF(own) + m * MR_REC + w * 4, (e - w) * 4};
+                if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
+                rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, at + m * MR_REC + w * 4, (e - w) * 4};
                 w = e;
             }
         }
         stat_mr_recs += nrec;
-        rec_CmdCopyBuffer(cb, sp.buf, gmem_buf, n, rg);
+        rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
     }
     vk_full_barrier(cb);
 }
@@ -8097,7 +8198,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
-    mr_apply(cb);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
+    mr_cs = cp->records != 0;
+    mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);

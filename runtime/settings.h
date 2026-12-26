@@ -4,7 +4,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#define POPIN_RULES 1  // (cache/popin: tools/za/pop_in.py REVISION)
+#define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
@@ -179,7 +179,8 @@ typedef struct {
                       // launcher_drawdist_kick), layered by runtime/services/fs.c, from the next start. 2.0.2: at once,
                       // without files (runtime/hle/distances.c). #190
     int appear_dist, load_dist;  // Pokémon Z-A: how near the player must be for people, Pokémon and items to appear, and
-                      // for pieces of the world to load, in percent (100: the game's; 150, 200, appear also 300): cache/popin,
+                      // for pieces of the world to load, in percent (100: the game's; 150, 200, 300: load's only for Lumiose's
+                      // buildings, the rest stops at 200): cache/popin,
                       // made as cache/drawdist is (tools/za/pop_in.py), from the next start. 2.0.2: at once, as above
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts

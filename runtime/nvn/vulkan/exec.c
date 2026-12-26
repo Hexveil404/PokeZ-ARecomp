@@ -13297,14 +13297,16 @@ static int water_mode(void) {
     return !water_reflect_on() ? 0 : env >= 0 ? env : g_settings.water_mode;
 }
 
-// A water surface: blended onto the lit image, writing depth, reading a depth texture
+// A water surface: blended onto the lit image, writing depth, reading the scene's depth (for its soft edges). Window glass
+// and cars read a depth texture too, but only the sun's shadow map
 static bool water_is_surface(Prog *pr) {
     if (!water_on() || !gtao.target || st.rt.color[0] != gtao.target || !st.color_state[0] || !st.ds[0] || !st.ds[1] ||
         !st.rt.depth || !pr || !pr->fi)
         return false;
     for (int i = 0; i < pr->fi->ntex; i++) {
         NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
-        if (e && renderer_format_is_depth(e->tex->format)) return true;
+        if (e && renderer_format_is_depth(e->tex->format) && e->tex->width == st.rt.depth->width && e->tex->height == st.rt.depth->height)
+            return true;
     }
     return false;
 }
@@ -13346,6 +13348,23 @@ static void water_before(void) {
     water.pending = true, water.target = gtao.target, water.depth = st.rt.depth;
 }
 
+// The ripples' and caustics' time, in seconds: real time while water is drawn, so they move alike at every frame rate. A long
+// frame (loading) counts as 0.1 s. All their waves repeat together after 100 pi s: it starts again there without a jump.
+// LARECOMP_WATER_CLOCK=0: 1/60 s a frame (the same picture at the same frame of a scripted run)
+static float water_time(void) {
+    extern uint64_t renderer_exec_frame(void);
+    static int frames = -1;
+    if (frames < 0) frames = water_env("LARECOMP_WATER_CLOCK") == 0;
+    const double period = 314.15926535897932;
+    if (frames) return (float)fmod((double)renderer_exec_frame() / 60.0, period);
+    static uint64_t last;
+    static double t;
+    uint64_t now = plat_now_ns();
+    double dt = last ? (double)(now - last) / 1e9 : 0;
+    last = now;
+    return (float)(t = fmod(t + (dt < 0.1 ? dt : 0.1), period));
+}
+
 static bool planar_inputs(VkImageView *lit, VkImageView *depth, float *y);  // (planar water reflections: below)
 static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkImageView *out, float *y);  // (and SSPR)
 static void water_apply_pending(void) {
@@ -13359,13 +13378,12 @@ static void water_apply_pending(void) {
     VkImageView cpre = post_view(&water.csnap), probe = water_probe;
     water_probe = VK_NULL_HANDLE;  // (this frame's lighting's: its texture may be gone by the next)
     if (!dnow || !dpre || !cpre || !probe) return;  // (no reflection cube in this frame's lighting: none)
-    extern uint64_t renderer_exec_frame(void);
     float pc[32];
     memcpy(pc, gtao.pc, sizeof pc);
     int extras = water_extras();
     pc[20] = water_reflect_on() ? gtao_env("LARECOMP_WATER_STRENGTH", 1.0f) : 0;
     pc[21] = (float)extras;  // (bits: 1 depth, 2 caustics, 4 vivid)
-    pc[23] = (float)(renderer_exec_frame() % 36000) / 60.0f;  // (the ripples' time, in seconds)
+    pc[23] = water_time();
     uint32_t cw, ch;
     gtao_content(tb, &cw, &ch);
     pc[24] = (float)cw / (float)tb->width, pc[25] = (float)ch / (float)tb->height;  // (the mirrored scene fills as much of its images)

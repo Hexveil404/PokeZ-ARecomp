@@ -966,6 +966,7 @@ static void create_device(void) {
             vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
             g_vk.dozen = d0.driverID == VK_DRIVER_ID_MESA_DOZEN;
             g_gpu_dozen = g_vk.dozen;
+            g_vk.radv = d0.driverID == VK_DRIVER_ID_MESA_RADV;
         }
         char gpl[96] = "no extension", eds3[160] = "no extension";
 #ifdef VK_EXT_graphics_pipeline_library

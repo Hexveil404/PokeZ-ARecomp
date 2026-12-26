@@ -114,7 +114,7 @@ static int passes_in_sub;  // render passes in the submission being recorded (LA
 // before their GPU time is known: in this mode an end counter reports the latest completed frame's GPU span
 // (cq_resolve keeps it host side and no longer writes the game's memory late - the game may have reused the slot).
 // LARECOMP_GPU_OVERLAP=0: off (the wait on the fence's own submission, as before); =1: on.
-#define VK_OVERLAP_DEFAULT 1  // on where the write watch can run (overlap_on: off by itself without page write tracking)
+#define VK_OVERLAP_DEFAULT 1  // on where the write watch can run (overlap_on: off by itself without page write tracking, but for RADV)
 static uint64_t deferred_seq[2];  // (seq_lock) the latest two fences the game waited on, newest first (overlap_defer)
 static uint64_t present_seq[2];   // (seq_lock) the game's latest two presents' submissions, newest first: frames' ends
 static uint64_t stat_deferred;  // SyncWaits returned without waiting (stats)
@@ -123,8 +123,10 @@ static uint64_t stat_snap_bytes, stat_snap_copies;  // storage copies made (snap
 // the game rewriting its light lists with the same bytes while the GPU reads them. Where the OS gives no tracking
 // (Linux over a userptr or dma-buf heap - AMD, the Steam Deck -, a kernel before 6.7 without PAGEMAP_SCAN, a
 // container without userfaultfd, a Windows window reserved without write watch) the overlap turns itself off: the
-// full fence wait as before. LARECOMP_GPU_OVERLAP=1 forces it on anyway (tests; the hash probe stands in for the
-// watch then), =0 turns it off.
+// full fence wait as before. LARECOMP_GPU_OVERLAP=1 forces it on anyway (the hash probe stands in for the watch then),
+// =0 turns it off. But for RADV (AMD on Linux, the Steam Deck): on there with the hash probe. Its heap is never tracked, and
+// the overlap is worth a third more frames on a Deck; what the game rewrites in Pokémon Z-A has guards of its own since
+// (ind_private.comp, the submit-time snapshots of the indirect records).
 static int pages_cpu_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now);  // (the page tables below)
 static const char *heap_tracking_reason(void);  // (why the heap has no page write tracking, for the log)
 static bool overlap_on(void) {
@@ -136,20 +138,20 @@ static bool overlap_on(void) {
         int cs = g_settings.gpu_compat[GPU_OVERLAP];  // (F1 > Compatibility)
         if (e) on = atoi(e) != 0;
         else if (cs != GPU_AUTO) on = cs == GPU_ON;
-        else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002) {
-            // AMD: off by default - new in v0.1.10 with the dynamic vertex input (device.c), and AMD GPUs lose the device
+        else if (VK_OVERLAP_DEFAULT && g_vk.props.vendorID == 0x1002 && !g_vk.radv) {
+            // AMD's own drivers: off by default - new in v0.1.10 with the dynamic vertex input (device.c), and AMD GPUs lose the device
             // there at the first frames in the world, "read invalid 0xbeefdeadc000" (#39, #54)
             on = 0;
             LOG("[vk] GPU overlap off on this AMD GPU (#39; F1 > Compatibility or LARECOMP_GPU_OVERLAP=1: on)\n");
             return on;
-        } else if (VK_OVERLAP_DEFAULT && !tracked) {
+        } else if (VK_OVERLAP_DEFAULT && !tracked && !g_vk.radv) {
             on = 0;
             LOG("[vk] GPU overlap off: no page write tracking on this system (%s); LARECOMP_GPU_OVERLAP=1 forces it on\n",
                 w && atoi(w) == 0 ? "LARECOMP_OVERLAP_WATCH=0" : heap_tracking_reason());
             return on;
         } else on = VK_OVERLAP_DEFAULT;
         LOG("[vk] GPU overlap %s (the game's frame fence waited one frame late; LARECOMP_GPU_OVERLAP=%d: %s%s)\n", on ? "on" : "off",
-            !on, on ? "off" : "on", on && !tracked ? "; forced without page write tracking: the hash probe instead of the write watch" : "");
+            !on, on ? "off" : "on", on && !tracked ? "; no page write tracking here: the hash probe instead of the write watch" : "");
     }
     return on;
 }

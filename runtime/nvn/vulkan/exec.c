@@ -32,7 +32,7 @@
 // LARECOMP_SKIP_WHY=1: skipped draws / dispatches per source line, with the stats
 static uint32_t skip_why[4096];
 #define stat_skipped_here() (stat_skipped++, skip_why[__LINE__ & 4095]++)
-static uint64_t stat_vtx_cached, stat_vtx_host, stat_xfb_sessions;  // vertex stream bytes bound from the vertex cache / from host memory
+static uint64_t stat_vtx_cached, stat_vtx_host, stat_xfb_sessions, stat_xfb_copies;  // vertex stream bytes bound from the vertex cache / from host memory
 static uint64_t stat_scene_wait_ns;  // (wait_scene)
 static uint64_t stat_draws, stat_skipped, stat_passes, stat_dispatches, stat_wait_ns, stat_flushes, stat_feedback_copies;
 // (the guest heap for shaders in chunks: with the heap import below)
@@ -962,6 +962,8 @@ static int new_chunk(uint64_t size) {
     // two 64 MB chunks took 128 of its 132 MB in use while its budget fell to 81 MB (RTX 3080 Ti), and a GTX 1060 ran
     // out (issue #45). A chunk goes there only while the window's use stays under half its budget; past that, system
     // memory (~1 ms more GPU time a frame on a 3080 Ti at 1x). The first chunks, which most frames use, stay fast.
+    // With resizable BAR the "window" is all of the video memory, textures included: there only its last 512 MB are kept
+    // free (half the budget sent an 8 GB card's chunks to system memory with 3 GB and more unused).
     // LARECOMP_VK_RING_BAR=1: no budget check.
     bool spill = false;
     if (!sysmem && !getenv("LARECOMP_VK_RING_BAR")) {
@@ -973,7 +975,7 @@ static int new_chunk(uint64_t size) {
             VmaBudget bud[VK_MAX_MEMORY_HEAPS];
             vmaGetHeapBudgets(g_vk.vma, bud);
             spill = (mp->memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
-                    bud[heap].usage + size > bud[heap].budget / 2;
+                    bud[heap].usage + size > (bud[heap].budget > (1024ull << 20) ? bud[heap].budget - (512ull << 20) : bud[heap].budget / 2);
             static bool logged;
             if (spill && !logged) {
                 logged = true;
@@ -1346,16 +1348,16 @@ const char *renderer_stats(void) {
     }
     snprintf(stats_text, sizeof stats_text,
              "%llu draws, %llu skipped, %llu passes, %llu dispatches, %llu flushes, wait %.0fms, compile %d, fbcopy %llu, upload %.1fMB, "
-             "vertices %.0fMB cached %.0fMB host, xfb sessions %llu, scene waits %.0fms, deferred %llu, snap %lluKB/%llu",
+             "vertices %.0fMB cached %.0fMB host, xfb sessions %llu (%llu copies), scene waits %.0fms, deferred %llu, snap %lluKB/%llu",
              (unsigned long long)stat_draws, (unsigned long long)stat_skipped, (unsigned long long)stat_passes,
              (unsigned long long)stat_dispatches, (unsigned long long)stat_flushes, (double)stat_wait_ns / 1e6,
              atomic_exchange(&stat_compiles, 0), (unsigned long long)stat_feedback_copies, (double)stat_upload_bytes / 1048576.0,
-             (double)stat_vtx_cached / 1048576.0, (double)stat_vtx_host / 1048576.0, (unsigned long long)stat_xfb_sessions,
+             (double)stat_vtx_cached / 1048576.0, (double)stat_vtx_host / 1048576.0, (unsigned long long)stat_xfb_sessions, (unsigned long long)stat_xfb_copies,
              (double)stat_scene_wait_ns / 1e6, (unsigned long long)__atomic_exchange_n(&stat_deferred, 0, __ATOMIC_RELAXED),
              (unsigned long long)(stat_snap_bytes >> 10), (unsigned long long)stat_snap_copies);  // (overlap: SyncWaits returned early; storage copies made)
     stat_scene_wait_ns = 0;
     stat_feedback_copies = stat_upload_bytes = stat_snap_bytes = stat_snap_copies = 0;
-    stat_vtx_cached = stat_vtx_host = stat_xfb_sessions = 0;
+    stat_vtx_cached = stat_vtx_host = stat_xfb_sessions = stat_xfb_copies = 0;
     if (ENV("LARECOMP_SKIP_WHY")) {
         LOG("[vk] skipped by line:");
         for (int i = 0; i < 4096; i++) if (skip_why[i]) LOG(" %d:%u", i, skip_why[i]);
@@ -6057,6 +6059,11 @@ static uint32_t xm_written[XM_SIZE / XM_CHUNK];
 static VkBufferCopy xm_back[256];  // this submission's written ranges (mirror -> heap)
 static int xm_back_n;
 static bool xm_draw;  // this draw's transform feedback goes to the mirror
+static bool xm_open;  // between two sessions that may share a pass: the earlier ones' output isn't in the heap yet
+static int xm_before;  // how many of xm_back are theirs
+static bool xm_wild;   // one of them stored to memory by address: where can't be told, so nothing shares its pass
+static struct { uint64_t lo, hi; } xm_read[1024];  // the vertex buffers they read (perhaps from the mirror)
+static int xm_nread;
 
 static bool xm_on(void) {
     static int on = -1;
@@ -6191,12 +6198,91 @@ static bool xm_lookup(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) 
 }
 
 // the submission's end (outside any pass): what transform feedback wrote, to the heap
-static void xm_copy_back(VkCommandBuffer cb) {
-    if (!xm_back_n || !xm_buf || !gmem_buf) { xm_back_n = 0; return; }
-    vk_full_barrier(cb);
-    rec_CmdCopyBuffer(cb, xm_buf, gmem_buf, (uint32_t)xm_back_n, xm_back);
-    vk_full_barrier(cb);
-    xm_back_n = 0;
+static void xm_copy_first(VkCommandBuffer cb, int n) {
+    if (n && xm_buf && gmem_buf) {
+        vk_full_barrier(cb);
+        rec_CmdCopyBuffer(cb, xm_buf, gmem_buf, (uint32_t)n, xm_back);
+        vk_full_barrier(cb);
+        stat_xfb_copies++;
+    }
+    memmove(xm_back, xm_back + n, (size_t)(xm_back_n - n) * sizeof xm_back[0]);
+    xm_back_n -= n;
+    xm_nread = 0, xm_open = false, xm_before = 0, xm_wild = false;
+}
+static void xm_copy_back(VkCommandBuffer cb) { xm_copy_first(cb, xm_back_n); }
+
+// Sessions that follow each other share a pass. Each used to end the pass and copy its output to the heap between two
+// full barriers, ~36 times a frame in Pokémon Z-A's streets, where nothing comes between two characters' sessions but
+// state. So the pass stays open from one to the next (xm_open), and one copy between one pair of barriers follows before
+// the first command that is something else (xm_keeps). In a shared pass nothing orders one session against another:
+// a session goes on in it only when
+// - it writes nothing an earlier one of the pass wrote, or read from the mirror (xm_clash; what they read from the heap
+//   is only written after the pass);
+// - it reads nothing an earlier one wrote, as far as its bindings say what it reads (xm_reads).
+// LARECOMP_XFB_BATCH=0: a pass and a copy each, as before.
+static bool xm_batch_on(void) {
+    static int on = -1;
+    if (on < 0) { const char *e = ENV("LARECOMP_XFB_BATCH"); on = !(e && !atoi(e)); }
+    return on;
+}
+static bool xm_keeps(const CmdRec *r) {
+    switch (r->op) {
+    case CMD_DRAW_ARRAYS: case CMD_DRAW_ELEMENTS: return xfb_on;
+    case CMD_BARRIER: return !r->x[0];  // (a list's first record: cmdbuf.c)
+    case CMD_END: case CMD_JUMP: case CMD_CALL: case CMD_BEGIN_XFB: case CMD_END_XFB: case CMD_BIND_XFB_BUFFER:
+    case CMD_BIND_XFB_BUFFERS: case CMD_SET_RASTERIZER_DISCARD: case CMD_BIND_PROGRAM: case CMD_BIND_BLEND:
+    case CMD_BIND_CHANNEL_MASK: case CMD_BIND_COLOR: case CMD_BIND_DEPTH_STENCIL: case CMD_BIND_MULTISAMPLE:
+    case CMD_BIND_POLYGON: case CMD_BIND_VERTEX_ATTRIB: case CMD_BIND_VERTEX_STREAM: case CMD_BIND_VERTEX_BUFFERS:
+    case CMD_BIND_UNIFORM_BUFFERS: case CMD_BIND_STORAGE_BUFFERS: case CMD_BIND_TEXTURES: case CMD_BIND_IMAGES:
+    case CMD_SET_TEXTURE_POOL: case CMD_SET_SAMPLER_POOL: case CMD_SET_VIEWPORTS: case CMD_SET_SCISSORS:
+    case CMD_SET_DEPTH_RANGES: case CMD_SET_BLEND_COLOR: case CMD_SET_STENCIL: case CMD_SET_PRIMITIVE_RESTART:
+    case CMD_SET_ALPHA_REF: case CMD_SET_DEPTH_BOUNDS: case CMD_SET_POLYGON_OFFSET: case CMD_SET_LINE_WIDTH:
+    case CMD_SET_POINT_SIZE: case CMD_SET_SAMPLE_MASK: case CMD_SET_DEPTH_CLAMP: return true;
+    default: return false;
+    }
+}
+static bool xm_wrote(uint64_t a, uint64_t n) {  // an earlier session of the pass, any of it
+    if (!a || !n || a + n <= xm_lo) return false;
+    for (int i = 0; i < xm_before; i++) {
+        uint64_t o = xm_lo + xm_back[i].srcOffset;
+        if (a < o + xm_back[i].size && o < a + n) return true;
+    }
+    return false;
+}
+static bool xm_clash(void) {
+    if (xm_wild || xm_back_n > (int)(sizeof xm_back / sizeof *xm_back) - 8 || xm_nread > (int)(sizeof xm_read / sizeof *xm_read) - 16) return true;
+    for (int b = 0; b < 4; b++) {
+        if (xm_wrote(xfb_addr[b], xfb_size[b])) return true;
+        for (int i = 0; i < xm_nread && xfb_size[b]; i++)
+            if (xfb_addr[b] < xm_read[i].hi && xm_read[i].lo < xfb_addr[b] + xfb_size[b]) return true;
+    }
+    return false;
+}
+static void xm_end_shared(int n) { vk_end_pass(); xm_copy_first(vk_cmd(), n); }
+// Before a session's draw: whether it reads what an earlier one of the pass wrote. A shader that reads memory through
+// anything but its uniform, storage, vertex and index buffers (or a texture, or that has a fragment stage at work too) isn't
+// followed: it doesn't share a pass.
+static bool xm_reads(const ShaderInfo *vi, uint64_t index, uint64_t index_n) {
+    bool hit = !raster_discard || vi->ntex || vi->gmem_unknown || xm_wrote(index, index_n);
+    for (int i = 0; i < 15 && !hit; i++)  // (c3 and up)
+        if (vi->cbuf_mask >> (i + 3) & 1) hit = xm_wrote(st.ubuf[0][i].addr, st.ubuf[0][i].size);
+    for (int i = 0; i < 16 && !hit; i++)
+        if (vi->ssbo_read >> i & 1) hit = xm_wrote(st.sbuf[0][i].addr, st.sbuf[0][i].size);
+    for (int i = 0; i < 16; i++) {
+        uint64_t a = st.vbuf[i].addr, n = st.vbuf[i].size;
+        if (!a || !n) continue;
+        hit |= xm_wrote(a, n);
+        if (xm_nread < (int)(sizeof xm_read / sizeof *xm_read)) xm_read[xm_nread].lo = a, xm_read[xm_nread++].hi = a + n;
+    }
+    return hit;
+}
+static void xm_follow(const ShaderInfo *vi, uint64_t index, uint64_t index_n) {
+    if (!xm_batch_on()) return;
+    if (xm_reads(vi, index, index_n) && xm_before) {
+        xm_end_shared(xm_before);
+        xm_reads(vi, 0, 0);  // (the vertex buffers of the first draw in the new pass)
+    }
+    if (!raster_discard || vi->gmem_unknown) xm_wild = true;
 }
 
 // The storage slots whose address the dispatch's shader reads (si->ssbo_read; dispatch_compute): only those are
@@ -8269,7 +8355,9 @@ static void draw(CmdRec *r, bool indexed) {
         for (int b = 0; b < 4; b++)
             if (xfb_addr[b] >= gwin_base && xfb_size[b] && xfb_addr[b] - gwin_base < gwin_max)
                 vc_mark_gpu(xfb_addr[b] - gwin_base, xfb_addr[b] - gwin_base + xfb_size[b]);
+        if (xm_before && xm_clash()) xm_end_shared(xm_back_n);
         xm_draw = xm_prepare();
+        if (!xm_draw && xm_back_n) xm_end_shared(xm_back_n);  // (this one writes to the heap itself)
         static int nlog;
         if (nlog++ < 24)
             LOG("[xfb] draw indexed %d mode %llu first %llx count %llu | buffers %llx+%llx %llx+%llx %llx+%llx\n", indexed,
@@ -8428,6 +8516,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lighting = gtao_is_lighting(pr);
     if (lighting) gtao_before_lighting(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
+    if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
     VkCommandBuffer cb = vk_cmd();
@@ -12883,6 +12972,7 @@ static void exec_list(uint64_t handle, int depth) {
         CmdRec *r = (CmdRec *)(uintptr_t)p;
         void *x = r->extra;
         if (r->op < CMD_COUNT) op_counts[r->op]++;
+        if (xm_open && !xm_keeps(r)) xm_end_shared(xm_back_n);
         switch (r->op) {
         case CMD_END: return;
         case CMD_JUMP: p = r->x[0]; continue;
@@ -13071,16 +13161,19 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_DISPATCH: dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
         case CMD_DRAW_ARRAYS: draw_age(r); if (!render_skip(r)) draw(r, false); break;
         case CMD_DRAW_ELEMENTS: draw_age(r); ib_note(r, false); pw_draw_note(r, r->op, r->x[3], "execute"); if (!render_skip(r)) draw(r, true); break;
-        case CMD_BEGIN_XFB: xfb_on = true; stat_xfb_sessions++; break;
+        case CMD_BEGIN_XFB: xfb_on = true; stat_xfb_sessions++; xm_before = xm_back_n; break;
         case CMD_END_XFB: {
             xfb_on = false;
             // the mirror's output, to the heap right away: shaders read it there as storage (e.g. the characters'
             // shading - left for the submission's end, cutscenes drew them black and scenery vanished)
-            if (xm_back_n) { vk_end_pass(); xm_copy_back(vk_cmd()); }
+            // sessions that follow each other: after the last of them
+            if (xm_back_n && xm_batch_on()) xm_open = true;
+            else if (xm_back_n) xm_end_shared(xm_back_n);
             static int nlog = -1;  // (debug) LARECOMP_LOG_XFB_DATA=<n>: the first entries of n sessions' buffers, as written
             if (nlog < 0) nlog = ENV("LARECOMP_LOG_XFB_DATA") ? atoi(ENV("LARECOMP_LOG_XFB_DATA")) : 0;
             if (nlog > 0 && renderer_present_count() > 600 && gmem_buf) {
                 nlog--;
+                if (xm_back_n) xm_end_shared(xm_back_n);
                 vk_end_pass();
                 for (int b = 0; b < 3; b++) {
                     uint64_t a = xfb_addr[b];
@@ -13242,7 +13335,7 @@ static void execute_one(uint64_t handle, bool submit) {
     if (batch_draws < 0) batch_draws = ENV("LARECOMP_VK_BATCH_DRAWS") ? atol(ENV("LARECOMP_VK_BATCH_DRAWS")) : 400;
     if (sync_submit) renderer_flush();
     else if (submit || list_fenced || cum_draws - submit_draws >= (uint64_t)batch_draws) renderer_submit();
-    else if (xm_back_n) { vk_end_pass(); xm_copy_back(vk_cmd()); }  // (as a submission's end does: a later list may read it)
+    else if (xm_back_n && !xm_open) xm_end_shared(xm_back_n);  // (as a submission's end does: a later list may read it)
     list_fenced = false;
 }
 

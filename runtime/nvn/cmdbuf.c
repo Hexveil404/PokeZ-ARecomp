@@ -129,13 +129,22 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
 NVN(nvnCommandBufferBeginRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
     cb->recording = true;
-    rec(c, cb, CMD_BARRIER, 0);  // makes sure memory exists; the list starts here
+    CmdRec *r = rec(c, cb, CMD_BARRIER, 0);  // makes sure memory exists; the list starts here
     cb->start = cb->mem + cb->used - sizeof(CmdRec);
+    r->x[6] = LIST_MARKS(cb->start);
+    cb->mark = &r->x[5];
+}
+// (nvn.h LIST_MARKS) r, a fence or a call just recorded, joins its list's chain
+static void mark(NvnCmdBuf *cb, CmdRec *r) {
+    r->x[6] = 0;
+    if (cb->mark) *cb->mark = (uint64_t)(uintptr_t)r;
+    cb->mark = &r->x[6];
 }
 NVN(nvnCommandBufferEndRecording) {
     NvnCmdBuf *cb = cb_of(A(0));
     rec(c, cb, CMD_END, 0);
     cb->recording = false;
+    cb->mark = NULL;
     RET(cb->start);
 }
 NVN(nvnCommandBufferIsRecording) { RET(cb_of(A(0))->recording); }
@@ -514,7 +523,7 @@ NVN(nvnCommandBufferUpdateUniformBuffer) { record_copy(c, CMD_UPDATE_UNIFORM_BUF
 NVN(nvnCommandBufferFenceSync) {
     // work executes at submit time, so the sync is satisfied once this list has run
     Snap s = snap(c);
-    record(c, CMD_FENCE_SYNC, 0, &s);
+    mark(cb_of(s.x[0]), record(c, CMD_FENCE_SYNC, 0, &s));
 }
 PLAIN(nvnCommandBufferWaitSync, CMD_WAIT_SYNC)
 PLAIN(nvnCommandBufferBarrier, CMD_BARRIER)
@@ -523,7 +532,11 @@ PLAIN(nvnCommandBufferWaitEvent, CMD_WAIT_EVENT)
 PLAIN(nvnCommandBufferReportCounter, CMD_REPORT_COUNTER)
 NVN(nvnCommandBufferReportValue) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnCommandBufferReportValue\n"); }
 NVN(nvnCommandBufferResetCounter) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnCommandBufferResetCounter\n"); }
-NVN(nvnCommandBufferCallCommands) { record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8); }
+static void record_call(Cpu *c) {
+    NvnCmdBuf *cb = cb_of(A(0));
+    mark(cb, record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8));
+}
+NVN(nvnCommandBufferCallCommands) { record_call(c); }
 // CopyCommands COPIES the lists into this command buffer: the game may record new commands into their memory right
 // after (Z-A does). Recorded as a call, the submission later ran whatever had been written there since - draws with
 // another list's index buffers, the stretched sheets and beams. The records are copied here (following the lists'
@@ -531,7 +544,7 @@ NVN(nvnCommandBufferCallCommands) { record_copy(c, CMD_CALL, 2, (uint32_t)A(1) *
 NVN(nvnCommandBufferCopyCommands) {
     static int as_call = -1;
     if (as_call < 0) as_call = ENV("LARECOMP_COPYCMDS_AS_CALL") ? 1 : 0;
-    if (as_call) { record_copy(c, CMD_CALL, 2, (uint32_t)A(1) * 8); return; }
+    if (as_call) { record_call(c); return; }
     Snap s = snap(c);
     NvnCmdBuf *cb = cb_of(s.x[0]);
     uint64_t n = s.x[1];
@@ -549,6 +562,7 @@ NVN(nvnCommandBufferCopyCommands) {
             CmdRec *dst = rec(c, cb, src->op, size - (uint32_t)sizeof(CmdRec));
             memcpy(dst, src, size);
             dst->size = size;
+            if (src->op == CMD_FENCE_SYNC || src->op == CMD_CALL) mark(cb, dst);
             p += size;
         }
     }

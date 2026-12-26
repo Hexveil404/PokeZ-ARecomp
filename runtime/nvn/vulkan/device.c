@@ -323,15 +323,6 @@ static void pick_device(void) {
             VK_API_VERSION_MINOR(g_vk.props.apiVersion), VK_API_VERSION_PATCH(g_vk.props.apiVersion));
     }
     settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-    {   // this PC's recommended video settings (settings.c): applied at the first start, offered to older settings files
-        VkPhysicalDeviceMemoryProperties mp;
-        vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
-        uint64_t vram = 0;
-        for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
-            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram += mp.memoryHeaps[i].size;
-        settings_video_recommend(g_vk.props.vendorID, g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, vram,
-                                 g_vk.props.deviceName);
-    }
     // On by default on integrated GPUs only: lean usage and the SMAA stencil measured faster on an Intel UHD 770 and
     // slightly slower on an RTX 3080 Ti; skipping the per-frame target clears saved 3.7 ms on the UHD 770 (2x) with
     // identical images. LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL / LARECOMP_NO_FRAME_CLEAR =0 / =1 override.
@@ -2807,6 +2798,29 @@ static bool dx12_no_files;  // (DirectX 12 chosen at the start, its files not th
 int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
 #endif
 
+// This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files. After
+// vk_dlaa_init: only then it is known whether DLSS runs
+static void recommend_video(void) {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+    VideoPc pc = {.vendor = g_vk.props.vendorID, .gpu = g_vk.props.deviceName,
+                  .integrated = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU};
+    for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+        if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) pc.vram += mp.memoryHeaps[i].size;
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
+    if (dm) {
+        const float d = dm->pixel_density > 0 ? dm->pixel_density : 1;
+        pc.w = (int)(dm->w * d + .5f), pc.h = (int)(dm->h * d + .5f), pc.hz = (int)(dm->refresh_rate + .5f);
+    }
+    // DLSS where it runs right now, else FSR 3.1 where it is known to work: on NVIDIA's cards and with Mesa's AMD driver. On
+    // AMD under Windows the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186 #364), nobody has tried it on
+    // Intel's cards, nor through DirectX 12
+    const bool nvidia = g_vk.props.vendorID == 0x10de && !g_vk.dozen;
+    pc.up = vk_dlaa_available() ? VUP_DLSS : nvidia || g_gpu_radv ? VUP_FSR3 : VUP_OFF;
+    pc.dlss_missing = nvidia && pc.up != VUP_DLSS && strstr(g_vk.props.deviceName, "RTX") && !vk_dlss_there();
+    settings_video_recommend(&pc);
+}
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -2886,6 +2900,7 @@ void ui_window_init(void) {
     vk_exec_init();
     vk_shaders_init();
     if (chosen[0] || dx12_chosen) settings_save();
+    recommend_video();
 #ifdef _WIN32
     {   // started again on Vulkan by create_device / create_swapchain above, in the run before this one: tell the player
         // why (the F1 setting now says Vulkan, which they didn't pick). Once: a later restart has nothing to say

@@ -56,7 +56,8 @@ with tempfile.TemporaryDirectory() as directory:
     ini = directory / 'test.ini'
     shipped = 'antialias = smaa\nresolution = 1.5x\nvideo_recommended = auto\n'
     for deck, mode, before in [('0', ['not-deck'], shipped), ('2', ['deck', 'lcd'], shipped), ('1', ['deck', 'ask'], 'volume = 1\n'),
-                               ('1', ['deck', 'first'], shipped), ('1', ['deck', 'next'], None), ('1', ['deck', 'changed'], None)]:
+                               ('1', ['deck', 'first'], shipped), ('1', ['deck', 'next'], None), ('1', ['deck', 'changed'], None),
+                               ('1', ['deck-dock'], shipped), ('0', ['other-4k'], 'resolution = auto\nvideo_recommended = done\n')]:
         if before:
             ini.write_text(before)
         subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck), check=True, capture_output=True)

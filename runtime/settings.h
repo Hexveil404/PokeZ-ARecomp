@@ -262,6 +262,7 @@ extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
+void settings_video_display(int w, int h);    // the display's size now, in pixels: a Deck was docked or undocked while running
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60 (45: 30)
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has

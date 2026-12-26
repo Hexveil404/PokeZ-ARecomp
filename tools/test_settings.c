@@ -80,6 +80,36 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "deck-dock")) {  // docked and undocked while running
+        settings_load();
+        settings_resolve_defaults(true);
+        settings_video_recommend(&k_deck);
+        assert(g_settings.res_mode == RES_MATCH && settings_deck_matches());
+        settings_video_display(0, 0);  // (not known)
+        assert(g_settings.res_mode == RES_MATCH && g_video_rec.w == 1280);
+        settings_video_display(3840, 2160);
+        assert(g_settings.res_mode == 1 && g_default_res_mode == 1 && settings_deck_matches() && settings_video_matches_recommended(true));
+        settings_video_display(1280, 800);
+        assert(g_settings.res_mode == RES_MATCH && settings_deck_matches());
+        g_settings.res_mode = RES_X15, g_settings.res_auto = false;  // (picked in F1)
+        settings_video_display(3840, 2160);
+        assert(g_settings.res_mode == RES_X15 && !settings_deck_matches());
+        settings_deck_enter();  // (the preset's row, on the TV)
+        assert(g_settings.res_mode == 1 && settings_deck_matches());
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "other-4k")) {  // another PC with "resolution = auto": Native, whatever its display
+        settings_load();
+        settings_resolve_defaults(true);
+        VideoPc pc = k_deck;
+        pc.w = 3840, pc.h = 2160;
+        settings_video_recommend(&pc);
+        settings_video_display(1280, 800), settings_video_display(3840, 2160);
+        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_default_res_mode == RES_MATCH);
+        settings_deck_enter();
+        assert(settings_deck_matches() && g_settings.res_mode == RES_MATCH && !g_settings.res_auto);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "not-deck")) {  // the same GPU in another PC: as before
         settings_load();
         settings_video_recommend(&k_deck);

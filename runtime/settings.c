@@ -260,15 +260,15 @@ static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
 // Above 60 FPS only where there is room for it: Ultra, a faster display, and the 12 threads the logs' 60 FPS had
 static bool room_above_60(const VideoPc *pc, int profile) { return profile == VPROF_ULTRA && pc->hz >= 72 && pc->threads >= 12; }
 
+// A Steam Deck's Resolution with its preset. Native was measured on its own 1280x800. A TV or a monitor has 2 to 8 times
+// the pixels: 1x there, 1280x720
+static int deck_res(int w, int h) { return (int64_t)w * h > 1280 * 800 * 11 / 10 ? 1 : RES_MATCH; }
+
 static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const double shape = (double)r->w / r->h;
     const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
     r->up = VUP_OFF, r->share = 100;
-    if (p == VPROF_DECK) {
-        // Native was measured on the Deck's own 1280x800. A TV or a monitor has 2 to 8 times its pixels: 1x there, 1280x720
-        r->size = r->res_mode = pc->deck != DECK_NO && (int64_t)r->w * r->h > 1280 * 800 * 11 / 10 ? 1 : RES_MATCH;
-        return;
-    }
+    if (p == VPROF_DECK) { r->size = r->res_mode = pc->deck != DECK_NO ? deck_res(r->w, r->h) : RES_MATCH; return; }
     if (p == VPROF_LIGHT) {
         // 75% of the display, as always. A bigger display doesn't make the GPU faster (75% of 4K was 2.3 times the pixels
         // Medium draws): above 1080p or 1200 lines no more than 1x, which is 1280x720 on an integrated GPU
@@ -337,27 +337,44 @@ static const char *up_name(int up) {
 }
 
 static int deck_kind(void);
+
+// (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
+// one has a 16:9 box: widescreen_allowed_for)
+static void picture_box(int *w, int *h) {
+    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
+    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : *h > *w ? 16.0 / 9 : 0;
+    if (shape <= 0 || *w <= 0 || *h <= 0) return;
+    if (*w > *h * shape * 1.02) *w = (int)(*h * shape + .5);
+    else if (*w * 1.02 < *h * shape) *h = (int)(*w / shape + .5);
+}
+
+// A Deck goes from its own screen to a TV and back: a Resolution nobody chose goes with the display
+static void deck_follow(void) {
+    if (g_video_rec.profile != VPROF_DECK || deck_kind() == DECK_NO) return;
+    g_default_res_mode = g_video_rec.res_mode;
+    if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
+}
+void settings_video_display(int w, int h) {
+    VideoRec *r = &g_video_rec;
+    const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
+    if (!r->known || r->profile != VPROF_DECK || deck_kind() == DECK_NO || w <= 0 || h <= 0 || (e && *e)) return;
+    picture_box(&w, &h);
+    if (w == r->w && h == r->h) return;
+    r->w = w, r->h = h, r->size = r->res_mode = deck_res(w, h);
+    deck_follow();
+    LOG("[settings] Steam Deck: display %dx%d now, resolution %s (%s)\n", w, h, res_name(g_settings.res_mode), g_settings.res_auto ? "goes with it" : "chosen");
+}
+
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
     pc.threads = SDL_GetNumLogicalCPUCores(), pc.ram_gb = (SDL_GetSystemRAM() + 512) / 1024, pc.deck = deck_kind();
     const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
     if (e && *e) pc.hz = 60, sscanf(e, "%dx%d@%d", &pc.w, &pc.h, &pc.hz);
-    // (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
-    // one has a 16:9 box: widescreen_allowed_for)
-    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
-    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : pc.h > pc.w ? 16.0 / 9 : 0;
-    if (shape > 0 && pc.w > 0 && pc.h > 0) {
-        if (pc.w > pc.h * shape * 1.02) pc.w = (int)(pc.h * shape + .5);
-        else if (pc.w * 1.02 < pc.h * shape) pc.h = (int)(pc.w / shape + .5);
-    }
+    picture_box(&pc.w, &pc.h);
     VideoRec *r = &g_video_rec;
     settings_video_pick(&pc, r);
-    // A Deck goes from its own screen to a TV and back: a Resolution nobody chose goes with the display of each start
-    if (pc.deck != DECK_NO && r->profile == VPROF_DECK) {
-        g_default_res_mode = r->res_mode;
-        if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
-    }
+    deck_follow();
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
         "%s, upscaling %s %d%%, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
@@ -898,7 +915,7 @@ static void deck_values(Settings *s) {
 static bool g_deck_have;  // (settings_deck_enter's; applied any other way they are the player's, nothing to put back)
 void settings_deck_apply(void) {
     deck_values(&g_settings);
-    g_settings.res_auto = settings_deck_model();  // (on a Deck "auto" goes with the display of each start: settings_video_recommend)
+    g_settings.res_auto = settings_deck_model();  // (on a Deck "auto" goes with the display: deck_follow)
     g_deck_have = false;
 }
 bool settings_deck_matches(void) {

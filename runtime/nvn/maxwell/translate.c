@@ -145,7 +145,7 @@ typedef struct {
     const ShaderKey *key;
     ShaderInfo *info;
     Str body;
-    uint8_t reg_used[256];
+    uint8_t reg_used[256 + 8];  // (+ 8: a broken instruction with several registers can go past r255; those are never declared)
     uint8_t pred_used[8];
     uint32_t in_attr_mask, out_attr_mask;
     uint32_t vs_in_comp[32];
@@ -162,7 +162,7 @@ typedef struct {
     bool branchy;  // program uses the pc state machine
     int ipa_mode;  // interpolation mode of the IPA being translated (-1 for plain loads)
     int ipa_mul;   // its multiplier register (mode 1: the result is the "pass" value attr/w times this register)
-    // GLSL (fields kept last: the MSL path's layout, including its out-of-range reg_used writes, is unchanged)
+    // GLSL (fields kept last)
     bool glsl;               // emit Vulkan GLSL: dialect-specific constructs here, the rest via glsl_rewrite()
     bool uses_gmem_store;    // STG present: the gmem buffer is not readonly
     uint32_t cbuf_need[18];  // highest constant vec4 index + 1 per cbuf (array size of the GLSL block)

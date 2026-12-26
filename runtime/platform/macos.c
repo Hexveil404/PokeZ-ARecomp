@@ -238,6 +238,14 @@ void plat_notice(const char *text) {
     else free(copy);
 }
 
+bool plat_peek(uint64_t at, void *out, size_t n) {  // (a pipe: the kernel copies, and says so where it can't)
+    int fd[2];
+    if (n > 4096 || pipe(fd)) return false;
+    bool ok = write(fd[1], (const void *)(uintptr_t)at, n) == (ssize_t)n && read(fd[0], out, n) == (ssize_t)n;
+    close(fd[0]);
+    close(fd[1]);
+    return ok;
+}
 void plat_print_backtrace(void) {
     void *bt[64];
     int n = backtrace(bt, 64);

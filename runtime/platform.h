@@ -125,6 +125,7 @@ bool plat_onedrive_synced(const char *dir);
 const char *plat_symbol(uint64_t pc, uint64_t *offset);
 bool plat_module_name(uint64_t pc, char *out, size_t n);  // the file of the module (exe / library / driver) holding pc
 void plat_print_backtrace(void);
+bool plat_peek(uint64_t at, void *out, size_t n);  // n (up to 4096) bytes of memory that may not be mapped: false then (crash reports)
 void plat_fatal_notice(void);  // a fatal error is about to end the process: tell the user (Windows release: message box)
 // Something the player should know that doesn't stop the game (a save that failed): the same dialog as
 // plat_fatal_notice, as a warning, from its own thread so the game keeps running. Like it, only shown when started as

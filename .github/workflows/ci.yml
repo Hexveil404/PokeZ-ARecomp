@@ -140,6 +140,8 @@ jobs:
         run: python3 tools/test_game_addresses.py
       - name: Randomizer Field region table
         run: python3 tools/test_field_regions.py
+      - name: Lookups in partly drawn images (Dynamic resolution)
+        run: tools/test_rscale_limit.sh
       - name: Vulkan synchronization failure regression
         run: python3 tools/test_vulkan_sync_errors.py
       - name: Shader translator instruction semantics

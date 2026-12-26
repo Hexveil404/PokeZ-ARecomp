@@ -20,6 +20,7 @@
 #include "shaders.h"
 #include "vk.h"
 #include "record.h"
+#include "rscale_limit.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
 #include "../renderer.h"
@@ -1604,7 +1605,8 @@ static float pass_sx = 1, pass_sy = 1;
 static float vp_sx = 1, vp_sy = 1, vp_ox = 0, vp_oy = 0;
 static float tex_sc[2][64][2];
 static float tex_fr[2][64][2];  // per bound texture slot: the part of the texture the contents occupy (Dynamic)
-static float tex_lim[2][64][2]; // ... and if that is not all of it, the last coordinate in it (shader.h RSCALE_LIMIT)
+static uint32_t tex_im[64][2];  // ... and a fragment slot's where that isn't all of it: the size of the image bound (rscale_limit.h)
+static bool tex_part;           // ... this draw has such a slot
 static uint32_t tex_wh[2][64][2];
 
 // ================================================================== render passes
@@ -4111,23 +4113,24 @@ static bool cbuf_lean(void) {
     if (cbuf_lean_v < 0) cbuf_lean_v = getenv("LARECOMP_VK_NO_CBUF_LEAN") == NULL;
     return cbuf_lean_v;
 }
-// The scale table of a graphics stage: rows 0..nt, 65 and in a fragment shader's (sg 1) the first nt limits (shader.h
-// RSCALE_LIMIT) of rs are set, the other rows are zero (not read from rs).
+// The scale table of a graphics stage: rows 0..nt, 65 and, in a fragment shader's (sg 1), as many limits as row 65 says in .y
+// (rscale_limits; no shader reads that) of rs are set, the other rows a shader reads are zero (not read from rs).
 static VkSpan rscale_dedupe(int sg, const float rs[RSCALE_ROWS][4], int nt) {
     static struct { uint64_t seq; int nt; float r[RSCALE_ROWS][4]; VkSpan span; } last[2];
     uint64_t seq = vk_pending_seq();
-    const size_t used = (size_t)(nt + 1) * 16, lim = (size_t)(!sg ? 1 : 1 + (nt < RSCALE_LIMITS ? nt : RSCALE_LIMITS)) * 16;  // (from row 65)
-    _Static_assert(RSCALE_LIMIT == 66, "row 65 and the limits in one piece");
-    if (last[sg].seq == seq && last[sg].nt == nt && !memcmp(last[sg].r, rs, used) && !memcmp(last[sg].r[65], rs[65], lim)) {
+    const size_t used = (size_t)(nt + 1) * 16, lim = (size_t)rs[65][1] * 16;  // (lim 0, nearly always: every image is whole)
+    if (last[sg].seq == seq && last[sg].nt == nt && !memcmp(last[sg].r, rs, used) && !memcmp(last[sg].r[65], rs[65], 16) &&
+        (!lim || !memcmp(last[sg].r[RSCALE_LIMIT], rs[RSCALE_LIMIT], lim))) {
         prof_cb_reused++;
         return last[sg].span;
     }
-    VkSpan s = vk_transient(RSCALE_ROWS * 16, 256);
+    VkSpan s = vk_transient(sg ? RSCALE_ROWS * 16 : 66 * 16, 256);
     memcpy(s.ptr, rs, used);
     if (nt < 64) memset((uint8_t *)s.ptr + used, 0, (size_t)(64 - nt) * 16);
-    memcpy((uint8_t *)s.ptr + 65 * 16, rs[65], lim);
-    memset((uint8_t *)s.ptr + 65 * 16 + lim, 0, (size_t)(RSCALE_ROWS - 65) * 16 - lim);
-    last[sg].seq = seq; last[sg].nt = nt; memcpy(last[sg].r, rs, used); memcpy(last[sg].r[65], rs[65], lim); last[sg].span = s;
+    memcpy((uint8_t *)s.ptr + 65 * 16, rs[65], 16);
+    if (lim) memcpy((uint8_t *)s.ptr + RSCALE_LIMIT * 16, rs[RSCALE_LIMIT], lim), memcpy(last[sg].r[RSCALE_LIMIT], rs[RSCALE_LIMIT], lim);
+    else if (sg) memset((uint8_t *)s.ptr + RSCALE_LIMIT * 16, 0, (size_t)(nt < RSCALE_LIMITS ? nt : RSCALE_LIMITS) * 16);  // (its slots' rows)
+    last[sg].seq = seq; last[sg].nt = nt; memcpy(last[sg].r, rs, used); memcpy(last[sg].r[65], rs[65], 16); last[sg].span = s;
     prof_cb_copied++;
     return s;
 }
@@ -6895,16 +6898,13 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
                     whole = true;
                 }
             if (stage == 1 && i < 64 && (fr[0] != 1 || fr[1] != 1)) {
-                // The prelude's uvp() with the size of the view's first level (an alias has the same): half a texel before the
-                // part's border, so that a filter there takes in no undrawn texel
+                // the size of the view's first level (an alias has the same). Whoever binds another image to the slot later sets
+                // it again: slot_image
                 const TexBackend *b = (const TexBackend *)e->tex->backend;
                 uint32_t lv = !whole && e->has_view && (e->view.setmask & 1) ? e->view.base_level : 0;
                 if (lv >= b->levels) lv = b->levels - 1;
-                const uint32_t size[2] = {b->width >> lv, b->height >> lv};
-                for (int k = 0; k < 2; k++) {
-                    const float n = size[k] ? (float)size[k] : 1.0f;
-                    tex_lim[1][i][k] = (floorf(fr[k] * n + 0.5f) - 0.504f) / n;
-                }
+                tex_im[i][0] = b->width >> lv, tex_im[i][1] = b->height >> lv;
+                tex_part = true;
             }
         } else if (e->dead_format) {
             nvn_dead_slot_sampled(e, tic);
@@ -7029,11 +7029,10 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         if (b->binding == GMAP_BUFFER_INDEX) {  // (compute) this dispatch's fast-copy table: gfast_prepare
             bi[n] = ubo_span(vk_transient_copy(gmap_tab, sizeof gmap_tab, 256), sizeof gmap_tab);
         } else if (b->binding == 18) {
-            if (sg) memset(rs[RSCALE_LIMIT], 0, RSCALE_LIMITS * 16);
+            if (sg && tex_part) rs[65][1] = (float)rscale_limits(rs + RSCALE_LIMIT, (const float (*)[2])tex_fr[1], (const uint32_t (*)[2])tex_im,
+                                                                 si->ntex < RSCALE_LIMITS ? si->ntex : RSCALE_LIMITS);
             for (int t = 0; t < si->ntex && t < 64; t++) {  // scale x, y, content part x, y
                 rs[1 + t][0] = tex_sc[sg][t][0]; rs[1 + t][1] = tex_sc[sg][t][1]; rs[1 + t][2] = tex_fr[sg][t][0]; rs[1 + t][3] = tex_fr[sg][t][1];
-                if (!sg || t >= RSCALE_LIMITS || (tex_fr[sg][t][0] == 1 && tex_fr[sg][t][1] == 1)) continue;
-                rs[RSCALE_LIMIT + t][0] = tex_lim[sg][t][0]; rs[RSCALE_LIMIT + t][1] = tex_lim[sg][t][1]; rs[RSCALE_LIMIT + t][2] = 1;
             }
             if (lean && !xfb_rows) bi[n] = ubo_span(rscale_dedupe(sg, (const float (*)[4])rs, si->ntex < 64 ? si->ntex : 64), 66 * 16);
             else bi[n] = ubo_span(copy_dedupe(sg ? DEDUPE_RSCALE_F : DEDUPE_RSCALE_V, rs, sizeof rs, 256), sizeof rs);
@@ -8759,6 +8758,7 @@ static void draw_(CmdRec *r, bool indexed) {
     PROF_ADD(prof_sets);
     VkDescriptorImageInfo fii[64];
     uint64_t prof_tx_ = prof ? SDL_GetTicksNS() : 0;
+    tex_part = false;
     for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
         float sc[2], fr[2]; uint32_t wh[2];
         texture_info(1, pr->fi, i, &fii[i], sc, wh, fr);
@@ -12561,6 +12561,9 @@ static void mul4(const float *a, const float *b, float *out) {  // (by columns: 
             out[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
 }
 
+// (planar_light) fragment slot i reads this image now, not the one texture_info found: rscale_limits needs its size
+static void slot_image(int i, const TexBackend *b) { tex_im[i][0] = b->width, tex_im[i][1] = b->height; }
+
 // (kept by planar_light until its pass ends: ended right after the draw, the next draw's begin_pass would apply the
 // AO and SSGI in the middle of the lighting pass)
 static struct { bool pending; PlDraw d; uint32_t ncolor; VkFormat color[3], depth, stencil; uint64_t seq; } pl_l;
@@ -12588,11 +12591,12 @@ static void planar_light(Prog *pr, Pipe *pp, const VkDescriptorImageInfo *fii, V
             bool sten = e && (e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode) == 1;
             alt[i].imageView = sten ? vk_image_view(&pl.img[8], VK_IMAGE_VIEW_TYPE_2D, pl.img[8].format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT)
                                     : post_view(&pl.img[12]);
+            slot_image(i, &pl.img[sten ? 8 : 12]);
             nrep++;
             continue;
         }
         for (int k = 0; k < 8; k++)
-            if (pl.gtex[k] && t == pl.gtex[k] && pl.img[k].image) { alt[i].imageView = post_view(&pl.img[k]); nrep++; break; }
+            if (pl.gtex[k] && t == pl.gtex[k] && pl.img[k].image) { alt[i].imageView = post_view(&pl.img[k]); slot_image(i, &pl.img[k]); nrep++; break; }
     }
     if (nrep < 3) {
         static int nlog;

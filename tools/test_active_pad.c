@@ -186,6 +186,21 @@ int main(void) {
     assert(input_active_pad() == p2);
     button(p2, SDL_GAMEPAD_BUTTON_SOUTH, false);
 
+    // the right stick's ends (#334): 0 at rest, full near the end, in between as it is
+    axis(p2, SDL_GAMEPAD_AXIS_RIGHTX, 900), axis(p2, SDL_GAMEPAD_AXIS_RIGHTY, 600);
+    assert(input_active_pad() == p2 && !pad_rx && !pad_ry);
+    axis(p2, SDL_GAMEPAD_AXIS_RIGHTY, 0), axis(p2, SDL_GAMEPAD_AXIS_RIGHTX, 9000);
+    assert(pad_rx == 9000 && !pad_ry);
+    axis(p2, SDL_GAMEPAD_AXIS_RIGHTX, -30800);
+    assert(pad_rx == -32767 && !pad_ry);
+    // (no step on the way to full)
+    for (int v = 9000, was = 9000; v <= 32767; v += 50, was = pad_rx) {
+        axis(p2, SDL_GAMEPAD_AXIS_RIGHTX, (int16_t)v);
+        assert(pad_rx >= was && pad_rx - was <= 100);
+    }
+    axis(p2, SDL_GAMEPAD_AXIS_RIGHTX, 0);
+    assert(!pad_rx && !pad_ry);
+
     // the game's pad unplugged: the other one takes over
     assert(SDL_DetachVirtualJoystick(p2));
     pump();
@@ -197,6 +212,6 @@ int main(void) {
     pump();
     assert(input_active_pad() == 0 && !pad_buttons);
     SDL_Quit();
-    puts("PASS: press / stick on port 2 takes the game's pad and holds stay held; drift and in-use guard; unplug fallback; Back + Start");
+    puts("PASS: press / stick on port 2 takes the game's pad and holds stay held; drift and in-use guard; unplug fallback; Back + Start; the right stick's ends");
     return 0;
 }

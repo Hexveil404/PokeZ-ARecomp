@@ -220,6 +220,18 @@ static _Atomic uint32_t pad_spent;              // host buttons
 static uint64_t pad_given(void) { return SDL_GetTicksNS() < pair_until ? pad_buttons & ~pair_wait : pad_buttons; }
 
 static uint64_t pad_bits(int host);
+// Pokémon Z-A holds the next target with ZL when the right stick is flicked: from exactly 0 to over 99% of its travel in
+// at most 0.15 s, with no dead zone of its own there. The console's controllers read 0 at rest and full at the end, but a
+// PC controller rests a few percent off center, so the 0.15 s were always over and no flick counted, and some stop short
+// of 99% (#334). Near rest (10%) the stick reads 0 and near the end (92%) full. In between it is left as it is, but for the
+// last part (from 80%), which goes up to the full evenly, so that the camera's speed has no step there.
+static void rstick_ends(int32_t *rx, int32_t *ry) {
+    double m = sqrt((double)*rx * *rx + (double)*ry * *ry), n = m;
+    if (m < 32767 * 0.10) n = 0;
+    else if (m > 32767 * 0.80) n = fmin(32767, 32767 * 0.80 + (m - 32767 * 0.80) * (0.20 / 0.12));
+    if (n == m) return;
+    *rx = (int32_t)lround(*rx * n / m), *ry = (int32_t)lround(*ry * n / m);
+}
 static void recompute_pad(void) {
     uint32_t host = pad_held();
     host &= ~atomic_fetch_and(&pad_spent, host);
@@ -282,7 +294,7 @@ static void recompute_pad(void) {
         }
     }
     // rstick_deadzone (#275): a right stick that doesn't center (drift) turned the camera on its own. A radial dead zone
-    // like the left stick's, the rest rescaled to the full range; 0 (the default) leaves the stick raw.
+    // like the left stick's, the rest rescaled to the full range; 0 (the default): only the stick's ends (rstick_ends).
     if (pad && !host_test && g_settings.rstick_deadzone > 0 && (rx || ry)) {
         double m = sqrt((double)rx * rx + (double)ry * ry), dz = 32767.0 * g_settings.rstick_deadzone / 100;
         double n = m <= dz ? 0 : fmin((m - dz) / (32767.0 - dz) * 32767.0, 32767.0);
@@ -298,6 +310,7 @@ static void recompute_pad(void) {
         rx = (int32_t)copysign(m * cos(a * M_PI / 180), rx);
         ry = (int32_t)copysign(m * sin(a * M_PI / 180), ry);
     }
+    rstick_ends(&rx, &ry);
     pad_rx = rx, pad_ry = ry;
 }
 

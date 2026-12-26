@@ -37,6 +37,13 @@ float widescreen_effect_stretch(uint64_t fs_hash) {
     return 1.0f;
 }
 
+// Effects over the whole screen drawn straight into the shown image, that are neither a layout pane nor read the scene: taken
+// for a piece of the HUD they stayed in the 16:9 box, with a hard edge above and below (16:10) or at the sides (21:9). They
+// fill the window instead, as they fill the screen at 16:9. By fragment shader hash (g_cur_fs_hash).
+bool widescreen_effect_fills(uint64_t fs_hash) {
+    return !g_game_is_la && fs_hash == 0x7f2ba605c4789f79ull;  // Pokémon Z-A: the red edge when the player is hurt (a particle)
+}
+
 // Untextured quads drawn with a full-screen viewport are taken for fades and flashes and fill the window
 // (runtime/nvn/renderer.m), but a layout pane draws that way too, whatever its size: the speaker-less message box's
 // dark band (622x46 behind the rounded box, "Wow! This looks pretty heavy!...") came out stretched to the window's

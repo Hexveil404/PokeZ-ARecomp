@@ -8737,7 +8737,8 @@ static void draw_(CmdRec *r, bool indexed) {
             if (t && t->backend && renderer_is_gpu_owned(t)) fade_fill = true, whole_frame = fr;
         }
         if (reads_scene) scene_frame = fr;
-        bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr);
+        extern bool widescreen_effect_fills(uint64_t fs_hash);  // (the red edge when the player is hurt)
+        bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr) || widescreen_effect_fills(g_cur_fs_hash);
         if (!composite) wide_frame = ~0ull;
         if (!composite) {
             int pw, ph;

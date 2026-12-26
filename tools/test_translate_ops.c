@@ -51,9 +51,27 @@ static uint64_t ldc(int d, int a, int idx, uint32_t off, int size) {
            (uint64_t)idx << 36 | (uint64_t)size << 48;
 }
 
+// IADD3 Rd, Ra, Rb, Rc (register form); mode: 0 plain, 1 .RS ((A + B) >> 16), 2 .LS ((A + B) << 16), then + C
+static uint64_t iadd3(int d, int a, int b, int c, int mode) {
+    return 0x5cc0000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)b << 20 | (uint64_t)mode << 37 | (uint64_t)c << 39;
+}
+
+// SHR Rd, Ra, Rb (register form)
+static uint64_t shr(int d, int a, int b, bool sgn, bool wrap) {
+    return 0x5c28000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)b << 20 | (uint64_t)wrap << 39 | (uint64_t)sgn << 48;
+}
+
+// FSET.CC Rd, Ra, Rb, PT (register form): the result is all ones or 0, and the flags are set from it
+static uint64_t fset_cc(int d, int a, int b, int cmp) {
+    return 0x5800000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)b << 20 | 7ull << 39 | 1ull << 47 | (uint64_t)cmp << 48;
+}
+
+// BRA CC.<test> to `off` bytes after the next word
+static uint64_t bra_cc(int test, uint32_t off) { return 0xe240000000000000ull | PT_GUARD | (uint64_t)(off & 0xFFFFFF) << 20 | (uint64_t)test; }
+
 typedef struct {
     const char *name;
-    uint64_t insn[6];  // 0-terminated
+    uint64_t insn[8];  // 0-terminated
     const char *var;   // the register / predicate to check
     uint32_t expect;
 } Case;
@@ -63,7 +81,7 @@ enum { LT = 1, GT = 4, AND = 0, OR = 1 };
 #define HI 0x01234567u
 
 static const Case *cases(int *n) {
-    static Case c[64];
+    static Case c[96];
     int k = 0;
 #define CASE(nm, var_, exp_, ...) c[k++] = (Case){nm, {__VA_ARGS__, 0}, var_, exp_}
     // I2I: .SAT compares in the source's signedness and saturates 32-bit destinations too
@@ -105,6 +123,28 @@ static const Case *cases(int *n) {
     CASE("LDC.64 R4, c[3][R5+4] (low)", "r4", 0x1003u, mov32i(5, 8), ldc(4, 5, 3, 4, 5));
     CASE("LDC.64 R4, c[3][R5+4] (high)", "r5", 0x1004u, mov32i(5, 8), ldc(4, 5, 3, 4, 5));
     CASE("LDC R4, c[3][R4+4]", "r4", 0x1003u, mov32i(4, 8), ldc(4, 4, 3, 4, 4));
+    // LDC of 8 and 16 bits: that part of the word, by a fixed offset and by a register's
+    CASE("LDC.U8 R4, c[3][RZ+4]", "r4", 0x01u, ldc(4, 255, 3, 4, 0));
+    CASE("LDC.U8 R4, c[3][RZ+5]", "r4", 0x10u, ldc(4, 255, 3, 5, 0));
+    CASE("LDC.U16 R4, c[3][RZ+4]", "r4", 0x1001u, ldc(4, 255, 3, 4, 2));
+    CASE("LDC.U16 R4, c[3][RZ+6]", "r4", 0u, ldc(4, 255, 3, 6, 2));
+    CASE("LDC.U16 R4, c[3][RZ+5] (starts at an even byte)", "r4", 0x1001u, ldc(4, 255, 3, 5, 2));
+    CASE("LDC.S16 R4, c[3][R5+3]", "r4", 0u, mov32i(5, 4), ldc(4, 5, 3, 3, 3));
+    CASE("LDC.U8 R4, c[3][R5+1]", "r4", 0x10u, mov32i(5, 4), ldc(4, 5, 3, 1, 0));
+    CASE("LDC.S8 R4, c[3][RZ+0x3fc] (0x10ff)", "r4", 0xFFFFFFFFu, ldc(4, 255, 3, 0x3fc, 1));
+    CASE("LDC.S16 R4, c[3][RZ+0x3fc] (0x10ff)", "r4", 0x10FFu, ldc(4, 255, 3, 0x3fc, 3));
+    // IADD3.RS keeps the sum's 33rd bit; .LS drops what leaves the word
+    CASE("IADD3.RS", "r0", 7u, mov32i(1, 0x30000u), mov32i(2, 0x2FFFFu), mov32i(3, 2), iadd3(0, 1, 2, 3, 1));
+    CASE("IADD3.RS (the sum passes 32 bits)", "r0", 0x10006u, mov32i(1, 0xFFFFFFFFu), mov32i(2, 0x10001u), mov32i(3, 5), iadd3(0, 1, 2, 3, 1));
+    CASE("IADD3.LS", "r0", 0x30003u, mov32i(1, 0x10002u), mov32i(2, 1), mov32i(3, 3), iadd3(0, 1, 2, 3, 2));
+    CASE("IADD3", "r0", 0x10006u, mov32i(1, 0x10002u), mov32i(2, 1), mov32i(3, 3), iadd3(0, 1, 2, 3, 0));
+    // SHR.W: the shift wraps at 32, otherwise 32 and more shift everything out
+    CASE("SHR.U32.W 36 (wraps to 4)", "r0", LO >> 4, mov32i(1, LO), mov32i(2, 36), shr(0, 1, 2, false, true));
+    CASE("SHR.S32.W 36 (wraps to 4)", "r0", 0xF89ABCDEu, mov32i(1, LO), mov32i(2, 36), shr(0, 1, 2, true, true));
+    CASE("SHR.U32 36", "r0", 0u, mov32i(1, LO), mov32i(2, 36), shr(0, 1, 2, false, false));
+    // FSET.CC, then BRA CC.NEU over the last MOV: taken only when the comparison was true
+    CASE("BRA CC.NEU, flags say zero", "r0", 2u, mov32i(1, 0x3F800000u), mov32i(2, 0), fset_cc(3, 1, 2, LT), mov32i(0, 1), bra_cc(13, 16), mov32i(0, 2));
+    CASE("BRA CC.NEU, flags say not zero", "r0", 1u, mov32i(1, 0), mov32i(2, 0x3F800000u), fset_cc(3, 1, 2, LT), mov32i(0, 1), bra_cc(13, 16), mov32i(0, 2));
 #undef CASE
     *n = k;
     return c;
@@ -124,7 +164,8 @@ static const char prelude[] =
     "static float2 hx(uint v, uint swz) { if (swz == 1u) { float f = as_type<float>(v); return {f, f}; }"
     " float2 h = {h2f(v & 0xFFFFu), h2f(v >> 16)}; return swz == 2u ? float2{h.x, h.x} : swz == 3u ? float2{h.y, h.y} : h; }\n"
     "static float2 operator-(float2 a) { return {-a.x, -a.y}; }\n"
-    "struct cbuf { uint at(uint off) const { return 0x1000u + (off >> 2); } };\n"
+    "struct cbrow { uint i; uint operator[](uint j) const { return 0x1000u + i * 4u + j; } };\n"
+    "struct cbuf { uint at(uint off) const { return 0x1000u + (off >> 2); } cbrow operator[](uint i) const { return {i}; } };\n"
     "static const cbuf cb3 = {};\n"
     "static uint cbr(const cbuf &cb, uint off) { return cb.at(off); }\n"
     "static int fails;\n"

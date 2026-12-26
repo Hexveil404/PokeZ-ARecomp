@@ -160,6 +160,8 @@ typedef struct {
     // each BRX's jump table targets (glsl_flatten); brx_unknown: one whose table wasn't found (any instruction)
     uint32_t brx_pc[32], brx_tgt[32][64];
     int brx_ntgt[32], nbrx;
+    uint32_t brx_tab[32];  // each table's offset in cb1
+    uint32_t *pop_tgt;     // by instruction: where a SYNC / BRK goes (resolve_pops); NULL: not known, the run-time stacks
     bool brx_unknown;
     bool full_quads;  // (a fragment shader with the game's own derivatives, written as quad swaps: quad_control_on)
     bool quad_lockstep;  // (such a shader with branches: its quad's pixels step the pc state machine together - quad_lockstep)
@@ -1343,6 +1345,21 @@ static void light_tiles_fix(Ctx *c, const uint64_t *code, size_t end, uint32_t p
     sp(&c->body, "    r%d = as_type<uint>(as_type<float>(r%d) * (as_type<float>(%s) * as_type<float>(%s) / as_type<float>(%s)));\n", d, d, a, h, w);  // (GLSL: as_type is rewritten)
 }
 
+// a condition-code test (BRA, CSETP) over the zero / sign flags; NULL: one that isn't handled
+static const char *cc_test(int test) {
+    switch (test) {
+    case 0: return "false";
+    case 15: return "true";
+    case 2: case 10: return "ccz";
+    case 5: case 13: return "!ccz";
+    case 1: case 9: return "ccs";
+    case 6: case 14: return "!ccs";
+    case 4: case 12: return "(!ccz && !ccs)";
+    case 3: case 11: return "(ccz || ccs)";
+    default: return NULL;
+    }
+}
+
 static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     char t[2048], u[2048];
     int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8);
@@ -1359,7 +1376,13 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     }
     bool guarded = !(pr == PT && !prn);
     if (pr == PT && prn) return;  // @!pt: never executes
-    if (guarded) sp(&c->body, "  if (%s) {\n", P(pr, prn));
+    const char *cond = top12 == 0xe240000000000000ull && (w & 31) != 15 ? cc_test((int)(w & 31)) : NULL;
+    if (cond) {  // BRA CC.xx: taken when the flags AND the predicate say so (a test not handled: the predicate alone)
+        c->uses_cc = true;
+        if (guarded) sp(&c->body, "  if (%s && %s) {\n", P(pr, prn), cond);
+        else sp(&c->body, "  if (%s) {\n", cond);
+        guarded = true;
+    } else if (guarded) sp(&c->body, "  if (%s) {\n", P(pr, prn));
 
 #define OPM(val, mask) ((w & (uint64_t)(mask)) == (uint64_t)(val))
     if (OPM(0xe300000000000000ull, 0xfff0000000000000ull)) {  // EXIT
@@ -1385,9 +1408,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         c->uses_branches = true;
         sp(&c->body, "    pcnt_0 = %uu;\n", norm_target((int64_t)pc + 8 + sbits(w, 20, 24)));
     } else if (OPM(0xf0f8000000000000ull, 0xfff8000000000000ull)) {  // SYNC
-        sp(&c->body, "    pc = ssy_0; ssy_0 = ssy_1; ssy_1 = ssy_2; ssy_2 = ssy_3; ssy_3 = ssy_4; ssy_4 = ssy_5; ssy_5 = ssy_6; ssy_6 = ssy_7; ssy_7 = ssy_8; ssy_8 = ssy_9; ssy_9 = ssy_10; ssy_10 = ssy_11; ssy_11 = ssy_12; ssy_12 = ssy_13; ssy_13 = ssy_14; ssy_14 = ssy_15; continue;\n");
+        sp(&c->body, "    pc = ssy_0; ssy_0 = ssy_1; ssy_1 = ssy_2; ssy_2 = ssy_3; ssy_3 = ssy_4; ssy_4 = ssy_5; ssy_5 = ssy_6; ssy_6 = ssy_7; ssy_7 = ssy_8; ssy_8 = ssy_9; ssy_9 = ssy_10; ssy_10 = ssy_11; ssy_11 = ssy_12; ssy_12 = ssy_13; ssy_13 = ssy_14; ssy_14 = ssy_15; continue; /*@%u*/\n", pc);
     } else if (OPM(0xe340000000000000ull, 0xfff0000000000000ull)) {  // BRK
-        sp(&c->body, "    pc = pbk_0; pbk_0 = pbk_1; pbk_1 = pbk_2; pbk_2 = pbk_3; pbk_3 = pbk_4; pbk_4 = pbk_5; pbk_5 = pbk_6; pbk_6 = pbk_7; pbk_7 = pbk_8; pbk_8 = pbk_9; pbk_9 = pbk_10; pbk_10 = pbk_11; pbk_11 = pbk_12; pbk_12 = pbk_13; pbk_13 = pbk_14; pbk_14 = pbk_15; continue;\n");
+        sp(&c->body, "    pc = pbk_0; pbk_0 = pbk_1; pbk_1 = pbk_2; pbk_2 = pbk_3; pbk_3 = pbk_4; pbk_4 = pbk_5; pbk_5 = pbk_6; pbk_6 = pbk_7; pbk_7 = pbk_8; pbk_8 = pbk_9; pbk_9 = pbk_10; pbk_10 = pbk_11; pbk_11 = pbk_12; pbk_12 = pbk_13; pbk_13 = pbk_14; pbk_14 = pbk_15; continue; /*@%u*/\n", pc);
     } else if (OPM(0xe350000000000000ull, 0xfff0000000000000ull)) {  // CONT
         sp(&c->body, "    pc = pcnt_0; continue;\n");
     } else if (OPM(0xf0f0000000000000ull, 0xfff8000000000000ull) || OPM(0x50b0000000000000ull, 0xfff8000000000000ull) ||
@@ -1433,6 +1456,16 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             char cb[256];
             cbuf_ref(c, idx, off + 4 * i, dyn, cb);
             if (dyn) c->info->cbuf_size[idx] = 0x10000;
+            if (sz < 4) {  // .U8 .S8 .U16 .S16: that part of the word
+                int nb = sz < 2 ? 8 : 16;
+                char sh[64];
+                if (dyn) sprintf(sh, "int(((%s + %uu) & %du) * 8u)", dyn, (uint32_t)off, nb == 16 ? 2 : 3);
+                else sprintf(sh, "%d", (int)(off & (nb == 16 ? 2 : 3)) * 8);
+                if (sz & 1) sprintf(t, "uint(int(%s << (%d - %s)) >> %d)", cb, 32 - nb, sh, 32 - nb);
+                else sprintf(t, "((%s >> %s) & 0x%xu)", cb, sh, (1u << nb) - 1);
+                set_reg(c, d, t);
+                continue;
+            }
             set_reg(c, d + i, cb);
         }
         if (overlap) sp(&c->body, "    }\n");
@@ -1593,8 +1626,16 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
         char cmp[512];
         fcmp_expr(cmp, (int)bits(w, 48, 4), x, y);
         sprintf(t, "((%s) %s %s)", cmp, bool_op((int)bits(w, 45, 2)), P((int)bits(w, 39, 3), bits(w, 42, 1)));
-        sprintf(u, bits(w, 52, 1) ? "(%s ? 0x3f800000u : 0u)" : "(%s ? 0xFFFFFFFFu : 0u)", t);
-        set_reg(c, d, u);
+        if (bits(w, 47, 1)) {  // .CC: zero = the result is 0, sign = its top bit (set by the integer true only)
+            c->uses_cc = true;
+            sp(&c->body, "    { bool sr = %s; ccz = !sr; ccs = %s;\n", t, bits(w, 52, 1) ? "false" : "sr");
+            sprintf(u, bits(w, 52, 1) ? "(sr ? 0x3f800000u : 0u)" : "(sr ? 0xFFFFFFFFu : 0u)");
+            set_reg(c, d, u);
+            sp(&c->body, "    }\n");
+        } else {
+            sprintf(u, bits(w, 52, 1) ? "(%s ? 0x3f800000u : 0u)" : "(%s ? 0xFFFFFFFFu : 0u)", t);
+            set_reg(c, d, u);
+        }
     } else if (OPM(0x5ba0000000000000ull, 0xfff0000000000000ull) || OPM(0x4ba0000000000000ull, 0xfff0000000000000ull) ||
                OPM(0x36a0000000000000ull, 0xfef0000000000000ull) || OPM(0x53a0000000000000ull, 0xfff0000000000000ull)) {  // FCMP
         char cmp[512], cb[256], bb[256];
@@ -1706,6 +1747,13 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
             if (wcc3) sp(&c->body, "      cc = uint(sum >> 32) & 1u;\n");
             if (d != RZ) { c->reg_used[d] = 1; sp(&c->body, "      r%d = uint(sum);\n", d); }
             sp(&c->body, "    }\n");
+        } else if (OPM(0x5cc0000000000000ull, 0xfff0000000000000ull) && bits(w, 37, 2)) {
+            // .RS: (A + B) >> 16, the sum's 33rd bit included, + C (the high half of a 32x32 multiply); .LS: << 16
+            sp(&c->body, "    { uint ia = %s%s; uint is = ia + %s%s;\n", bits(w, 51, 1) ? "-" : "", R(a), bits(w, 50, 1) ? "-" : "", B(false));
+            sprintf(t, bits(w, 37, 2) == 1 ? "(((is >> 16) | (is < ia ? 0x10000u : 0u)) + %s%s)" : "((is << 16) + %s%s)",
+                    bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)));
+            set_reg(c, d, t);
+            sp(&c->body, "    }\n");
         } else {
             sprintf(t, "(%s%s + %s%s + %s%s)", bits(w, 51, 1) ? "-" : "", R(a), bits(w, 50, 1) ? "-" : "", B(false),
                     bits(w, 49, 1) ? "-" : "", R((int)bits(w, 39, 8)));
@@ -1761,7 +1809,8 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
                OPM(0x3828000000000000ull, 0xfef8000000000000ull)) {  // SHR
         const char *bv = B(false);
         bool sgn = bits(w, 48, 1);
-        if (sgn) sprintf(t, "uint(int(%s) >> min(%s, 31u))", R(a), bv);
+        if (bits(w, 39, 1)) sprintf(t, sgn ? "uint(int(%s) >> (%s & 31u))" : "(%s >> (%s & 31u))", R(a), bv);  // .W
+        else if (sgn) sprintf(t, "uint(int(%s) >> min(%s, 31u))", R(a), bv);
         else sprintf(t, "((%s) >= 32u ? 0u : (%s >> (%s)))", bv, R(a), bv);
         set_reg(c, d, t);
     } else if (OPM(0x5c40000000000000ull, 0xfff8000000000000ull) || OPM(0x4c40000000000000ull, 0xfff8000000000000ull) ||
@@ -1891,7 +1940,9 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0xf0c8000000000000ull, 0xfff8000000000000ull)) {  // S2R
         int sr = (int)bits(w, 20, 8);
         switch (sr) {
-        case 0x12: set_reg(c, d, "0xbf800000u"); break;  // y_direction: -1 (lower-left)
+        case 0x12:  // y_direction: -1 with the window's origin at the lower left (key flip_y), +1 at the upper left (Z-A)
+            set_reg(c, d, c->key && !c->key->flip_y ? "0x3f800000u" : "0xbf800000u");
+            break;
         case 0x21: set_reg(c, d, "tid.x"); break;
         case 0x22: set_reg(c, d, "tid.y"); break;
         case 0x23: set_reg(c, d, "tid.z"); break;
@@ -2517,8 +2568,8 @@ static int flat_kind(const char *l, uint32_t *arg) {
     const char *q;
     if (starts(s, "ssy_15 = ssy_14;") && (q = strstr(s, " ssy_0 = "))) { *arg = (uint32_t)strtoul(q + 9, NULL, 10); return FT_PUSH_SSY; }
     if (starts(s, "pbk_15 = pbk_14;") && (q = strstr(s, " pbk_0 = "))) { *arg = (uint32_t)strtoul(q + 9, NULL, 10); return FT_PUSH_PBK; }
-    if (starts(s, "pc = ssy_0;")) return FT_POP_SSY;
-    if (starts(s, "pc = pbk_0;")) return FT_POP_PBK;
+    if (starts(s, "pc = ssy_0;")) { q = strstr(s, "/*@"); *arg = q ? (uint32_t)strtoul(q + 3, NULL, 10) : 0; return FT_POP_SSY; }
+    if (starts(s, "pc = pbk_0;")) { q = strstr(s, "/*@"); *arg = q ? (uint32_t)strtoul(q + 3, NULL, 10) : 0; return FT_POP_PBK; }
     if (starts(s, "{ uint t = ") && strstr(s, "; pc = t; continue; }")) return FT_BRX;
     if (starts(s, "exit_now = true; break;")) return FT_EXIT;
     if (starts(s, "pc = ") && s[5] >= '0' && s[5] <= '9') {
@@ -2633,6 +2684,7 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
                     uint8_t *n = t->kind == FT_POP_SSY ? &nx.nssy : &nx.npbk;
                     if (!*n) { ok = false, why = "a pop of an empty stack"; break; }
                     to = a[0];
+                    if (c->pop_tgt && t->arg && c->pop_tgt[t->arg / 8]) to = c->pop_tgt[t->arg / 8];
                     memmove(a, a + 1, (*n - 1) * sizeof *a);
                     (*n)--;
                     if (res[k] && res[k] != to) { ok = false, why = "a pop with two targets"; break; }
@@ -2707,6 +2759,25 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
     return ok;
 }
 
+// the state machine without stacks: each SYNC / BRK line a jump to its one target, the SSY / PBK lines gone
+static void fixed_pops(Ctx *c, Str *body) {
+    Str o = {0};
+    for (const char *l = body->buf; *l;) {
+        const char *nl = strchr(l, '\n');
+        size_t n = nl ? (size_t)(nl - l + 1) : strlen(l);
+        const char *s = skip_sp(l), *q;
+        if (starts(s, "ssy_15 = ssy_14;") || starts(s, "pbk_15 = pbk_14;")) sp(&o, "    ;\n");
+        else if ((starts(s, "pc = ssy_0;") || starts(s, "pc = pbk_0;")) && (q = strstr(s, "/*@")) && q < l + n) {
+            uint32_t to = c->pop_tgt[strtoul(q + 3, NULL, 10) / 8];
+            if (to) sp(&o, "    pc = %uu; continue;\n", to);
+            else sp(&o, "    exit_now = true; break;\n");  // (never reached)
+        } else sp(&o, "%.*s", (int)n, l);
+        l += n;
+    }
+    free(body->buf);
+    *body = o;
+}
+
 // the straight-line form on? LARECOMP_SHADER_FLAT=0/1, else the runtime's default (shader.h maxwell_flat_default)
 static int maxwell_flat_on(void) {
     static int on = -1;
@@ -2728,7 +2799,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     if (info->cbuf_mask >> 18) fail(c, "cbuf index out of range");
     for (int i = 0; i < info->ntex; i++)
         if (info->tex[i].shadow && info->tex[i].type == TEXTYPE_3D) fail(c, "3d shadow texture");
-    if (c->fail) { free(body.buf); free(c->body.buf); free(c); return info; }
+    if (c->fail) { free(body.buf); free(c->body.buf); free(c->pop_tgt); free(c); return info; }
     int set = stage == STAGE_FRAGMENT ? 1 : 0;
     Str s = {0};
     sp(&s, "#version 460\n");  // (the prelude's first line; an extension directive has to follow it)
@@ -2979,6 +3050,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         free(flat.buf);
     } else if (any_branch) {
         free(flat.buf);
+        if (c->pop_tgt && body.buf) fixed_pops(c, &body);
         sp(&s, "  uint pc = 8u; uint ssy_0 = 0u; uint ssy_1 = 0u; uint ssy_2 = 0u; uint ssy_3 = 0u; uint ssy_4 = 0u; uint ssy_5 = 0u; uint ssy_6 = 0u; uint ssy_7 = 0u; uint ssy_8 = 0u; uint ssy_9 = 0u; uint ssy_10 = 0u; uint ssy_11 = 0u; uint ssy_12 = 0u; uint ssy_13 = 0u; uint ssy_14 = 0u; uint ssy_15 = 0u; uint pbk_0 = 0u; uint pbk_1 = 0u; uint pbk_2 = 0u; uint pbk_3 = 0u; uint pbk_4 = 0u; uint pbk_5 = 0u; uint pbk_6 = 0u; uint pbk_7 = 0u; uint pbk_8 = 0u; uint pbk_9 = 0u; uint pbk_10 = 0u; uint pbk_11 = 0u; uint pbk_12 = 0u; uint pbk_13 = 0u; uint pbk_14 = 0u; uint pbk_15 = 0u; uint pcnt_0 = 0u;\n");
         sp(&s, "  bool exit_now = false;\n");
         bool report = maxwell_guard_word && c->stage == STAGE_COMPUTE && c->info->uses_gmem;
@@ -3114,6 +3186,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
     info->attr_mask = c->in_attr_mask;
     info->out_mask = stage == STAGE_FRAGMENT ? c->omap_target : c->out_attr_mask;
     free(c->body.buf);
+    free(c->pop_tgt);
     free(c);
     return info;
 }
@@ -3128,7 +3201,7 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
 // one only adds a harmless case). False: not that shape (the register set some other way, no constants, nothing
 // valid) - the caller labels every instruction as before. LARECOMP_BRX_ALL_LABELS=1: always every instruction.
 static bool brx_table_labels(const uint8_t *code, size_t i, size_t end, const uint8_t *blob, size_t const_offset, uint8_t *label,
-                             uint32_t *tgts, int *ntgts) {
+                             uint32_t *tgts, int *ntgts, uint32_t *tab_off) {
     static int all = -1;
     if (all < 0) { const char *e = getenv("LARECOMP_BRX_ALL_LABELS"); all = e && atoi(e) != 0; }
     if (all || const_offset >= 0x10000 || const_offset < 0x80) return false;  // (0x10000: no constants known)
@@ -3152,6 +3225,7 @@ static bool brx_table_labels(const uint8_t *code, size_t i, size_t end, const ui
         if ((int)bits(w, 0, 8) == ra) return false;  // (something else may write ra: unknown)
     }
     if (table < 0) return false;
+    *tab_off = (uint32_t)table;
     const uint8_t *tab = blob + const_offset + table;
     uint8_t *mark = calloc(end + 4, 1);
     int n = 0;
@@ -3169,6 +3243,78 @@ static bool brx_table_labels(const uint8_t *code, size_t i, size_t end, const ui
     if (n) for (size_t k = 0; k < end; k++) label[k] |= mark[k];
     free(mark);
     return n > 0;
+}
+
+// Where each SYNC / BRK goes. The hardware has one stack for SSY, PBK and PCNT: a SYNC or BRK takes entries off it up
+// to the first of its own kind, so a BRK out of an SSY region drops that region's entry too. With a stack for each kind
+// the entry stayed, and the next SYNC went to it (Lumiose's crowd shaders). Followed along every path here: in compiled
+// code each pop has one target, then no stack is needed at run time. NULL: a pop with two targets, or not followed.
+typedef struct { uint32_t pc; uint8_t n; uint32_t e[24]; } PopSt;  // (an entry: its target | 1 for PBK, | 2 for PCNT)
+static uint32_t *resolve_pops(Ctx *c, const uint64_t *code, size_t end) {
+    if (c->brx_unknown) return NULL;
+    uint32_t *tgt = calloc(end + 4, sizeof *tgt);
+    size_t nw = 0, cap = 64, nseen = 0, scap = 256;
+    PopSt *W = malloc(cap * sizeof *W), *seen = malloc(scap * sizeof *seen);
+    bool ok = true;
+#define PUSH(s_) do { if (nw == cap) W = realloc(W, (cap *= 2) * sizeof *W); W[nw++] = (s_); } while (0)
+    PopSt s0 = {8, 0, {0}};
+    PUSH(s0);
+    while (ok && nw) {
+        PopSt s = W[--nw];
+        for (;;) {
+            size_t i = s.pc / 8;
+            if (i % 4 == 0) { s.pc += 8; i++; }
+            if (i >= end) break;
+            uint64_t w = code[i], top = w & 0xfff0000000000000ull;
+            bool ssy = top == 0xe290000000000000ull, pbk = top == 0xe2a0000000000000ull, pcnt = top == 0xe2b0000000000000ull;
+            bool sync = (w & 0xfff8000000000000ull) == 0xf0f8000000000000ull, brk = top == 0xe340000000000000ull;
+            bool cont = top == 0xe350000000000000ull, bra = top == 0xe240000000000000ull, brx = top == 0xe250000000000000ull;
+            bool ex = top == 0xe300000000000000ull;
+            if (!(ssy || pbk || pcnt || sync || brk || cont || bra || brx || ex)) { s.pc += 8; continue; }
+            if ((ssy || pbk || pcnt || bra) && (w & 0x20)) { ok = false; break; }  // (a target out of a constant)
+            // been here with this stack?
+            bool been = false;
+            for (size_t k = 0; k < nseen && !been; k++)
+                been = seen[k].pc == s.pc && seen[k].n == s.n && !memcmp(seen[k].e, s.e, s.n * sizeof s.e[0]);
+            if (been) break;
+            if (nseen == 20000) { ok = false; break; }
+            if (nseen == scap) seen = realloc(seen, (scap *= 2) * sizeof *seen);
+            seen[nseen++] = s;
+            uint32_t to = norm_target((int64_t)s.pc + 8 + sbits(w, 20, 24));
+            if (ssy || pbk || pcnt) {
+                if (s.n == 24) { ok = false; break; }
+                s.e[s.n++] = to | (pbk ? 1u : pcnt ? 2u : 0u);
+                s.pc += 8;
+                continue;
+            }
+            bool cond = bits(w, 16, 4) != 7 || (!brx && (w & 31) != 15);
+            PopSt nx = s;
+            nx.pc = s.pc + 8;
+            if (bra) { s.pc = to; PUSH(s); }
+            else if (brx) {
+                int b = -1;
+                for (int q = 0; q < c->nbrx; q++) if (c->brx_pc[q] == s.pc) b = q;
+                if (b < 0) { ok = false; break; }
+                for (int q = 0; q < c->brx_ntgt[b]; q++) { s.pc = c->brx_tgt[b][q]; PUSH(s); }
+            } else if (!ex) {
+                uint32_t kind = sync ? 0u : brk ? 1u : 2u;
+                while (s.n && (s.e[s.n - 1] & 7u) != kind) s.n--;
+                if (!s.n) { ok = false; break; }
+                uint32_t a = s.e[--s.n] & ~7u;
+                if (tgt[i] && tgt[i] != a) { ok = false; break; }
+                tgt[i] = a, s.pc = a;
+                PUSH(s);
+            }
+            if (!cond) break;
+            s = nx;
+        }
+    }
+#undef PUSH
+    free(W), free(seen);
+    for (size_t i = 0; i < end && ok; i++)  // (one that no path came to: a path is missing, so nothing here is certain)
+        if (i % 4 && !tgt[i] && ((code[i] & 0xfff8000000000000ull) == 0xf0f8000000000000ull || (code[i] & 0xfff0000000000000ull) == 0xe340000000000000ull)) ok = false;
+    if (!ok) { free(tgt); tgt = NULL; }
+    return tgt;
 }
 
 // compute programs have no SPH: code starts at the blob, or (newer SDKs, e.g. Pokémon Z-A's 19) after a 0x100-byte
@@ -3233,7 +3379,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
             if (c->glsl && c->nbrx < 32) {
                 int k = c->nbrx;
                 c->brx_pc[k] = (uint32_t)(i * 8), c->brx_ntgt[k] = 0;
-                known = brx_table_labels(code, i, end, blob, max_size, label, c->brx_tgt[k], &c->brx_ntgt[k]);
+                known = brx_table_labels(code, i, end, blob, max_size, label, c->brx_tgt[k], &c->brx_ntgt[k], &c->brx_tab[k]);
                 if (known && c->brx_ntgt[k] < 64) c->nbrx++;
                 else known = false;
             }
@@ -3253,6 +3399,16 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
                 c->quad_lockstep = true;
             if (quad_lockstep() == 3) c->quad_lockstep = true;  // (test: every fragment shader with branches)
         }
+    if (any_branch && c->glsl) {
+        int full[sizeof c->brx_ntgt / sizeof c->brx_ntgt[0]];
+        memcpy(full, c->brx_ntgt, sizeof full);
+        for (int k = 0; k < c->nbrx; k++)  // (a table ends where the next one starts)
+            for (int q = 0; q < c->nbrx; q++)
+                if (c->brx_tab[q] > c->brx_tab[k] && (uint32_t)c->brx_ntgt[k] > (c->brx_tab[q] - c->brx_tab[k]) / 4)
+                    c->brx_ntgt[k] = (int)((c->brx_tab[q] - c->brx_tab[k]) / 4);
+        c->pop_tgt = resolve_pops(c, (const uint64_t *)code, end);
+        if (!c->pop_tgt) memcpy(c->brx_ntgt, full, sizeof full);
+    }
     // translate
     bool dbg = maxwell_dbg_code && blob == maxwell_dbg_code && stage == STAGE_FRAGMENT;
     static int annotate = -1;
@@ -3277,7 +3433,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     // (MSL: more textures than sampler slots take a slot table, at a buffer index the vertex stage's streams use)
     if (!c->glsl && stage == STAGE_VERTEX && info->ntex > MSL_MAX_SAMPLERS)
         fail(c, "%d textures in a vertex shader (Metal: %d samplers)", info->ntex, MSL_MAX_SAMPLERS);
-    if (c->fail) { free(c->body.buf); free(c); return info; }
+    if (c->fail) { free(c->body.buf); free(c->pop_tgt); free(c); return info; }
     if (c->glsl) return glsl_finish(c, any_branch, dbg);
 
     // ---------------------------------------------------------- MSL source
@@ -3447,6 +3603,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
     info->attr_mask = c->in_attr_mask;
     info->out_mask = stage == STAGE_FRAGMENT ? c->omap_target : c->out_attr_mask;
     free(c->body.buf);
+    free(c->pop_tgt);
     free(c);
     return info;
 }

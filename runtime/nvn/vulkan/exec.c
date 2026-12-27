@@ -24,6 +24,7 @@
 #include "rscale_limit.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "vk_xess.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
 #include "../renderer.h"
@@ -3958,6 +3959,7 @@ static int taa_kind(void) {
     static int env = -2;
     if (env == -2) env = ENV("LARECOMP_FSR2") ? atoi(ENV("LARECOMP_FSR2")) != 0 : -1;
     if (env >= 0) return env ? TAA_FSR2 : TAA_GAME;
+    if (vk_xess_available()) return TAA_XESS;  // (LARECOMP_XESS=1: whatever the settings say)
     if (dlss_upscaling()) return TAA_DLAA;
     switch (g_settings.taa) {
     case TAA_FSR2: return TAA_FSR2;
@@ -3985,6 +3987,7 @@ static float taa_share_wanted(void) {
     pct = pct < 50 ? 50 : pct > 100 ? 100 : pct;
     if (env <= 0 && dlss_upscaling()) pct = g_settings.dlss_render < 33 ? 33 : g_settings.dlss_render > 99 ? 99 : g_settings.dlss_render;
     int kind = taa_kind();
+    if (env <= 0 && kind == TAA_XESS) pct = 50;  // (Intel's Balanced, the one mode so far)
     static bool logged;
     if (!logged) {  // (one line: which of the temporal paths the setting chose)
         logged = true;
@@ -4008,6 +4011,7 @@ static void upscalers_idle(void) {
     static int last = -1;
     static uint64_t since;
     static bool done;
+    if (!ENV("LARECOMP_FSR2")) vk_xess_frame();
     int kind = taa_kind();
     uint64_t f = vk_frame_counter();
     if (kind != last) last = kind, since = f, done = false;
@@ -4017,6 +4021,7 @@ static void upscalers_idle(void) {
     if (kind != TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
     if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
     if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+    if (kind != TAA_XESS) vk_xess_destroy(g_vk.dev);
 }
 float vk_taa_render_share(void) {
     upscalers_idle();
@@ -4043,8 +4048,9 @@ static void fsr2_frame_jitter(void) {
     // sign. Z-A fades objects near the camera with a dither pattern that rounds the pixel position at its centre, so
     // a jitter changing sign moved the pattern of one layer against another's: through a fading umbrella, how much of
     // the background showed changed with the frame - a flicker DLAA and FSR 2 kept. LARECOMP_TAA_JITTER_BIAS=0: as before.
-    static float bias = -9;
-    if (bias < -8) bias = ENV("LARECOMP_TAA_JITTER_BIAS") ? (float)atof(ENV("LARECOMP_TAA_JITTER_BIAS")) : 0.5f;
+    // (Intel XeSS takes no jitter past half a pixel: without that, for now)
+    const char *e = ENV("LARECOMP_TAA_JITTER_BIAS");
+    const float bias = e ? (float)atof(e) : taa_kind() == TAA_XESS ? 0 : 0.5f;
     fsr2_jx += bias, fsr2_jy += bias;
 }
 // The 3D scene's passes take the jitter: those drawing with the scene's depth (a scalable, non-square depth target
@@ -11838,10 +11844,11 @@ static bool fsr2_copy(Prog *pr) {
     int kind = taa_kind();
     static int last_kind;
     if (kind != last_kind) fr.reset = true, last_kind = kind;
-    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
+    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : kind == TAA_XESS ? "XeSS" : "FSR", w, h, ow, oh);
     const int gp_before = gp_n;  // (FSR 3.1's passes add rows of their own, in sec)
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = kind == TAA_DLAA ? vk_dlaa_record(g_vk.dev, sec, &fr)
+              : kind == TAA_XESS ? vk_xess_record(sec, &fr)
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
               : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
@@ -11878,7 +11885,7 @@ static bool fsr2_copy(Prog *pr) {
     static uint32_t last_w;  // (and each change of the render size)
     if (nlog++ < 3 || w != last_w)
         LOG("[%s] frame %llu: %ux%u -> %ux%u, jitter %.3f %.3f%s\n", kind == TAA_DLAA ? "dlaa" :
-            kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
+            kind == TAA_XESS ? "xess" : kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
     last_w = w;
     fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;

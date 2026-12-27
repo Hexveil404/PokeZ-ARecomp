@@ -4,8 +4,10 @@ runtime/cpu.h, must leave the same registers and guest memory: a loop over guest
 call to a callee that saves / restores x19 and clobbers it in between, a thread pointer written before a call, a tail
 call that hands over the flags, a jump table whose targets are known, and one that jumps where the table's emulation
 didn't look (the _any copy goes on from there), and runtime calls inside expressions, with the registers as an argument
-or reading them behind the function's back (kernel_current_cpu). Usage: python tools/test_localregs.py [cc] (default clang)."""
-import os, subprocess, sys, tempfile
+or reading them behind the function's back (kernel_current_cpu). Then random functions, compiled once with every register
+written before each call and once with only the changed ones (localregs._stores): every callee, runtime function and
+return must find the same bits in the whole struct, the registers nobody may rely on included. Usage: python tools/test_localregs.py [cc] (default clang)."""
+import os, random, re, subprocess, sys, tempfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import localregs
 
@@ -56,7 +58,7 @@ calls = ['c->x[0] = c->x[0] + 5; c->x[8] = c->x[1] ^ c->x[2];', '{ extern int rt
          'c->x[1] = c->x[21] + 2 * rt_t_attr(c, 3);', 'return;']
 calls_plain = fn('calls_plain', calls)
 calls_local = localregs.promote(fn('f_e8', calls), 'f_e8')
-assert calls_local and 'return;' not in '\n'.join(calls_local).replace('OUT_RET\n    return;', ''), calls_local
+assert calls_local and len(re.findall(r'\breturn;', '\n'.join(calls_local))) == 1 and calls_local[-3 - sum(l.startswith('#undef') for l in calls_local)] == '    return;', calls_local
 # what it doesn't know stays as it is
 assert localregs.promote(fn('f_f0', ['c->x[0] = 1;'] * 4 + ['newhelper(c, 1);', 'return;']), 'f_f0') is None
 assert localregs.promote(fn('f_f0', ['c->x[0] = 1;'] * 4 + ['__builtin_memset((char *)c + 512, 0, 16);', 'return;']), 'f_f0') is None
@@ -116,6 +118,94 @@ int main(void) {
     printf("%d mismatches\\n", bad);
     return bad != 0;
 }''']
+
+
+# ---- random functions: all writes against the needed ones
+def random_body(rnd, k):
+    r, v = lambda: rnd.choice([0, 1, 2, 3, 8, 9, 19, 20, 29, 30]), lambda: rnd.choice([0, 1, 2, 7, 8, 16])
+    n = rnd.randint(4, 26)
+    labels = sorted(rnd.sample(range(n), rnd.randint(0, min(4, n))))
+
+    def simple():
+        return rnd.choice([
+            lambda: f'c->x[{r()}] = (uint64_t)(c->x[{r()}] * 3 + c->x[{r()}] + {rnd.randint(1, 99)}ull);',
+            lambda: f'c->x[{r()}] = (uint64_t)(0ull | c->x[{r()}]);', lambda: f'c->v[{v()}] = c->v[{v()}] + c->x[{r()}];',
+            lambda: f'VW(vu32, 1, {v()}, VREG(vu32, {v()}) + VREG(vu32, {v()}));',
+            lambda: f'c->sp {rnd.choice("+-")}= 16;', lambda: f'c->sp = c->sp + {16 * rnd.randint(1, 4)};',
+            lambda: f'c->x[{r()}] += c->x[{r()}];', lambda: f'c->x[{r()}] = (uint64_t)(subs64(c, c->x[{r()}], c->x[{r()}]));'])()
+
+    def call():
+        return rnd.choice([
+            lambda: f'c->x[30] = {rnd.randint(1, 99)}ull; f_a{rnd.randint(0, 2)}(c);', lambda: f'f_a{rnd.randint(0, 2)}(c);',
+            lambda: 'c->x[30] = 5ull; c->pc = c->x[8]; rt_dispatch(c);', lambda: 'rt_w(c);', lambda: 'rt_q();',
+            lambda: f'c->x[{r()}] = rt_w2(c, 3);', lambda: f'{{ {simple()} f_a0(c); {simple()} }}'])()
+    body, need = [], [f'L_{100 + i}' for i in labels]
+    for i in range(n):
+        if i in labels:
+            body.append(f'L_{100 + i}:;')
+        kind = rnd.random()
+        if kind < .5:
+            body.append(simple())
+        elif kind < .75:
+            body.append(call())
+        elif kind < .85 and need:
+            body.append(f'if (rnd_bit()) {{ goto {rnd.choice(need)}; }}')
+        elif kind < .9:
+            body.append(f'if (rnd_bit()) {{ {simple()} {call()} }}')
+        elif kind < .94:  # (a block of several lines, as a patch may write it: skipped, or run more than once)
+            body += [rnd.choice(['if (rnd_bit()) {', 'while (rnd_bit()) {'])] + [rnd.choice([simple, call])() for _ in range(3)] + ['}']
+        elif kind < .97:
+            body.append('if (rnd_bit()) { return; }')
+        else:
+            body.append(f'if (rnd_bit()) {{ __attribute__((musttail)) return f_a{rnd.randint(0, 2)}(c); }}')
+    return body + [rnd.choice(['return;', '__attribute__((musttail)) return f_a1(c);'])]
+
+
+rnd, pairs, dropped, needed = random.Random(int(os.environ.get('SEED', 1))), 0, 0, localregs._stores
+bodies = [random_body(rnd, k) for k in range(int(os.environ.get('RANDOM_FNS', 400)))]
+# (rnd_bit reads no register: a plain expression, so localregs takes it for one)
+src.insert(5, """static unsigned long long rs, trace, steps; static int cut;
+static inline int rnd_bit_(void) { if (++steps > 3000) { cut = 1; return 0; } rs = rs * 6364136223846793005ull + 1; return rs >> 60 & 1; }
+#define rnd_bit() (rnd_bit_())
+static __attribute__((noinline)) void look(Cpu *c) {  /* everything another function can see */
+    for (int i = 0; i < 31; i++) trace = trace * 1099511628211ull + c->x[i];
+    for (int i = 0; i < 32; i++) trace = (trace * 1099511628211ull + (uint64_t)c->v[i]) * 31 + (uint64_t)(c->v[i] >> 64);
+    trace = (trace * 1099511628211ull + c->sp) * 31 + c->nzcv;
+}
+static Cpu *now;
+void f_a0(Cpu *c) { look(c); c->x[0] = trace; c->x[3] ^= 5; c->x[9] = trace >> 7; c->v[1] += trace; }
+void f_a1(Cpu *c) { look(c); }
+void f_a2(Cpu *c) { look(c); c->x[1] += c->x[2]; c->v[0] = c->v[2]; c->v[16] += 9; c->x[8] = 1; }
+void rt_w(Cpu *c) { look(c); c->x[2] = trace; c->x[19] ^= 3; c->x[29] += 1; c->sp += 16; c->v[8] += trace; }
+uint64_t rt_w2(Cpu *c, int n) { look(c); c->x[1] = trace; return trace >> n; }
+void rt_q(void) { look(now); now->x[1] ^= 0x55; now->x[20] = trace; }""")
+src[src.index('void rt_dispatch(Cpu *c) { c->x[11] = 0x7777; }')] = 'void rt_dispatch(Cpu *c) { if (now) look(c); c->x[11] = 0x7777; if (now) c->x[0] += 3; }'
+for i, b in enumerate(bodies):
+    localregs._stores = lambda out, *a: out
+    full = localregs.promote(fn(f'f_b{i:03x}0', b), f'f_b{i:03x}0')
+    localregs._stores = needed
+    less = localregs.promote(fn(f'f_b{i:03x}1', b), f'f_b{i:03x}1')
+    if full and less:
+        src += full + less
+        pairs, dropped = pairs + 1, dropped + (full[:-1] != [l.replace(f'f_b{i:03x}1', f'f_b{i:03x}0') for l in less[:-1]])
+        bodies[i] = f'{{f_b{i:03x}0, f_b{i:03x}1}}'
+    else:
+        bodies[i] = None
+assert pairs > len(bodies) * .8 and dropped > pairs * .5, (pairs, dropped)
+main_c = src.pop(next(i for i, l in enumerate(src) if 'int main(void)' in l))
+src += ['static void (*const rnd_fn[][2])(Cpu *) = {' + ', '.join(b for b in bodies if b) + '};', main_c.replace('    printf("%d mismatches\\n", bad);', """    int cuts = 0; unsigned long long looks = 0;
+    for (unsigned f = 0; f < sizeof rnd_fn / sizeof *rnd_fn; f++)
+        for (int k = 0; k < 24; k++) {
+            unsigned long long t[2];
+            static Cpu a;
+            for (int w = 0; w < 2; w++) {
+                setup(&a, k & 1); a.x[8] = k; now = &a; rs = f * 977 + k * 31337; trace = 1; steps = 0; cut = 0;
+                rnd_fn[f][w](&a); look(&a); t[w] = trace; cuts += cut; looks += steps;
+            }
+            if (t[0] != t[1]) { if (bad++ < 5) printf("random function %u, run %d: another function saw other registers\\n", f, k); }
+        }
+    now = 0;
+    printf("%u random functions, %d runs cut short\\n%d mismatches\\n", (unsigned)(sizeof rnd_fn / sizeof *rnd_fn), cuts, bad);""")]
 d = tempfile.mkdtemp()
 c_path, exe = os.path.join(d, 't.c'), os.path.join(d, 't.exe')
 open(c_path, 'w').write('\n'.join(src))

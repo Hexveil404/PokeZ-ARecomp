@@ -1419,20 +1419,20 @@ static void rows_hd_pack(bool in_game, bool la) {
 #endif
     hdpack_rows(in_game);
     {   // the pack's images kept in memory once read (textures.c hd_pending_process): applies at once
-        static const int mb[] = {0, 256, 512, 1024, 2048};
-        const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB"};
+        static const int mb[] = {0, 256, 512, 1024, 2048, 4096};
+        const char *mbs[] = {TR("Off", "Desligada"), "256 MB", "512 MB", "1 GB", "2 GB", "4 GB"};
         int ci = 2;
-        for (int i = 0; i < 5; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
+        for (int i = 0; i < 6; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
         if (!g_settings.tex_hd || !hd_count) opt_disable_next();
-        if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 5, 2,
+        if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 6, 2,
                        TR("How much RAM keeps HD textures that were already read from the disk. The game loads the same "
                           "ones again and again in menus, battles and areas: kept ones show in HD right away, the "
-                          "others a few frames later. Raise it if you have RAM to spare. Off: every texture is read "
-                          "from the disk again.",
+                          "others a few frames later. Raise it if you have RAM to spare (4 GB: on a PC with 32 GB). Off: "
+                          "every texture is read from the disk again.",
                           "Quanta RAM guarda as texturas HD que já foram lidas do disco. O jogo carrega as mesmas de "
                           "novo e de novo em menus, batalhas e áreas: as guardadas aparecem em HD na hora, as outras "
-                          "alguns quadros depois. Aumente se tiver RAM sobrando. Desligada: cada textura é lida do "
-                          "disco de novo.")))
+                          "alguns quadros depois. Aumente se tiver RAM sobrando (4 GB: em um PC com 32 GB). Desligada: "
+                          "cada textura é lida do disco de novo.")))
             g_settings.tex_hd_cache_mb = mb[ci];
     }
 }

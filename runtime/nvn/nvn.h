@@ -134,6 +134,7 @@ typedef struct {
 // A layout's draw (runtime/hle/layouts.c) holds this in f[2], with the side its piece of the HUD goes with: + 1 across, in bits
 // 0 and 1, and + 1 up / down, in bits 2 and 3. (LARECOMP_IB_CHECK=1 writes its own number there: that log line only)
 #define LAYOUT_PIECE 0x4c790000u
+#define LAYOUT_WORLD 16u  // (with it: it stands at a place in the world)
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,

@@ -26,6 +26,7 @@ typedef struct {
     int marks;
     bool cut;
     int side[2];  // the answer, across and up / down: -1 / 1 goes with the left (lower) / right (upper) side, 0 stays in the middle
+    bool world;   // (and because its group stands at a place in the world)
 } HudPiece;
 
 // (far enough out, and its middle clearly on that side: one that spans the screen stays, a list that grows towards the middle
@@ -117,6 +118,7 @@ static void hud_layout(HudPiece *p, int n) {
     for (int i = 0; i < n; i++) {
         int g = group[i];
         bool world = marked[g] * 2 > count[g] && (sure[g] >= 2 || (all && sum >= 2));
+        p[i].world = world;
         for (int k = 0; k < 2; k++) p[i].side[k] = world ? 0 : hud_side_of(lo[g][k], hi[g][k], k);
     }
 }

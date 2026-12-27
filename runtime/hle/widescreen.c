@@ -98,6 +98,11 @@ int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, 
     int in_row = axis ? 0 : hud_row(&row, &p, frame), side = hud_alone(&p, axis);  // (hud_row hears of all of them)
     return side ? side : in_row;
 }
+// (the same: at a place in the world, which its marks in both directions say)
+bool widescreen_ui_own_world(const float *u, uint64_t size) {
+    HudPiece p;
+    return widescreen_ui_piece(u, size, 1, &p) && p.marks == 2;
+}
 // true for bounds that don't cover the screen: a smaller pane (such a draw stays in the 16:9 box)
 bool widescreen_ui_bounds_partial(const float lo[2], const float hi[2]) {
     return lo[0] > -0.99f || hi[0] < 0.99f || lo[1] > -0.99f || hi[1] < 0.99f;

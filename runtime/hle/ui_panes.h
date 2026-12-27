@@ -4,6 +4,7 @@
 #define UI_PANES_H
 #include <math.h>
 #include <stdbool.h>
+#include <string.h>
 
 enum { UI_LEFT = 1, UI_RIGHT = 2, UI_BOTTOM = 4, UI_TOP = 8 };
 
@@ -17,5 +18,15 @@ static int ui_panel(const float lo[2], const float hi[2], bool taller) {
     bool one_side = at == UI_LEFT || at == UI_RIGHT, corner = one_side && (up == UI_BOTTOM || up == UI_TOP);
     if (up == (UI_BOTTOM | UI_TOP) ? hi[0] - lo[0] < 0.3f : !corner || hi[0] - lo[0] < 0.75f || hi[1] - lo[1] < 0.75f) return 0;
     return taller ? up : one_side ? at : 0;
+}
+
+// The same pane drawn with the whole window as its viewport instead of the box it lies in: the first two rows of the projection
+// (u[0..7]; a text's: of its transform), scaled and moved. box: x, y, width, height in the window's pixels, y down.
+static void ui_in_window(float *u, const float box[4], const float window[2]) {
+    float ox = (2 * box[0] + box[2]) / window[0] - 1, oy = 1 - (2 * box[1] + box[3]) / window[1];  // (the box's middle)
+    for (int i = 0; i < 4; i++) {  // (u[12..15]: what x and y are divided by, 1 or the distance)
+        u[i] = u[i] * box[2] / window[0] + u[12 + i] * ox;
+        u[4 + i] = u[4 + i] * box[3] / window[1] + u[12 + i] * oy;
+    }
 }
 #endif

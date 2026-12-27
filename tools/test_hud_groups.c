@@ -36,6 +36,27 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
+// ---- a pane drawn with the whole window as its viewport must land on the same pixels as in its box
+static void windows(void) {
+    static const float size[][2] = {{1920, 1080}, {1280, 960}, {1280, 800}, {1680, 720}, {2560, 720}, {1500, 1000}, {1440, 720}};
+    for (size_t w = 0; w < sizeof size / sizeof *size; w++)
+        for (int kind = 0; kind < 2; kind++) {  // (flat, or seen by a camera from 1715 away: the Pokédex's start page)
+            float u[16] = {1 / 960.f, 0, 0, 0.1f, 0, 1 / 540.f, 0, -0.2f, 0, 0, 1, 0, 0, 0, 0, 1};
+            if (kind) u[0] = 1.78402f, u[5] = 3.17159f, u[3] = u[7] = u[15] = 0, u[14] = -1;
+            float s = fminf(size[w][0] / 1920, size[w][1] / 1080), was[16];
+            float box[4] = {(size[w][0] - 1920 * s) / 2 + 7, (size[w][1] - 1080 * s) / 2 - 3, 1920 * s, 1080 * s};  // (moved a little)
+            memcpy(was, u, sizeof u);
+            ui_in_window(u, box, size[w]);
+            for (int i = 0; i < 4; i++) {
+                float p[4] = {i & 1 ? 700.f : -1200.f, i & 2 ? 500.f : -650.f, kind ? -1715.f : 0, 1}, c[2][4] = {{0}};
+                for (int r = 0; r < 4; r++) for (int k = 0; k < 4; k++) c[0][r] += was[4 * r + k] * p[k], c[1][r] += u[4 * r + k] * p[k];
+                float x0 = box[0] + (c[0][0] / c[0][3] + 1) / 2 * box[2], y0 = box[1] + (1 - c[0][1] / c[0][3]) / 2 * box[3];
+                float x1 = (c[1][0] / c[1][3] + 1) / 2 * size[w][0], y1 = (1 - c[1][1] / c[1][3]) / 2 * size[w][1];
+                if (fabsf(x0 - x1) > 0.01f || fabsf(y0 - y1) > 0.01f)
+                    printf("%gx%g, kind %d: %g %g in the box, %g %g in the window\n", size[w][0], size[w][1], kind, x0, y0, x1, y1), bad++;
+            }
+        }
+}
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;
 _Thread_local CmdRec *g_rec_first, *g_rec_last;
@@ -48,7 +69,7 @@ bool codehooks_entry_unhooked(uint64_t addr, GuestFn to, GuestFn *body) {
 }
 bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p) {  // (made-up uniforms: the rectangle)
     if (!u || size != 560) return false;
-    *p = (HudPiece){{u[0], u[1]}, {u[2], u[3]}, 0, images > 1, {0, 0}};
+    *p = (HudPiece){{u[0], u[1]}, {u[2], u[3]}, 0, images > 1, {0, 0}, false};
     return true;
 }
 // ---- the records of a layout
@@ -180,9 +201,11 @@ static void run(const char *name, const Case *c, int n) {
     for (int i = 0; i < n; i++)
         if ((c[i].across != ANY && p[i].side[0] != c[i].across) || (c[i].up != ANY && p[i].side[1] != c[i].up))
             printf("%s, piece %d: %d %d, not %d %d\n", name, i, p[i].side[0], p[i].side[1], c[i].across, c[i].up), bad++;
+    for (int i = 0; i < n; i++)  // (those with a mark that stay where they are are told as standing in the world, and only those)
+        if (c[i].across != ANY && p[i].world != (c[i].p.marks && !c[i].across && !c[i].up)) printf("%s, piece %d: world %d\n", name, i, p[i].world), bad++;
 }
 #define RUN(name, ...) do { const Case c[] = {__VA_ARGS__}; run(name, c, (int)(sizeof c / sizeof c[0])); } while (0)
-#define PIECE(m, cut, x0, y0, x1, y1, across, up) {{{x0, y0}, {x1, y1}, m, cut, {0, 0}}, across, up}
+#define PIECE(m, cut, x0, y0, x1, y1, across, up) {{{x0, y0}, {x1, y1}, m, cut, {0, 0}, false}, across, up}
 #define PANE(...) PIECE(0, false, __VA_ARGS__)
 #define LABEL(x, y, across, up) PIECE(0, false, x, y, x, y, across, up)
 #define WORLD(m, ...) PIECE(m, false, __VA_ARGS__)  // (with the mark of a place in the world in m directions)
@@ -193,6 +216,7 @@ static void run(const char *name, const Case *c, int n) {
 
 int main(void) {
     panels();
+    windows();
     // a battle's log, one to three rows: out in a wider window, in the middle of a taller one, wherever a new one pushes them
     for (float y = 0.2f; y <= 0.275f; y += 0.01f) {
         RUN("log, one row", ROW(y));
@@ -264,7 +288,7 @@ int main(void) {
             HudRow row = {.left = -2, .right = 2};
             for (uint64_t frame = 1; frame < 4; frame++)
                 for (int i = 0; i < (kind == 2 ? last : n); i++) {
-                    HudPiece p = {{kind == 1 ? -x[i][1] : x[i][0], -1.0111f}, {kind == 1 ? -x[i][0] : x[i][1], -0.8185f}, 0, false, {0, 0}};
+                    HudPiece p = {{kind == 1 ? -x[i][1] : x[i][0], -1.0111f}, {kind == 1 ? -x[i][0] : x[i][1], -0.8185f}, 0, false, {0, 0}, false};
                     int in_row = hud_row(&row, &p, frame), side = hud_alone(&p, 0), want = kind == 1 ? -1 : 1;
                     if (!side) side = in_row;
                     if (kind == 2 || frame == 1) want = x[i][1] > 0.4f ? want : 0;
@@ -274,7 +298,7 @@ int main(void) {
     }
     // more pieces than there is room for: those past it by themselves, no write past the end
     static HudPiece many[HUD_PIECES + 100];
-    for (int i = 0; i < HUD_PIECES + 100; i++) many[i] = (HudPiece){{0.8f, 0.8f}, {0.9f, 0.9f}, 0, i % 3 == 0, {0, 0}};
+    for (int i = 0; i < HUD_PIECES + 100; i++) many[i] = (HudPiece){{0.8f, 0.8f}, {0.9f, 0.9f}, 0, i % 3 == 0, {0, 0}, false};
     hud_layout(many, HUD_PIECES + 100);
     for (int i = 0; i < HUD_PIECES + 100; i++) if (many[i].side[0] != 1 || many[i].side[1] != 1) printf("many, piece %d\n", i), bad++;
     hud_layout(many, 0);

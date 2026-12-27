@@ -59,7 +59,7 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
     }
     hud_layout(g_piece, n);
     for (int i = 0; i < n; i++) {
-        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2;
+        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2 | (g_piece[i].world ? LAYOUT_WORLD : 0);
         memcpy(&g_draw[i]->f[2], &tag, 4);
     }
 }

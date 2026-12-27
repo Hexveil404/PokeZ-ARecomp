@@ -5065,6 +5065,9 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
     return s;
 }
 
+// A layout pane drawn past the 16:9 box: its vertex uniforms for the window's viewport (draw_), else NULL.
+static const float *ui_uniforms;
+
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
@@ -5163,6 +5166,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     Range r = (idx >= 0 && idx < 18) ? st.ubuf[stage][idx] : (Range){0, 0};
     uint64_t size = si->cbuf_size[k] ? si->cbuf_size[k] : 256;
     if (!r.addr) return ubo_span(vk_transient_copy(zeros, size, 256), size);
+    if (ui_uniforms && stage == 0 && idx == 0) return ubo_span(vk_transient_copy(ui_uniforms, r.size, 256), r.size);
     if ((si->cbuf_dynamic & (1u << k)) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
     if (size > r.size && r.size) size = r.size;
     if (size < 16) size = 16;
@@ -9568,6 +9572,8 @@ static void draw_(CmdRec *r, bool indexed) {
     float *vp = st.viewport[0];
     float zn = st.depth_range[0][0], zf = st.depth_range[0][1];
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
+    bool past_box = false;  // (a layout pane that the 16:9 box doesn't cut)
+    float window[2] = {0, 0};
     // The hooks below look for known textures (texpatch ids, TexBackend.tp > 0) among the fragment textures: one pass
     // finds the texture objects and whether any is known; the loops only run when one is (most draws have none).
     // LARECOMP_VK_NO_HOOK_PASS=1: every loop looks its textures up, as before.
@@ -9764,8 +9770,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
             uint32_t piece;
             memcpy(&piece, &r->f[2], 4);
+            bool of_layout = (piece & ~31u) == LAYOUT_PIECE;
             extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame);
-            int to = !hud ? 0 : (piece & ~15u) == LAYOUT_PIECE ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
+            int to = !hud ? 0 : of_layout ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
                      : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
             float side = (float)to * (float)g_settings.hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
@@ -9791,6 +9798,16 @@ static void draw_(CmdRec *r, bool indexed) {
                 // party, the battle panels reach the corners (and markers over the world there).
                 if (taller) vp_oy -= side * vp_oy;
                 else vp_ox += side * vp_ox;
+                // The box's edge cuts what lies across it, as the screen's edge does at 16:9. Not the map (a picture larger than the
+                // screen, and in its frame all that lies on it: beyond its own art the backdrop shows), nor what stands at a place
+                // in the world, a speech bubble. They go on to the window's edge; other panes wait outside the box for their turn.
+                static uint64_t map_frame = ~0ull;
+                if (za_pane && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
+                extern bool widescreen_ui_own_world(const float *u, uint64_t size);
+                bool world = !hud ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
+                             : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
+                window[0] = pw, window[1] = ph;
+                past_box = !g_game_is_la && (map_frame == fr || world) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
             }
         }
     }
@@ -9805,7 +9822,18 @@ static void draw_(CmdRec *r, bool indexed) {
             vx += fsr2_jx * vw / (float)fsr2_scene_w, vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)fsr2_scene_h;
         else if (pv_pass() && pv_note() && (fsr2_jx != 0 || fsr2_jy != 0))  // (the clothing screen's character: its own pixels)
             vx += fsr2_jx * vw / (float)st.rt.color[0]->width, vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)st.rt.color[0]->height;
-        set_viewport(vx, vy, vw, vp[3] * vp_sy, zn, zf);
+        const Range ui = st.ubuf[0][0];
+        past_box = past_box && ui.addr && (ui.size == 560 || ui.size == 128);
+        if (past_box) {  // (the same place, with the whole window as the viewport)
+            float u[140], box[4] = {vx, vy, vw, vp[3] * vp_sy};
+            memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
+            ui_in_window(u, box, window);
+            ui_uniforms = u, ndyn = 0;
+            vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+            ui_uniforms = NULL, nv_dyn = ndyn;
+            vx = vy = 0, vw = window[0];
+            set_viewport(0, 0, window[0], window[1], zn, zf);
+        } else set_viewport(vx, vy, vw, vp[3] * vp_sy, zn, zf);
         if (g_debug_frame) {
             VkRect2D sr = scissor_rect();
             LOG("[draw]   vp %.2f %.2f %.2f %.2f (stretch %.3f, fs hash %016llx) scissor %d %d %u %u | guest sc %d %d %d %d | pass %ux%u s %.4f %.4f\n",
@@ -9814,8 +9842,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 vp_sx, vp_sy);
         }
     }
-    apply_scissor();
     float rs0[4] = {vp_sx, vp_sy, vp_ox, vp_oy};
+    if (past_box) vp_sx = pass_sx, vp_sy = pass_sy, vp_ox = vp_oy = 0;  // (its scissor: the whole window's)
+    apply_scissor();
     uint64_t prof_t1_ = prof ? SDL_GetTicksNS() : 0;
     // The lighting works out each pixel's place in the world from the depth, for the shadows and the lights: from where the
     // scene would be without the frame's jitter (as gtao_before_lighting's camera). Without this the shadows' edges stayed

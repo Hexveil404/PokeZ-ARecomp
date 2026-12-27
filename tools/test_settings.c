@@ -45,6 +45,21 @@ int main(int argc, char **argv) {
         assert(g_settings.upscaler == UPSCALE_SHARP);
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "hud-width")) {  // the saved HUD width (-1: Auto)
+        settings_load();
+        assert(g_settings.hud_width == atoi(argv[2]));
+        settings_save();
+        return 0;
+    }
+    if (argc == 2 && !strcmp(argv[1], "hud-width-for")) {  // what applies at 16:9, 16:10, 4:3, 21:9
+        const float wide[] = {1.0f, 0.9f, 0.75f, (64.0f / 27) / (16.0f / 9)};
+        const int autos[] = {0, 100, 100, 0};
+        for (int i = 0; i < 4; i++) {
+            assert(hud_width_for(HUD_WIDTH_AUTO, wide[i]) == autos[i]);
+            for (int v = 0; v <= 100; v += 50) assert(hud_width_for(v, wide[i]) == v);
+        }
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names
         settings_load();
         assert(g_settings.tunic.pick == 3);                                          // Yellow (older tunic) -> Gold

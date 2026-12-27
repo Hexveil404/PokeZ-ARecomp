@@ -9750,7 +9750,9 @@ static void draw_(CmdRec *r, bool indexed) {
             bool at_t = ((tall || band) && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
             if (taller) at_l = at_r = false;
             // F1 > HUD width: over the world (not a frame laid out whole)
-            bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
+            extern int widescreen_hud_width(void);  // widescreen.c
+            int hud_width = widescreen_hud_width();
+            bool hud = !g_game_is_la && hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
             // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width: the
             // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
             uint32_t piece;
@@ -9758,7 +9760,7 @@ static void draw_(CmdRec *r, bool indexed) {
             extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame);
             int to = !hud ? 0 : (piece & ~15u) == LAYOUT_PIECE ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
                      : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
-            float side = (float)to * (float)g_settings.hud_width / 100.0f;
+            float side = (float)to * (float)hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
             bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {

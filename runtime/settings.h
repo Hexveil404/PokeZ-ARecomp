@@ -6,6 +6,11 @@
 
 #define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
+#define HUD_WIDTH_AUTO (-1)
+// What F1 > HUD width comes to for a picture this wide against 16:9: Auto is all the way out when taller, else none
+static inline int hud_width_for(int setting, float wide) {
+    return setting != HUD_WIDTH_AUTO ? setting : wide < 0.99f ? 100 : 0;
+}
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
@@ -52,7 +57,8 @@ extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto"
 
 typedef struct {
     int aspect;          // ASPECT_*: auto = the window's own (wider/taller views), original = the game's 16:9, others; bars around it
-    int hud_width;       // Pokémon Z-A wider than 16:9: % of the extra width the HUD's sides move out by (0: the 16:9 box)
+    int hud_width;       // Pokémon Z-A not at 16:9: % of the extra space the HUD's sides move out by (0: the 16:9 box), or
+                         // HUD_WIDTH_AUTO (ini: auto)
     bool fullscreen;
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
     int out_mode;        // RES_MATCH, 1..4, RES_X15: the size DLSS / FSR rebuild the picture at, in place of res_mode while one

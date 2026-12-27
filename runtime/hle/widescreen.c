@@ -17,8 +17,10 @@ static float g_wide = 1.0f;  // output aspect divided by 16:9 (1 = normal)
 
 void widescreen_set_factor(float f) { g_wide = f; }
 float widescreen_factor(void) { return g_wide; }
+// F1 > HUD width as it applies now (Auto follows the picture's shape)
+int widescreen_hud_width(void) { return hud_width_for(g_settings.hud_width, g_wide); }
 // F1 > HUD width has something to move (layouts.c)
-bool widescreen_hud_moves(void) { return g_settings.hud_width > 0 && fabsf(g_wide - 1) > 0.01f; }
+bool widescreen_hud_moves(void) { return widescreen_hud_width() > 0 && fabsf(g_wide - 1) > 0.01f; }
 
 // Effects drawn as a mesh around the camera, sized to cover a 16:9 view: with the widened camera their outer edge
 // shows (Mysterious Woods fog ring: a hard-edged oval at 32:9, a stray cloud piece at the far left). Their draws
@@ -189,7 +191,7 @@ static void za_place(Cpu *c) {
     float w = g_wide;
     if (w > 1.0f) o[0] = 960 + (o[0] - 960) * w, o[4] *= w;
     else if (w < 1.0f && w > 0) o[1] = 540 + (o[1] - 540) / w, o[5] /= w;
-    if (w != 1.0f && g_settings.hud_width > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
+    if (w != 1.0f && widescreen_hud_width() > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
 static bool za_view_tried, za_layout_tried;

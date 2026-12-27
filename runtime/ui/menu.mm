@@ -88,10 +88,10 @@ extern "C" bool vk_fsr4_available(void);
 #ifdef _WIN32
 #include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
 #include "../nvn/vulkan/vk_xess.h"  // (vk_xess_why)
-#include "../nvn/vulkan/xess_rules.h"
 extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
 #endif
 }
+#include "../nvn/vulkan/xess_rules.h"  // (every system: menu_video.h has the modes' names and sizes)
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
 

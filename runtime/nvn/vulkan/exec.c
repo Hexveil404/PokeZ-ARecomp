@@ -5237,6 +5237,25 @@ static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     *len = gwin_max - *lo;
 }
 
+// Guest memory lent to the GPU by an import (addresses; kept until the next boot, also once the import is gone). On Linux AMD a
+// page write tracking query over such pages waits for the GPU to finish with them (the scan protects pages, and
+// amdgpu's MMU notifier waits for the buffer's fences: up to half of the render thread's time): pages_written doesn't ask there.
+#define LENT_MAX 64
+static struct { uint64_t lo, hi; } lent[LENT_MAX];
+static int lent_n;
+static void lent_add(uint64_t lo, uint64_t size) {
+    if (lo < GUEST_LO || lo >= GUEST_HI) return;  // (scratch memory: whole_import_probe_oom)
+    for (int i = 0; i < lent_n; i++) if (lo >= lent[i].lo && lo + size <= lent[i].hi) return;
+    if (lent_n < LENT_MAX) { lent[lent_n].lo = lo, lent[lent_n++].hi = lo + size; return; }
+    if (lo < lent[LENT_MAX - 1].lo) lent[LENT_MAX - 1].lo = lo;  // (full: the last one grows to cover it)
+    if (lo + size > lent[LENT_MAX - 1].hi) lent[LENT_MAX - 1].hi = lo + size;
+}
+static bool lent_touches(uint64_t lo, uint64_t hi) {  // (whole pages: what a query protects)
+    lo &= ~4095ull, hi = (hi + 4095) & ~4095ull;
+    for (int i = 0; i < lent_n; i++) if (lo < lent[i].hi && hi > lent[i].lo) return true;
+    return false;
+}
+
 // Host memory [host, host + size) as a buffer (VK_EXT_external_memory_host; page-aligned). The allocation's result:
 // out of memory tells whole_import_probe_oom to go lazy.
 static VkResult host_import_ptr(void *host, uint64_t size, VkBuffer *out_buf, VkDeviceMemory *out_mem, bool bda) {
@@ -5274,6 +5293,7 @@ static VkResult host_import_ptr(void *host, uint64_t size, VkBuffer *out_buf, Vk
     if (r != VK_SUCCESS) { LOG("[vk] host import: vkBindBufferMemory %d\n", r); vkDestroyBuffer(g_vk.dev, buf, NULL); vkFreeMemory(g_vk.dev, mem, NULL); return r; }
     *out_buf = buf;
     *out_mem = mem;
+    lent_add((uint64_t)(uintptr_t)host, size);
     return VK_SUCCESS;
 }
 // Heap bytes [off, off + size) as a buffer (a page-aligned range of the mapped heap).
@@ -5962,7 +5982,8 @@ static void za_driver_free(void) {  // (vk_exec_reset: GPU idle, guest threads s
 }
 
 // From backend_guest_heap_prepare: before any guest thread exists. The rest of the backend goes on as over a userptr
-// import (no write tracking, no submission chunks), so a run with it differs from one without in this alone.
+// import (no submission chunks, no write tracking for the window's users); only the texture checks gain the tracking
+// of the pages around it (pages_written).
 static void za_window_prepare(void) {
     const char *e = getenv("LARECOMP_VK_GMEM_DRIVER");
     extern bool game_files_are_la(const char *game_dir), game_files_build_id(const char *game_dir, char hex[41]);
@@ -5989,8 +6010,10 @@ void backend_guest_heap_prepare(void) {
     if (gmem_dmabuf) { plat_write_tracking_off("the guest heap is driver memory"); return; }
     if (!g_vk.host_import || getenv("LARECOMP_VK_NO_GMEM") || g_vk.props.vendorID == 0x10DE) return;
     gmem_userptr = true;
-    plat_write_tracking_off(gc_lazy ? "the guest heap is imported in userptr chunks" : "the guest heap is a userptr import");
     za_window_prepare();
+    // (with the window in driver memory the pages around it stay watched, for the texture checks alone: they are no userptr,
+    // but for what is lent later, lent_touches)
+    if (!zdrv.buf) plat_write_tracking_off(gc_lazy ? "the guest heap is imported in userptr chunks" : "the guest heap is a userptr import");
 #endif
 }
 
@@ -7045,19 +7068,27 @@ static bool vc_drop(VcEnt *e) {  // (freed once the submissions that may read it
     return true;
 }
 
-// The page tables (vc_page_gen / vc_page_gpu) exist whenever the OS gives write tracking: the vertex cache and the
+// The page tables (vc_page_gen / vc_page_gpu) exist whenever the OS gives write tracking over the window: the vertex cache and the
 // texture upload checks (vk_pages_changed) share them. Each write tracking query resets the OS bits, so every query
 // stamps the pages it saw written with a new generation, and each user compares against the generation it last saw.
 static int pt_state = -1;  // 1: tracking, 0: none
 static bool pt_init(void) {
     if (pt_state >= 0) return pt_state;
+#ifdef __linux__
+    if (zdrv.buf) {  // (its own pages can't be watched: no tracking for those who ask about the window; pages_written)
+        LOG("[vk] no page write tracking over the window in driver memory (around it, for the texture checks, where the OS has it)\n");
+        return pt_state = 0;
+    }
+#endif
     uint64_t pg = VC_PAGE, one;
     int n = plat_written_pages(gwin_base, VC_PAGE, &one, 1, &pg);  // (is there write tracking?)
     pt_state = n >= 0 && pg == VC_PAGE;
     if (!pt_state) { LOG("[vk] no page write tracking (%d, page %llu)\n", n, (unsigned long long)pg); return false; }
-    vc_page_gen = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gen);
-    vc_page_gpu = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gpu);
-    vc_page_lines = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_lines);
+    if (!vc_page_gen) {  // (there already after a reset: vk_exec_reset asks again)
+        vc_page_gen = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gen);
+        vc_page_gpu = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gpu);
+        vc_page_lines = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_lines);
+    }
     vc_page_gen[0] = ++vc_gen;  // (the probe took page 0's tracking)
     gmir_dirty(0);
     return true;
@@ -7083,7 +7114,14 @@ static int pages_changed_outside(uint64_t addr, uint64_t size, uint32_t since, u
     static uint64_t pages[4096];
     uint64_t pg = VC_PAGE;
     int n = plat_written_pages(lo, hi - lo, pages, 4096, &pg);
-    if (n < 0 || pg != VC_PAGE) return -1;
+    static bool works;
+    if (n < 0 || pg != VC_PAGE) {
+        // (a query that failed part way - a game thread remapping memory in the range just then - may have taken some
+        // pages' marks: all of them count as written, for the other textures on them)
+        if (works) { uint32_t g = ++vc_gen; for (uint64_t a = lo; a < hi; a += VC_PAGE) *pg_gen(a) = g; }
+        return -1;
+    }
+    works = true;
     uint32_t g = ++vc_gen;
     if (n >= 4096) for (uint64_t a = lo; a < hi; a += VC_PAGE) *pg_gen(a) = g;
     else for (int k = 0; k < n; k++) *pg_gen(pages[k]) = g;
@@ -7097,7 +7135,19 @@ static int pages_changed_outside(uint64_t addr, uint64_t size, uint32_t since, u
 // 0: no CPU write since, 1: written, < 0: unknown - -1 no tracking, -2 pages the GPU writes (gpu_unknown: the upload
 // checks; the storage write watch asks about the CPU alone). *now: the generation to pass next time.
 static int pages_written(uint64_t addr, uint64_t size, uint32_t since, uint32_t *now, bool gpu_unknown) {
-    if (!size || !pt_init()) return -1;
+    if (!size) return -1;
+    const bool tracked = pt_init();
+#ifdef __linux__
+    // The window in driver memory: every other page is the OS's to watch, those of the game's pool below it too (the GPU
+    // writes in the window and in what is lent to it, lent_touches). A range that
+    // touches either: unknown (the window's own pages aren't registered, a query there fails; one of lent pages waits for the GPU)
+    if (zdrv.buf && gpu_unknown && !(addr < zdrv.at + zdrv.size && addr + size > zdrv.at)) {
+        static int around = -1;
+        if (around < 0) gpu_compat_note(GPU_PAGES_OUTSIDE, around = gpu_feature_on(GPU_PAGES_OUTSIDE, "LARECOMP_VK_PAGES_OUTSIDE"));
+        return around && !lent_touches(addr, addr + size) ? pages_changed_outside(addr, size, since, now) : -1;
+    }
+#endif
+    if (!tracked) return -1;
     if (addr < gwin_base || addr - gwin_base + size > gwin_max) {
         static int outside = -1;  // LARECOMP_VK_PAGES_OUTSIDE=0: unknown there, as before (F1 > Compatibility)
         if (outside < 0) gpu_compat_note(GPU_PAGES_OUTSIDE, outside = gpu_feature_on(GPU_PAGES_OUTSIDE, "LARECOMP_VK_PAGES_OUTSIDE"));
@@ -7339,6 +7389,8 @@ void vk_exec_reset(void) {
     gcopy_gen++;
 #ifdef __linux__
     za_driver_free();
+    lent_n = 0;
+    pt_state = -1;  // (the next boot may have the window in driver memory where this one imported it)
 #endif
     if (gmem_buf) {
 #ifdef __linux__

@@ -244,7 +244,7 @@ problemas conhecidos: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x8
 Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, resolução,
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
-Na primeira vez que abre, o ZA Recomp escolhe a resolução e o fps para o seu PC (pela placa de vídeo, CPU e RAM); quem
+Na primeira vez que abre, o ZA Recomp escolhe a resolução, o upscaling e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
 vem de uma versão anterior recebe uma pergunta única na tela inicial. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 

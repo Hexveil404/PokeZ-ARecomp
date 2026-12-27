@@ -2435,7 +2435,7 @@ static float g_fb = 1;  // pixel size per unit of a font's nominal size (Baloo 2
 static float g_s = 1;   // window pixels per layout unit
 static ImVec2 g_o;      // the window's top left
 static float W_ = 1280, H_ = 720;  // the window in layout units
-extern "C" int settings_on_steam_deck(void);  // runtime/settings.c
+extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
@@ -2710,7 +2710,7 @@ static bool aspect_prompt(float s) {
 static bool game_any_rate(void) { return game_version(g_root) == "2.0.2"; }  // (older ones have 30 and 60 FPS)
 // The 3D picture's height that a fixed Resolution stands for (output_scale.c); 0: it goes by the display's
 static int size_lines(int size, bool whole) {
-    const bool hand = g_settings.opmode == 2 || (!g_settings.opmode && settings_on_steam_deck());
+    const bool hand = am_wants_handheld();
     const int base = hand || (size == 1 && whole && g_gpu_integrated) ? 720 : 1080;
     return size == RES_X15 ? base * 3 / 2 : size >= 1 && size <= 4 ? base * size : 0;
 }

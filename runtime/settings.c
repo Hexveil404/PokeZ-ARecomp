@@ -320,8 +320,8 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
 }
 
 static const char *up_name(int up) {
-    static const char *const n[] = {"off", "FSR 2", "FSR 3.1", "FSR 4", "DLSS"};
-    return up >= 0 && up <= VUP_DLSS ? n[up] : "?";
+    static const char *const n[] = {"off", "FSR 2", "FSR 3.1", "FSR 4", "DLSS", "XeSS"};
+    return up >= 0 && up <= VUP_XESS ? n[up] : "?";
 }
 
 void settings_video_recommend(const VideoPc *gpu) {
@@ -386,6 +386,7 @@ VideoChoice settings_video_now(bool any_rate) {
     VideoChoice c = {.size = g_settings.res_mode, .up = VUP_OFF, .share = 100};
     if (g_settings.upscaler == UPSCALE_DLSS) c.up = VUP_DLSS, c.share = g_settings.dlss_render;
     else if (g_settings.taa == TAA_DLAA) c.up = VUP_DLSS;
+    else if (g_settings.taa == TAA_XESS) c.up = VUP_XESS, c.share = g_settings.xess_render;
     else if (g_settings.taa != TAA_GAME) {
         c.up = g_settings.taa == TAA_FSR4 ? VUP_FSR4 : g_settings.taa == TAA_FSR3 ? VUP_FSR3 : VUP_FSR2;
         c.share = g_settings.taa_render;

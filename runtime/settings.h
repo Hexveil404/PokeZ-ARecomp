@@ -232,7 +232,7 @@ void settings_resolve_defaults(bool integrated);
 // missing (a settings file from before: the start screen offers it once).
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
-enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
+enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS, VUP_XESS };  // (F1 > Upscaling's choices, several settings each)
 typedef struct {         // the PC, as the rules see it
     unsigned vendor;     // the GPU's PCI vendor
     const char *gpu;     // ... its name

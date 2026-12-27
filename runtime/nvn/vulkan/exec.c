@@ -9053,6 +9053,13 @@ void vk_read_explain(uint64_t addr) {
     if (!covers && near) rd_log(near, near_i, rd_vo(near), "nearest above the fault", near_base);
 }
 
+// The part of a window texture the game shows (nvnWindowSetCrop, kept from its last present), or all of it
+static void shown_size(const NvnTexture *t, float *w, float *h) {
+    const int *c = t->crop;
+    bool part = c[0] == 0 && c[1] == 0 && c[2] > 0 && c[3] > 0 && c[2] <= (int)t->width && c[3] <= (int)t->height;
+    *w = part ? (float)c[2] : (float)t->width, *h = part ? (float)c[3] : (float)t->height;
+}
+
 static void draw_(CmdRec *r, bool indexed);
 static void gtao_before_lighting(Prog *pr);
 static void contact_before_lighting(Prog *pr);
@@ -9668,8 +9675,13 @@ static void draw_(CmdRec *r, bool indexed) {
             if (i == 0) scaled0 = true;
             if (tex_wh[1][i][0] == st.rt.color[0]->width && tex_wh[1][i][1] == st.rt.color[0]->height) reads_scene = true;
         }
+        // The part of the image that is shown (handheld: 1280x720 of 1920x1080, the window's crop), not the whole of it: by
+        // the image's own size nothing covered the screen in handheld - fades and backdrops stayed 16:9 -, and the box lay
+        // a quarter of the image's extra height too low at 16:10 (Steam Deck: 20 pixels).
+        float shown_w, shown_h;
+        shown_size(st.rt.color[0], &shown_w, &shown_h);
         bool fullscreen_quad = r->x[2] <= 6 && st.viewport[0][0] == 0 && st.viewport[0][1] == 0 &&
-                               st.viewport[0][2] >= st.rt.color[0]->width && st.viewport[0][3] >= st.rt.color[0]->height;
+                               st.viewport[0][2] >= shown_w && st.viewport[0][3] >= shown_h;
         // (a layout pane's bounds on the 16:9 screen, -1..1: runtime/hle/widescreen.c - partial, a smaller pane: boxed UI.
         // Link's Awakening asks only for full-screen quads.)
         extern bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float hi[2]);
@@ -9698,7 +9710,8 @@ static void draw_(CmdRec *r, bool indexed) {
         // from the wide scene, so the whole wide view squeezed into 16:9. Boxed, the sides showed what the game draws
         // under it with a menu up, its scene at 16x8 pixels, stretched: big blocks, #254. It fills the window instead.)
         static uint64_t whole_frame = ~0ull;  // (a frame with a menu's backdrop or a screen's background: laid out whole)
-        if (screen_pane && tex_wh[1][0][0] == st.rt.color[0]->width && tex_wh[1][0][1] == st.rt.color[0]->height) {
+        if (screen_pane && ((tex_wh[1][0][0] == st.rt.color[0]->width && tex_wh[1][0][1] == st.rt.color[0]->height) ||
+                            (tex_wh[1][0][0] == shown_w && tex_wh[1][0][1] == shown_h))) {
             NvnTexture *t = hook_pass ? ftex[0] : shader_texture_object(1, &pr->fi->tex[0]);
             if (t && t->backend && renderer_is_gpu_owned(t)) fade_fill = true, whole_frame = fr;
         }
@@ -9707,12 +9720,10 @@ static void draw_(CmdRec *r, bool indexed) {
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr) || widescreen_effect_fills(g_cur_fs_hash);
         if (!composite) wide_frame = ~0ull;
         if (!composite) {
-            int pw, ph;
-            pass_size(&pw, &ph);
-            float u = fminf(pass_sx, pass_sy);
+            float pw = shown_w * pass_sx, ph = shown_h * pass_sy, u = fminf(pass_sx, pass_sy);  // (the window's, in pixels)
             vp_sx = vp_sy = u;
-            vp_ox = (pw - st.rt.color[0]->width * u) * 0.5f;
-            vp_oy = (ph - st.rt.color[0]->height * u) * 0.5f;
+            vp_ox = (pw - shown_w * u) * 0.5f;
+            vp_oy = (ph - shown_h * u) * 0.5f;
             // Pokémon Z-A: a background pane reaches the window's edges, not the 16:9 box's. Bounds in screen units
             // (the screen is -1..1, 2 wide): one 1.95-3.6 wide (about one to two screens: the title's shading, and its
             // big glows, whose bounds grow as they turn) running to or past an edge, or a plain one (no image, or a fill
@@ -9738,13 +9749,13 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (big || (at_l && at_r)) whole_frame = fr;
                 // That side stretched out, its other edge (and the text and icons over it, other panes) where it was.
                 float vx = vp[0] * vp_sx + vp_ox, vw = vp[2] * vp_sx;
-                float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? (float)pw : vx + (b + 1) * 0.5f * vw;
+                float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
                 float nw = 2 * (R - L) / (b - a), nx = L - (a + 1) * 0.5f * nw;
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
             } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
                 if (tall || (at_t && at_b)) whole_frame = fr;
                 float vy = vp[1] * vp_sy + vp_oy, vh = vp[3] * vp_sy;
-                float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? (float)ph : vy + (1 - s) * 0.5f * vh;
+                float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? ph : vy + (1 - s) * 0.5f * vh;
                 float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
             } else if (!g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL &&

@@ -41,7 +41,14 @@ float widescreen_effect_stretch(uint64_t fs_hash) {
 // for a piece of the HUD they stayed in the 16:9 box, with a hard edge above and below (16:10) or at the sides (21:9). They
 // fill the window instead, as they fill the screen at 16:9. By fragment shader hash (g_cur_fs_hash).
 bool widescreen_effect_fills(uint64_t fs_hash) {
-    return !g_game_is_la && fs_hash == 0x7f2ba605c4789f79ull;  // Pokémon Z-A: the red edge when the player is hurt (a particle)
+    static const uint64_t k[] = {  // Pokémon Z-A (particles)
+        0x7f2ba605c4789f79ull,  // the red edge when the player is hurt
+        0x5fb85ff849f3fdcdull,  // a trainer battle's opening: the black bars above and below
+        0x08d781ae828e8e19ull,  // the same: the white lines from the sides
+    };
+    if (g_game_is_la) return false;
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (k[i] == fs_hash) return true;
+    return false;
 }
 
 // Untextured quads drawn with a full-screen viewport are taken for fades and flashes and fill the window

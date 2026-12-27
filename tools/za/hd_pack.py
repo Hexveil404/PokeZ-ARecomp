@@ -192,6 +192,20 @@ def dds_info(path):
         return None
 
 
+# Those of two channels that are the same picture twice (see Job). In the packs made up to v0.1.34 the first one is filled
+# under alpha 0: they are made again (the start screen asks for it: runtime/ui/hdpack_files.h hdpf_wrong)
+MOVE_MASK = 0x4d6b3546ad6582bd  # (btl_app_waza_gauge_mask_01)
+SAME = {MOVE_MASK, 0x2e75f97eab3e2518, 0x0b8f9b8da3d63f0c, 0x84d75585c61ef6f0}  # (map_icon_dim_line_00, _dim_boss_line_00, _eff_00)
+
+
+def same_twice(path):
+    """are a BC5 file's two channels the same?"""
+    try:
+        with open(path, 'rb') as f: b = np.frombuffer(f.read()[148:], np.uint8)
+    except OSError: return False
+    return len(b) > 0 and len(b) % 16 == 0 and bool((b.reshape(-1, 16)[:, :8] == b.reshape(-1, 16)[:, 8:]).all())
+
+
 def made_by(path):
     """'ours', 'older' (without the mark, but with the header this file wrote before there was one: older() says if it is
     ours) or None. A player's own texture can be in the pack's folder, under the same name: only ours are replaced or
@@ -486,8 +500,10 @@ class Job:
         s.pads = [None, None]
         s.holes = False
         if cls == 'shape':
-            # (two channels: grey and alpha)
-            s.shape = [a[..., 0]] if a.shape[2] == 1 else [spread(np.repeat(a[..., :1], 3, 2), a[..., 1] >= 8)[..., 0], a[..., 1]]
+            # (two channels: grey and alpha. The same twice is a mask: its black is seen, under alpha 0 too - the move panel
+            # draws it opaque, as one of a move's two colours. Filled like a cut-out, it made every move blue: #498)
+            s.shape = [a[..., 0]] if a.shape[2] == 1 else [a[..., 0], a[..., 1]] if (a[..., 0] == a[..., 1]).all() else \
+                      [spread(np.repeat(a[..., :1], 3, 2), a[..., 1] >= 8)[..., 0], a[..., 1]]
             return
         rgb, s.alpha = a[..., :3], a[..., 3]
         s.holes = bool(s.alpha.min() < 255)
@@ -813,6 +829,7 @@ class Maker:
 
     def is_done(s, pic, look):
         i = dds_info(s.file(pic))
+        if pic.hash in SAME and i and i[2] == 83 and not same_twice(s.file(pic)): return False  # (made wrong, #498: again)
         return bool(i) and i[:2] == (pic.w * look.keep, pic.h * look.keep)
 
     def other_model(s, pic, look):

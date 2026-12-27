@@ -270,6 +270,24 @@ try:
     a = np.tile(np.arange(32, dtype=np.uint8) * 8, (32, 1))
     assert np.abs(H.crisp(a, 2).astype(int) - H.resize(a, 64, 64, Image.BICUBIC)).max() <= 4
 
+    # ---- a shape's grey under alpha 0: filled from beside it, but for a mask (the two channels the same), whose black is
+    # drawn: without it every move in the move panel was blue (#498)
+    def shape(grey, alpha):
+        bc4 = lambda c: np.stack([np.r_[v, v, [0] * 6].astype(np.uint8) for v in c[::4, ::4].reshape(-1)])
+        t = next(H.trinity.bntx_textures(bntx('t', 0x1e01, 32, 32, [np.hstack([bc4(grey), bc4(alpha)]).tobytes()], H.GREY_RA)))
+        return H.Job(H.Pic(1, 't', t.fmt, t.w, t.h, t.mips, H.GREY_RA, '', 0, 0), 'shape', None, t, nat).finish(H.LOOKS['shape'])
+    half, light = np.zeros((32, 32), np.uint8), np.zeros((32, 32), np.uint8)
+    half[:, 16:], light[:, 16:] = 255, 200
+    out = shape(half, half)
+    assert (out[..., 0] == out[..., 1]).all() and (out[:, :28, 0] == 0).all() and (out[:, 36:, 0] == 255).all()
+    out = shape(light, half)
+    assert (out[..., 0] == 200).all() and (out[:, :28, 1] == 0).all()
+    with tempfile.TemporaryDirectory() as t:  # (an older pack's, filled in one channel, is known and made again)
+        mk, pic, f = H.Maker(None, nat, None, t, t, threads=1), H.Pic(H.MOVE_MASK, 't', 0x1e01, 32, 32, 1, H.GREY_RA, '', 0, 0), os.path.join(t, '%016x.dds' % H.MOVE_MASK)
+        for first, done in ((255, False), (0, True)):  # (white over black, and black in both)
+            with open(f, 'wb') as o: o.write(H.dds_header(64, 64, 83, 1, H.dds_size(64, 64, 83, 1)) + (bytes([first, 0]) + bytes(14)) * 256)
+            assert H.dds_info(f) and H.same_twice(f) == done and mk.is_done(pic, H.LOOKS['shape']) == done
+
     # ---- what is taken
     uses = {}
     H.materials(trmtr(('Opaque', False, [('BaseColorMap', 'wall', 1, 6), ('NormalMap', 'wall_nrm', 1, 1), ('BaseColorMap', 'odd', 1, 1)]),
@@ -668,7 +686,7 @@ try:
     with open(os.path.join(tmp, 'remove.cpp'), 'w') as f:
         f.write('#include "hdpack_files.h"\nint main(int n, char **v) { if (n == 2) return hdpf_older("pack").empty(); if (n > 2) { '
                 'const HdpfPack p = hdpf_look("pack", v[1], false); const HdpfPlan q = hdpf_plan(p, *v[2] == 49, *v[3] == 49, v[4]); '
-                'printf("%d%d%d %.2f", q.have, q.part, q.redo, hdpf_left(p, 7.9, atof(v[5]), v[4])); return 0; } '
+                'printf("%d%d%d%d %.2f", q.have, q.part, q.redo, q.mend, hdpf_left(p, 7.9, atof(v[5]), v[4])); return 0; } '
                 'HdpfRemoved r = hdpf_remove("pack", [] { return false; }); printf("%d %lld", r.ok, r.left); }\n')
     ui = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'runtime', 'ui')
     subprocess.check_call([cxx, '-std=c++20', '-O1', '-Wall', '-I', ui, os.path.join(tmp, 'remove.cpp'), '-o', exe])
@@ -693,7 +711,7 @@ try:
     # What it offers to do with a pack, and what comes of it. Great asked for gives the great pack, whatever was made before
     def offer(all, good, lang='eng', have=0):
         r = subprocess.run([exe, H.REVISION, str(int(all)), str(int(good)), lang, str(have)], cwd=home, stdout=subprocess.PIPE, text=True, check=True).stdout.split()
-        return ''.join(w for w, x in zip(('have ', 'part ', 'redo '), r[0]) if x == '1').strip(), float(r[1])
+        return ''.join(w for w, x in zip(('have ', 'part ', 'redo ', 'mend '), r[0]) if x == '1').strip(), float(r[1])
     def press(all, good, lang='eng'):
         """the button, as launcher_hdpack.h hdp_make() starts the maker"""
         redo = 'redo' in offer(all, good, lang)[0]
@@ -708,9 +726,34 @@ try:
         return {n: (get(f), how[os.path.basename(f)[:16]]) for n, f in pack.items()}
     great = files()
     assert offer(True, False)[0] == offer(True, True)[0] == offer(False, False)[0] == 'have' and offer(True, False, 'ger')[0] == ''
+    # (the textures that are one picture twice, wrong in the packs up to v0.1.34, #498: gone, or filled in one channel, a
+    # finished pack is to be repaired; one that is right, or a player's own, is left alone)
+    twice = [os.path.join(out, '%016x.dds' % h) for h in sorted(H.SAME)]
+    def bc5(first, mark=True):
+        return H.dds_header(8, 8, 83, 1, H.dds_size(8, 8, 83, 1), H.MARK if mark else b'') + (bytes([first, 0]) + bytes(14)) * 4
+    with open(os.path.join(out, '.models'), 'a') as f: f.writelines(f'{h:016x} none\n' for h in H.SAME)
+    assert offer(True, False)[0] == offer(True, True)[0] == offer(False, False)[0] == 'part mend'
+    assert offer(True, False, 'ger')[0] == '' and offer(True, False, 'fre', 7.93)[1] == 0.25  # (another language is more than these)
+    for f in twice: put(f, bc5(0))
+    assert offer(True, False)[0] == offer(False, False)[0] == 'have'
+    for f in twice:
+        put(f, bc5(255))
+        assert offer(True, False)[0] == 'part mend'
+        put(f, bc5(255, False))  # (no mark, and put there since)
+        assert offer(True, False)[0] == 'have'
+        d = bc5(255, False)
+        put(f, d[:28] + b'\x07' + d[29:])  # (another program's)
+        assert offer(True, False)[0] == 'have'
+        put(f, bc5(0))
+    os.remove(twice[0]), os.rename(os.path.join(out, '.models'), os.path.join(out, '.m'))  # (a version before .models made it)
+    assert offer(True, False)[0] == 'part mend'
     shutil.rmtree(out)
     press(True, True)
     assert offer(True, True)[0] == 'have' and offer(True, False)[0] == 'have redo' and offer(False, False)[0] == 'have'
+    with open(os.path.join(out, '.models')) as f: listed = f.read()
+    with open(os.path.join(out, '.models'), 'a') as f: f.write(f'{H.MOVE_MASK:016x} none\n')  # (the mask gone, and "great" is asked for)
+    assert offer(True, True)[0] == offer(True, False)[0] == 'part mend'  # (the repair first)
+    with open(os.path.join(out, '.models'), 'w') as f: f.write(listed)
     assert offer(True, False, 'ger')[0] == 'redo' and [n for n, f in files().items() if f == great[n]] == ['shape']
     # (everything as good, stopped; the menus alone, to the end; everything as great: .made says only what the menus' run did)
     os.remove(os.path.join(out, '.made')), os.remove(name['icon1'])

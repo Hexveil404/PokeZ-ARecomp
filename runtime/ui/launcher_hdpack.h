@@ -73,7 +73,12 @@ static HdpStatus g_hdp;                          // (g_hdp_lock)
 static pthread_mutex_t g_hdp_lock = PTHREAD_MUTEX_INITIALIZER;
 static int g_hdp_want;  // 0 menus, portraits and icons; 1 everything
 static int g_hdp_good;  // 0 great, 1 good (the city's: only asked with everything)
-static bool g_hdp_redo;  // (this run) those of the stand-in, or of "good", are made again as "great"
+// This run: the choice above, or what a pack that is repaired was made for (or its .made would say less than it holds)
+static struct HdpRun {
+    bool all, good;
+    bool redo;  // those of the stand-in, or of "good", are made again as "great"
+    std::string langs;
+} g_hdp_run;
 static bool g_hdp_looked;
 static bool g_hdp_cursor;  // (started from the question: the cursor goes back to the row)
 
@@ -183,6 +188,7 @@ static void hdp_look(void) {
             if (fscanf(f, "%15s %lld %lld %lld %d", stage, &done, &total, &failed, &pct) == 5 && !strcmp(stage, "make")) s.pct = pct;
             fclose(f);
         }
+    s.wrong = same ? s.wrong : 0;
     pthread_mutex_lock(&g_hdp_lock);
     g_hdp = s;
     pthread_mutex_unlock(&g_hdp_lock);
@@ -341,7 +347,7 @@ static void hdp_move(const fs::path &from, const std::string &to) {  // (over an
 static void hdp_tools(void) {
     std::error_code ec;
     remove(HDP_TOOLS "/realesrgan/models/" HDP_NOMOS ".param");  // (made again for each run, from a checked file)
-    bool conv = !HDP_NCONV || hdp_check(hdp_file(0), k_hdp_files[0].sha) == 0, up = true, city = !g_hdp_want || g_hdp_good;
+    bool conv = !HDP_NCONV || hdp_check(hdp_file(0), k_hdp_files[0].sha) == 0, up = true, city = !g_hdp_run.all || g_hdp_run.good;
     for (int i = HDP_NCONV; i < HDP_NFILES; i++) up = up && !hdp_check(hdp_file(i), k_hdp_files[i].sha);
     city = city || !hdp_check(hdp_file(HDP_NFILES), k_hdp_files[HDP_NFILES].sha);
     if (conv && up && city) return;
@@ -396,14 +402,14 @@ static void hdp_tools(void) {
     pthread_mutex_unlock(&g_hdp_lock);
 }
 
-static std::string g_hdp_romfs, g_hdp_langs;  // (set before the thread starts)
+static std::string g_hdp_romfs;  // (set before the thread starts)
 static void hdp_make(void) {
     remove("cache/hdpack.progress");
     std::vector<std::string> av = {hdp_maker(), "--romfs", g_hdp_romfs, "--mods", "mods", "--hdpack", HDP_DIR, "--tools", HDP_TOOLS, "--work", HDP_WORK,
-                                   "--progress", "cache/hdpack.progress", "--lang", g_hdp_langs};
-    if (!g_hdp_want) av.insert(av.end(), {"--only", "ui"});
-    else av.insert(av.end(), {"--quality", g_hdp_good ? "good" : "great"});
-    if (g_hdp_redo) av.push_back("--redo");
+                                   "--progress", "cache/hdpack.progress", "--lang", g_hdp_run.langs};
+    if (!g_hdp_run.all) av.insert(av.end(), {"--only", "ui"});
+    else av.insert(av.end(), {"--quality", g_hdp_run.good ? "good" : "great"});
+    if (g_hdp_run.redo) av.push_back("--redo");
     if (const char *t = getenv("LARECOMP_HDPACK_SAMPLE")) av.insert(av.end(), {"--sample", t});  // (test) so many textures
     g_hdp_now = HDP_SCAN;
     long long a = 0, b = 0, c = 0;
@@ -504,7 +510,7 @@ static void hdp_start(bool remove_it) {
     remove("cache/hdpack.log");
     if (!remove_it)
         if (FILE *f = fopen("cache/hdpack.want", "wb")) fprintf(f, "%s %s\n", g_hdp_want ? "all" : "ui", g_hdp_good ? "good" : "great"), fclose(f);
-    g_hdp_romfs = romfs_source(), g_hdp_langs = hdp_lang();
+    g_hdp_romfs = romfs_source();
     pthread_mutex_lock(&g_hdp_lock);
     g_hdp.err = HDE_NONE, g_hdp.file.clear(), g_hdp.done = g_hdp.total = 0, g_hdp.left = -1, g_hdp.plain = false;
     g_hdp.need_mb = g_hdp.free_mb = 0;
@@ -596,7 +602,7 @@ static std::string hdp_trouble(const HdpStatus &s) {
     case HDE_SPACE:
         if (s.need_mb) snprintf(b, sizeof b, UI_TR("Not enough space on this drive: %s GB are needed and %s GB are free.",
                                                    "Falta espaço neste disco: são necessários %s GB e há %s GB livres."), hdp_num(s.need_mb / 1e3).c_str(), hdp_num(s.free_mb / 1e3).c_str());
-        else snprintf(b, sizeof b, "%s", UI_TR("The drive is full. Free some space and go on from here.", "O disco está cheio. Libere espaço e continue daqui."));
+        else snprintf(b, sizeof b, "%s", UI_TR("The drive is full. Free some space and resume from here.", "O disco está cheio. Libere espaço e continue daqui."));
         break;
     case HDE_GPU:
         snprintf(b, sizeof b, "%s", UI_TR("The program that enlarges the textures makes no usable pictures with this graphics card. A newer "
@@ -654,7 +660,7 @@ static std::string hdp_trouble(const HdpStatus &s) {
                                           "Outro ZA Recomp está fazendo o pacote HD agora. Espere ele terminar ou pare por lá."));
         break;
     case HDE_OTHER:
-        snprintf(b, sizeof b, UI_TR("It stopped with an error (code %d). The details are in cache/hdpack.log. Trying again goes on from there.",
+        snprintf(b, sizeof b, UI_TR("It stopped with an error (code %d). The details are in cache/hdpack.log. Trying again resumes from there.",
                                     "Parou com um erro (código %d). Os detalhes estão em cache/hdpack.log. Tentar de novo continua de onde parou."), s.code);
         break;
     default: break;
@@ -696,15 +702,20 @@ static void hdp_question(float s) {
         bool up = true;
         for (int i = HDP_NCONV; i < HDP_NFILES; i++) up = up && file_exists(hdp_file(i));
         bytes = (!HDP_NCONV || file_exists(hdp_file(0)) ? 0 : HDP_TEXCONV_SIZE) + (up ? 0 : HDP_ZIP_SIZE) +
-                (!g_hdp_want || g_hdp_good || file_exists(hdp_file(HDP_NFILES)) ? 0 : HDP_NOMOS_SIZE);
+                (!g_hdp_run.all || g_hdp_run.good || file_exists(hdp_file(HDP_NFILES)) ? 0 : HDP_NOMOS_SIZE);
     }
-    const int w = g_hdp_want, good = w && g_hdp_good;
+    const int w = g_hdp_run.all, good = w && g_hdp_run.good;
     double left = hdpf_left(hdp_status(), k_hdp_gb[w], have_gb, hdp_lang()), need = left + 1.3 + (bytes ? 0.2 : 0);  // (1.3: hd_pack.py's work files)
     bool room = free_gb >= need;
+    const HdpStatus st = hdp_status();
+    const bool mend = hdpf_plan(st, g_hdp_want, g_hdp_good, hdp_lang()).mend;
+    char what[200];
+    snprintf(what, sizeof what, UI_TR("Makes only the small textures that are wrong or missing (%d). The rest of the pack stays as it is.", "Faz só as texturas pequenas erradas ou que faltam (%d). O resto do pacote fica como está."), st.wrong);
     ImGui::PushTextWrapPos(0);
-    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", UI_TR("Make the HD texture pack?", "Fazer o pacote de texturas HD?"));
+    ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", mend ? UI_TR("Repair the HD texture pack?", "Reparar o pacote de texturas HD?") : UI_TR("Make the HD texture pack?", "Fazer o pacote de texturas HD?"));
     ImGui::Spacing();
-    ImGui::TextUnformatted(!w ? UI_TR("Menus, portraits and icons.", "Menus, retratos e ícones.")
+    ImGui::TextUnformatted(mend ? what
+                           : !w ? UI_TR("Menus, portraits and icons.", "Menus, retratos e ícones.")
                            : good ? UI_TR("Everything: menus, portraits, icons, the characters, and the city in good quality.", "Tudo: menus, retratos, ícones, os personagens e a cidade em qualidade boa.")
                                   : UI_TR("Everything: menus, portraits, icons, the characters, and the city in great quality.", "Tudo: menus, retratos, ícones, os personagens e a cidade em qualidade ótima."));
     ImGui::Spacing();
@@ -712,14 +723,15 @@ static void hdp_question(float s) {
     else hdp_bullet(UI_TR("Download: %lld MB, only once", "Download: %lld MB, só uma vez"), (bytes + 500000) / 1000000);
     hdp_bullet(UI_TR("Disk space: %s GB, and %s GB more while it is made (%s GB free)", "Espaço em disco: %s GB, e mais %s GB enquanto é feito (%s GB livres)"),
                       hdp_num(left).c_str(), hdp_num(need - left).c_str(), hdp_num(floor(free_gb), 0).c_str());
-    if (have_gb > 0.01) hdp_bullet(g_hdp_redo ? UI_TR("Already made: %s GB", "Já feito: %s GB")
-                                                     : UI_TR("Already made: %s GB. It goes on from there", "Já feito: %s GB. Continua daí"), hdp_num(have_gb).c_str());
-    if (g_hdp_redo) hdp_bullet("%s", UI_TR("What was made in lower quality is made again. Each texture stays until its new one is there",
+    if (have_gb > 0.01 && !mend) hdp_bullet(g_hdp_run.redo ? UI_TR("Already made: %s GB", "Já feito: %s GB")
+                                                     : UI_TR("Already made: %s GB. It resumes from there", "Já feito: %s GB. Continua daí"), hdp_num(have_gb).c_str());
+    if (g_hdp_run.redo) hdp_bullet("%s", UI_TR("What was made in lower quality is made again. Each texture stays until its new one is there",
                                                   "O que foi feito em qualidade menor é refeito. Cada textura fica até a nova estar pronta"));
-    hdp_bullet(UI_TR("Time: %s with a fast graphics card, %s with a slower one",
+    if (mend) hdp_bullet("%s", UI_TR("Time: about a minute", "Tempo: cerca de um minuto"));
+    else hdp_bullet(UI_TR("Time: %s with a fast graphics card, %s with a slower one",
                             "Tempo: %s com uma placa de vídeo rápida, %s com uma mais lenta"),
                       hdp_time(w, good), w && !good ? UI_TR("several hours", "várias horas") : UI_TR("much longer", "bem mais"));
-    hdp_bullet("%s", UI_TR("The card is fully used meanwhile. You can stop at any time and go on later",
+    if (!mend) hdp_bullet("%s", UI_TR("The card is fully used meanwhile. You can stop at any time and resume later",
                                   "A placa fica toda ocupada. Dá para parar a qualquer momento e continuar depois"));
     ImGui::Spacing();
     if (!room) ImGui::TextColored(ImVec4(0.94f, 0.43f, 0.35f, 1), UI_TR("Not enough space on this drive: %s GB are needed.", "Falta espaço neste disco: são necessários %s GB."), hdp_num(need).c_str());
@@ -746,7 +758,7 @@ static void hdp_question(float s) {
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 10 * s));
     ImGui::BeginDisabled(!room);
-    if (ImGui::Button(!bytes ? UI_TR("Make it", "Fazer") : UI_TR("Download and make it", "Baixar e fazer"), ImVec2(320 * s, 44 * s))) {
+    if (ImGui::Button(!bytes ? mend ? UI_TR("Repair", "Reparar") : UI_TR("Make it", "Fazer") : mend ? UI_TR("Download and repair", "Baixar e reparar") : UI_TR("Download and make it", "Baixar e fazer"), ImVec2(320 * s, 44 * s))) {
         hdp_start(false);
         g_hdp_cursor = true;
         ImGui::CloseCurrentPopup();
@@ -874,11 +886,12 @@ void hdpack_rows(bool in_game) {
     if (busy) label = g_hdp_now == HDP_REMOVE ? UI_TR("Make the HD pack", "Fazer o pacote HD") : UI_TR("Stop making the HD pack", "Parar de fazer o pacote HD"), value = hdp_doing(true);
     else if (redo) label = st.lower ? UI_TR("Make it again as Great", "Refazer como Ótima") : UI_TR("Make the city again", "Refazer a cidade"), value = UI_TR("Ready", "Pronto");
     else if (have && bad.empty()) label = UI_TR("Make the HD pack", "Fazer o pacote HD"), value = UI_TR("Ready", "Pronto");
-    else if (part) snprintf(b, sizeof b, "%d%%", st.pct), label = UI_TR("Go on making the HD pack", "Continuar o pacote HD"), value = b;
+    else if (plan.mend) label = UI_TR("Repair the HD pack", "Reparar o pacote HD"), value = UI_TR("Needed", "Necessário"), opt_warn_next();
+    else if (part) snprintf(b, sizeof b, "%d%%", st.pct), label = UI_TR("Resume making the HD pack", "Continuar o pacote HD"), value = b;
     else snprintf(b, sizeof b, "%s", g_hdp_want ? "8 GB" : UI_TR("2.4 GB", "2,4 GB")), label = UI_TR("Make the HD pack", "Fazer o pacote HD"), value = b;
     if (!bad.empty()) value = say.err == HDE_BUSY ? UI_TR("In use", "Em uso") : say.err == HDE_LEFT ? UI_TR("Removed", "Removido") : UI_TR("Failed", "Falhou"), opt_warn_next();
     if (busy)
-        d = UI_TR("Stops it. What is made stays, and it goes on from there the next time. Play stops it as well.",
+        d = UI_TR("Stops it. What is made stays, and it resumes from there the next time. Play stops it as well.",
                   "Para agora. O que já foi feito fica, e da próxima vez continua daí. Jogar também para.");
     else if (have && bad.empty() && !no) {
         snprintf(b, sizeof b, st.failed ? UI_TR("Ready: %lld textures. You see them when you press Play. %lld could not be made and stay the game's own.",
@@ -900,14 +913,20 @@ void hdpack_rows(bool in_game) {
                                         "Isto refaz essas, se agora der. Antes, você confirma."), st.other);
             d += b;
         }
+    } else if (plan.mend) {
+        snprintf(b, sizeof b, UI_TR("An older version made %d small textures of the pack wrong, or they are missing. They are for the colours of the "
+                                    "moves in battles and the rings on the map. This makes only these again, in about a minute. You are asked first.",
+                                    "Uma versão anterior fez %d texturas pequenas do pacote erradas, ou elas faltam. São das cores dos golpes nas "
+                                    "batalhas e dos anéis no mapa. Isto refaz só essas, em cerca de um minuto. Antes, você confirma."), st.wrong);
+        d = b;
     } else {
         snprintf(b, sizeof b, UI_TR("Makes the pack on this PC, from your own game files: %s with a fast graphics card. You are asked first.",
                                     "Faz o pacote neste PC, com seus próprios arquivos do jogo: %s com uma placa de vídeo rápida. Antes, você confirma."), hdp_time(g_hdp_want, g_hdp_good));
         d = b;
         if (plan.redo)
-            d += UI_TR(" It goes on from what is made already, but what was made in good quality is made again in great quality.",
+            d += UI_TR(" It resumes from what is made already, but what was made in good quality is made again in great quality.",
                        " Continua do que já foi feito, mas o que foi feito em qualidade boa é refeito em qualidade ótima.");
-        else if (part) d += UI_TR(" What is made already stays: it goes on from there.", " O que já foi feito fica: continua daí.");
+        else if (part) d += UI_TR(" What is made already stays: it resumes from there.", " O que já foi feito fica: continua daí.");
     }
     d += cost;
     if (no || st.foreign || g_hdp_now == HDP_REMOVE || (have && !redo && !busy && bad.empty())) opt_disable_next();
@@ -920,7 +939,11 @@ void hdpack_rows(bool in_game) {
     static bool ask, ask_rm;
     if (opt_action(label.c_str(), value.c_str(), d.c_str())) {
         if (busy) g_hdp_stop = true;
-        else ask = true, g_hdp_redo = plan.redo;
+        else {
+            ask = true;
+            if (plan.mend) g_hdp_run = {st.what == 1, !st.great, false, st.langs};
+            else g_hdp_run = {g_hdp_want == 1, g_hdp_good == 1, plan.redo, hdp_lang()};
+        }
     }
     on = opt_focused_row() == opt_row_count() - 1;
     if (busy) note = hdp_doing(false) + (st.plain ? UI_TR(" The city's own model could not be downloaded, so Real-ESRGAN's is used.",

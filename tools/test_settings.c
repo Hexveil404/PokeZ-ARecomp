@@ -45,6 +45,13 @@ int main(int argc, char **argv) {
         assert(g_settings.upscaler == UPSCALE_SHARP);
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "upscaling")) {  // temporal_aa and Intel XeSS's own quality
+        settings_load();
+        assert(g_settings.taa == atoi(argv[2]) && g_settings.xess_render == atoi(argv[3]));
+        assert(g_settings.taa_render == 67 && g_settings.dlss_render == 50);
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names
         settings_load();
         assert(g_settings.tunic.pick == 3);                                          // Yellow (older tunic) -> Gold

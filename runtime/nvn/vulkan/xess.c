@@ -71,31 +71,75 @@ XESS_FUNCTIONS(F)
 #undef F
 
 // The feature structures known here: a chain of the library's is read by them, and ours compared with it. (All are a header
-// and then VkBool32s; one of a kind not listed can't be read.)
+// and then VkBool32s. One that isn't listed is handed on as it is: hand_on.) Vulkan's own first: is_core
 #define FEATURES(S) \
-    S(VkPhysicalDeviceFeatures2, PHYSICAL_DEVICE_FEATURES_2, features.robustBufferAccess, features.inheritedQueries) \
-    S(VkPhysicalDeviceVulkan11Features, PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, storageBuffer16BitAccess, shaderDrawParameters) \
-    S(VkPhysicalDeviceVulkan12Features, PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, samplerMirrorClampToEdge, subgroupBroadcastDynamicId) \
-    S(VkPhysicalDeviceVulkan13Features, PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, robustImageAccess, maintenance4) \
-    S(VkPhysicalDevice16BitStorageFeatures, PHYSICAL_DEVICE_16BIT_STORAGE_FEATURES, storageBuffer16BitAccess, storageInputOutput16) \
-    S(VkPhysicalDevice8BitStorageFeatures, PHYSICAL_DEVICE_8BIT_STORAGE_FEATURES, storageBuffer8BitAccess, storagePushConstant8) \
-    S(VkPhysicalDeviceShaderAtomicInt64Features, PHYSICAL_DEVICE_SHADER_ATOMIC_INT64_FEATURES, shaderBufferInt64Atomics, shaderSharedInt64Atomics) \
-    S(VkPhysicalDeviceDescriptorIndexingFeatures, PHYSICAL_DEVICE_DESCRIPTOR_INDEXING_FEATURES, shaderInputAttachmentArrayDynamicIndexing, runtimeDescriptorArray) \
-    S(VkPhysicalDeviceScalarBlockLayoutFeatures, PHYSICAL_DEVICE_SCALAR_BLOCK_LAYOUT_FEATURES, scalarBlockLayout, scalarBlockLayout) \
-    S(VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures, PHYSICAL_DEVICE_SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES, shaderSubgroupExtendedTypes, shaderSubgroupExtendedTypes) \
-    S(VkPhysicalDeviceTimelineSemaphoreFeatures, PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES, timelineSemaphore, timelineSemaphore) \
-    S(VkPhysicalDeviceBufferDeviceAddressFeatures, PHYSICAL_DEVICE_BUFFER_DEVICE_ADDRESS_FEATURES, bufferDeviceAddress, bufferDeviceAddressMultiDevice) \
-    S(VkPhysicalDeviceVulkanMemoryModelFeatures, PHYSICAL_DEVICE_VULKAN_MEMORY_MODEL_FEATURES, vulkanMemoryModel, vulkanMemoryModelAvailabilityVisibilityChains) \
-    S(VkPhysicalDeviceSynchronization2Features, PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES, synchronization2, synchronization2) \
-    S(VkPhysicalDeviceMaintenance4Features, PHYSICAL_DEVICE_MAINTENANCE_4_FEATURES, maintenance4, maintenance4) \
-    S(VkPhysicalDeviceShaderFloat16Int8Features, PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES, shaderFloat16, shaderInt8) \
-    S(VkPhysicalDeviceShaderIntegerDotProductFeatures, PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES, shaderIntegerDotProduct, shaderIntegerDotProduct) \
-    S(VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT, PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT, mutableDescriptorType, mutableDescriptorType) \
-    S(VkPhysicalDeviceSubgroupSizeControlFeatures, PHYSICAL_DEVICE_SUBGROUP_SIZE_CONTROL_FEATURES, subgroupSizeControl, computeFullSubgroups) \
-    S(VkPhysicalDeviceCooperativeMatrixFeaturesKHR, PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, cooperativeMatrix, cooperativeMatrixRobustBufferAccess) \
-    S(VkPhysicalDeviceShaderAtomicFloatFeaturesEXT, PHYSICAL_DEVICE_SHADER_ATOMIC_FLOAT_FEATURES_EXT, shaderBufferFloat32Atomics, sparseImageFloat32AtomicAdd) \
-    S(VkPhysicalDeviceRobustness2FeaturesEXT, PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, robustBufferAccess2, nullDescriptor) \
-    S(VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR, PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR, computeDerivativeGroupQuads, computeDerivativeGroupLinear)
+    S(VkPhysicalDeviceFeatures2, FEATURES_2, features.robustBufferAccess, features.inheritedQueries) \
+    S(VkPhysicalDeviceVulkan11Features, VULKAN_1_1_FEATURES, storageBuffer16BitAccess, shaderDrawParameters) \
+    S(VkPhysicalDeviceVulkan12Features, VULKAN_1_2_FEATURES, samplerMirrorClampToEdge, subgroupBroadcastDynamicId) \
+    S(VkPhysicalDeviceVulkan13Features, VULKAN_1_3_FEATURES, robustImageAccess, maintenance4) \
+    S(VkPhysicalDeviceVulkan14Features, VULKAN_1_4_FEATURES, globalPriorityQuery, pushDescriptor) \
+    S(VkPhysicalDevice16BitStorageFeatures, 16BIT_STORAGE_FEATURES, storageBuffer16BitAccess, storageInputOutput16) \
+    S(VkPhysicalDeviceVariablePointersFeatures, VARIABLE_POINTERS_FEATURES, variablePointersStorageBuffer, variablePointers) \
+    S(VkPhysicalDeviceShaderDrawParametersFeatures, SHADER_DRAW_PARAMETERS_FEATURES, shaderDrawParameters, shaderDrawParameters) \
+    S(VkPhysicalDevice8BitStorageFeatures, 8BIT_STORAGE_FEATURES, storageBuffer8BitAccess, storagePushConstant8) \
+    S(VkPhysicalDeviceShaderAtomicInt64Features, SHADER_ATOMIC_INT64_FEATURES, shaderBufferInt64Atomics, shaderSharedInt64Atomics) \
+    S(VkPhysicalDeviceShaderFloat16Int8Features, SHADER_FLOAT16_INT8_FEATURES, shaderFloat16, shaderInt8) \
+    S(VkPhysicalDeviceDescriptorIndexingFeatures, DESCRIPTOR_INDEXING_FEATURES, shaderInputAttachmentArrayDynamicIndexing, runtimeDescriptorArray) \
+    S(VkPhysicalDeviceScalarBlockLayoutFeatures, SCALAR_BLOCK_LAYOUT_FEATURES, scalarBlockLayout, scalarBlockLayout) \
+    S(VkPhysicalDeviceUniformBufferStandardLayoutFeatures, UNIFORM_BUFFER_STANDARD_LAYOUT_FEATURES, uniformBufferStandardLayout, uniformBufferStandardLayout) \
+    S(VkPhysicalDeviceShaderSubgroupExtendedTypesFeatures, SHADER_SUBGROUP_EXTENDED_TYPES_FEATURES, shaderSubgroupExtendedTypes, shaderSubgroupExtendedTypes) \
+    S(VkPhysicalDeviceHostQueryResetFeatures, HOST_QUERY_RESET_FEATURES, hostQueryReset, hostQueryReset) \
+    S(VkPhysicalDeviceTimelineSemaphoreFeatures, TIMELINE_SEMAPHORE_FEATURES, timelineSemaphore, timelineSemaphore) \
+    S(VkPhysicalDeviceBufferDeviceAddressFeatures, BUFFER_DEVICE_ADDRESS_FEATURES, bufferDeviceAddress, bufferDeviceAddressMultiDevice) \
+    S(VkPhysicalDeviceVulkanMemoryModelFeatures, VULKAN_MEMORY_MODEL_FEATURES, vulkanMemoryModel, vulkanMemoryModelAvailabilityVisibilityChains) \
+    S(VkPhysicalDeviceImageRobustnessFeatures, IMAGE_ROBUSTNESS_FEATURES, robustImageAccess, robustImageAccess) \
+    S(VkPhysicalDeviceInlineUniformBlockFeatures, INLINE_UNIFORM_BLOCK_FEATURES, inlineUniformBlock, descriptorBindingInlineUniformBlockUpdateAfterBind) \
+    S(VkPhysicalDevicePipelineCreationCacheControlFeatures, PIPELINE_CREATION_CACHE_CONTROL_FEATURES, pipelineCreationCacheControl, pipelineCreationCacheControl) \
+    S(VkPhysicalDevicePrivateDataFeatures, PRIVATE_DATA_FEATURES, privateData, privateData) \
+    S(VkPhysicalDeviceShaderDemoteToHelperInvocationFeatures, SHADER_DEMOTE_TO_HELPER_INVOCATION_FEATURES, shaderDemoteToHelperInvocation, shaderDemoteToHelperInvocation) \
+    S(VkPhysicalDeviceShaderTerminateInvocationFeatures, SHADER_TERMINATE_INVOCATION_FEATURES, shaderTerminateInvocation, shaderTerminateInvocation) \
+    S(VkPhysicalDeviceSubgroupSizeControlFeatures, SUBGROUP_SIZE_CONTROL_FEATURES, subgroupSizeControl, computeFullSubgroups) \
+    S(VkPhysicalDeviceSynchronization2Features, SYNCHRONIZATION_2_FEATURES, synchronization2, synchronization2) \
+    S(VkPhysicalDeviceZeroInitializeWorkgroupMemoryFeatures, ZERO_INITIALIZE_WORKGROUP_MEMORY_FEATURES, shaderZeroInitializeWorkgroupMemory, shaderZeroInitializeWorkgroupMemory) \
+    S(VkPhysicalDeviceDynamicRenderingFeatures, DYNAMIC_RENDERING_FEATURES, dynamicRendering, dynamicRendering) \
+    S(VkPhysicalDeviceShaderIntegerDotProductFeatures, SHADER_INTEGER_DOT_PRODUCT_FEATURES, shaderIntegerDotProduct, shaderIntegerDotProduct) \
+    S(VkPhysicalDeviceMaintenance4Features, MAINTENANCE_4_FEATURES, maintenance4, maintenance4) \
+    S(VkPhysicalDeviceGlobalPriorityQueryFeatures, GLOBAL_PRIORITY_QUERY_FEATURES, globalPriorityQuery, globalPriorityQuery) \
+    S(VkPhysicalDeviceShaderSubgroupRotateFeatures, SHADER_SUBGROUP_ROTATE_FEATURES, shaderSubgroupRotate, shaderSubgroupRotateClustered) \
+    S(VkPhysicalDeviceShaderFloatControls2Features, SHADER_FLOAT_CONTROLS_2_FEATURES, shaderFloatControls2, shaderFloatControls2) \
+    S(VkPhysicalDeviceShaderExpectAssumeFeatures, SHADER_EXPECT_ASSUME_FEATURES, shaderExpectAssume, shaderExpectAssume) \
+    S(VkPhysicalDeviceMaintenance5Features, MAINTENANCE_5_FEATURES, maintenance5, maintenance5) \
+    S(VkPhysicalDeviceMaintenance6Features, MAINTENANCE_6_FEATURES, maintenance6, maintenance6) \
+    S(VkPhysicalDevicePipelineProtectedAccessFeatures, PIPELINE_PROTECTED_ACCESS_FEATURES, pipelineProtectedAccess, pipelineProtectedAccess) \
+    S(VkPhysicalDevicePipelineRobustnessFeatures, PIPELINE_ROBUSTNESS_FEATURES, pipelineRobustness, pipelineRobustness) \
+    S(VkPhysicalDeviceHostImageCopyFeatures, HOST_IMAGE_COPY_FEATURES, hostImageCopy, hostImageCopy) \
+    S(VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT, MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT, mutableDescriptorType, mutableDescriptorType) \
+    S(VkPhysicalDeviceCooperativeMatrixFeaturesKHR, COOPERATIVE_MATRIX_FEATURES_KHR, cooperativeMatrix, cooperativeMatrixRobustBufferAccess) \
+    S(VkPhysicalDeviceCooperativeMatrixFeaturesNV, COOPERATIVE_MATRIX_FEATURES_NV, cooperativeMatrix, cooperativeMatrixRobustBufferAccess) \
+    S(VkPhysicalDeviceCooperativeMatrix2FeaturesNV, COOPERATIVE_MATRIX_2_FEATURES_NV, cooperativeMatrixWorkgroupScope, cooperativeMatrixBlockLoads) \
+    S(VkPhysicalDeviceCooperativeVectorFeaturesNV, COOPERATIVE_VECTOR_FEATURES_NV, cooperativeVector, cooperativeVectorTraining) \
+    S(VkPhysicalDeviceShaderFloat8FeaturesEXT, SHADER_FLOAT8_FEATURES_EXT, shaderFloat8, shaderFloat8CooperativeMatrix) \
+    S(VkPhysicalDeviceShaderBfloat16FeaturesKHR, SHADER_BFLOAT16_FEATURES_KHR, shaderBFloat16Type, shaderBFloat16CooperativeMatrix) \
+    S(VkPhysicalDeviceShaderReplicatedCompositesFeaturesEXT, SHADER_REPLICATED_COMPOSITES_FEATURES_EXT, shaderReplicatedComposites, shaderReplicatedComposites) \
+    S(VkPhysicalDeviceShaderAtomicFloatFeaturesEXT, SHADER_ATOMIC_FLOAT_FEATURES_EXT, shaderBufferFloat32Atomics, sparseImageFloat32AtomicAdd) \
+    S(VkPhysicalDeviceShaderAtomicFloat2FeaturesEXT, SHADER_ATOMIC_FLOAT_2_FEATURES_EXT, shaderBufferFloat16Atomics, sparseImageFloat32AtomicMinMax) \
+    S(VkPhysicalDeviceShaderImageAtomicInt64FeaturesEXT, SHADER_IMAGE_ATOMIC_INT64_FEATURES_EXT, shaderImageInt64Atomics, sparseImageInt64Atomics) \
+    S(VkPhysicalDeviceShaderIntegerFunctions2FeaturesINTEL, SHADER_INTEGER_FUNCTIONS_2_FEATURES_INTEL, shaderIntegerFunctions2, shaderIntegerFunctions2) \
+    S(VkPhysicalDeviceShaderSubgroupUniformControlFlowFeaturesKHR, SHADER_SUBGROUP_UNIFORM_CONTROL_FLOW_FEATURES_KHR, shaderSubgroupUniformControlFlow, shaderSubgroupUniformControlFlow) \
+    S(VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR, SHADER_MAXIMAL_RECONVERGENCE_FEATURES_KHR, shaderMaximalReconvergence, shaderMaximalReconvergence) \
+    S(VkPhysicalDeviceShaderQuadControlFeaturesKHR, SHADER_QUAD_CONTROL_FEATURES_KHR, shaderQuadControl, shaderQuadControl) \
+    S(VkPhysicalDeviceShaderClockFeaturesKHR, SHADER_CLOCK_FEATURES_KHR, shaderSubgroupClock, shaderDeviceClock) \
+    S(VkPhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR, WORKGROUP_MEMORY_EXPLICIT_LAYOUT_FEATURES_KHR, workgroupMemoryExplicitLayout, workgroupMemoryExplicitLayout16BitAccess) \
+    S(VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR, COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR, computeDerivativeGroupQuads, computeDerivativeGroupLinear) \
+    S(VkPhysicalDeviceRobustness2FeaturesEXT, ROBUSTNESS_2_FEATURES_EXT, robustBufferAccess2, nullDescriptor) \
+    S(VkPhysicalDeviceDescriptorBufferFeaturesEXT, DESCRIPTOR_BUFFER_FEATURES_EXT, descriptorBuffer, descriptorBufferPushDescriptors) \
+    S(VkPhysicalDeviceTexelBufferAlignmentFeaturesEXT, TEXEL_BUFFER_ALIGNMENT_FEATURES_EXT, texelBufferAlignment, texelBufferAlignment) \
+    S(VkPhysicalDeviceMemoryPriorityFeaturesEXT, MEMORY_PRIORITY_FEATURES_EXT, memoryPriority, memoryPriority) \
+    S(VkPhysicalDevicePageableDeviceLocalMemoryFeaturesEXT, PAGEABLE_DEVICE_LOCAL_MEMORY_FEATURES_EXT, pageableDeviceLocalMemory, pageableDeviceLocalMemory) \
+    S(VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR, PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, pipelineExecutableInfo, pipelineExecutableInfo) \
+    S(VkPhysicalDevicePipelineBinaryFeaturesKHR, PIPELINE_BINARY_FEATURES_KHR, pipelineBinaries, pipelineBinaries) \
+    S(VkPhysicalDeviceShaderModuleIdentifierFeaturesEXT, SHADER_MODULE_IDENTIFIER_FEATURES_EXT, shaderModuleIdentifier, shaderModuleIdentifier) \
+    S(VkPhysicalDeviceShaderObjectFeaturesEXT, SHADER_OBJECT_FEATURES_EXT, shaderObject, shaderObject)
 #define S(type, st, a, b) K_##type,
 enum { FEATURES(S) N_KNOWN };
 #undef S
@@ -106,7 +150,7 @@ typedef union {
 #undef S
 } Features;
 static const struct { VkStructureType t; const char *name; size_t first; int n; } known[N_KNOWN] = {
-#define S(type, st, a, b) {VK_STRUCTURE_TYPE_##st, #type, offsetof(type, a), (int)((offsetof(type, b) - offsetof(type, a)) / sizeof(VkBool32)) + 1},
+#define S(type, st, a, b) {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_##st, #type, offsetof(type, a), (int)((offsetof(type, b) - offsetof(type, a)) / sizeof(VkBool32)) + 1},
     FEATURES(S)
 #undef S
 };
@@ -138,6 +182,9 @@ static struct {
     uint32_t n_ext;
     Features on[N_KNOWN];
     void *chain;  // (through them)
+    struct { VkStructureType t; VkBaseOutStructure *s, *next; } odd[16];  // kinds of features not known here, that went into it
+    int n_odd;
+    VkPhysicalDeviceFeatures2 *f;  // (while it is made)
 } X;
 
 extern unsigned vk_taa_settings_key(void);  // (exec.c)
@@ -280,25 +327,51 @@ static void offered(VkPhysicalDevice phys, int k, Features *out) {
     VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = out};
     vkGetPhysicalDeviceFeatures2(phys, k == K_VkPhysicalDeviceFeatures2 ? &out->u_VkPhysicalDeviceFeatures2 : &q);
 }
-// The small structures whose features Vulkan 1.1, 1.2 and 1.3 have among their own, in the same order from `first` on
+// The small structures whose features Vulkan 1.1 to 1.4 have among their own, in the same order from `first` on
 // (a chain with one of those mustn't have the small one as well)
 static const struct { int k, core; size_t first; } in_core[] = {
 #define C(small, v, a) {K_VkPhysicalDevice##small##Features, K_VkPhysicalDeviceVulkan##v##Features, offsetof(VkPhysicalDeviceVulkan##v##Features, a)}
-    C(16BitStorage, 11, storageBuffer16BitAccess), C(8BitStorage, 12, storageBuffer8BitAccess), C(ShaderAtomicInt64, 12, shaderBufferInt64Atomics),
+    C(16BitStorage, 11, storageBuffer16BitAccess), C(VariablePointers, 11, variablePointersStorageBuffer),
+    C(ShaderDrawParameters, 11, shaderDrawParameters), C(8BitStorage, 12, storageBuffer8BitAccess),
+    C(ShaderAtomicInt64, 12, shaderBufferInt64Atomics), C(ShaderFloat16Int8, 12, shaderFloat16),
     C(DescriptorIndexing, 12, shaderInputAttachmentArrayDynamicIndexing), C(ScalarBlockLayout, 12, scalarBlockLayout),
-    C(ShaderSubgroupExtendedTypes, 12, shaderSubgroupExtendedTypes), C(TimelineSemaphore, 12, timelineSemaphore),
-    C(BufferDeviceAddress, 12, bufferDeviceAddress), C(VulkanMemoryModel, 12, vulkanMemoryModel), C(ShaderFloat16Int8, 12, shaderFloat16),
-    C(ShaderIntegerDotProduct, 13, shaderIntegerDotProduct), C(SubgroupSizeControl, 13, subgroupSizeControl),
-    C(Synchronization2, 13, synchronization2), C(Maintenance4, 13, maintenance4),
+    C(UniformBufferStandardLayout, 12, uniformBufferStandardLayout),
+    C(ShaderSubgroupExtendedTypes, 12, shaderSubgroupExtendedTypes), C(HostQueryReset, 12, hostQueryReset),
+    C(TimelineSemaphore, 12, timelineSemaphore), C(BufferDeviceAddress, 12, bufferDeviceAddress),
+    C(VulkanMemoryModel, 12, vulkanMemoryModel), C(ImageRobustness, 13, robustImageAccess),
+    C(InlineUniformBlock, 13, inlineUniformBlock), C(PipelineCreationCacheControl, 13, pipelineCreationCacheControl),
+    C(PrivateData, 13, privateData), C(ShaderDemoteToHelperInvocation, 13, shaderDemoteToHelperInvocation),
+    C(ShaderTerminateInvocation, 13, shaderTerminateInvocation), C(SubgroupSizeControl, 13, subgroupSizeControl),
+    C(Synchronization2, 13, synchronization2), C(ZeroInitializeWorkgroupMemory, 13, shaderZeroInitializeWorkgroupMemory),
+    C(DynamicRendering, 13, dynamicRendering), C(ShaderIntegerDotProduct, 13, shaderIntegerDotProduct),
+    C(Maintenance4, 13, maintenance4), C(GlobalPriorityQuery, 14, globalPriorityQuery),
+    C(ShaderSubgroupRotate, 14, shaderSubgroupRotate), C(ShaderFloatControls2, 14, shaderFloatControls2),
+    C(ShaderExpectAssume, 14, shaderExpectAssume), C(Maintenance5, 14, maintenance5), C(Maintenance6, 14, maintenance6),
+    C(PipelineProtectedAccess, 14, pipelineProtectedAccess), C(PipelineRobustness, 14, pipelineRobustness),
+    C(HostImageCopy, 14, hostImageCopy),
 #undef C
 };
+enum { N_IN_CORE = sizeof in_core / sizeof *in_core };
+static bool is_core(int k) { return k <= K_VkPhysicalDeviceVulkan14Features; }
+// Feature i of a core structure as the small one has it; false: none has
+static bool as_small(int *k, int *i) {
+    const size_t at = known[*k].first + (size_t)*i * sizeof(VkBool32);
+    for (int c = 0; c < N_IN_CORE; c++) {
+        const int n = known[in_core[c].k].n;
+        if (in_core[c].core != *k || at < in_core[c].first || at >= in_core[c].first + (size_t)n * sizeof(VkBool32)) continue;
+        *i = (int)((at - in_core[c].first) / sizeof(VkBool32)), *k = in_core[c].k;
+        return true;
+    }
+    return false;
+}
 // Where feature i of structure k is in a chain
 static VkBool32 *place(void *chain, int k, int i) {
-    for (size_t c = 0; c < sizeof in_core / sizeof *in_core; c++) {
+    for (int c = 0; c < N_IN_CORE; c++) {
         void *s = in_core[c].k == k ? in_chain(chain, known[in_core[c].core].t) : NULL;
         if (s) return (VkBool32 *)((char *)s + in_core[c].first) + i;
     }
     void *s = in_chain(chain, known[k].t);
+    if (!s && is_core(k) && as_small(&k, &i)) s = in_chain(chain, known[k].t);  // (a device made the way of an older Vulkan)
     return s ? bools(k, s) + i : NULL;
 }
 // Turns feature i of structure k on in f's chain, where the GPU has it
@@ -309,11 +382,31 @@ static void turn_on(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, int k, 
     if (!bools(k, &can)[i]) return;
     VkBool32 *b = place(f, k, i);
     if (!b) {
-        if (k <= K_VkPhysicalDeviceVulkan13Features) return;  // (a Vulkan version the device isn't made for)
+        if (is_core(k) && !as_small(&k, &i)) return;  // (only in a Vulkan version the device isn't made for)
         own[k].head.sType = known[k].t, own[k].head.pNext = f->pNext, f->pNext = &own[k];
         b = bools(k, &own[k]) + i;
     }
     *b = VK_TRUE;
+}
+// A structure of a kind not known here (a newer library's) goes into the device's chain as the library gave it: its head is
+// all that is read or changed of it, and only until the device is made (put_back)
+static void hand_on(VkPhysicalDeviceFeatures2 *f, VkBaseOutStructure *s) {
+    const int n = X.n_odd;
+    if (n >= (int)(sizeof X.odd / sizeof *X.odd)) { LOG("[xess] no room for features of the kind %d\n", (int)s->sType); return; }
+    LOG("[xess] asks for features of a kind not known here (structure %d): handed on\n", (int)s->sType);
+    X.odd[n].t = s->sType, X.n_odd++;
+    if (in_chain(f, s->sType)) return;  // (one of ours already, for something else)
+    X.odd[n].s = s, X.odd[n].next = s->pNext;
+    s->pNext = f->pNext, f->pNext = (void *)s;
+    X.f = f;
+}
+static void put_back(void) {
+    for (int i = X.n_odd - 1; i >= 0; i--) {
+        VkBaseOutStructure *s = X.odd[i].s;
+        for (VkBaseOutStructure *p = s ? (void *)X.f : NULL; p; p = p->pNext) if (p->pNext == s) p->pNext = s->pNext;
+        if (s) s->pNext = X.odd[i].next;
+        X.odd[i].s = NULL;
+    }
 }
 
 void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhysicalDeviceVulkan13Features *f13) {
@@ -323,14 +416,25 @@ void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhy
     turn_on(phys, f, K_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT, 0);
     void *want = NULL;
     if (!X.asked || X.VKGetRequiredDeviceFeatures(g_vk.inst, phys, &want) < 0) { X.asked = false; return; }
-    for (VkBaseOutStructure *s = want; s; s = s->pNext) {
+    for (VkBaseOutStructure *s = want, *next; s; s = next) {
         const int k = known_at(s->sType);
+        next = s->pNext;
+        if (k < 0) hand_on(f, s);
         for (int i = 0; k >= 0 && i < known[k].n; i++) if (bools(k, s)[i]) turn_on(phys, f, k, i);
     }
 }
 
+bool vk_xess_refused(void) {
+    if (!X.n_odd) return false;
+    LOG("[xess] the GPU's driver refuses the device: again without the %d kinds of features not known here\n", X.n_odd);
+    put_back();
+    X.n_odd = 0;
+    return true;
+}
+
 void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const VkDeviceCreateInfo *ci) {
     X.inst = inst, X.phys = phys, X.dev = dev;
+    put_back();
     for (uint32_t i = 0; i < ci->enabledExtensionCount && X.n_ext < 64; i++)
         snprintf(X.ext[X.n_ext++], sizeof X.ext[0], "%s", ci->ppEnabledExtensionNames[i]);
     // (a copy of the chain, so that a library loaded later can be compared with it)
@@ -345,8 +449,9 @@ void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const 
     if (X.ready) LOG("[xess] libxess.dll is there: the device is made ready for it%s\n", X.asked ? ", with what it asks for" : "");
 }
 
-// What the library asks for against what is on. Something the GPU lacks: it can't run here. Something only not turned on
-// (the file came after the start, or a newer library asks for more than is known): a restart does it
+// What the library asks for against what is on. Something the GPU lacks: it can't run here. Something only not turned on: a
+// restart does it, if the library wasn't asked before the device was made (the file or the choice came later). It was: then
+// the library asks for what this program can't give it, a newer one's features for example
 static bool device_fits(void) {
     int off = 0, lacks = 0, asks = 0;
     uint32_t n = 0, api = 0, nh = 0;
@@ -375,7 +480,13 @@ static bool device_fits(void) {
     if (r < 0) return LOG("[xess] this GPU or driver is refused (%d)\n", r), fail(XESS_WHY_CARD, r);
     for (VkBaseOutStructure *s = want; s; s = s->pNext) {
         const int k = known_at(s->sType);
-        if (k < 0) { LOG("[xess] asks for features of a kind not known here (structure %d)\n", (int)s->sType), lacks++; continue; }
+        if (k < 0) {
+            bool on = false;
+            for (int i = 0; i < X.n_odd && !on; i++) on = X.odd[i].t == s->sType;
+            LOG("[xess] asks for features of a kind not known here (structure %d): %s\n", (int)s->sType, on ? "handed on" : "not on");
+            asks++, off += !on;
+            continue;
+        }
         Features can;
         offered(X.phys, k, &can);
         for (int i = 0; i < known[k].n; i++) {
@@ -388,8 +499,8 @@ static bool device_fits(void) {
         }
     }
     LOG("[xess] asks for %d extensions and features: %d not on, %d not there\n", asks, off, lacks);
-    if (lacks || (off && X.asked)) return fail(XESS_WHY_CARD, 0);
-    return off ? fail(XESS_WHY_RESTART, 0) : true;
+    if (lacks) return fail(XESS_WHY_CARD, 0);
+    return off ? fail(X.asked ? XESS_WHY_UNKNOWN : XESS_WHY_RESTART, 0) : true;
 }
 
 // The library reads its shaders' layouts with Direct3D 12's own code, also on Vulkan. This program names a D3D12Core.dll of
@@ -587,6 +698,7 @@ void vk_xess_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
     (void)inst, (void)phys, (void)have, (void)nh, (void)ext, (void)n, (void)cap;
 }
 void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhysicalDeviceVulkan13Features *f13) { (void)phys, (void)f, (void)f13; }
+bool vk_xess_refused(void) { return false; }
 void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const VkDeviceCreateInfo *ci) { (void)inst, (void)phys, (void)dev, (void)ci; }
 int vk_xess_state(void) { return XESS_FAILED; }
 void vk_xess_frame(bool chosen) { (void)chosen; }

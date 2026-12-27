@@ -18,7 +18,7 @@ static double video_native(double *w, double *h) {
 static bool upscaling_on(bool in_game) {
     if (in_game) return vk_taa_upscaling();
     return g_settings.upscaler == UPSCALE_DLSS ||
-           (g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA && g_settings.taa_render < 100);
+           (g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA && (g_settings.taa == TAA_XESS ? g_settings.xess_render : g_settings.taa_render) < 100);
 }
 #else
 static bool upscaling_on(bool) { return false; }
@@ -87,12 +87,13 @@ static void rows_upscaling(bool in_game, bool la) {
     (void)in_game;
 #ifndef __APPLE__
     if (la) return;
-    enum { U_OFF, U_FSR2, U_FSR3, U_FSR4, U_DLSS };
+    enum { U_OFF, U_FSR2, U_FSR3, U_FSR4, U_DLSS, U_XESS };
     // DLSS at its full size is DLAA: temporal_aa = dlaa with another upscaler (exec.c taa_kind), DLSS below that upscaler = dlss
     const int now = g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA ? U_DLSS
-                  : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3 : g_settings.taa == TAA_FSR4 ? U_FSR4 : U_OFF;
-    const char *names[5];
-    int kind[5], n = 0, cur = 0;
+                  : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3 : g_settings.taa == TAA_FSR4 ? U_FSR4
+                  : g_settings.taa == TAA_XESS ? U_XESS : U_OFF;
+    const char *names[6];
+    int kind[6], n = 0, cur = 0;
     auto add = [&](int k, const char *name) { if (k == now) cur = n; names[n] = name, kind[n++] = k; };
     add(U_OFF, TR("Off", "Desligado"));
     add(U_FSR2, "AMD FSR 2");
@@ -106,15 +107,25 @@ static void rows_upscaling(bool in_game, bool la) {
     if (now == U_FSR4) cur = 2;  // (an ini from Linux: FSR 3.1 runs for it here)
 #endif
     if (now == U_DLSS || nvidia_offered()) add(U_DLSS, "NVIDIA DLSS");
+#ifdef _WIN32
+    add(U_XESS, "Intel XeSS");
+#define XESS_HELP(t) t
+#else
+    if (now == U_XESS) add(U_XESS, "Intel XeSS");  // (an ini from Windows: Intel has no library for this system, FSR runs for it)
+#define XESS_HELP(t)
+#endif
     if (opt_choice("Upscaling", &cur, names, n, 0,
                    TR("Draws the 3D world smaller and rebuilds a sharp picture from several frames, for more FPS. It also "
                       "smooths edges, so fences, leaves and thin lines stop flickering. The HUD stays sharp. FSR works on "
                       "every graphics card, and 3.1 leaves fewer trails behind moving things than 2. DLSS needs an NVIDIA "
-                      "RTX card. Off: the game's own, simpler smoothing.\nChoose how small under Upscaling quality.",
+                      "RTX card. " XESS_HELP("XeSS works on many newer cards of any brand and needs Intel's libxess.dll next to "
+                      "lasrecomp.exe. ") "Off: the game's own, simpler smoothing.\nChoose how small under Upscaling quality.",
                       "Desenha o mundo 3D menor e reconstrói uma imagem nítida a partir de vários quadros, para mais FPS. "
                       "Também suaviza as bordas, então grades, folhas e linhas finas param de tremular. O HUD fica nítido. "
                       "O FSR funciona em qualquer placa de vídeo, e o 3.1 deixa menos rastros atrás de coisas em movimento "
-                      "do que o 2. O DLSS precisa de uma placa NVIDIA RTX. Desligado: a suavização do próprio jogo, mais "
+                      "do que o 2. O DLSS precisa de uma placa NVIDIA RTX. "
+                      XESS_HELP("O XeSS funciona em muitas placas mais novas de qualquer marca e precisa do libxess.dll da Intel ao "
+                      "lado do lasrecomp.exe. ") "Desligado: a suavização do próprio jogo, mais "
                       "simples.\nEscolha o quanto em Modo do upscaling."))) {
         const int k = kind[cur];
         if (k == U_DLSS) g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
@@ -122,7 +133,8 @@ static void rows_upscaling(bool in_game, bool la) {
             if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
             if (now != k && (now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA)) && g_settings.taa_render == 100)
                 g_settings.taa_render = 67;  // (turned on for FPS: Quality, not Native AA)
-            g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : TAA_GAME;
+            if (k == U_XESS && now == U_OFF && g_settings.xess_render == 100) g_settings.xess_render = 59;
+            g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : k == U_XESS ? TAA_XESS : TAA_GAME;
         }
     }
     const int k = kind[cur];
@@ -133,7 +145,11 @@ static void rows_upscaling(bool in_game, bool la) {
     else if (k == U_DLSS && !vk_dlaa_available()) dlss_note(dlaa);
 #ifdef _WIN32
     else if (k == U_FSR3) fsr3_note();
+    else if (k == U_XESS) xess_note();
 #else
+    else if (k == U_XESS)
+        opt_note(TR("XeSS isn't running (FSR is used). Intel has it for Windows only.",
+                    "O XeSS não está ativo (o FSR é usado). A Intel só o oferece para Windows."));
     else if (k == U_FSR3 && !vk_fsr3_available())
         opt_note(TR("FSR 3.1 isn't running (FSR 2 is used). This card or driver didn't start it.",
                     "O FSR 3.1 não está ativo (o FSR 2 é usado). Esta placa ou driver não o iniciou."));
@@ -145,22 +161,30 @@ static void rows_upscaling(bool in_game, bool la) {
                     "shader float8."));
 #endif
 
-    // The share of the Resolution it is drawn at (exec.c vk_taa_render_share), by AMD's and NVIDIA's own names
+    // The share of the Resolution it is drawn at (exec.c vk_taa_render_share), by AMD's, NVIDIA's and Intel's own names
+    // (Intel's are one step off the others': what they call Quality, 1.5 times, is its Ultra Quality)
     static const int fsr_pct[] = {100, 67, 59, 50}, dlss_pct[] = {100, 67, 58, 50, 33};
     const char *mode[] = {TR("Native AA", "AA nativo"), TR("Quality", "Qualidade"), TR("Balanced", "Equilibrado"),
                           TR("Performance", "Desempenho"), TR("Ultra Performance", "Ultra desempenho")};
-    const int *pct = k == U_DLSS ? dlss_pct : fsr_pct, np = k == U_DLSS ? 5 : 4;
-    int share = k == U_DLSS ? (dlaa ? 100 : g_settings.dlss_render) : g_settings.taa_render, q = k == U_DLSS && !dlaa ? 1 : 0;
+    const char *xess_mode_names[XESS_MODES] = {mode[0], TR("Ultra Quality Plus", "Ultra qualidade Plus"), TR("Ultra Quality", "Ultra qualidade"),
+                                               mode[1], mode[2], mode[3], mode[4]};
+    int xess_pct[XESS_MODES];
+    for (int i = 0; i < XESS_MODES; i++) xess_pct[i] = xess_modes[i].pct;
+    const bool xess = k == U_XESS;
+    const char *const *name = xess ? xess_mode_names : mode;
+    const int *pct = xess ? xess_pct : k == U_DLSS ? dlss_pct : fsr_pct, np = xess ? XESS_MODES : k == U_DLSS ? 5 : 4;
+    int share = xess ? g_settings.xess_render : k == U_DLSS ? (dlaa ? 100 : g_settings.dlss_render) : g_settings.taa_render, q = k == U_DLSS && !dlaa ? 1 : 0;
     for (int i = q; i < np; i++) if (abs(share - pct[i]) < abs(share - pct[q])) q = i;
-    char lb[5][64];
-    const char *qs[5];
+    char lb[XESS_MODES][64];
+    const char *qs[XESS_MODES];
     for (int i = 0; i < np; i++) {
         double w = 0, h = 0;
         output_scale_size(&w, &h);
         // (the sizes are of the Resolution chosen for upscaling: only right while it runs)
-        if (i && w > 0 && vk_taa_upscaling()) snprintf(lb[i], sizeof lb[i], "%s (%.0f x %.0f)", mode[i], w * pct[i] / 100, h * pct[i] / 100);
-        else if (i) snprintf(lb[i], sizeof lb[i], "%s (%d%%)", mode[i], pct[i]);
-        else snprintf(lb[i], sizeof lb[i], "%s", mode[i]);
+        const double part = xess ? xess_share(pct[i], (uint32_t)lround(w), (uint32_t)lround(h), 0) : pct[i] / 100.0;
+        if (i && w > 0 && vk_taa_upscaling()) snprintf(lb[i], sizeof lb[i], "%s (%.0f x %.0f)", name[i], w * part, h * part);
+        else if (i) snprintf(lb[i], sizeof lb[i], "%s (%d%%)", name[i], pct[i]);
+        else snprintf(lb[i], sizeof lb[i], "%s", name[i]);
         qs[i] = lb[i];
     }
     if (k == U_OFF) {  // (greyed out under Off, so that it is known to be there)
@@ -172,14 +196,23 @@ static void rows_upscaling(bool in_game, bool la) {
                       "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ligue o Upscaling antes."));
         return;
     }
-    if (opt_choice(TR("Upscaling quality", "Modo do upscaling"), &q, qs, np, 1,
+    if (opt_choice(TR("Upscaling quality", "Modo do upscaling"), &q, qs, np, xess ? 3 : 1,
+                   xess ? TR("How small the 3D world is drawn before Upscaling rebuilds it. Ultra Quality Plus is the sharpest that "
+                             "raises the FPS, Ultra Performance the fastest and blurriest. Intel's names are one step off: its "
+                             "Quality draws as small as Balanced with FSR and DLSS. Native AA doesn't draw smaller: it only "
+                             "smooths edges, and costs FPS.",
+                             "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ultra qualidade Plus é a "
+                             "mais nítida que aumenta o FPS, Ultra desempenho a mais rápida e borrada. Os nomes da Intel ficam um "
+                             "passo adiante: a Qualidade dela desenha tão pequeno quanto o Equilibrado do FSR e do DLSS. AA nativo "
+                             "não desenha menor: só suaviza as bordas, e custa FPS.") :
                    TR("How small the 3D world is drawn before Upscaling rebuilds it. Quality is the sharpest that raises the "
                       "FPS, Performance the fastest and blurriest. Native AA doesn't draw smaller: it only smooths edges, "
                       "and costs FPS (with DLSS this is DLAA).",
                       "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Qualidade é a mais nítida "
                       "que aumenta o FPS, Desempenho a mais rápida e borrada. AA nativo não desenha menor: só suaviza as "
                       "bordas, e custa FPS (no DLSS, é o DLAA)."), false)) {
-        if (k != U_DLSS) g_settings.taa_render = pct[q];
+        if (xess) g_settings.xess_render = pct[q];
+        else if (k != U_DLSS) g_settings.taa_render = pct[q];
         else {
             g_settings.upscaler_auto = false;
             if (q == 0) g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_DLAA;

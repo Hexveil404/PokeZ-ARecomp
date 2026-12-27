@@ -36,6 +36,25 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
+// ---- letters and pictures as wide as a backdrop (ui_panes.h), with the size of their image
+static void pictures(void) {
+    static const struct { const char *name; float x0, y0, x1, y1; unsigned w, h; bool picture; } c[] = {
+        {"a Rogue Mega Pokémon's name, green", -956, -623, 964, -143, 1920, 480, true},
+        {"the same, blue", -946, -622, 954, -142, 1920, 480, true},
+        {"a link battle's start", -1000, -326, 1000, 274, 500, 150, true},
+        {"a line behind a battle's VS", -2088, -493, 497, 748, 980, 444, true},  // (turned: 2.3 high)
+        {"a logo", -1061, -519, 1061, 519, 2600, 1300, true},
+        {"the title's glow", -171, -1411, 1989, 309, 256, 256, false},
+        {"the map's shade", -512, -1560, 1536, 488, 512, 512, false},
+        {"a backdrop", -962, -542, 962, 542, 1924, 1084, false},
+        {"a message's backing", -960, -540, 960, -160, 6, 380, false},
+        {"an icon", 300, 300, 400, 400, 200, 100, false},
+    };
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+        float lo[2] = {c[i].x0 / 960, c[i].y0 / 540}, hi[2] = {c[i].x1 / 960, c[i].y1 / 540};
+        if (ui_picture(lo, hi, c[i].w, c[i].h) != c[i].picture) printf("%s: taken for %s\n", c[i].name, c[i].picture ? "a backdrop" : "a picture"), bad++;
+    }
+}
 // ---- a pane drawn with the whole window as its viewport must land on the same pixels as in its box
 static void windows(void) {
     static const float size[][2] = {{1920, 1080}, {1280, 960}, {1280, 800}, {1680, 720}, {2560, 720}, {1500, 1000}, {1440, 720}};
@@ -216,6 +235,7 @@ static void run(const char *name, const Case *c, int n) {
 
 int main(void) {
     panels();
+    pictures();
     windows();
     // a battle's log, one to three rows: out in a wider window, in the middle of a taller one, wherever a new one pushes them
     for (float y = 0.2f; y <= 0.275f; y += 0.01f) {

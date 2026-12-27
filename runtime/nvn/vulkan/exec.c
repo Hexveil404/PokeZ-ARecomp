@@ -9740,7 +9740,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // images ending at an edge (a menu's title), or small pieces near it (the party's arrow glow, -0.992).
             float a = fmaxf(b_lo[0], -1), b = fminf(b_hi[0], 1);  // (the pane's part on the 16:9 screen)
             float wide = b_hi[0] - b_lo[0];
-            bool big = za_pane && wide >= 1.95f && wide <= 3.6f;
+            // (nor letters: a Rogue Mega Evolved Pokémon's name was a third too wide at 21:9, its blue layer beside the others)
+            bool picture = za_pane && pr->fi->ntex && ui_picture(b_lo, b_hi, tex_wh[1][0][0], tex_wh[1][0][1]);
+            bool big = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
             bool plain = za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
             bool at_r = (big && b_hi[0] >= 0.99f) || (plain && fabsf(b_hi[0] - 1) < 0.002f);
@@ -9800,14 +9802,15 @@ static void draw_(CmdRec *r, bool indexed) {
                 else vp_ox += side * vp_ox;
                 // The box's edge cuts what lies across it, as the screen's edge does at 16:9. Not the map (a picture larger than the
                 // screen, and in its frame all that lies on it: beyond its own art the backdrop shows), nor what stands at a place
-                // in the world, a speech bubble. They go on to the window's edge; other panes wait outside the box for their turn.
+                // in the world, a speech bubble, nor letters wider than the screen. They go on to the window's edge; other panes wait
+                // outside the box for their turn.
                 static uint64_t map_frame = ~0ull;
                 if (za_pane && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
                 extern bool widescreen_ui_own_world(const float *u, uint64_t size);
                 bool world = !hud ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
-                past_box = !g_game_is_la && (map_frame == fr || world) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                past_box = !g_game_is_la && (map_frame == fr || world || picture) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
             }
         }
     }

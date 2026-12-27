@@ -3995,7 +3995,7 @@ static float taa_share_wanted(void) {
     // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
     // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
-        (kind == TAA_FSR2 && vk_fsr2_stopped()))
+        (kind == TAA_FSR2 && vk_fsr2_stopped()) || (kind == TAA_XESS && vk_xess_stopped()))
         return 1;
     return pct / 100.0f;
 }
@@ -4003,7 +4003,8 @@ static float taa_share_wanted(void) {
 // (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
 bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
 // (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
-bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()); }
+bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()) ||
+                                   (taa_kind() == TAA_XESS && vk_xess_stopped()); }
 // Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after
 // the choice changed (the last frames resolved are submitted by then; vk_fsr*_destroy waits for the GPU)
 static void upscalers_idle(void) {
@@ -4019,7 +4020,7 @@ static void upscalers_idle(void) {
     if (kind != TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
     if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
     if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
-    if (kind != TAA_XESS) vk_xess_destroy();
+    if (kind != TAA_XESS) vk_xess_destroy(g_vk.dev);
 }
 float vk_taa_render_share(void) {
     upscalers_idle();
@@ -11841,13 +11842,13 @@ static bool fsr2_copy(Prog *pr) {
     int kind = taa_kind();
     static int last_kind;
     if (kind != last_kind) fr.reset = true, last_kind = kind;
-    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
+    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : kind == TAA_XESS ? "XeSS" : "FSR", w, h, ow, oh);
     const int gp_before = gp_n;  // (FSR 3.1's passes add rows of their own, in sec)
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = kind == TAA_DLAA ? vk_dlaa_record(g_vk.dev, sec, &fr)
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
               : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr)
-              : kind == TAA_XESS ? vk_xess_record(sec, &fr) >= 0 : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
+              : kind == TAA_XESS ? vk_xess_record(sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
     if (!ok) {
         gp_n = gp_before;  // (rows of a command buffer that never runs: the report would wait for them)
@@ -11856,7 +11857,7 @@ static bool fsr2_copy(Prog *pr) {
         if (kind == TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
         if (kind == TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
         if (kind == TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
-        if (kind == TAA_XESS) vk_xess_destroy();
+        if (kind == TAA_XESS) vk_xess_destroy(g_vk.dev);
         return false;
     }
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -
@@ -11883,7 +11884,7 @@ static bool fsr2_copy(Prog *pr) {
     static uint32_t last_w;  // (and each change of the render size)
     if (nlog++ < 3 || w != last_w)
         LOG("[%s] frame %llu: %ux%u -> %ux%u, jitter %.3f %.3f%s\n", kind == TAA_DLAA ? "dlaa" :
-            kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
+            kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : kind == TAA_XESS ? "xess" : "fsr2",
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
     last_w = w;
     fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;

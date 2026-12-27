@@ -62,8 +62,8 @@ typedef struct {
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     int sharpen;         // SHARPEN_*: sharpening of the image in the window (Vulkan)
-    int taa;             // Pokémon Z-A: TAA_*: AMD FSR 2's, FSR 3.1's or NVIDIA DLAA's temporal anti-aliasing in place of the game's
-                         // own (vulkan/exec.c fsr2_copy, vulkan/fsr3.cpp, vulkan/dlaa.c)
+    int taa;             // Pokémon Z-A: TAA_*: AMD FSR 2's, FSR 3.1's / 4.1.2's, Intel XeSS's or NVIDIA DLAA's temporal anti-aliasing
+                         // in place of the game's own (vulkan/exec.c fsr2_copy, vulkan/fsr3.cpp, vulkan/fsr4.cpp, vulkan/xess.c, vulkan/dlaa.c)
     int taa_render;      // with it: the scene's share of the resolution in percent, 50-100 (F1: 67 / 59 / 50, FSR upscales it; 100: anti-aliasing only)
     int dlss_render;     // Upscaler NVIDIA DLSS: the scene's share of the internal resolution in percent, 33-99 (F1 DLSS mode:
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA

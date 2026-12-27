@@ -809,6 +809,12 @@ static void create_device(void) {
     bool fsr4_cd_ext = false;
 #endif
     bool fsr4_cd_quads = false, fsr4_cd_linear = false;
+#ifdef VK_EXT_mutable_descriptor_type
+    bool mdt_ext = has_ext(ep, ne, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
+#endif
+#ifdef VK_KHR_shader_integer_dot_product
+    bool idot_ext = !v13 && has_ext(ep, ne, VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME);
+#endif
     if (fsr4_req && fsr4_cm_ext) ext[n_ext++] = VK_KHR_COOPERATIVE_MATRIX_EXTENSION_NAME;
     if (fsr4_req && fsr4_f8_ext) ext[n_ext++] = VK_EXT_SHADER_FLOAT8_EXTENSION_NAME;
     if (fsr4_req && fsr4_cd_ext) ext[n_ext++] = VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME;
@@ -906,10 +912,14 @@ static void create_device(void) {
     uint32_t rfx_rev = 0;
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
-    vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, (int)(sizeof ext / sizeof *ext) - 12);  // (DLAA: what NGX needs; room left for the ones added below)
+    // XeSS (libxess.dll, loaded at run time): the GPU's mutable descriptors, enabled whenever it offers them. Not tied
+    // to the DLL being there at the start: a player can add it next to the exe later, and a device keeps the
+    // extensions it was made with (the menu tells them to restart the game)
 #ifdef VK_EXT_mutable_descriptor_type
-    if (vk_xess_available() && has_ext(ep, ne, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME))
-        ext[n_ext++] = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;  // (XeSS: optional, only if the GPU offers it)
+    bool mdt_on = false;
+    if (mdt_ext && n_ext < (uint32_t)(sizeof ext / sizeof *ext))
+        ext[n_ext++] = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME, mdt_on = true;
 #endif
     free(ep);
 
@@ -921,6 +931,16 @@ static void create_device(void) {
     VkPhysicalDeviceVulkan11Features have11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES};
     VkPhysicalDeviceVulkan12Features have12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                                .pNext = x_pw ? (void *)&have_pid : x_rb2 ? (void *)&have_rb2 : NULL};
+#ifdef VK_EXT_mutable_descriptor_type
+    VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT have_mdt = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT};
+    if (mdt_on) have_mdt.pNext = have12.pNext, have12.pNext = &have_mdt;
+#endif
+#ifdef VK_KHR_shader_integer_dot_product
+    VkPhysicalDeviceShaderIntegerDotProductFeatures have_idot = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES};
+    if (v13 || idot_ext) have_idot.pNext = have12.pNext, have12.pNext = &have_idot;
+#endif
     have11.pNext = &have12;
     VkPhysicalDeviceFeatures2 have = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have11};
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
@@ -941,6 +961,14 @@ static void create_device(void) {
     if (eds3_ext) have_eds3.pNext = have.pNext, have.pNext = &have_eds3;
 #endif
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &have);
+    bool mdt_ok = false, idot_ok = false;
+#ifdef VK_EXT_mutable_descriptor_type
+    mdt_ok = mdt_on && have_mdt.mutableDescriptorType;
+#endif
+#ifdef VK_KHR_shader_integer_dot_product
+    idot_ok = (v13 || idot_ext) && have_idot.shaderIntegerDotProduct;
+    if (idot_ok && !v13) ext[n_ext++] = VK_KHR_SHADER_INTEGER_DOT_PRODUCT_EXTENSION_NAME;
+#endif
     g_vk.fsr4 = false;
     if (fsr4_req && fsr4_cm_ext && fsr4_f8_ext) {
 #if defined(VK_KHR_cooperative_matrix) && defined(VK_EXT_shader_float8)
@@ -1151,6 +1179,16 @@ static void create_device(void) {
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT en_vids = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, .vertexInputDynamicState = VK_TRUE};
     if (g_vk.vids) en_vids.pNext = f.pNext, f.pNext = &en_vids;
+#ifdef VK_EXT_mutable_descriptor_type
+    VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT en_mdt = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MUTABLE_DESCRIPTOR_TYPE_FEATURES_EXT, .mutableDescriptorType = VK_TRUE};
+    if (mdt_ok) en_mdt.pNext = f.pNext, f.pNext = &en_mdt;
+#endif
+#ifdef VK_KHR_shader_integer_dot_product
+    VkPhysicalDeviceShaderIntegerDotProductFeatures en_idot = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_INTEGER_DOT_PRODUCT_FEATURES, .shaderIntegerDotProduct = VK_TRUE};
+    if (idot_ok) en_idot.pNext = f.pNext, f.pNext = &en_idot;
+#endif
 #ifdef VK_EXT_graphics_pipeline_library
     VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT en_gpl = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
@@ -1193,7 +1231,9 @@ static void create_device(void) {
     b->geometryShader = h->geometryShader;  // (fragment shaders reading gl_Layer: the Geometry capability)
     b->shaderInt16 = g_vk.fsr4 && h->shaderInt16;
     b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // (FSR 4.1.2, frame generation)
-    b->shaderStorageImageWriteWithoutFormat = g_vk.fsr4 && h->shaderStorageImageWriteWithoutFormat;
+    b->shaderStorageImageWriteWithoutFormat = h->shaderStorageImageWriteWithoutFormat;  // (FSR 4.1.2, XeSS)
+    LOG("[vk] XeSS: mutable descriptors %s; shader integer dot product %s; storage image write without format %s\n",
+        mdt_ok ? "on" : "off", idot_ok ? "on" : "off", h->shaderStorageImageWriteWithoutFormat ? "on" : "off");
     if (g_vk.fsr4) LOG("[vk] FSR 4.1.2: cooperative matrix and shader float8 enabled on this device\n");
     if (g_vk.fp16) b->shaderInt16 = h->shaderInt16;  // (FSR 2 and 3.1 in 16 bits)
     b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // (their images' formats too)

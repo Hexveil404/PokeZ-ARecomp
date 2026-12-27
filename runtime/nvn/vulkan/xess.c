@@ -1,6 +1,6 @@
 /*
  * Intel XeSS-SR (Xe Super Sampling) dynamic-loader for the Vulkan backend.
- * Loads libxess.dll on Windows via LoadLibraryA/GetProcAddress.
+ * Loads libxess.dll next to the executable on Windows via LoadLibraryA/GetProcAddress.
  * ABI matches Intel XeSS SDK v3.0.2 (inc/xess/xess.h + inc/xess/xess_vk.h).
  * On non-Windows all functions are safe no-ops.
  */
@@ -9,10 +9,12 @@
 #include "vk_fsr2.h"
 
 #include <stddef.h>
+#include <stdio.h>
 #include <string.h>
 
 #if defined(_WIN32) || defined(__CYGWIN__)
 #include <windows.h>
+extern void rec_idle(void);  // (record.c: the recorder submits on its own thread; call before vkDeviceWaitIdle)
 #endif
 
 /* ---------- Exact Intel XeSS SDK v3.0.2 types (Windows x64) ---------- */
@@ -30,6 +32,19 @@ enum {
     XESS_RESULT_SUCCESS = 0,
     XESS_RESULT_WARNING_NONEXISTING_FOLDER = 1,
     XESS_RESULT_WARNING_OLD_DRIVER = 2,
+    XESS_RESULT_ERROR_UNSUPPORTED_DEVICE = -1,
+    XESS_RESULT_ERROR_UNSUPPORTED_DRIVER = -2,
+    XESS_RESULT_ERROR_UNINITIALIZED = -3,
+    XESS_RESULT_ERROR_INVALID_ARGUMENT = -4,
+    XESS_RESULT_ERROR_DEVICE_OUT_OF_MEMORY = -5,
+    XESS_RESULT_ERROR_DEVICE = -6,
+    XESS_RESULT_ERROR_NOT_IMPLEMENTED = -7,
+    XESS_RESULT_ERROR_INVALID_CONTEXT = -8,
+    XESS_RESULT_ERROR_OPERATION_IN_PROGRESS = -9,
+    XESS_RESULT_ERROR_UNSUPPORTED = -10,
+    XESS_RESULT_ERROR_CANT_LOAD_LIBRARY = -11,
+    XESS_RESULT_ERROR_WRONG_CALL_ORDER = -12,
+    XESS_RESULT_ERROR_UNKNOWN = -1000,
 };
 
 typedef uint32_t xess_quality_settings_t;
@@ -115,32 +130,47 @@ typedef xess_result_t (*pfn_xessVKInit)(
 typedef xess_result_t (*pfn_xessVKExecute)(
     xess_context_handle_t hContext, VkCommandBuffer commandBuffer, const xess_vk_execute_params_t *pExecParams);
 typedef xess_result_t (*pfn_xessDestroyContext)(xess_context_handle_t hContext);
-typedef xess_result_t (*pfn_xessVKGetRequiredInstanceExtensions)(
-    uint32_t *instanceExtensionsCount, const char *const **instanceExtensions, uint32_t *minVkApiVersion);
-typedef xess_result_t (*pfn_xessVKGetRequiredDeviceExtensions)(
-    VkInstance instance, VkPhysicalDevice physicalDevice,
-    uint32_t *deviceExtensionsCount, const char *const **deviceExtensions);
-typedef xess_result_t (*pfn_xessVKGetRequiredDeviceFeatures)(
-    VkInstance instance, VkPhysicalDevice physicalDevice, void **features);
 typedef xess_result_t (*pfn_xessGetInputResolution)(
     xess_context_handle_t hContext, const xess_2d_t *pOutputResolution,
     xess_quality_settings_t qualitySettings, xess_2d_t *pInputResolution);
 
 #if defined(_WIN32) || defined(__CYGWIN__)
 
+static const char *xess_result_name(xess_result_t r) {
+    switch (r) {
+    case XESS_RESULT_SUCCESS: return "success";
+    case XESS_RESULT_WARNING_NONEXISTING_FOLDER: return "warning: non-existing folder";
+    case XESS_RESULT_WARNING_OLD_DRIVER: return "warning: old driver";
+    case XESS_RESULT_ERROR_UNSUPPORTED_DEVICE: return "unsupported device";
+    case XESS_RESULT_ERROR_UNSUPPORTED_DRIVER: return "unsupported driver";
+    case XESS_RESULT_ERROR_UNINITIALIZED: return "uninitialized";
+    case XESS_RESULT_ERROR_INVALID_ARGUMENT: return "invalid argument";
+    case XESS_RESULT_ERROR_DEVICE_OUT_OF_MEMORY: return "device out of memory";
+    case XESS_RESULT_ERROR_DEVICE: return "device error";
+    case XESS_RESULT_ERROR_NOT_IMPLEMENTED: return "not implemented";
+    case XESS_RESULT_ERROR_INVALID_CONTEXT: return "invalid context";
+    case XESS_RESULT_ERROR_OPERATION_IN_PROGRESS: return "operation in progress";
+    case XESS_RESULT_ERROR_UNSUPPORTED: return "unsupported";
+    case XESS_RESULT_ERROR_CANT_LOAD_LIBRARY: return "cannot load library";
+    case XESS_RESULT_ERROR_WRONG_CALL_ORDER: return "wrong call order";
+    case XESS_RESULT_ERROR_UNKNOWN: return "unknown error";
+    default: return "unknown result";
+    }
+}
+
 static struct {
     HMODULE dll;
     bool tried;
     bool ok;
+    bool stopped;    // (a failed context or frame: off until the size / quality changes or F1 opens)
+    bool ctx_fresh;  // (the first frame after the context was made: its history starts over)
     pfn_xessVKCreateContext create_ctx;
     pfn_xessVKInit init;
     pfn_xessVKExecute execute;
     pfn_xessDestroyContext destroy_ctx;
-    pfn_xessVKGetRequiredInstanceExtensions req_inst_ext;
-    pfn_xessVKGetRequiredDeviceExtensions req_dev_ext;
-    pfn_xessVKGetRequiredDeviceFeatures req_dev_feat;
     pfn_xessGetInputResolution get_input_res;
 
+    // the device XeSS runs on (device.c; kept across vk_xess_destroy)
     VkInstance instance;
     VkPhysicalDevice phys;
     VkDevice dev;
@@ -154,27 +184,39 @@ static struct {
 static bool xess_load(void) {
     if (X.tried) return X.ok;
     X.tried = true;
-    X.dll = LoadLibraryA("libxess.dll");
-    if (!X.dll) return false;
+    // (next to the executable, as the other run-time libraries: the working folder is whatever the launcher's is)
+    char exe[1024], path[1024];
+    DWORD n = GetModuleFileNameA(NULL, exe, (DWORD)sizeof exe);
+    if (n > 0 && n < sizeof exe) {
+        char *slash = strrchr(exe, '\\');
+        size_t dir = slash ? (size_t)(slash - exe + 1) : 0;
+        if (dir + strlen("libxess.dll") < sizeof path) snprintf(path, sizeof path, "%.*slibxess.dll", (int)dir, exe);
+        else snprintf(path, sizeof path, "libxess.dll");
+    } else {
+        snprintf(path, sizeof path, "libxess.dll");
+    }
+    X.dll = LoadLibraryA(path);
+    if (!X.dll) {
+        vk_fsr_log("[xess] %s can't be loaded (error %lu)\n", path, (unsigned long)GetLastError());
+        return false;
+    }
 
-#define LOAD_REQ(field, sym) \
-    X.field = (typeof(X.field))GetProcAddress(X.dll, sym); \
-    if (!X.field) { FreeLibrary(X.dll); X.dll = NULL; return false; }
+#define XESS_LOAD(field, type, sym, req)                                                                              \
+    X.field = (type)(void *)GetProcAddress(X.dll, sym);                                                              \
+    if (req && !X.field) {                                                                                            \
+        vk_fsr_log("[xess] %s lacks %s\n", path, sym);                                                               \
+        FreeLibrary(X.dll);                                                                                           \
+        X.dll = NULL;                                                                                                 \
+        return false;                                                                                                 \
+    }
 
-#define LOAD_OPT(field, sym) \
-    X.field = (typeof(X.field))GetProcAddress(X.dll, sym);
+    XESS_LOAD(create_ctx, pfn_xessVKCreateContext, "xessVKCreateContext", true)
+    XESS_LOAD(init, pfn_xessVKInit, "xessVKInit", true)
+    XESS_LOAD(execute, pfn_xessVKExecute, "xessVKExecute", true)
+    XESS_LOAD(destroy_ctx, pfn_xessDestroyContext, "xessDestroyContext", true)
+    XESS_LOAD(get_input_res, pfn_xessGetInputResolution, "xessGetInputResolution", false)
 
-    LOAD_REQ(create_ctx, "xessVKCreateContext")
-    LOAD_REQ(init, "xessVKInit")
-    LOAD_REQ(execute, "xessVKExecute")
-    LOAD_REQ(destroy_ctx, "xessDestroyContext")
-    LOAD_OPT(req_inst_ext, "xessVKGetRequiredInstanceExtensions")
-    LOAD_OPT(req_dev_ext, "xessVKGetRequiredDeviceExtensions")
-    LOAD_OPT(req_dev_feat, "xessVKGetRequiredDeviceFeatures")
-    LOAD_OPT(get_input_res, "xessGetInputResolution")
-
-#undef LOAD_REQ
-#undef LOAD_OPT
+#undef XESS_LOAD
 
     X.ok = true;
     return true;
@@ -209,21 +251,57 @@ static xess_vk_image_view_info xess_view_info(
     return info;
 }
 
-static void xess_destroy_context_only(void) {
+// XeSS reads its inputs in SHADER_READ_ONLY_OPTIMAL and writes its output in GENERAL (the backend keeps every image
+// in GENERAL), and inserts no barriers of its own: the three inputs go there and back around the execute, ordered
+// against everything before and after. The recorder doesn't see this buffer - as with FSR's own vkCmd* calls, the
+// caller records sec on the translating thread in its own pool (exec.c fsr2_cmd), so the Vulkan calls go straight in.
+static void xess_input_barrier(VkCommandBuffer cb, const VkFsr2Frame *f, VkImageLayout from, VkImageLayout to) {
+    VkImageMemoryBarrier b[3];
+    const VkImage img[3] = {f->color, f->mv, f->depth};
+    const VkImageAspectFlags asp[3] = {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT};
+    memset(b, 0, sizeof b);
+    for (int i = 0; i < 3; i++) {
+        b[i].sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
+        b[i].srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT;
+        b[i].dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT;
+        b[i].oldLayout = from;
+        b[i].newLayout = to;
+        b[i].srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b[i].dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+        b[i].image = img[i];
+        b[i].subresourceRange.aspectMask = asp[i];
+        b[i].subresourceRange.baseMipLevel = 0;
+        b[i].subresourceRange.levelCount = 1;
+        b[i].subresourceRange.baseArrayLayer = 0;
+        b[i].subresourceRange.layerCount = 1;
+    }
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 0, NULL, 3, b);
+}
+
+// The context and its images, once the GPU finished with them: the queue still running a frame that used the old
+// context (a size change, an error, F1 changing the upscaler) must not see them freed underneath it.
+static void xess_destroy_context_only(VkDevice dev) {
     if (X.ctx && X.destroy_ctx) {
+        if (dev) {
+            rec_idle();
+            vkDeviceWaitIdle(dev);
+        }
         X.destroy_ctx(X.ctx);
     }
     X.ctx = NULL;
-    X.out_w = 0;
-    X.out_h = 0;
-    X.quality = 0;
+    X.ctx_fresh = false;
 }
 
 bool vk_xess_available(void) {
     return xess_load();
 }
 
+bool vk_xess_stopped(void) {
+    return X.stopped;
+}
+
 void vk_xess_look_again(void) {
+    X.stopped = false;
     if (X.ok) return;
     X.tried = false;
     xess_load();
@@ -236,34 +314,51 @@ void vk_xess_set_device(VkInstance instance, VkPhysicalDevice phys, VkDevice dev
     X.queue = queue;
 }
 
-int vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f) {
-    if (!cmd || !f || !xess_load()) return -1;
-    if (!X.instance || !X.phys || !X.dev) return -1;
+bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f) {
+    if (!cmd || !f || !xess_load()) return false;
+    if (!X.instance || !X.phys || !X.dev) return false;
 
     xess_quality_settings_t q = xess_pick_quality(f->w, f->ow);
-    if (!X.ctx || X.out_w != f->ow || X.out_h != f->oh || X.quality != q) {
-        xess_destroy_context_only();
+    bool resized = X.out_w != f->ow || X.out_h != f->oh || X.quality != q;
+    if (resized) {
+        X.out_w = f->ow;
+        X.out_h = f->oh;
+        X.quality = q;
+        X.stopped = false;  // (another size or quality: another chance)
+    }
+    if (X.stopped) return false;
+
+    if (!X.ctx || resized) {
+        if (X.ctx) xess_destroy_context_only(X.dev);
         xess_result_t r = X.create_ctx(X.instance, X.phys, X.dev, &X.ctx);
         if (r != XESS_RESULT_SUCCESS || !X.ctx) {
-            vk_fsr_log("[xess] xessVKCreateContext failed: %d", r);
+            vk_fsr_log("[xess] xessVKCreateContext failed: %d (%s)\n", r, xess_result_name(r));
             X.ctx = NULL;
-            return -1;
+            X.stopped = true;
+            return false;
         }
         xess_vk_init_params_t init;
         memset(&init, 0, sizeof(init));
         init.outputResolution.x = f->ow;
         init.outputResolution.y = f->oh;
         init.qualitySetting = q;
-        init.initFlags = XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
+        // (the game's depth is reversed: 1 near, 0 far; XeSS's default is 0 near)
+        init.initFlags = XESS_INIT_FLAG_INVERTED_DEPTH | XESS_INIT_FLAG_ENABLE_AUTOEXPOSURE;
         r = X.init(X.ctx, &init);
         if (r != XESS_RESULT_SUCCESS) {
-            vk_fsr_log("[xess] xessVKInit failed: %d", r);
-            xess_destroy_context_only();
-            return -1;
+            vk_fsr_log("[xess] xessVKInit failed: %d (%s)\n", r, xess_result_name(r));
+            xess_destroy_context_only(X.dev);
+            X.stopped = true;
+            return false;
         }
-        X.out_w = f->ow;
-        X.out_h = f->oh;
-        X.quality = q;
+        X.ctx_fresh = true;
+        if (X.get_input_res) {
+            xess_2d_t in = {0, 0};
+            if (X.get_input_res(X.ctx, &init.outputResolution, q, &in) == XESS_RESULT_SUCCESS)
+                vk_fsr_log("[xess] %ux%u -> %ux%u, quality %u: XeSS input %ux%u%s\n", f->w, f->h, f->ow, f->oh,
+                           (unsigned)q, in.x, in.y,
+                           in.x != f->w || in.y != f->h ? " (the frame's render size differs)" : "");
+        }
     }
 
     xess_vk_execute_params_t p;
@@ -279,37 +374,35 @@ int vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f) {
     p.jitterOffsetX = f->jx;
     p.jitterOffsetY = f->jy;
     p.exposureScale = 1.0f;
-    p.resetHistory = f->reset ? 1u : 0u;
+    p.resetHistory = (f->reset || X.ctx_fresh) ? 1u : 0u;
     p.inputWidth = f->w;
     p.inputHeight = f->h;
 
+    xess_input_barrier(cmd, f, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     xess_result_t r = X.execute(X.ctx, cmd, &p);
+    xess_input_barrier(cmd, f, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL);
     if (r != XESS_RESULT_SUCCESS) {
-        vk_fsr_log("[xess] xessVKExecute failed: %d", r);
-        return -1;
+        vk_fsr_log("[xess] xessVKExecute failed: %d (%s)\n", r, xess_result_name(r));
+        X.stopped = true;
+        return false;
     }
-    return 1;
+    X.ctx_fresh = false;
+    return true;
 }
 
-void vk_xess_destroy(void) {
-    xess_destroy_context_only();
-    if (X.dll) {
-        FreeLibrary(X.dll);
-        X.dll = NULL;
-    }
-    X.tried = false;
-    X.ok = false;
-    memset(&X, 0, sizeof(X));
+void vk_xess_destroy(VkDevice dev) {
+    xess_destroy_context_only(dev);
 }
 
 #else
 
 bool vk_xess_available(void) { return false; }
+bool vk_xess_stopped(void) { return false; }
 void vk_xess_look_again(void) {}
 void vk_xess_set_device(VkInstance instance, VkPhysicalDevice phys, VkDevice dev, VkQueue queue) {
     (void)instance; (void)phys; (void)dev; (void)queue;
 }
-int vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)cmd; (void)f; return -1; }
-void vk_xess_destroy(void) {}
+bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)cmd; (void)f; return false; }
+void vk_xess_destroy(VkDevice dev) { (void)dev; }
 
 #endif

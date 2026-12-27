@@ -79,7 +79,7 @@ extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
 extern "C" bool vk_fsr3_available(void);
 extern "C" bool vk_fsr4_provider(void);
 extern "C" bool vk_fsr4_available(void);
-extern "C" bool vk_xess_available(void);
+#include "../nvn/vulkan/vk_xess.h"  // (vk_xess_available, vk_xess_stopped, vk_xess_look_again)
 #ifdef _WIN32
 #include "../dll_check.h"
 #endif
@@ -88,7 +88,6 @@ extern "C" bool vk_xess_available(void);
 #endif
 #ifdef _WIN32
 #include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
-#include "../nvn/vulkan/vk_xess.h"
 extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
 #endif
 }

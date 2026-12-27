@@ -1,34 +1,33 @@
 // XeSS (Xe Super Sampling) for the Vulkan backend.
-// The implementation dynamically loads libxess.dll on Windows (xess.c).
-// Non-Windows build returns safe defaults.
-
+// Intel's upscaler, loaded at run time from libxess.dll next to the executable (xess.c); on other systems and
+// without the DLL it is simply unavailable (the same frame as FSR / DLAA: vk_fsr2.h VkFsr2Frame).
 #pragma once
 
 #include <stdbool.h>
 #include <stdint.h>
 #include <vulkan/vulkan.h>
-#include "vk_fsr2.h"   // VkFsr2Frame (same frame layout as FSR3/4)
+#include "vk_fsr2.h"   // VkFsr2Frame (the same frame layout as FSR 3 / 4)
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Returns true if libxess.dll was loaded and core symbols resolved.
+// libxess.dll loaded and its core symbols resolved (tried again when F1 opens)
 bool vk_xess_available(void);
 
-// Re-attempt to load the DLLs (e.g. when the user opens the settings menu).
+// Off after a failed context / frame, until the size or quality changes or F1 opens (a note under the option says so)
+bool vk_xess_stopped(void);
+
+// Re-attempt to load the DLLs and give a stopped context another chance (F1 opened)
 void vk_xess_look_again(void);
 
-// Record one XeSS frame into cmd.
-// f has the same layout as for vk_fsr3_record.
-// Returns >= 0 on success (number of command-buffer records), -1 on error.
-int vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f);
+// Records one XeSS frame into cmd (a command buffer the caller records itself): false if not done (logged)
+bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f);
 
-// Destroy the XeSS context and unload the library.
-void vk_xess_destroy(void);
+// Destroys the XeSS context (device idle first); the DLL stays loaded and the device handles are kept
+void vk_xess_destroy(VkDevice dev);
 
-// Internal helper used by xess.c to set the Vulkan device before record.
-// (Not part of the public API; called from device/exec setup once integrated.)
+// The Vulkan objects XeSS runs on (device.c create_device, once; kept across vk_xess_destroy)
 void vk_xess_set_device(VkInstance instance, VkPhysicalDevice phys, VkDevice dev, VkQueue queue);
 
 #ifdef __cplusplus

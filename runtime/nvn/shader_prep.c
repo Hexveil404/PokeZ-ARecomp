@@ -559,6 +559,14 @@ static double ms_now(void) {
     return ts.tv_sec * 1e3 + ts.tv_nsec / 1e6;
 }
 
+// <game files>/exefs/main, next to romfs, from the parent's name: with an installed romfs.bin there is no romfs folder,
+// and Linux and macOS open no path through a folder that isn't there ("romfs/..").
+static void main_nso_path(char *out, size_t n, const char *romfs) {
+    const char *end = romfs + strlen(romfs);
+    while (end > romfs && end[-1] != '/' && end[-1] != '\\') end--;
+    snprintf(out, n, "%.*sexefs/main", (int)(end - romfs), romfs);
+}
+
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
     static pthread_mutex_t one = PTHREAD_MUTEX_INITIALIZER;  // (one run at a time: the index, the translator)
@@ -593,8 +601,8 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     if (progress) progress(0, total + 1);
     if (!idx_n) {
         idx_dir(romfs, 0);
-        char main_nso[1100];  // (<game files>/exefs/main, next to romfs/)
-        snprintf(main_nso, sizeof main_nso, "%s/../exefs/main", romfs);
+        char main_nso[1100];
+        main_nso_path(main_nso, sizeof main_nso, romfs);
         idx_nso(main_nso);
         idx_store(SHADER_CODE_FILE);
         idx_store(SHADER_GAME_CODE_FILE);

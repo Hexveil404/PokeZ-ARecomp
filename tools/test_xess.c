@@ -78,6 +78,12 @@ VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceFeatures2(VkPhysicalDevice p, VkPh
         for (int i = 0; k >= 0 && i < known[k].n; i++) bools(k, s)[i] = !(gpu_lacks && k == K_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT);
     }
 }
+static VkDriverId driver = VK_DRIVER_ID_NVIDIA_PROPRIETARY;
+VKAPI_ATTR void VKAPI_CALL vkGetPhysicalDeviceProperties2(VkPhysicalDevice p, VkPhysicalDeviceProperties2 *o) {
+    (void)p;
+    for (VkBaseOutStructure *s = (void *)o; s; s = s->pNext)
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES) ((VkPhysicalDeviceDriverProperties *)s)->driverID = driver;
+}
 static VkResult offers(uint32_t *n, VkExtensionProperties *p) {
     if (p) snprintf(p[0].extensionName, sizeof p[0].extensionName, "%s", VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME);
     *n = 1;
@@ -219,6 +225,16 @@ static void library(void) {
     vk_xess_look_again();
     vk_xess_frame(true);
     CHECK(vk_xess_why(&code) == XESS_WHY_RESTART && !lib.contexts, "a restart is needed: %d", vk_xess_why(&code));
+
+    // DirectX 12: Mesa's device is left alone too, and the reason is told
+    driver = VK_DRIVER_ID_MESA_DOZEN, g_vk.dozen = true, key++;
+    vk_xess_prepare();
+    vk_xess_device_exts(VK_NULL_HANDLE, VK_NULL_HANDLE, &have, 1, ext, &n, 8);
+    vk_xess_features(VK_NULL_HANDLE, &f, NULL);
+    CHECK(!n && f.pNext == &f12 && !f.features.shaderStorageImageWriteWithoutFormat && !f12.shaderInt8, "DirectX 12's device changed");
+    vk_xess_frame(true);
+    CHECK(vk_xess_why(&code) == XESS_WHY_DX12 && !lib.contexts, "on DirectX 12: %d", vk_xess_why(&code));
+    driver = VK_DRIVER_ID_NVIDIA_PROPRIETARY, g_vk.dozen = false, key++;
 
     // the next start: the device gets what the library asks for, each feature where Vulkan 1.2 wants it
     memset(&X.on, 0, sizeof X.on), X.n_ext = 0;

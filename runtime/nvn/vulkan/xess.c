@@ -248,8 +248,14 @@ void vk_xess_instance_exts(const char **ext, uint32_t *n, uint32_t cap) {
 }
 
 void vk_xess_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nh, const char **ext, uint32_t *n, uint32_t cap) {
-    if (g_vk.dozen) X.ready = false;  // (DirectX 12: the device is Mesa's, not the GPU's own)
     if (!X.ready) return;
+    VkPhysicalDeviceDriverProperties d = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
+    VkPhysicalDeviceProperties2 p = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d};
+    vkGetPhysicalDeviceProperties2(phys, &p);
+    if (d.driverID == VK_DRIVER_ID_MESA_DOZEN) {  // (DirectX 12: the device is Mesa's, not the GPU's own; g_vk.dozen comes later)
+        X.ready = false;
+        return;
+    }
     add_ext(VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME, have, nh, ext, n, cap);
     uint32_t want = 0;
     const char *const *e = NULL;

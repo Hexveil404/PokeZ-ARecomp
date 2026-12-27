@@ -181,6 +181,16 @@ uint64_t kernel_phys_largest(uint64_t *addr) {
     pthread_mutex_unlock(&g_mlock);
     return best;
 }
+// All of [addr, addr + size) is mapped (the table is sorted by address)
+bool kernel_mapped(uint64_t addr, uint64_t size) {
+    uint64_t end = addr + size;
+    if (end < addr) return false;
+    pthread_mutex_lock(&g_mlock);
+    for (int i = 0; i < nregions && addr < end; i++)
+        if (regions[i].addr <= addr && addr < regions[i].addr + regions[i].size) addr = regions[i].addr + regions[i].size;
+    pthread_mutex_unlock(&g_mlock);
+    return addr >= end;
+}
 // Guest memory the runtime keeps for itself right after a physical memory region: the Vulkan backend's storage copies
 // (64 MB; exec.c gwin_pick: Pokémon Z-A has no heap for the ring to follow, and shaders reach a copy only inside the window
 // they address). Z-A's pool ends at 0x7740000000 and nothing of its own is ever mapped above it (2600 mappings over a

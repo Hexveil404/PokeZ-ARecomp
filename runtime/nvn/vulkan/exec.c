@@ -5188,6 +5188,7 @@ static uint64_t gmem_size;
 // revalidated by amdgpu at every submit: 1.75 ms x 75 submits a frame, 87 % of the render thread (6.7 fps; 21 fps without the import). Z-A's compute
 // storage buffers all sit in an 8 MB spot near the heap's end. gmem_lo: heap offset of the import's first byte (0: the whole heap).
 static uint64_t gmem_lo, gmem_window;
+static bool gmem_all_pools;  // (gmem_window holds all of Pokémon Z-A's pools, but no larger ones: gmem_holds_pools)
 #define GM_IN(a, sz) (gmem_buf && (a) >= gwin_base + gmem_lo && (a) + (sz) <= gwin_base + gmem_lo + gmem_size)
 #define GM_OFF(a) ((a) - gwin_base - gmem_lo)
 // The window is anchored at the end of the physical region (gwin_max: constant for the session, so shaders may bake it): [lo, gwin_max).
@@ -5221,11 +5222,12 @@ static void gmem_window_init(void) {
         small = false, s2 = true;
 #endif
     bool far = g_settings.draw_dist > 100 || g_settings.appear_dist > 100 || g_settings.load_dist > 100;
+    gmem_all_pools = s2;
     gmem_window = w ? strtoull(w, NULL, 10) << 20 : s2 ? 1024ull << 20 : !small ? 0 : far ? 512ull << 20 : 384ull << 20;
 }
+static pthread_once_t gmem_window_once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
-    pthread_once(&once, gmem_window_init);
+    pthread_once(&gmem_window_once, gmem_window_init);
     if (!gmem_window || !gwin()->phys || gwin_max <= gmem_window) { *lo = 0; *len = gwin_max; return; }
     // (the window is the game's top <MB> plus the storage copies' ring above it: anchored at the window's end, the
     // 64 MB ring pushed 48 MB of game memory out of the import - read as zero: the player character missing, vertex
@@ -5233,6 +5235,12 @@ static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     uint64_t top = gwin()->ring ? gwin_.ring : gwin_max;
     *lo = top > gmem_window ? (top - gmem_window) & ~0xFFFFFull : 0;
     *len = gwin_max - *lo;
+}
+// The Switch 2 Edition's window (above) is there for all of the game's pools, textures too: they end 873 MB below the top. With
+// more memory for models (runtime/hle/distances.c) it would be 1200, and what lies below the window reads as zero
+bool gmem_holds_pools(void) {
+    pthread_once(&gmem_window_once, gmem_window_init);  // (not gmem_window_get: the game's memory isn't there yet)
+    return gmem_all_pools;
 }
 
 // Host memory [host, host + size) as a buffer (VK_EXT_external_memory_host; page-aligned). The allocation's result:
@@ -6625,6 +6633,83 @@ static bool xm_prepare(void) {
     return true;
 }
 
+// ---- transform feedback outside the import. On an integrated GPU, and an AMD one on Linux, the import is only the top of
+// the game's memory (gmem_window); with a lot loaded the characters' buffers can lie below it. Shaders reach nothing
+// there, and what was never written was drawn all the same: triangles across the whole picture (#499). So the memory
+// such a session writes gets an import of its own, in steps of 128 MB: for transform feedback's writes and for the
+// vertex and index buffers there (guest_direct), which don't go by the address shaders have built in. A session with
+// buffers on both sides of the window's start has them all in it: they are bound as one.
+// Memory that can't be imported (the game's small pools at 0x74...: runtime/hle/distances.c pool_take) is cleared
+// instead: every vertex in one place draws nothing, so a character is missing at worst.
+#define XW_STEP (128ull << 20)
+#define XW_MAX 4
+static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t lo, size; } xw[XW_MAX];  // (window offsets, as gmem_lo)
+static int xw_n;
+static bool xw_off;  // refused by the driver
+static int xw_draw = -1;  // the one this draw's transform feedback goes to (-1: the import or the mirror)
+static int xw_find(uint64_t lo, uint64_t hi) {  // (window offsets)
+    for (int i = 0; i < xw_n; i++) if (lo >= xw[i].lo && hi <= xw[i].lo + xw[i].size) return i;
+    return -1;
+}
+static int xw_import(uint64_t lo, uint64_t hi) {
+    uint64_t end = gmem_lo + gmem_size;
+    lo &= ~(XW_STEP - 1), hi = (hi + XW_STEP - 1) & ~(XW_STEP - 1);
+    for (int i = 0; i < xw_n; i++)  // (one import over what touches: a session may have buffers in both)
+        if (lo <= xw[i].lo + xw[i].size && xw[i].lo <= hi) {
+            if (xw[i].lo < lo) lo = xw[i].lo;
+            if (xw[i].lo + xw[i].size > hi) hi = xw[i].lo + xw[i].size;
+        }
+    if (hi > end) hi = end;
+    int stay = 0;
+    for (int i = 0; i < xw_n; i++) stay += xw[i].lo < lo || xw[i].lo + xw[i].size > hi;
+    if (stay == XW_MAX) return -1;
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    if (xw_off || gmir_on || hi - lo > g_vk.props.limits.maxStorageBufferRange) return -1;
+    if (host_import_ptr((void *)(uintptr_t)(gwin_base + lo), hi - lo, &buf, &mem, false) != VK_SUCCESS) {
+        LOG("[vk] transform feedback outside the import window: no import of its own (%llu MB)\n", (unsigned long long)((hi - lo) >> 20));
+        xw_off = true;
+        return -1;
+    }
+    for (int i = 0; i < xw_n;)  // (what it covers goes)
+        if (xw[i].lo >= lo && xw[i].lo + xw[i].size <= hi) vk_defer_buffer(xw[i].buf, xw[i].mem), xw[i] = xw[--xw_n];
+        else i++;
+    LOG("[vk] transform feedback outside the import window: an import of its own, %llu MB from %llx\n", (unsigned long long)((hi - lo) >> 20),
+        (unsigned long long)(gwin_base + lo));
+    xw[xw_n].buf = buf, xw[xw_n].mem = mem, xw[xw_n].lo = lo, xw[xw_n].size = hi - lo;
+    return xw_n++;
+}
+// Before a transform feedback draw that doesn't go to the mirror: its import, if it needs one of its own (else -1)
+static int xw_prepare(void) {
+    if (gc_lazy || !gwin()->phys) return -1;
+    if (!gmem_buf) gmem_info();  // (the import, made on first use)
+    if (!gmem_buf) return -1;
+    uint64_t lo = ~0ull, hi = 0;
+    bool out = false, reach = gmem_lo != 0;
+    for (int b = 0; b < 4; b++) {
+        uint64_t a = xfb_addr[b], n = xfb_size[b];
+        if (!a || !n) continue;
+        out |= !GM_IN(a, n);
+        if (a < gwin_base || a + n > gwin_base + gmem_lo + gmem_size || (a & 3)) { reach = false; continue; }
+        if (a - gwin_base < lo) lo = a - gwin_base;
+        if (a - gwin_base + n > hi) hi = a - gwin_base + n;
+    }
+    if (!out) return -1;
+    if (reach) {
+        int i = xw_find(lo, hi);
+        if (i < 0) i = xw_import(lo, hi);
+        if (i >= 0) return i;
+    }
+    static int nlog;
+    for (int b = 0; b < 4; b++) {
+        uint64_t a = xfb_addr[b], n = xfb_size[b];
+        if (!a || !n || GM_IN(a, n) || !kernel_mapped(a, n)) continue;
+        if (nlog++ < 8) LOG("[vk] transform feedback buffer %llx+%llx outside the import: cleared, not written\n", (unsigned long long)a, (unsigned long long)n);
+        memset((void *)(uintptr_t)a, 0, n);
+    }
+    return -1;
+}
+
 // a vertex stream inside the mirror's transform feedback output: read there
 static bool xm_lookup(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
     if (!xm_buf || !xm_all_written(a, n)) return false;
@@ -7163,7 +7248,14 @@ static bool guest_direct(int kind, uint64_t addr, uint64_t size, VkBuffer *buf, 
     // a Steam Deck) reached this first and served index buffers from stale mirror bytes - with the mirror forced on
     // there (LARECOMP_VK_XFB_MIRROR=1, off by default on AMD), characters' triangles stretched into spikes (2026-10-30)
     if (gmem_lo && kind == 0 && xm_lookup(addr, size, buf, off)) { stat_vtx_cached += size; return true; }
-    if (!GM_IN(addr, size)) return false;
+    if (!GM_IN(addr, size)) {
+        int i = xw_n ? xw_find(addr - gwin_base, addr - gwin_base + size) : -1;  // (transform feedback's own imports)
+        if (i < 0) return false;
+        stat_vtx_host += size;
+        *buf = xw[i].buf;
+        *off = addr - gwin_base - xw[i].lo;
+        return true;
+    }
     if (vcache_lookup(addr, size, buf, off)) { stat_vtx_cached += size; return true; }
     if (kind == 0 && xm_lookup(addr, size, buf, off)) { stat_vtx_cached += size; return true; }
     stat_vtx_host += size;
@@ -7203,6 +7295,8 @@ void vk_exec_reset(void) {
     }
     gmem_size = gmem_tried = 0;
     gmem_lo = 0;
+    for (int i = 0; i < xw_n; i++) vkDestroyBuffer(g_vk.dev, xw[i].buf, NULL), vkFreeMemory(g_vk.dev, xw[i].mem, NULL);
+    xw_n = 0, xw_draw = -1, xw_off = false;
     xm_lo = 0, xm_back_n = 0, xm_moves++;  // (the transform feedback mirror: placed again, nothing written yet)
     memset(xm_written, 0, sizeof xm_written);
     for (int k = 0; k < gc_n; k++) {  // (lazy chunks: their pages are replaced too)
@@ -7442,7 +7536,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         for (int b = 0; b < 4; b++) {
             uint64_t a = xfb_addr[b];
             if (!a || a < gwin_base || a - gwin_base + xfb_size[b] > gwin_max || (a & 3)) continue;
-            uint64_t base = xm_draw ? xm_lo : gwin_base + gmem_lo;  // (the transform feedback mirror's offsets, or the import's)
+            uint64_t base = xm_draw ? xm_lo : gwin_base + (xw_draw >= 0 ? xw[xw_draw].lo : gmem_lo);  // (the transform feedback mirror's offsets, or the import's)
             if (a < base) continue;
             uint32_t u[4] = {(uint32_t)((a - base) >> 2), (uint32_t)(xfb_size[b] >> 2), 1, 0};  // (offset, size in words)
             memcpy(rs[66 + b], u, 16);
@@ -7477,7 +7571,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             bi[n] = b->binding == GFAST_BUFFER_INDEX ? stage == 5 && mr_cs ? mr_info() : gfast_info()
-                  : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, XM_SIZE} : gmem_info();
+                  : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, XM_SIZE}
+                  : b->binding == XFB_BUFFER_INDEX && xw_draw >= 0 ? (VkDescriptorBufferInfo){xw[xw_draw].buf, 0, xw[xw_draw].size} : gmem_info();
             w[n].pBufferInfo = &bi[n];
         } else {
             continue;  // rscale / tint: written below, once the textures (and their scales) are known
@@ -9220,6 +9315,7 @@ static void draw(CmdRec *r, bool indexed) {
                 vc_mark_gpu(xfb_addr[b] - gwin_base, xfb_addr[b] - gwin_base + xfb_size[b]);
         if (xm_before && xm_clash()) xm_end_shared(xm_back_n);
         xm_draw = xm_prepare();
+        xw_draw = xm_draw ? -1 : xw_prepare();
         if (!xm_draw && xm_back_n) xm_end_shared(xm_back_n);  // (this one writes to the heap itself)
         static int nlog;
         if (nlog++ < 24)
@@ -9936,7 +10032,7 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             else need = (uint64_t)max_index * stride + 256;
             if (v.size && need > v.size) need = v.size;
-            {   // No stream is this big (the game's whole mesh pool is 245 MB): the size came from indirect parameters holding
+            {   // No stream is this big (the game's whole mesh pool is 512 MB at most): the size came from indirect parameters holding
                 // other data. The draw is left out, as ind_args_bad does (LARECOMP_IB_GUARD=0: copied)
                 enum { STREAM_COPY_MAX = 512 << 20 };
                 if (need > STREAM_COPY_MAX && ib_guard_on()) {
@@ -10447,8 +10543,9 @@ static bool ib_overrun(CmdRec *r, const uint32_t *p, uint64_t pa) {
     uint32_t restart = st.prim_restart ? st.restart_index : 0xFFFFFFFFu, mx = 0;
     // (the first index is the block's, and a block holding other data gave one far past the guest memory window: this
     // scan read unmapped memory and the render thread crashed - #122, Iris Xe, 0x78a841c5a4 against a window ending
-    // at 0x7740000000. The GPU can't read there either: skipped)
-    if (ib + first * isz < gwin_base || ib + (first + count) * isz > gwin_base + gwin_max) {
+    // at 0x7740000000. The GPU can't read there either: skipped. Not when it is the game's memory all the same - an index
+    // buffer in a small pool of its own, when the pool for models was full, #499: draw_ copies those)
+    if ((ib + first * isz < gwin_base || ib + (first + count) * isz > gwin_base + gwin_max) && !kernel_mapped(ib, (first + count) * isz + 4)) {
         static int nlog;
         if (nlog++ < 20)
             LOG("[ibguard] frame %llu: skipped draw: indices %llx+%llu (first %u) outside guest memory %llx+%llx, args %llx\n",

@@ -23,6 +23,7 @@
 #include "record.h"
 #include "rscale_limit.h"
 #include "vk_fsr2.h"
+#include "vk_xess.h"
 #include "vk_dlaa.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
@@ -3963,6 +3964,7 @@ static int taa_kind(void) {
     case TAA_FSR2: return TAA_FSR2;
     case TAA_FSR3: return vk_fsr3_available() ? TAA_FSR3 : TAA_FSR2;
     case TAA_FSR4: return vk_fsr4_available() ? TAA_FSR4 : vk_fsr3_available() ? TAA_FSR3 : TAA_FSR2;
+    case TAA_XESS: return vk_xess_available() ? TAA_XESS : TAA_GAME;
     case TAA_DLAA: return vk_dlaa_available() ? TAA_DLAA : TAA_GAME;
     default: return TAA_GAME;
     }
@@ -4017,6 +4019,7 @@ static void upscalers_idle(void) {
     if (kind != TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
     if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
     if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+    if (kind != TAA_XESS) vk_xess_destroy();
 }
 float vk_taa_render_share(void) {
     upscalers_idle();
@@ -11843,7 +11846,8 @@ static bool fsr2_copy(Prog *pr) {
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = kind == TAA_DLAA ? vk_dlaa_record(g_vk.dev, sec, &fr)
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
-              : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
+              : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr)
+              : kind == TAA_XESS ? vk_xess_record(sec, &fr) >= 0 : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
     if (!ok) {
         gp_n = gp_before;  // (rows of a command buffer that never runs: the report would wait for them)
@@ -11852,6 +11856,7 @@ static bool fsr2_copy(Prog *pr) {
         if (kind == TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
         if (kind == TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
         if (kind == TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+        if (kind == TAA_XESS) vk_xess_destroy();
         return false;
     }
     // (the shown image's first pass this frame is now the HUD's: a target's first pass in a frame clears it -

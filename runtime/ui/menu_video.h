@@ -87,12 +87,13 @@ static void rows_upscaling(bool in_game, bool la) {
     (void)in_game;
 #ifndef __APPLE__
     if (la) return;
-    enum { U_OFF, U_FSR2, U_FSR3, U_FSR4, U_DLSS };
+    enum { U_OFF, U_FSR2, U_FSR3, U_FSR4, U_XESS, U_DLSS };
     // DLSS at its full size is DLAA: temporal_aa = dlaa with another upscaler (exec.c taa_kind), DLSS below that upscaler = dlss
     const int now = g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA ? U_DLSS
-                  : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3 : g_settings.taa == TAA_FSR4 ? U_FSR4 : U_OFF;
-    const char *names[5];
-    int kind[5], n = 0, cur = 0;
+                  : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3
+                  : g_settings.taa == TAA_FSR4 ? U_FSR4 : g_settings.taa == TAA_XESS ? U_XESS : U_OFF;
+    const char *names[6];
+    int kind[6], n = 0, cur = 0;
     auto add = [&](int k, const char *name) { if (k == now) cur = n; names[n] = name, kind[n++] = k; };
     add(U_OFF, TR("Off", "Desligado"));
     add(U_FSR2, "AMD FSR 2");
@@ -105,6 +106,7 @@ static void rows_upscaling(bool in_game, bool la) {
 #else
     if (now == U_FSR4) cur = 2;  // (an ini from Linux: FSR 3.1 runs for it here)
 #endif
+    add(U_XESS, "Intel XeSS");
     if (now == U_DLSS || nvidia_offered()) add(U_DLSS, "NVIDIA DLSS");
     if (opt_choice("Upscaling", &cur, names, n, 0,
                    TR("Draws the 3D world smaller and rebuilds a sharp picture from several frames, for more FPS. It also "
@@ -122,7 +124,8 @@ static void rows_upscaling(bool in_game, bool la) {
             if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
             if (now != k && (now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA)) && g_settings.taa_render == 100)
                 g_settings.taa_render = 67;  // (turned on for FPS: Quality, not Native AA)
-            g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : TAA_GAME;
+            g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4
+                           : k == U_XESS ? TAA_XESS : TAA_GAME;
         }
     }
     const int k = kind[cur];
@@ -131,6 +134,9 @@ static void rows_upscaling(bool in_game, bool la) {
         opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
                     "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
     else if (k == U_DLSS && !vk_dlaa_available()) dlss_note(dlaa);
+    else if (k == U_XESS && !vk_xess_available())
+        opt_note(TR("XeSS isn't running (libxess.dll is missing). Put libxess.dll next to lasrecomp and restart the game.",
+                    "O XeSS não está ativo (falta o libxess.dll). Coloque o libxess.dll ao lado do lasrecomp e reinicie o jogo."));
 #ifdef _WIN32
     else if (k == U_FSR3) fsr3_note();
 #else

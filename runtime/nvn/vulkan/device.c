@@ -19,6 +19,7 @@
 #include "../../dll_check.h"
 #include "record.h"
 #include "vk_dlaa.h"
+#include "vk_xess.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
 #include "../output_scale.h"
@@ -771,7 +772,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[44];
+    const char *ext[48];
     uint32_t n_ext = 0;
     // Vulkan 1.2: the 1.3 features the driver has as extensions. LARECOMP_VK_COMPAT=1 takes none of them (the compat.c
     // ways), =<names> only leaves out those: rendering, sync, eds, eds2 (e.g. =sync)
@@ -906,6 +907,10 @@ static void create_device(void) {
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+#ifdef VK_EXT_mutable_descriptor_type
+    if (vk_xess_available() && has_ext(ep, ne, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME))
+        ext[n_ext++] = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;  // (XeSS: optional, only if the GPU offers it)
+#endif
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
@@ -1248,6 +1253,7 @@ static void create_device(void) {
     if (created != VK_SUCCESS)
         FATAL("vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev) failed: %d (%s:%d)\n", created, __FILE__, __LINE__);
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
+    vk_xess_set_device(g_vk.inst, g_vk.phys, g_vk.dev, g_vk.queue);
 #define VK_LOAD_COMMAND(f)                                                                                            \
     if (!(vkp_##f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f)))                                                     \
         FATAL("the GPU driver has no %s: update it (Vulkan 1.2 is needed)\n", #f);

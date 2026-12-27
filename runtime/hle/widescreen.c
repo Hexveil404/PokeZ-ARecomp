@@ -91,9 +91,12 @@ bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p)
     return true;
 }
 // (a piece whose layout isn't known, by its own edges: layouts.c found no hook; axis 0: across, 1: up / down)
-int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis) {
+int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame) {  // (render thread)
+    static HudRow row = {.left = -2, .right = 2};
     HudPiece p;
-    return widescreen_ui_piece(u, size, images, &p) ? hud_alone(&p, axis) : 0;
+    if (!widescreen_ui_piece(u, size, images, &p)) return 0;
+    int in_row = axis ? 0 : hud_row(&row, &p, frame), side = hud_alone(&p, axis);  // (hud_row hears of all of them)
+    return side ? side : in_row;
 }
 // true for bounds that don't cover the screen: a smaller pane (such a draw stays in the 16:9 box)
 bool widescreen_ui_bounds_partial(const float lo[2], const float hi[2]) {

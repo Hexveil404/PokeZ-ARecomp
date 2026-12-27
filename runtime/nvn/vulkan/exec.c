@@ -9755,9 +9755,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
             uint32_t piece;
             memcpy(&piece, &r->f[2], 4);
-            extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis);
+            extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame);
             int to = !hud ? 0 : (piece & ~15u) == LAYOUT_PIECE ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
-                     : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller);
+                     : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
             float side = (float)to * (float)g_settings.hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
             bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);

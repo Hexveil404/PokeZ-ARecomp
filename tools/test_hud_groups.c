@@ -225,6 +225,28 @@ int main(void) {
         for (int i = 0; i < (int)(sizeof c / sizeof c[0]); i++)
             if (hud_alone(&c[i].p, 0) != c[i].across || hud_alone(&c[i].p, 1) != c[i].up) printf("alone, piece %d: %d %d\n", i, hud_alone(&c[i].p, 0), hud_alone(&c[i].p, 1)), bad++;
     }
+    // photo mode's button help, a row from the right edge past the middle: it goes to that side as a whole from the second frame
+    // on, mirrored to the other. One that ends before the edge stays with its middle pieces in the middle.
+    {
+        static const float x[][2] = {{-0.2104f, 0.1896f}, {-0.1359f, -0.0526f}, {-0.1135f, -0.0323f}, {-0.0932f, 0.3068f},
+                                       {-0.0526f, 0.0307f}, {-0.0120f, 0.0953f}, {0.0271f, 0.0708f}, {0.0776f, 0.4776f}, {0.0953f,
+                                       0.1786f}, {0.1193f, 0.3057f}, {0.1583f, 0.2021f}, {0.3021f, 0.7021f}, {0.3057f, 0.3891f},
+                                       {0.3297f, 0.5443f}, {0.3688f, 0.4125f}, {0.5349f, 0.9349f}, {0.5443f, 0.6276f}, {0.5682f,
+                                       0.7714f}, {0.6073f, 0.6510f}, {0.7068f, 1.1068f}, {0.7714f, 0.8547f}, {0.7953f, 0.8880f},
+                                       {0.8344f, 0.8781f}, {0.8880f, 0.9714f}};
+        int n = (int)(sizeof x / sizeof *x), last = n - 9;  // (without the pieces further right: it ends at 0.70)
+        for (int kind = 0; kind < 3; kind++) {  // (right, mirrored, ends before the edge)
+            HudRow row = {.left = -2, .right = 2};
+            for (uint64_t frame = 1; frame < 4; frame++)
+                for (int i = 0; i < (kind == 2 ? last : n); i++) {
+                    HudPiece p = {{kind == 1 ? -x[i][1] : x[i][0], -1.0111f}, {kind == 1 ? -x[i][0] : x[i][1], -0.8185f}, 0, false, {0, 0}};
+                    int in_row = hud_row(&row, &p, frame), side = hud_alone(&p, 0), want = kind == 1 ? -1 : 1;
+                    if (!side) side = in_row;
+                    if (kind == 2 || frame == 1) want = x[i][1] > 0.4f ? want : 0;
+                    if (side != want) printf("row %d, frame %d, piece %d: %d, not %d\n", kind, (int)frame, i, side, want), bad++;
+                }
+        }
+    }
     // more pieces than there is room for: those past it by themselves, no write past the end
     static HudPiece many[HUD_PIECES + 100];
     for (int i = 0; i < HUD_PIECES + 100; i++) many[i] = (HudPiece){{0.8f, 0.8f}, {0.9f, 0.9f}, 0, i % 3 == 0, {0, 0}};

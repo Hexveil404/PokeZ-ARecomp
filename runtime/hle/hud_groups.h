@@ -4,11 +4,13 @@
 // panel that just reached past a limit went out while its text just short of it stayed: the first row of a battle's log at 4:3.
 // So the pieces of one layout that touch are a group, and the group's bounds decide. All of a layout's pieces are known at
 // once, and nothing is kept from frame to frame: a group that stays where it is can't change its answer, whatever else is
-// drawn, and in whatever order.
+// drawn, and in whatever order. (Without the layouts, a piece comes alone: hud_alone, and hud_row for a row of them.)
 #ifndef HUD_GROUPS_H
 #define HUD_GROUPS_H
 #include <math.h>
 #include <stdbool.h>
+#include <stdint.h>
+#include <stdlib.h>
 
 #define HUD_PIECES 1024  // (of one layout; those past it are judged by themselves)
 #define HUD_GAP 0.05f    // (of a half-screen: 48 pixels across, 27 up and down at 1920x1080)
@@ -39,6 +41,33 @@ static int hud_alone(const HudPiece *p, int axis) {
     if (p->marks == 2) return 0;
     if (hi - lo > 2 || (p->lo[0] == p->hi[0] && p->lo[1] == p->hi[1])) return origin < -0.4f ? -1 : origin > 0.4f ? 1 : 0;
     return lo < -0.4f && hi <= 0.1f ? -1 : hi > 0.4f && lo >= -0.1f ? 1 : 0;
+}
+// The same, for what would stay in the middle: a row along the lower edge that starts at a side goes with that side as a whole.
+// Photo mode's button help runs from the right edge past the middle, and piece by piece it was torn apart, buttons here and
+// their names there (21:9). Only pieces that follow each other without a gap from the screen's edge on, as the last frame's
+// lay: the pieces come one at a time, so a row is known only once it is drawn.
+#define HUD_ROW_Y -0.8f
+#define HUD_ROW_GAP 0.03f
+typedef struct { uint64_t frame; int n; float x[96][2], left, right; } HudRow;  // (left, right: how far the rows at the two edges reach)
+static int hud_row_order(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
+static int hud_row(HudRow *row, const HudPiece *p, uint64_t frame) {
+    float lo = p->lo[0], hi = p->hi[0];
+    if (hi <= lo || p->marks == 2 || p->hi[1] >= HUD_ROW_Y || p->lo[1] <= -1.1f || hi - lo >= 0.6f) return 0;
+    if (row->frame != frame) {
+        int n = row->n;
+        row->left = -2, row->right = 2;
+        qsort(row->x, (size_t)n, sizeof row->x[0], hud_row_order);  // (by their left edge)
+        for (int i = 0; i < n;) {
+            float a = row->x[i][0], b = row->x[i][1];
+            for (i++; i < n && row->x[i][0] < b + HUD_ROW_GAP; i++) b = fmaxf(b, row->x[i][1]);
+            if (a < -0.9f && b < 0.9f) row->left = b;
+            if (b > 0.9f && a > -0.9f) row->right = a;
+        }
+        row->frame = frame, row->n = 0;
+    }
+    if (lo < 1 && hi > -1 && row->n < (int)(sizeof row->x / sizeof row->x[0]))  // (not one that waits outside the screen)
+        row->x[row->n][0] = lo, row->x[row->n++][1] = hi;
+    return hi <= row->left + 0.001f ? -1 : lo >= row->right - 0.001f ? 1 : 0;
 }
 static bool hud_touch(const HudPiece *a, const HudPiece *b) {
     for (int k = 0; k < 2; k++) if (a->lo[k] > b->hi[k] + HUD_GAP || b->lo[k] > a->hi[k] + HUD_GAP) return false;

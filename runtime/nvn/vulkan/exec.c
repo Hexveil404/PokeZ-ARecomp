@@ -7293,6 +7293,8 @@ static float shadow_narrow(const TexBackend *b) {
     return s <= 1 ? 1 : (float)s < b->shadow_k ? (float)s : b->shadow_k;
 }
 
+static bool water_own_hidden(int stage);  // (Pokémon Z-A's own water reflections, the port's being there: with the water options below)
+static bool water_own_skip(void);
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
     ShaderTexture *st_ = &si->tex[i];
     int slot = ((int)st_->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
@@ -7404,6 +7406,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (st_->shadow)
         shadow_slot_check(stage, st_, i, h, tic, ent, ent && ent->tex ? (naliases ? alias_read(ent->tex) : ent->tex) : NULL, &view);
+    if (ent && ent->tex && ent->tex->backend && ((TexBackend *)ent->tex->backend)->store && water_own_hidden(stage)) view = VK_NULL_HANDLE;
     if (!view) view = vk_dummy_view(st_->type);
     if (!smp) smp = vk_default_sampler(!st_->stencil && !st_->sint);
     *out = (VkDescriptorImageInfo){smp, view, VK_IMAGE_LAYOUT_GENERAL};
@@ -7436,16 +7439,29 @@ static void store_end(void) {
     store_pass = false;
 }
 
-static bool store_begin(const ShaderInfo *fi) {  // false: not even the stand-in could be made (no memory), nothing to draw with
+static NvnTexture *store_tex(const ShaderInfo *fi, int i, NvnTexEntry **ent) {  // what its image i is of (NULL: nothing, or through a view)
+    uint32_t tic = st.img[1][fi->img[i]] & 0xFFFFF;
+    NvnTexEntry *e = tic && st.tpool && tic < (uint32_t)st.tpool->count ? &((NvnTexEntry *)st.tpool->entries)[tic] : NULL;
+    if (ent) *ent = e;
+    return e && !e->has_view ? e->tex : NULL;
+}
+
+static bool store_begin(const ShaderInfo *fi) {  // false: nothing to draw - left out, or not even the stand-in could be made (no memory)
+    if (water_own_skip()) {
+        for (int i = 0; i < fi->nimg; i++) {  // (made all the same: b->store is what texture_info knows the image by)
+            NvnTexture *t = store_tex(fi, i, NULL);
+            if (t) vk_store_image(t);
+        }
+        return false;
+    }
     vk_end_pass();
     store_pass = !(st.rt.depth && (st.ds[0] || st.ds[3]));  // (depth, stencil test)
     for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) store_pass = false;
     nstore = fi->nimg;
     store_w = store_h = 0;
     for (int i = 0; i < nstore; i++) {
-        uint32_t tic = st.img[1][fi->img[i]] & 0xFFFFF;
-        NvnTexEntry *e = tic && st.tpool && tic < (uint32_t)st.tpool->count ? &((NvnTexEntry *)st.tpool->entries)[tic] : NULL;
-        NvnTexture *t = e && !e->has_view ? e->tex : NULL;
+        NvnTexEntry *e;
+        NvnTexture *t = store_tex(fi, i, &e);
         if (t && !store_pass && is_attachment(t)) t = NULL;
         if (t) alias_before_write(t, 0, "image store");  // (it may change t's image: before a view of it is made)
         TexBackend *b = t ? vk_store_image(t) : NULL, *own = t ? t->backend : NULL;
@@ -13371,6 +13387,32 @@ static int water_extras(void) {  // bits: 1 depth, 2 caustics, 4 vivid (0 withou
            (ev >= 0 ? ev : g_settings.water_vivid) << 2;
 }
 static bool water_on(void) { return water_reflect_on() || water_extras(); }  // (the water pass runs)
+
+// The game mirrors the scene in its water too (store_begin's three passes, read by its water shaders). With ours on top
+// everything was there twice, and lamps and windows were too bright. So water that ours will be drawn on reads black
+// there (texture_info), and the three passes don't run. Whatever else reads their image keeps it: they run again from the
+// next frame on, until 60 frames went by without such a reader. All of it is decided in each frame, so the option works at
+// once, and an image that wasn't made in this frame is never seen. LARECOMP_WATER_OWN=1: both, to compare.
+extern uint64_t renderer_exec_frame(void);
+static struct { uint64_t off, read; } water_own;  // (frames + 1: the passes left out; something without ours read the image)
+static bool water_ours(void) {  // this frame's water gets ours: its lighting is drawn already, and had a cube (water_apply_pending)
+    static int both = -1;
+    if (both < 0) both = water_env("LARECOMP_WATER_OWN") == 1;
+    return !both && water_reflect_on() && water_probe && gtao.ready == renderer_exec_frame() + 1;
+}
+static bool water_own_skip(void) {
+    uint64_t f = renderer_exec_frame() + 1;
+    if (!water_ours() || water_own.read + 60 > f) return false;
+    water_own.off = f;
+    return true;
+}
+static bool water_own_hidden(int stage) {
+    uint64_t f = renderer_exec_frame() + 1;
+    // (ours are drawn wherever the depth has changed since water_before)
+    if (stage == 1 && water.pending && water_ours() && st.rt.color[0] == water.target && st.rt.depth == water.depth && st.ds[0] && st.ds[1]) return true;
+    water_own.read = f;
+    return water_own.off == f;
+}
 // How the reflections are found: 0 the screen search alone, 1 the picture mirrored in the water's plane (SSPR, below the
 // planar ones), 2 the scene drawn again from a mirrored camera (planar). F1 > Reflection method; LARECOMP_WATER_MODE
 static int water_mode(void) {

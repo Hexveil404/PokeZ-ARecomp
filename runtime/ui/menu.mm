@@ -1711,11 +1711,12 @@ static void rows_compat(bool in_game, bool la) {
              "Envia as texturas para a GPU enquanto o jogo as carrega, e não quando aparecem pela primeira vez, então "
              "há menos engasgos. Auto liga em todas as GPUs.\n"
              "Memória de vídeo: cerca de 350 MB a mais."},
-            {"Builds every shader you have used before while the game starts. The start takes longer, but you get less "
-             "stutter in play. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
+            {"Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
+             "update or a new graphics driver, takes several minutes, later ones a second or two. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
              "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
-             "Monta todos os shaders já usados enquanto o jogo inicia. O início demora mais, mas há menos engasgos "
-             "durante o jogo. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
+             "Monta os shaders do jogo enquanto ele inicia, para menos engasgos durante o jogo. O primeiro início, e o "
+             "primeiro depois de uma atualização ou de um novo driver de vídeo, leva vários minutos; os seguintes, um "
+             "ou dois segundos. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
              "Ligado também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
             {"Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
              "time. Auto turns it on for every GPU.",

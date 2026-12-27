@@ -1177,7 +1177,12 @@ static void record_state(uint64_t read, uint64_t *b, int32_t *lx, int32_t *ly, i
 static int32_t clamp_axis(int32_t v) { return v > 32767 ? 32767 : v < -32767 ? -32767 : v; }
 
 // The player's buttons for one read of the game's: held, or pressed and let go since the last read
-bool input_plus_held(void) { return ((key_buttons | pad_buttons) >> BTN_PLUS) & 1; }  // (before the game reads any: shader_prep.c)
+// (before the game reads any: shader_prep.c's notice) the player holds +, and what + is on the device in use
+bool input_plus_held(void) { return !menu_input_captured() && ((key_buttons | pad_buttons) >> BTN_PLUS) & 1; }
+const char *input_plus_name(void) {
+    if (SDL_HasGamepad() && last_device != 0) return bind_pad_label(g_bind_pad[BIND_PLUS], bind_label_family());
+    return bind_key_label(g_bind_key[BIND_PLUS]);
+}
 static uint64_t player_buttons(void) {
     extern uint64_t renderer_present_count(void);
     uint64_t held = key_buttons | pad_given() | mouse_buttons;

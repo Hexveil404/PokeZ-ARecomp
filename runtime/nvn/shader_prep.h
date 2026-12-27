@@ -135,6 +135,9 @@ void renderer_prepare_all_cores(bool on) __attribute__((weak));  // (Vulkan) the
 // (Vulkan) two shaders with every state they may be drawn with, n records: built for the driver's cache, not kept
 void renderer_prepare_pair(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
 void renderer_prepare_pairs_built(int *pipelines, int *failed) __attribute__((weak));
+bool renderer_prepare_no_mem(void) __attribute__((weak));  // a build failed for want of memory since the last call
+// (Vulkan) the preparation is cut short: what is queued isn't built; lists: nor is anything of the two lists kept
+void renderer_prepare_drop(bool lists) __attribute__((weak));
 // (Vulkan, in play, on a build thread) the same, kept for the draws to find; and: runs fn on a build thread
 void renderer_prepare_made(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
 void renderer_prepare_job(void (*fn)(void *), void *arg) __attribute__((weak));
@@ -149,6 +152,7 @@ void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cac
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 // (LARECOMP_SHADER_PREP=1, tests) the same at game start, before the game's first frame: runtime/nvn/objects.c
 void shader_prep_boot(const char *romfs);
+void shader_prep_boot_stop(void);  // (the window was closed)
 
 // ---- the shader caches' tag (Metal binary archive, Vulkan pipeline cache): this build, the translator, the prepared
 // objects' format and the GPU / driver; a cache with another tag is discarded (rebuilt as the game runs)

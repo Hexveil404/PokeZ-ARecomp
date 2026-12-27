@@ -60,6 +60,7 @@ void backend_pool_pop(void *p);
 void rq_watch(const char *what, uint64_t arg);
 // arms the hang dump's renderer checks (kernel.c's "[hang]"): nvnDeviceInitialize; once (the render thread's start too)
 void rq_hang_watch_start(void);
+void rq_hang_watch_again(void);  // (the game waits for something that goes on: counted from now)
 
 // (pace.c, LARECOMP_LOG_PACE) per thread, since start: time in rq_wait_item / rq_drain (the game thread waiting for
 // translation), waiting for the queue's lock, and the frontend's split of the presenting thread's frame (objects.c,

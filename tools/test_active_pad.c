@@ -7,6 +7,8 @@ static uint64_t clock_ns = 1000000000;  // (input.c's clock: a slow machine can'
 static void input_reset(void);
 static void input_load_user_mappings(void);
 static bool input_user_blocked(const SDL_Event *e);
+static bool input_plus_held(void);
+static const char *input_plus_name(void);
 static int input_pad_family(void);
 static void input_handle_event(const SDL_Event *e);
 static void input_frame(uint64_t frame);

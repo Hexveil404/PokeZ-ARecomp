@@ -3013,6 +3013,8 @@ int ui_run(void) {
                 input_rumble_stop();
                 input_led_stop();
                 LOG("window closed\n");
+                extern void shader_prep_boot_stop(void);
+                shader_prep_boot_stop();
                 backend_quit();  // (before exit(): see there)
                 extern void bugrec_finish(void);
                 bugrec_finish();  // (a bug recording: packed - runtime/bugrec.c)

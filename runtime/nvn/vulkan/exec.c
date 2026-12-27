@@ -2756,6 +2756,7 @@ typedef struct { uint64_t key; void *obj; } PrepEnt;
 static PrepEnt *prep_progs, *prep_pipes, *prep_cs;  // program / pipeline / compute content key -> Prog / Pipe / CsProg
 static size_t prep_progs_cap, prep_pipes_cap, prep_cs_cap, prep_progs_n, prep_pipes_n, prep_cs_n;
 static _Atomic int prep_pending;
+static _Atomic bool prep_no_mem;  // (the preparation: a build failed for want of memory)
 
 static void *prep_get(PrepEnt *t, size_t cap, uint64_t key) {
     if (!cap) return NULL;
@@ -3515,6 +3516,8 @@ static void build_pipeline(void *arg) {
     if (r != VK_SUCCESS) {
         static int n;
         if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
+        extern bool plat_mem_out(void);  // (asked: a driver may say it of a pipeline it can't make, at every start)
+        if (t_prep_job && (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) && plat_mem_out()) atomic_store(&prep_no_mem, true);
     }
     atomic_fetch_add(&stat_compiles, 1);
     atomic_fetch_add(&builds_done, 1);
@@ -3530,6 +3533,8 @@ bool vk_compile_abandon(void) {
     build_end(t_build_slot);
     atomic_fetch_add(&builds_done, 1);
     atomic_store(t_build_state, 2);
+    extern bool rt_crash_no_mem(void);  // (crash_explain.c)
+    if (t_prep_job && rt_crash_no_mem()) atomic_store(&prep_no_mem, true);
     if (t_prep_job) prep_pending--;
     return build_thread_leave();
 }
@@ -8132,8 +8137,10 @@ bool renderer_prepare_begin(void) { return g_vk.dev != VK_NULL_HANDLE && (gwin()
 int renderer_prepare_pending(void) { return prep_pending; }
 static void gpl_probe(void);
 static void gpl_probe_note(Pipe *pp);
+static void gpl_probe_forget(void);
 static bool prep_release_on(void);
-static void prep_release(void);
+static void prep_release(const char *why);
+static _Atomic bool prep_dropping;  // (renderer_prepare_drop)
 void renderer_prepare_all_cores(bool on) { run_job_all_cores(on); }
 void renderer_prepare_end(void) {
     vk_pipeline_cache_save();  // (otherwise only kept at exit)
@@ -8147,8 +8154,29 @@ void renderer_prepare_end(void) {
             atomic_load(&prep_pipe_dups), g_vk.vids ? "dynamic" : "in each pipeline", atomic_load(&prep_tr_failed));
         if (g_vk.gpl_probe) gpl_probe();
     }
-    if (prep_release_on()) prep_release();
+    if (prep_release_on()) prep_release(ENV("LARECOMP_SHADER_PREP_KEEP") ? "LARECOMP_SHADER_PREP_KEEP=0" : "under 24 GB of RAM");
 }
+// The preparation is cut short - skipped by the player, or the game is stopped (a reboot): what is queued isn't built,
+// and with lists (it was at the two lists) nothing of it stays, half-made programs above all: a draw would wait for them
+// for good. Only before the first game of this process: no draw has held any. What is built is in the caches.
+void renderer_prepare_drop(bool lists) {
+    atomic_store(&prep_dropping, true);
+    while (prep_pending) SDL_Delay(1);  // (those being built now)
+    atomic_store(&prep_dropping, false);
+    if (!lists) return;
+    vk_pipeline_cache_save();
+    gpl_probe_forget();
+    prep_release("cut short");
+    pthread_mutex_lock(&prep_lock);
+    PrepEnt *t = prep_cs;
+    const size_t cap = prep_cs_cap;
+    prep_cs = NULL, prep_cs_cap = prep_cs_n = 0;
+    for (size_t i = 0; i < cap; i++)
+        if (t[i].key && atomic_load(&((CsProg *)t[i].obj)->p.state) == 1) prep_put(&prep_cs, &prep_cs_cap, &prep_cs_n, t[i].key, t[i].obj);
+    pthread_mutex_unlock(&prep_lock);
+    free(t);
+}
+bool renderer_prepare_no_mem(void) { return atomic_exchange(&prep_no_mem, false); }
 
 // Under 24 GB of RAM the prepared programs and pipelines are let go once built (#222: an 8 GB laptop, the game at
 // 9.1 GB, Windows paging it out - stalls of 1-7 s in battles; #415: a 16 GB laptop, 8781 pipelines kept, the process at
@@ -8175,7 +8203,7 @@ static void prep_prog_free(Prog *p) {
     maxwell_free(p->fi);
     free(p);
 }
-static void prep_release(void) {
+static void prep_release(const char *why) {
     pthread_mutex_lock(&prep_lock);
     size_t np = 0, ng = 0;
     for (size_t i = 0; i < prep_pipes_cap; i++) {
@@ -8193,9 +8221,8 @@ static void prep_release(void) {
     prep_pipes = prep_progs = NULL;
     prep_pipes_cap = prep_progs_cap = prep_pipes_n = prep_progs_n = 0;
     pthread_mutex_unlock(&prep_lock);
-    LOG("[vk] prepared shaders let go (%d MB RAM%s): %zu pipelines, %zu programs - the game builds what it uses from the "
-        "warm caches\n", SDL_GetSystemRAM(), ENV("LARECOMP_SHADER_PREP_KEEP") ? ", LARECOMP_SHADER_PREP_KEEP=0" : ", under 24 GB",
-        np, ng);
+    LOG("[vk] prepared shaders let go (%d MB RAM, %s): %zu pipelines, %zu programs - the game builds what it uses from the "
+        "warm caches\n", SDL_GetSystemRAM(), why, np, ng);
 }
 
 // A record says nothing of the depth clamp, which is part of the pipeline where draw_ lets the game have it: passes
@@ -8235,7 +8262,7 @@ typedef struct PrepPipe { Pipe *pp; ShaderRec r; bool clamp; struct PrepPipe *ne
 static void prep_pipeline(void *arg) {
     PrepPipe *a = arg;
     Prog *pr = a->pp->k.prog;
-    if (atomic_load(&pr->state) != 1) { free(a->pp); free(a); return; }  // (its program failed: queued only once built)
+    if (atomic_load(&pr->state) != 1 || atomic_load(&prep_dropping)) { free(a->pp); free(a); return; }  // (its program failed: queued only once built)
     const uint64_t ph = prep_pipe_key(&a->pp->k, pr, &a->r, a->clamp);
     // Another record makes the same pipeline (with dynamic vertex input: every record differing only in its vertex
     // layout): built once. Claimed before the build, so records on other worker threads at the same time see it too
@@ -8248,8 +8275,8 @@ static void prep_pipeline(void *arg) {
     build_pipeline(a->pp);
     if (g_vk.gpl_probe) gpl_probe_note(a->pp);
     // Under 24 GB of RAM it goes at once, not with all the others at the end (prep_release): the driver keeps most of the
-    // memory it once took for them. A first start holds 0.4 GB less at its peak, and 0.3 GB less in play. Not in a
-    // preparation that was skipped, which goes on beside the game: a draw may hold it.
+    // memory it once took for them. A first start holds 0.4 GB less at its peak, and 0.3 GB less in play. (Only while
+    // the game waits: no draw holds it.)
     if (a->pp->pipe && prep_all_cores() && prep_release_on()) {
         atomic_store(&a->pp->state, PIPE_LET_GO);
         vkDestroyPipeline(g_vk.dev, a->pp->pipe, NULL);
@@ -8295,11 +8322,13 @@ static bool prep_same_prog(Prog *p) {
 // wait on it (prep_wait) and are queued once it is built: a worker waiting for it held up the translations.
 static void prep_translate(void *arg) {
     Prog *p = arg;
-    bool ok = translate_program_now(p);
+    const bool drop = atomic_load(&prep_dropping);
+    bool ok = !drop && translate_program_now(p);
     free((void *)(uintptr_t)p->code[0]), free((void *)(uintptr_t)p->code[1]);
     p->code[0] = p->code[1] = 0;
     if (ok && prep_same_prog(p)) return;
     if (ok) compile_program(p);
+    else if (drop) atomic_store(&p->state, 2);
     else atomic_fetch_add(&prep_tr_failed, 1);
     pthread_mutex_lock(&prep_lock);  // (its state is set: renderer_prepare queues later records itself)
     PrepPipe *w = p->prep_wait;
@@ -8331,6 +8360,7 @@ static void *prep_code_copy(const ShaderBlob *b) {  // (with blob_read's zero pa
     return d ? memcpy(d, b->code, b->size + 0x100) : NULL;
 }
 
+static void prep_compute(void *cp) { if (!atomic_load(&prep_dropping)) build_compute(cp); }  // (renderer_prepare_drop forgets it)
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlob *fsb) {
     if (r->kind == 'C') {
         uint64_t ck = cs_content_key(r->vs, r->local, r->shared);
@@ -8341,7 +8371,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         cp->shared = r->shared, cp->hash = r->vs;
         if (!translate_compute(cp, vsb->code, vsb->const_offset ? vsb->const_offset : 0x10000, 0)) return false;
         PREP_PUT(prep_cs, ck, cp);
-        prep_job(build_compute, cp);
+        prep_job(prep_compute, cp);
         return true;
     }
     ShaderKey vkey, fkey;
@@ -8386,7 +8416,7 @@ static void prep_pair(void *arg) {
     PrepPair *a = arg;
     uint64_t *made = calloc((size_t)a->n * 2, sizeof *made);  // (this program's pipelines so far: states that share one are built once)
     bool *done = calloc((size_t)a->n, sizeof *done);
-    for (int i = 0; i < a->n; i++) {
+    for (int i = 0; i < a->n && !(atomic_load(&prep_dropping) && !a->keep); i++) {
         if (done[i]) continue;
         int nmade = 0;  // (not over all of them: the key holds the program's address, which the next one may get again)
         ShaderKey vkey, fkey, v, f;
@@ -8453,7 +8483,7 @@ void renderer_prepare_made(const ShaderRec *r, int n, const ShaderBlob *vsb, con
     a->keep = true;
     prep_pair(a);
 }
-void renderer_prepare_job(void (*fn)(void *), void *arg) { run_job(fn, arg, NULL); }
+void renderer_prepare_job(void (*fn)(void *), void *arg) { prep_job(fn, arg); }
 void renderer_prepare_pairs_built(int *pipelines, int *failed) {
     *pipelines = atomic_load(&prep_pair_pipes), *failed = atomic_load(&prep_pair_failed);
 }
@@ -8472,6 +8502,7 @@ void renderer_prepare_pairs_built(int *pipelines, int *failed) {
 #define GPL_PROBE_MAX 256
 static Pipe *gpl_sample[GPL_PROBE_MAX];
 static int gpl_nsample;
+static void gpl_probe_forget(void) { gpl_nsample = 0; }
 static void gpl_probe_note(Pipe *pp) {
     if (atomic_load(&pp->state) != 1) return;
     pthread_mutex_lock(&prep_lock);
@@ -8569,6 +8600,7 @@ static void gpl_probe(void) {
 }
 #else
 static void gpl_probe_note(Pipe *pp) { (void)pp; }
+static void gpl_probe_forget(void) {}
 static void gpl_probe(void) {}
 #endif
 

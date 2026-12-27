@@ -1209,7 +1209,6 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     if (ab_on) ab_feat.pNext = (void *)di.pNext, di.pNext = &ab_feat;
     VkResult created = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
-    if (created != VK_SUCCESS && vk_xess_refused()) created = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
 #ifdef _WIN32
     if (created == VK_SUCCESS && g_vk.dozen && ENV("LARECOMP_TEST_DX12_DEVICE_FAIL"))  // (tests the fallback below)
         vkDestroyDevice(g_vk.dev, NULL), g_vk.dev = VK_NULL_HANDLE, created = VK_ERROR_DEVICE_LOST;

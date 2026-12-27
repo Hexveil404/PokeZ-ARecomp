@@ -71,7 +71,7 @@ XESS_FUNCTIONS(F)
 #undef F
 
 // The feature structures known here: a chain of the library's is read by them, and ours compared with it. (All are a header
-// and then VkBool32s. One that isn't listed is handed on as it is: hand_on.) Vulkan's own first: is_core
+// and then VkBool32s. One that isn't listed can't be read, and XeSS stays off.) Vulkan's own first: is_core
 #define FEATURES(S) \
     S(VkPhysicalDeviceFeatures2, FEATURES_2, features.robustBufferAccess, features.inheritedQueries) \
     S(VkPhysicalDeviceVulkan11Features, VULKAN_1_1_FEATURES, storageBuffer16BitAccess, shaderDrawParameters) \
@@ -182,9 +182,6 @@ static struct {
     uint32_t n_ext;
     Features on[N_KNOWN];
     void *chain;  // (through them)
-    struct { VkStructureType t; VkBaseOutStructure *s, *next; } odd[16];  // kinds of features not known here, that went into it
-    int n_odd;
-    VkPhysicalDeviceFeatures2 *f;  // (while it is made)
 } X;
 
 extern unsigned vk_taa_settings_key(void);  // (exec.c)
@@ -388,26 +385,6 @@ static void turn_on(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, int k, 
     }
     *b = VK_TRUE;
 }
-// A structure of a kind not known here (a newer library's) goes into the device's chain as the library gave it: its head is
-// all that is read or changed of it, and only until the device is made (put_back)
-static void hand_on(VkPhysicalDeviceFeatures2 *f, VkBaseOutStructure *s) {
-    const int n = X.n_odd;
-    if (n >= (int)(sizeof X.odd / sizeof *X.odd)) { LOG("[xess] no room for features of the kind %d\n", (int)s->sType); return; }
-    LOG("[xess] asks for features of a kind not known here (structure %d): handed on\n", (int)s->sType);
-    X.odd[n].t = s->sType, X.n_odd++;
-    if (in_chain(f, s->sType)) return;  // (one of ours already, for something else)
-    X.odd[n].s = s, X.odd[n].next = s->pNext;
-    s->pNext = f->pNext, f->pNext = (void *)s;
-    X.f = f;
-}
-static void put_back(void) {
-    for (int i = X.n_odd - 1; i >= 0; i--) {
-        VkBaseOutStructure *s = X.odd[i].s;
-        for (VkBaseOutStructure *p = s ? (void *)X.f : NULL; p; p = p->pNext) if (p->pNext == s) p->pNext = s->pNext;
-        if (s) s->pNext = X.odd[i].next;
-        X.odd[i].s = NULL;
-    }
-}
 
 void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhysicalDeviceVulkan13Features *f13) {
     if (!X.ready) return;
@@ -416,25 +393,16 @@ void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhy
     turn_on(phys, f, K_VkPhysicalDeviceMutableDescriptorTypeFeaturesEXT, 0);
     void *want = NULL;
     if (!X.asked || X.VKGetRequiredDeviceFeatures(g_vk.inst, phys, &want) < 0) { X.asked = false; return; }
-    for (VkBaseOutStructure *s = want, *next; s; s = next) {
+    // (one of a kind not known here isn't handed to the driver: where the GPU lacks its feature the device would be refused,
+    // and an overlay's Vulkan layer (RivaTuner's) crashes on that. device_fits tells the player)
+    for (VkBaseOutStructure *s = want; s; s = s->pNext) {
         const int k = known_at(s->sType);
-        next = s->pNext;
-        if (k < 0) hand_on(f, s);
         for (int i = 0; k >= 0 && i < known[k].n; i++) if (bools(k, s)[i]) turn_on(phys, f, k, i);
     }
 }
 
-bool vk_xess_refused(void) {
-    if (!X.n_odd) return false;
-    LOG("[xess] the GPU's driver refuses the device: again without the %d kinds of features not known here\n", X.n_odd);
-    put_back();
-    X.n_odd = 0;
-    return true;
-}
-
 void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const VkDeviceCreateInfo *ci) {
     X.inst = inst, X.phys = phys, X.dev = dev;
-    put_back();
     for (uint32_t i = 0; i < ci->enabledExtensionCount && X.n_ext < 64; i++)
         snprintf(X.ext[X.n_ext++], sizeof X.ext[0], "%s", ci->ppEnabledExtensionNames[i]);
     // (a copy of the chain, so that a library loaded later can be compared with it)
@@ -449,11 +417,11 @@ void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const 
     if (X.ready) LOG("[xess] libxess.dll is there: the device is made ready for it%s\n", X.asked ? ", with what it asks for" : "");
 }
 
-// What the library asks for against what is on. Something the GPU lacks: it can't run here. Something only not turned on: a
-// restart does it, if the library wasn't asked before the device was made (the file or the choice came later). It was: then
-// the library asks for what this program can't give it, a newer one's features for example
+// What the library asks for against what is on. Something the GPU lacks: it can't run here. Something this program doesn't
+// know, a newer library's: nor does a restart help. Something only not turned on: a restart does it, if the library wasn't
+// asked before the device was made (the file or the choice came later)
 static bool device_fits(void) {
-    int off = 0, lacks = 0, asks = 0;
+    int off = 0, lacks = 0, odd = 0, asks = 0;
     uint32_t n = 0, api = 0, nh = 0;
     const char *const *e = NULL;
     XResult r = X.VKGetRequiredInstanceExtensions(&n, &e, &api);
@@ -481,10 +449,8 @@ static bool device_fits(void) {
     for (VkBaseOutStructure *s = want; s; s = s->pNext) {
         const int k = known_at(s->sType);
         if (k < 0) {
-            bool on = false;
-            for (int i = 0; i < X.n_odd && !on; i++) on = X.odd[i].t == s->sType;
-            LOG("[xess] asks for features of a kind not known here (structure %d): %s\n", (int)s->sType, on ? "handed on" : "not on");
-            asks++, off += !on;
+            LOG("[xess] asks for features of a kind not known here (structure %d)\n", (int)s->sType);
+            asks++, odd++;
             continue;
         }
         Features can;
@@ -498,9 +464,10 @@ static bool device_fits(void) {
             if (bools(k, &can)[i]) off++; else lacks++;
         }
     }
-    LOG("[xess] asks for %d extensions and features: %d not on, %d not there\n", asks, off, lacks);
+    LOG("[xess] asks for %d extensions and features: %d not on, %d not there, %d not known here\n", asks, off, lacks, odd);
     if (lacks) return fail(XESS_WHY_CARD, 0);
-    return off ? fail(X.asked ? XESS_WHY_UNKNOWN : XESS_WHY_RESTART, 0) : true;
+    if (odd || (off && X.asked)) return fail(XESS_WHY_UNKNOWN, 0);
+    return off ? fail(XESS_WHY_RESTART, 0) : true;
 }
 
 // The library reads its shaders' layouts with Direct3D 12's own code, also on Vulkan. This program names a D3D12Core.dll of
@@ -698,7 +665,6 @@ void vk_xess_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
     (void)inst, (void)phys, (void)have, (void)nh, (void)ext, (void)n, (void)cap;
 }
 void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhysicalDeviceVulkan13Features *f13) { (void)phys, (void)f, (void)f13; }
-bool vk_xess_refused(void) { return false; }
 void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const VkDeviceCreateInfo *ci) { (void)inst, (void)phys, (void)dev, (void)ci; }
 int vk_xess_state(void) { return XESS_FAILED; }
 void vk_xess_frame(bool chosen) { (void)chosen; }

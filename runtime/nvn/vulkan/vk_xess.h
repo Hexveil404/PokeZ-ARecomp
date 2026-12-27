@@ -21,9 +21,6 @@ void vk_xess_instance_exts(const char **ext, uint32_t *n, uint32_t cap);
 void vk_xess_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nh, const char **ext, uint32_t *n, uint32_t cap);
 // f: the features asked for, f13: the Vulkan 1.3 ones in its chain (NULL on Vulkan 1.2)
 void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhysicalDeviceVulkan13Features *f13);
-// The driver refused the device: true if there was something of a newer library's in it that isn't known here. It is out of
-// the features now, and the device can be asked for again
-bool vk_xess_refused(void);
 void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const VkDeviceCreateInfo *ci);  // (made: what is on)
 
 // ---- on the thread that records

@@ -332,21 +332,11 @@ static void small_structures(void) {
 }
 
 // ---- a newer library that asks for features of a kind not known here
-static bool driver_refuses;
-static int creates;
 static VkPhysicalDeviceVulkan12Features dev12;
-static bool had_odd;  // (in the device that was made)
-static VkResult create(const VkDeviceCreateInfo *ci) {  // vkCreateDevice
-    creates++, had_odd = false;
-    for (const VkBaseInStructure *a = ci->pNext; a; a = a->pNext) {
-        had_odd |= a->sType == (VkStructureType)ODD;
-        for (const VkBaseInStructure *b = a->pNext; b; b = b->pNext) CHECK(a->sType != b->sType, "structure %d twice", a->sType);
-    }
-    return had_odd && driver_refuses ? VK_ERROR_FEATURE_NOT_PRESENT : VK_SUCCESS;
-}
-// The program starts: the device made as device.c makes it, again without what was refused
+// The program starts: the device made as device.c makes it. Nothing of a kind not known here may go to the driver: where the
+// GPU lacks its feature the device would be refused, and an overlay's Vulkan layer crashes on that
 static void start_program(void) {
-    memset(&X, 0, sizeof X), memset(&lib, 0, sizeof lib), creates = 0, key++;
+    memset(&X, 0, sizeof X), memset(&lib, 0, sizeof lib), key++;
     VkExtensionProperties have = {.extensionName = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME};
     dev12 = (VkPhysicalDeviceVulkan12Features){.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES};
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &dev12};
@@ -355,46 +345,44 @@ static void start_program(void) {
     vk_xess_prepare();
     vk_xess_device_exts(VK_NULL_HANDLE, VK_NULL_HANDLE, &have, 1, ext, &n, 8);
     vk_xess_features(VK_NULL_HANDLE, &f, NULL);
+    for (VkBaseOutStructure *a = (void *)&f; a; a = a->pNext) {
+        CHECK(known_at(a->sType) >= 0 && a != odd, "structure %d goes to the driver", (int)a->sType);
+        CHECK(!in_chain(a->pNext, a->sType), "structure %d twice", (int)a->sType);
+    }
+    CHECK(in_chain(&f, dev12.sType) == &dev12, "the device's own structure is gone");
     VkDeviceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO, .pNext = &f, .enabledExtensionCount = n, .ppEnabledExtensionNames = ext};
-    VkResult r = create(&ci);
-    if (r != VK_SUCCESS && vk_xess_refused()) r = create(&ci);
-    CHECK(r == VK_SUCCESS, "the game doesn't start");
     vk_xess_device(VK_NULL_HANDLE, VK_NULL_HANDLE, VK_NULL_HANDLE, &ci);
-    CHECK(!in_chain(&f, (VkStructureType)ODD) && in_chain(&f, dev12.sType), "the device's chain afterwards");
     CHECK(!odd || (odd->sType == (VkStructureType)ODD && odd->pNext == (void *)&want_i8 && want_i8.pNext == &want_m && !want_m.pNext), "the library's chain isn't as it was");
 }
 static void newer_library(void) {
     int code;
-    // the driver takes it: XeSS runs
+    // chosen at the start: what is known of it is on, XeSS stays off (FSR runs), and the card isn't blamed
     ask_odd(true);
     start_program();
-    CHECK(creates == 1 && had_odd && dev12.shaderInt8, "%d devices, with it %d", creates, had_odd);
-    until_ready();
-    CHECK(vk_xess_state() == XESS_READY && frame(960, 540, 1920, 1080, 0, 0, 50), "taken: %d", vk_xess_why(&code));
-    // the driver refuses it: the game starts without it, and the card isn't blamed
-    driver_refuses = true;
+    CHECK(dev12.shaderInt8, "what comes after it isn't on");
+    CHECK(why_now(&code) == XESS_WHY_UNKNOWN && !frame(960, 540, 1920, 1080, 0, 0, 50), "chosen at the start: %d", vk_xess_why(&code));
+    // the card lacks something known as well: that first
+    gpu_lacks = true;
     start_program();
-    CHECK(creates == 2 && !had_odd && dev12.shaderInt8, "%d devices, with it %d", creates, had_odd);
-    CHECK(why_now(&code) == XESS_WHY_UNKNOWN, "refused: %d", vk_xess_why(&code));
-    CHECK(!vk_xess_refused(), "asked for again for nothing");
-    driver_refuses = false;
-    // the file comes after the start, or XeSS is chosen after it: a restart does it
+    CHECK(why_now(&code) == XESS_WHY_CARD, "lacking too: %d", vk_xess_why(&code));
+    gpu_lacks = false;
+    // the file comes after the start, or XeSS is chosen after it: a restart wouldn't help
     file_error = DLL_MISSING;
     start_program();
-    CHECK(creates == 1 && !had_odd && !dev12.shaderInt8, "the device without the file");
+    CHECK(!dev12.shaderInt8, "asked without the file");
     file_error = 0;
-    CHECK(why_now(&code) == XESS_WHY_RESTART, "the file came later: %d", vk_xess_why(&code));
+    CHECK(why_now(&code) == XESS_WHY_UNKNOWN && !frame(960, 540, 1920, 1080, 0, 0, 50), "the file came later: %d", vk_xess_why(&code));
     g_settings.taa = TAA_GAME;
     start_program();
-    CHECK(creates == 1 && !had_odd, "not chosen, not asked");
+    CHECK(!dev12.shaderInt8, "asked though not chosen");
     g_settings.taa = TAA_XESS, key++;
-    CHECK(why_now(&code) == XESS_WHY_RESTART, "chosen later: %d", vk_xess_why(&code));
-    // the same start with the library as it is today: nothing of it
-    ask_odd(false);
+    CHECK(why_now(&code) == XESS_WHY_UNKNOWN, "chosen later: %d", vk_xess_why(&code));
+    // the same with the library as it is today: a restart helps, and then it runs
+    ask_odd(false), key++;
+    CHECK(why_now(&code) == XESS_WHY_RESTART, "today's, chosen later: %d", vk_xess_why(&code));
     start_program();
-    CHECK(creates == 1 && !had_odd && !vk_xess_refused(), "nothing unknown");
     until_ready();
-    CHECK(vk_xess_state() == XESS_READY, "today's: %d", vk_xess_why(&code));
+    CHECK(vk_xess_state() == XESS_READY && frame(960, 540, 1920, 1080, 0, 0, 50), "today's: %d", vk_xess_why(&code));
 }
 
 static void library(void) {

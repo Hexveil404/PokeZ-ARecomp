@@ -68,6 +68,10 @@ para *The Legend of Zelda: Link's Awakening*.
 - AMD FSR 3.1 (temporal), no Windows e no Linux
 - AMD FSR 4.1.2 temporal opcional no Linux com um provedor FidelityFX fornecido pelo usuário (RDNA4; veja
   [docs/linux.md](docs/linux.md#fsr-412-temporal-upscaling-optional-linux))
+- Upscaling com Intel XeSS no Windows, para muitas placas mais novas de qualquer marca (Vulkan): coloque o `libxess.dll` da
+  Intel (não incluído; é o `bin/libxess.dll` do [XeSS SDK](https://github.com/intel/xess/releases)) ao lado do
+  `lasrecomp.exe`. Ele precisa do [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+  (x64) da Microsoft, versão 14.40 ou mais nova
 - Saída HDR (HDR10 / scRGB)
 - Oclusão de ambiente (GTAO), luz indireta (GI em espaço de tela), sombras do sol suaves, sombras
   de contato e reflexos na água
@@ -484,4 +488,6 @@ por `tools/dx12/build_dozen.sh` com as correções de `tools/dx12/dozen-za.patch
 arquivo). Os shaders da geração de quadros (`runtime/nvn/vulkan/framegen_glsl.h`) também são do mkw-recomp, a partir dos
 do [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk) (MIT, © 2026 Adrià, © 2026 NotRexed; o aviso está no
 arquivo). O DLSS Frame Generation (`runtime/nvn/vulkan/dlaa.c`) segue o `vk_temporal.c` do mkw-recomp; o
-`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído.
+`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído. O upscaling com XeSS
+(`runtime/nvn/vulkan/xess.c`) usa o `libxess.dll` da Intel (Intel Simplified Software License), que não está incluído, assim
+como nenhum header da Intel; Intel e XeSS são marcas registradas da Intel Corporation.

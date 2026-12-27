@@ -81,6 +81,7 @@ Settings g_settings = {
     .tex_hd_cache_mb = 512,
     .taa_render = 100,
     .dlss_render = 67,
+    .xess_render = 59,
     .dlss_model = 0,  // (auto: DLSS's own pick for the quality mode, as before this setting existed)
     .shadow_res = 1,
     .shadow_sharp = 1,
@@ -167,7 +168,7 @@ const char *settings_language_name(void) {
 
 int g_default_upscaler = UPSCALE_SHARP;
 static const char *const sharpen_names[SHARPEN_N] = {"auto", "off", "low", "medium", "high"};  // (the ini)
-static const char *const taa_names[] = {"game", "fsr2", "dlaa", "fsr3", "fsr4"};  // (the ini, TAA_*)
+static const char *const taa_names[] = {"game", "fsr2", "dlaa", "fsr3", "fsr4", "xess"};  // (the ini, TAA_*)
 #define TAA_N (int)(sizeof taa_names / sizeof *taa_names)
 int g_default_res_mode = RES_MATCH;
 bool g_gpu_integrated;
@@ -419,6 +420,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
         else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
+        else if (!strcmp(key, "xess_render")) { int v = atoi(val); g_settings.xess_render = v >= 33 && v <= 100 ? v : 59; }
         else if (!strcmp(key, "dlss_model"))
             g_settings.dlss_model = !strcmp(val, "auto") ? 0 : val[0] && !val[1] && strchr("fklm", val[0]) ? val[0] - 'a' + 1 : 11;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
@@ -591,6 +593,7 @@ void settings_save(void) {
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
+    fprintf(f, "xess_render = %d\n", g_settings.xess_render);
     if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
     else fprintf(f, "dlss_model = auto\n");
     fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));

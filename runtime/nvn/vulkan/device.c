@@ -184,6 +184,8 @@ static void create_instance(void) {
         free(av);
     }
     if (ab_inst_ext && !validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    vk_xess_prepare();
+    vk_xess_instance_exts(ext, &n_ext, 18);  // (XeSS, when it is chosen: what its library asks for)
     vk_dlaa_instance_exts(ext, &n_ext, 19);  // (DLAA: what NGX needs; one place kept for the validation layer's)
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;  // (last: dropped below when the layer is missing)
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
@@ -906,10 +908,8 @@ static void create_device(void) {
     uint32_t rfx_rev = 0;
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
-    // Intel XeSS (xess.c): only with its switch and its file there; its features with the others below
-    const bool xess = vk_xess_wanted();
-    if (xess && has_ext(ep, ne, VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME)) ext[n_ext++] = VK_EXT_MUTABLE_DESCRIPTOR_TYPE_EXTENSION_NAME;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    vk_xess_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (Intel XeSS, with its file there; its features further down)
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
@@ -1196,7 +1196,7 @@ static void create_device(void) {
     if (g_vk.fsr4) LOG("[vk] FSR 4.1.2: cooperative matrix and shader float8 enabled on this device\n");
     if (g_vk.fp16) b->shaderInt16 = h->shaderInt16;  // (FSR 2 and 3.1 in 16 bits)
     b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // (their images' formats too)
-    if (xess) vk_xess_features(g_vk.phys, &f, v13 ? &f13 : NULL);
+    vk_xess_features(g_vk.phys, &f, v13 ? &f13 : NULL);
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
     float prio[2] = {1.0f, 1.0f};
     // frame generation's presents get a queue of their own where the family has one (fg_present.c). Asked for with it off as
@@ -1252,7 +1252,7 @@ static void create_device(void) {
 #endif
     if (created != VK_SUCCESS)
         FATAL("vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev) failed: %d (%s:%d)\n", created, __FILE__, __LINE__);
-    if (xess) vk_xess_init(g_vk.inst, g_vk.phys, g_vk.dev, &di);
+    vk_xess_device(g_vk.inst, g_vk.phys, g_vk.dev, &di);
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
 #define VK_LOAD_COMMAND(f)                                                                                            \
     if (!(vkp_##f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f)))                                                     \
@@ -2484,7 +2484,9 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             extern float vk_taa_render_share(void);
             extern void renderer_set_present_full(bool on);
             float k = vk_taa_render_share();
-            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * 0.5f;  // (the textures' mip bias: log2(render / display) - 1, as AMD advises)
+            extern bool vk_taa_xess(void);
+            // (the textures' mip bias: log2(render / display) - 1, as AMD advises; Intel wants it without the 1)
+            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * (vk_taa_xess() ? 1 : 0.5f);
             renderer_set_present_full(k < 1);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;

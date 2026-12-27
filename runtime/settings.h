@@ -40,7 +40,7 @@ void gpu_compat_note(int feature, bool on);
 extern signed char g_gpu_compat_auto[];  // (per GPU_*: what Auto came to, 0 / 1; -1: not decided yet, or not on Auto)
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
 enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS, FG_ENGINE_BUILTIN };  // (Settings.fg_engine; auto: DLSS where it runs and makes as many)
-enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4, TAA_XESS = 5 };  // (Settings.taa; Intel XeSS: not a setting yet, LARECOMP_XESS=1)
+enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4, TAA_XESS = 5 /* Windows: Intel XeSS */ };  // (Settings.taa)
 enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
@@ -62,11 +62,13 @@ typedef struct {
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     int sharpen;         // SHARPEN_*: sharpening of the image in the window (Vulkan)
-    int taa;             // Pokémon Z-A: TAA_*: AMD FSR 2's, FSR 3.1's or NVIDIA DLAA's temporal anti-aliasing in place of the game's
-                         // own (vulkan/exec.c fsr2_copy, vulkan/fsr3.cpp, vulkan/dlaa.c)
+    int taa;             // Pokémon Z-A: TAA_*: AMD FSR 2's, FSR 3.1's, NVIDIA DLAA's or Intel XeSS's temporal anti-aliasing in place of the
+                         // game's own (vulkan/exec.c fsr2_copy, vulkan/fsr3.cpp, vulkan/dlaa.c, vulkan/xess.c)
     int taa_render;      // with it: the scene's share of the resolution in percent, 50-100 (F1: 67 / 59 / 50, FSR upscales it; 100: anti-aliasing only)
     int dlss_render;     // Upscaler NVIDIA DLSS: the scene's share of the internal resolution in percent, 33-99 (F1 DLSS mode:
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
+    int xess_render;     // Temporal AA Intel XeSS: the same for it, 33-100, by its modes' names (vulkan/xess_rules.h; F1: 100 Native Anti-Aliasing,
+                         // 77 Ultra Quality Plus, 67 Ultra Quality, 59 Quality, 50 Balanced, 43 Performance, 33 Ultra Performance)
     int dlss_model;      // DLSS's and DLAA's model, NVIDIA's render preset: 0 the one DLSS picks for the mode, 6 F (DLSS 3), 11 K
                          // (DLSS 4), 12 L, 13 M (DLSS 4.5); ini: auto / f / k / l / m
     int gpu_compat[GPU_COMPAT_N];  // GPU_AUTO / GPU_ON / GPU_OFF per GPU_* feature (Compatibility)

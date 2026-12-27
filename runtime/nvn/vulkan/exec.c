@@ -9749,9 +9749,14 @@ static void draw_(CmdRec *r, bool indexed) {
             bool at_b = ((tall || band) && b_lo[1] <= -0.99f) || (flat && fabsf(b_lo[1] + 1) < 0.002f);
             bool at_t = ((tall || band) && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
             if (taller) at_l = at_r = false;
+            // F1 > HUD width: over the world (not a frame laid out whole)
+            bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
+            extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame);
+            // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
+            bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)
-                if (big || (at_l && at_r)) whole_frame = fr;
+                if ((big || (at_l && at_r)) && !backing) whole_frame = fr;
                 // That side stretched out, its other edge (and the text and icons over it, other panes) where it was.
                 float vx = vp[0] * vp_sx + vp_ox, vw = vp[2] * vp_sx;
                 float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
@@ -9760,15 +9765,16 @@ static void draw_(CmdRec *r, bool indexed) {
             } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
                 if (tall || (at_t && at_b)) whole_frame = fr;
                 float vy = vp[1] * vp_sy + vp_oy, vh = vp[3] * vp_sy;
+                // (a band's other edge goes the way its text does, or it would grow over the picture by all of the extra height)
+                if (band && hud)
+                    vy -= widescreen_ui_hud_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, za_pane, b_lo,
+                                                 b_hi, 1, fr) * (float)g_settings.hud_width / 100.0f * vp_oy;
                 float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? ph : vy + (1 - s) * 0.5f * vh;
                 float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
-            } else if (!g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL &&
-                       scene_frame == fr && whole_frame != fr) {
-                // F1 > HUD width: over the world (not a frame laid out whole), a piece on the left / right side
-                // (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it; a taller window: up and down), never
+            } else if (hud) {
+                // A piece on the left / right side (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it; a taller window: up and down), never
                 // stretched: the minimap, the party, the battle panels reach the corners (and markers over the world there).
-                extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame);
                 float side = widescreen_ui_hud_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, za_pane, b_lo,
                                                     b_hi, taller, fr) * (float)g_settings.hud_width / 100.0f;
                 if (taller) vp_oy -= side * vp_oy;

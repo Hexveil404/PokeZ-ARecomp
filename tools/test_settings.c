@@ -45,6 +45,11 @@ int main(int argc, char **argv) {
         assert(g_settings.upscaler == UPSCALE_SHARP);
         return 0;
     }
+    if (argc == 2 && !strcmp(argv[1], "resave")) {  // read and written again as it is
+        settings_load();
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names
         settings_load();
         assert(g_settings.tunic.pick == 3);                                          // Yellow (older tunic) -> Gold

@@ -241,7 +241,7 @@ known problems: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, resolution,
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
-On its first start, ZA Recomp picks the resolution and frame rate for your PC (from your GPU, CPU and RAM); an
+On its first start, ZA Recomp picks the resolution, upscaling and frame limit for your PC (from your GPU, CPU, RAM and display); an
 install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 

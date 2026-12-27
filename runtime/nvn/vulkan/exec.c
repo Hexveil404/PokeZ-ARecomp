@@ -9691,7 +9691,8 @@ static void draw_(CmdRec *r, bool indexed) {
                     widescreen_ui_pane_bounds((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, b_lo, b_hi);
         bool partial = pane && widescreen_ui_bounds_partial(b_lo, b_hi), za_pane = pane && !g_game_is_la;
         bool fullscreen_fill = pr->fi->ntex == 0 && fullscreen_quad && !partial;
-        if (fullscreen_quad && !reads_scene && pr->fi->ntex == 1 && scaled0) reads_scene = true;
+        // (a smaller pane that shows a picture the GPU drew, a character's, stays in the box)
+        if (fullscreen_quad && !reads_scene && pr->fi->ntex == 1 && scaled0 && !(za_pane && partial)) reads_scene = true;
         extern uint64_t renderer_exec_frame(void);  // (the frame being translated)
         uint64_t fr = renderer_exec_frame();
         if (reads_scene) wide_frame = fr;

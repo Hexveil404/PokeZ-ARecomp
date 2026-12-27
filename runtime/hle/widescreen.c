@@ -43,8 +43,8 @@ float widescreen_effect_stretch(uint64_t fs_hash) {
 bool widescreen_effect_fills(uint64_t fs_hash) {
     static const uint64_t k[] = {  // Pokémon Z-A (particles)
         0x7f2ba605c4789f79ull,  // the red edge when the player is hurt
-        0x5fb85ff849f3fdcdull,  // a trainer battle's opening: the black bars above and below
-        0x08d781ae828e8e19ull,  // the same: the white lines from the sides
+        0x5fb85ff849f3fdcdull,  // a trainer battle's opening: the white lines from the sides
+        0x08d781ae828e8e19ull,  // the same: the black bars above and below
     };
     if (g_game_is_la) return false;
     for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (k[i] == fs_hash) return true;

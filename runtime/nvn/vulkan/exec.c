@@ -8195,7 +8195,15 @@ static void prep_release(void) {
         np, ng);
 }
 
-typedef struct PrepPipe { Pipe *pp; ShaderRec r; struct PrepPipe *next; } PrepPipe;
+typedef struct PrepPipe { Pipe *pp; ShaderRec r; bool clamp; struct PrepPipe *next; } PrepPipe;
+// A record says nothing of the depth clamp, which is part of the pipeline where draw_ lets the game have it: passes
+// without depth (the menus' and the HUD's quads ask for it: none of theirs was ever found prepared), without colour,
+// and sun shadow maps (depth format 0x34). Those are made both ways.
+static int rec_clamps(const ShaderRec *r) {
+    bool colour = false;
+    for (int i = 0; i < r->ncolor && i < 8; i++) colour |= r->color[i] != 0;
+    return !colour || !r->depth || r->depth == 0x34 ? 2 : 1;
+}
 static void prep_pipeline(void *arg) {
     PrepPipe *a = arg;
     Prog *pr = a->pp->k.prog;
@@ -8219,6 +8227,7 @@ static void prep_pipeline(void *arg) {
     const PipeIn in = {r->attrib, r->nattrib, r->stream, r->nstream, r->color, r->channel_mask, r->blend_on, r->blend,
                        r->a2c, r->topo, r->poly_fill};
     pipe_key_fill(&a->pp->k, pr, &in, color, ncolor, depth, stencil, r->samples ? r->samples : 1, NULL);
+    a->pp->k.depth_clamp = a->clamp;
     uint64_t ph = hash_words(0xcbf29ce484222325ull, &a->pp->k, sizeof a->pp->k);
     if (!ph) ph = 1;
     // Another record makes the same pipeline (with dynamic vertex input: every record differing only in its vertex
@@ -8339,16 +8348,18 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
     }
     // (a translation that fails later counts as prepared here: renderer_prepare_end logs those)
     if (atomic_load(&p->state) == 2) return false;
-    PrepPipe *a = calloc(1, sizeof *a);
-    a->pp = calloc(1, sizeof *a->pp);
-    a->r = *r;
-    pthread_mutex_lock(&prep_lock);
-    if (p->prep_same) p = p->prep_same;  // (prep_same_prog)
-    a->pp->k.prog = p;
-    bool wait = atomic_load(&p->state) == 0;  // (still translating or compiling: prep_translate queues it)
-    if (wait) a->next = p->prep_wait, p->prep_wait = a;
-    pthread_mutex_unlock(&prep_lock);
-    if (!wait) prep_job(prep_pipeline, a);
+    for (int clamp = 0; clamp < rec_clamps(r); clamp++) {
+        PrepPipe *a = calloc(1, sizeof *a);
+        a->pp = calloc(1, sizeof *a->pp);
+        a->r = *r, a->clamp = clamp;
+        pthread_mutex_lock(&prep_lock);
+        if (p->prep_same) p = p->prep_same;  // (prep_same_prog)
+        a->pp->k.prog = p;
+        bool wait = atomic_load(&p->state) == 0;  // (still translating or compiling: prep_translate queues it)
+        if (wait) a->next = p->prep_wait, p->prep_wait = a;
+        pthread_mutex_unlock(&prep_lock);
+        if (!wait) prep_job(prep_pipeline, a);
+    }
     return true;
 }
 

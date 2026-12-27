@@ -320,6 +320,7 @@ int main(int argc, char **argv) {
     const char *nl = getenv("LARECOMP_NO_LAUNCHER");
     bool no_launcher = (nl && *nl && strcmp(nl, "0")) || getenv("RECOMPLAUNCHER");
     bool skip_launcher = no_launcher || getenv("LARECOMP_INPUT");  // tests boot straight in
+    if (getenv("LARECOMP_PLAY_AGAIN")) skip_launcher = true, unsetenv("LARECOMP_PLAY_AGAIN");  // (started again after Play: exec.c za_driver_adopt)
     if (getenv("LARECOMP_FORCE_LAUNCHER")) skip_launcher = false;  // (test: the start screen, then the scripted input)
     static char arg_root[1024], build_mod[1024];
     const char *arg_profile = NULL;  // (--profile=<name>: runtime/profiles.h)

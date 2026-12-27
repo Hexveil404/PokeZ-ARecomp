@@ -38,6 +38,9 @@ void plat_mem_free(uint64_t *phys, uint64_t *commit);  // (Windows, the game cod
 void plat_sample_focus(void);
 #ifdef __linux__
 void plat_write_tracking_off(const char *why);  // tracking off from now on (unless LARECOMP_WRITE_TRACKING=1)
+// [lo, hi) holds a mapping plat_reset_guest must not replace (GPU driver memory placed there): it is zeroed in place
+// from now on, and not watched for writes. 0, 0: none again.
+void plat_guest_keep(uint64_t lo, uint64_t hi);
 #endif
 int plat_written_pages_peek(uint64_t addr, uint64_t size);  // (debug) pages the CPU wrote since the last reset, not resetting; -1: no tracking
 enum { PLAT_PROT_NONE = 0, PLAT_PROT_READ = 1, PLAT_PROT_RW = 3 };

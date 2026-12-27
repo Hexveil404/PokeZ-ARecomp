@@ -80,6 +80,15 @@ static bool is_la_program(const char *exefs) {
     return !ok || pid == 0x01006BB00C6F0000ull;
 }
 
+// The build id of the game in <game_dir> as hex (exec.c: what was noted about one game version isn't used for another)
+bool game_files_build_id(const char *game_dir, char hex[41]) {
+    char path[1024];
+    uint8_t id[20];
+    snprintf(path, sizeof path, "%s/exefs/main", game_dir);
+    if (!read_build_id(path, id)) return false;
+    for (int i = 0; i < 20; i++) snprintf(hex + i * 2, 3, "%02x", id[i]);
+    return true;
+}
 // The game files in game_dir are Link's Awakening's (or none: unknown) - asked before the game boots (exec.c's heap
 // chunk decision at device creation, which the start screen makes before the boot sets g_game_is_la)
 bool game_files_are_la(const char *game_dir) {

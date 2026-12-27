@@ -5223,15 +5223,17 @@ static void gmem_window_init(void) {
     bool far = g_settings.draw_dist > 100 || g_settings.appear_dist > 100 || g_settings.load_dist > 100;
     gmem_window = w ? strtoull(w, NULL, 10) << 20 : s2 ? 1024ull << 20 : !small ? 0 : far ? 512ull << 20 : 384ull << 20;
 }
+static pthread_once_t gmem_window_once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
-    pthread_once(&once, gmem_window_init);
+    pthread_once(&gmem_window_once, gmem_window_init);
     if (!gmem_window || !gwin()->phys || gwin_max <= gmem_window) { *lo = 0; *len = gwin_max; return; }
     // (the window is the game's top <MB> plus the storage copies' ring above it: anchored at the window's end, the
     // 64 MB ring pushed 48 MB of game memory out of the import - read as zero: the player character missing, vertex
     // explosions; b69 on the Deck)
     uint64_t top = gwin()->ring ? gwin_.ring : gwin_max;
-    *lo = top > gmem_window ? (top - gmem_window) & ~0xFFFFFull : 0;
+    // (rounded as an address: za_window_prepare knows only where the game's memory ends, not where the window begins)
+    const uint64_t at = (gwin_base + top - gmem_window) & ~0xFFFFFull;
+    *lo = top > gmem_window && at > gwin_base ? at - gwin_base : 0;
     *len = gwin_max - *lo;
 }
 
@@ -5564,7 +5566,13 @@ static bool gmir_make(VkBuffer *buf, VkDeviceMemory *mem, uint64_t size) {
 
 // Guest window bytes [lo, lo + size) for shader global memory (gmem_info; the window: gwin - the heap, or Pokémon Z-A's
 // physical memory)
+#ifdef __linux__
+static bool za_driver_adopt(uint64_t lo, uint64_t size);  // (the window as driver memory, below)
+#endif
 static bool gmem_import(uint64_t lo, uint64_t size) {
+#ifdef __linux__
+    if (za_driver_adopt(lo, size)) return true;
+#endif
     VkBuffer buf;
     VkDeviceMemory mem;
 #ifdef _WIN32
@@ -5630,32 +5638,32 @@ static bool gmem_import(uint64_t lo, uint64_t size) {
 static bool gmem_dmabuf;  // the heap is the driver's memory mapped at HEAP_BASE
 static bool gmem_placed;  // ... by the driver (vkMapMemory2KHR, placed): unmapped through it at a reboot
 
-// The driver maps `mem` (HEAP_MAX, one allocation) at HEAP_BASE. NULL, or why not; HEAP_BASE is ordinary guest
-// memory again after a failure.
-static const char *heap_map_placed(VkDeviceMemory mem) {
+// The driver maps `mem` (one allocation of `size`: the heap at HEAP_BASE, or za_window_prepare's window) at `at`. NULL,
+// or why not; `at` is ordinary guest memory again after a failure.
+static const char *heap_map_placed(VkDeviceMemory mem, uint64_t at, uint64_t size) {
 #ifndef VK_EXT_map_memory_placed
-    (void)mem;
+    (void)mem, (void)at, (void)size;
     return "built without VK_EXT_map_memory_placed";  // (g_vk.map_placed is never set then)
 #else
     PFN_vkMapMemory2KHR map2 = (PFN_vkMapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkMapMemory2KHR");
     PFN_vkUnmapMemory2KHR unmap2 = (PFN_vkUnmapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkUnmapMemory2KHR");
     if (!map2 || !unmap2) return "no vkMapMemory2KHR";
-    // First mapped anywhere, to know the driver can map it at all: a placed map replaces what's at HEAP_BASE before
+    // First mapped anywhere, to know the driver can map it at all: a placed map replaces what's at `at` before
     // the driver's own mmap can fail
     VkMemoryMapInfoKHR mi = {.sType = VK_STRUCTURE_TYPE_MEMORY_MAP_INFO_KHR, .memory = mem, .offset = 0, .size = VK_WHOLE_SIZE};
     VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = mem};
     void *p = NULL;
     if (map2(g_vk.dev, &mi, &p) != VK_SUCCESS || !p) return "the driver can't map it";
     unmap2(g_vk.dev, &ui);
-    VkMemoryMapPlacedInfoEXT pl = {.sType = VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)(uintptr_t)HEAP_BASE};
+    VkMemoryMapPlacedInfoEXT pl = {.sType = VK_STRUCTURE_TYPE_MEMORY_MAP_PLACED_INFO_EXT, .pPlacedAddress = (void *)(uintptr_t)at};
     mi.flags = VK_MEMORY_MAP_PLACED_BIT_EXT;
     mi.pNext = &pl;
     p = NULL;
     VkResult r = map2(g_vk.dev, &mi, &p);
-    if (r == VK_SUCCESS && p == (void *)(uintptr_t)HEAP_BASE) return NULL;
+    if (r == VK_SUCCESS && p == (void *)(uintptr_t)at) return NULL;
     if (r == VK_SUCCESS) unmap2(g_vk.dev, &ui);
     // (the old mapping may be gone: plain zeroed memory again, registered for write tracking like a reboot's)
-    if (!plat_reset_guest(HEAP_BASE, HEAP_BASE + HEAP_MAX)) FATAL("cannot restore the guest heap mapping\n");
+    if (!plat_reset_guest(at, at + size)) FATAL("cannot restore the guest heap mapping\n");
     return "the driver's placed mapping failed";
 #endif
 }
@@ -5663,15 +5671,18 @@ static const char *heap_map_placed(VkDeviceMemory mem) {
 // The driver memory heap at a reboot (vk_exec_reset, GPU idle, guest threads stopped): the driver's mapping is left
 // as a reserved range (or unmapped), then HEAP_BASE gets fresh zeroed guest memory at once, so no hole is left in the
 // guest window until the window's reset.
-static void heap_unmap_placed(void) {
-    if (!gmem_placed) return;
+static void heap_unmap(VkDeviceMemory mem) {
     PFN_vkUnmapMemory2KHR unmap2 = (PFN_vkUnmapMemory2KHR)vkGetDeviceProcAddr(g_vk.dev, "vkUnmapMemory2KHR");
-    VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = gmem_mem,
+    VkMemoryUnmapInfoKHR ui = {.sType = VK_STRUCTURE_TYPE_MEMORY_UNMAP_INFO_KHR, .memory = mem,
                                .flags = 0};
 #ifdef VK_EXT_map_memory_placed
     if (g_vk.unmap_reserve) ui.flags = VK_MEMORY_UNMAP_RESERVE_BIT_EXT;
 #endif
     if (unmap2) unmap2(g_vk.dev, &ui);
+}
+static void heap_unmap_placed(void) {
+    if (!gmem_placed) return;
+    heap_unmap(gmem_mem);
     gmem_placed = false;
 }
 
@@ -5740,7 +5751,7 @@ static bool guest_heap_dmabuf(void) {
     if (r != VK_SUCCESS) { LOG("[vk] heap as driver memory: allocation failed (%d)\n", r); vkDestroyBuffer(g_vk.dev, buf, NULL); return false; }
     const char *why = NULL;
     if (placed) {
-        why = vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS ? "binding failed" : heap_map_placed(mem);
+        why = vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS ? "binding failed" : heap_map_placed(mem, HEAP_BASE, size);
         if (why) {
             LOG("[vk] heap as driver memory: placed mapping at %llx failed (%s): the heap is shared as before\n",
                 (unsigned long long)HEAP_BASE, why);
@@ -5827,6 +5838,144 @@ static const char *heap_tracking_reason(void) {  // (overlap_on: why there is no
 // The whole heap as one userptr import (not chunks) on AMD: each submission has amdgpu check all of its pages
 static bool heap_whole_userptr(void) { return gmem_userptr && !gc_lazy && g_vk.props.vendorID == 0x1002; }
 
+#ifdef __linux__
+// ---- Pokémon Z-A's import window as the driver's own memory (AMD on Linux). amdgpu checks every page of a userptr buffer at
+// each submission, used by it or not, so the import costs its size times the submissions: measured on a Steam Deck with
+// nothing but an import, 256 MB take 0.2-0.4 ms in 2 MB pages and 1.8-2.5 ms in 4 KB ones, in the game 577 MB took ~1.6 ms
+// six times a frame (half a core; several smaller imports cost what one of their total does). Driver memory costs 0.014 ms
+// whatever its size. The window and the storage copies' ring are allocated from it, cached, and placed at the window's
+// address as guest_heap_dmabuf does with Zelda's heap. Such a page can't be watched for writes, nor handed to the kernel
+// by address (process_vm_readv, O_DIRECT); read() into it works. LARECOMP_VK_GMEM_DRIVER=0: the import, as before.
+// It has to be there before a game thread runs, and only the game's own mappings say where its pool ends: the first start of
+// a game version imports as before and notes it (cache/gpu_window), the next ones use the note, and za_driver_adopt checks it.
+#define ZA_WINDOW_NOTE "cache/gpu_window"
+static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t at, size; } zdrv;
+
+static void za_driver_make(uint64_t at, uint64_t size) {
+    if (!g_vk.map_placed) { LOG("[vk] window as driver memory: no placed maps here\n"); return; }
+    VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
+                             .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
+                                      VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT |
+                                      (g_vk.gmem_addr ? VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT : 0)};
+    VkBuffer buf;
+    if (vkCreateBuffer(g_vk.dev, &bi, NULL, &buf) != VK_SUCCESS) { LOG("[vk] window as driver memory: buffer failed\n"); return; }
+    VkMemoryRequirements req;
+    vkGetBufferMemoryRequirements(g_vk.dev, buf, &req);
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
+                                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;  // (cached: the game's CPU work runs in it)
+    int type = -1;
+    for (uint32_t i = 0; i < mp.memoryTypeCount && type < 0; i++)
+        if ((req.memoryTypeBits >> i & 1) && (mp.memoryTypes[i].propertyFlags & want) == want &&
+            mp.memoryHeaps[mp.memoryTypes[i].heapIndex].size > size) type = (int)i;
+    const char *why = type < 0 ? "no cached host-visible memory that large" : req.size != size ? "the allocation would be larger" : NULL;
+    VkDeviceMemory mem = VK_NULL_HANDLE;
+    if (!why) {
+        VkMemoryDedicatedAllocateInfo ded = {.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO, .buffer = buf};
+        VkMemoryAllocateFlagsInfo fl = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = &ded, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
+        VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = g_vk.gmem_addr ? (void *)&fl : (void *)&ded,
+                                   .allocationSize = size, .memoryTypeIndex = (uint32_t)type};
+        if (vkAllocateMemory(g_vk.dev, &ai, NULL, &mem) != VK_SUCCESS) mem = VK_NULL_HANDLE, why = "allocation failed";
+        else if (vkBindBufferMemory(g_vk.dev, buf, mem, 0) != VK_SUCCESS) why = "binding failed";
+        else why = heap_map_placed(mem, at, size);
+    }
+    if (why) {
+        LOG("[vk] window as driver memory: %llu MB at %llx: %s - imported as before\n", (unsigned long long)(size >> 20), (unsigned long long)at, why);
+        vkDestroyBuffer(g_vk.dev, buf, NULL);
+        if (mem) vkFreeMemory(g_vk.dev, mem, NULL);
+        return;
+    }
+    plat_guest_keep(at, at + size);  // (the game unmapping pool memory: zeroed, not replaced under the GPU's buffer)
+    static const uint8_t zero_page[4096];
+    for (int i = 0; i < 8; i++)  // (the game expects zeroed memory: as guest_heap_dmabuf)
+        if (memcmp((const void *)(uintptr_t)(at + size / 8 * (uint64_t)i), zero_page, sizeof zero_page)) {
+            LOG("[vk] window as driver memory: not zeroed, clearing it\n");
+            memset((void *)(uintptr_t)at, 0, size);
+            break;
+        }
+    zdrv = (__typeof__(zdrv)){buf, mem, at, size};
+    LOG("[vk] window as driver memory: %llu MB at %llx, memory type %d\n", (unsigned long long)(size >> 20),
+        (unsigned long long)at, type);
+}
+
+static char za_note_id[41];  // the game's build id, "" when the note doesn't apply
+#define ZA_NOTE_OFF 1  // (made in the wrong place although the note was right, or twice in a row: left off while the note is this version's)
+static uint64_t za_note_read(void) {  // where the pool ended at an earlier start of this game version; 0: not known, ZA_NOTE_OFF
+    char id[48] = "";
+    unsigned long long end = 0;
+    FILE *f = fopen(ZA_WINDOW_NOTE, "r");
+    if (f) { if (fscanf(f, "%47s %llx", id, &end) != 2 || strcmp(id, za_note_id)) end = 0; fclose(f); }
+    return end == ZA_NOTE_OFF || (!(end & 0xFFFFF) && end > ALIAS_BASE && end <= ALIAS_BASE + ALIAS_SIZE - GWIN_RING) ? end : 0;
+}
+static bool za_note_write(uint64_t end) {
+    FILE *f = fopen(ZA_WINDOW_NOTE ".new", "w");
+    if (!f) return false;
+    bool ok = fprintf(f, "%s %llx\n", za_note_id, (unsigned long long)end) > 0;
+    ok = !fclose(f) && ok;
+    return ok && !rename(ZA_WINDOW_NOTE ".new", ZA_WINDOW_NOTE);
+}
+
+static bool za_driver_adopt(uint64_t lo, uint64_t size) {
+    if (!za_note_id[0]) return false;
+    const uint64_t end = gwin_base + gwin()->ring, noted = za_note_read();
+    const bool fits = gwin()->phys && gwin()->ring && lo && !(end & 0xFFFFF);
+    if (!zdrv.buf) {
+        if (fits && noted != ZA_NOTE_OFF && noted != end && za_note_write(end))
+            LOG("[vk] the game's memory ends at %llx: from the next start on the window is driver memory\n", (unsigned long long)end);
+        return false;
+    }
+    if (gwin_base + lo != zdrv.at || size > zdrv.size) {
+        LOG("[vk] window as driver memory: made for %llx+%llx, the game's is %llx+%llx\n", (unsigned long long)zdrv.at,
+            (unsigned long long)zdrv.size, (unsigned long long)(gwin_base + lo), (unsigned long long)size);
+        // (the game's threads run in those pages: they can't be given back or imported now, and shaders would read zero for the
+        // whole session. Started again at once, straight into the game, with the note put right - or without driver memory, for
+        // good, where the note was right already or this is the second time)
+        const bool again = fits && noted != end && !getenv("LARECOMP_WINDOW_AGAIN");
+        if (!za_note_write(again ? end : ZA_NOTE_OFF) || !again) setenv("LARECOMP_VK_GMEM_DRIVER", "0", 1);
+        setenv("LARECOMP_WINDOW_AGAIN", "1", 1);
+        setenv("LARECOMP_PLAY_AGAIN", "1", 1);  // (main.c: not the start screen)
+        LOG("[vk] starting again%s\n", again ? "" : " without it");
+        extern void rt_paths_restart(void);
+        rt_paths_restart();
+        return false;
+    }
+    if (g_vk.gmem_addr) {  // (as gmem_import)
+        VkBufferDeviceAddressInfo ai = {.sType = VK_STRUCTURE_TYPE_BUFFER_DEVICE_ADDRESS_INFO, .buffer = zdrv.buf};
+        extern uint64_t g_gmem_va, g_gmem_guest, g_gmem_va_size;
+        g_gmem_va = vkGetBufferDeviceAddress(g_vk.dev, &ai), g_gmem_guest = zdrv.at, g_gmem_va_size = size;
+    }
+    gmem_buf = zdrv.buf, gmem_mem = zdrv.mem, gmem_lo = lo, gmem_size = size;
+    LOG("[vk] guest window in driver memory in use: %llu MB from offset %llu MB\n", (unsigned long long)(size >> 20), (unsigned long long)(lo >> 20));
+    return true;
+}
+
+static void za_driver_free(void) {  // (vk_exec_reset: GPU idle, guest threads stopped; plain guest memory again)
+    if (!zdrv.buf) return;
+    if (gmem_buf == zdrv.buf) gmem_buf = VK_NULL_HANDLE, gmem_mem = VK_NULL_HANDLE;
+    heap_unmap(zdrv.mem);
+    plat_guest_keep(0, 0);
+    vkDestroyBuffer(g_vk.dev, zdrv.buf, NULL);
+    vkFreeMemory(g_vk.dev, zdrv.mem, NULL);
+    if (!plat_reset_guest(zdrv.at, zdrv.at + zdrv.size)) FATAL("cannot restore the guest window mapping\n");
+    memset(&zdrv, 0, sizeof zdrv);
+}
+
+// From backend_guest_heap_prepare: before any guest thread exists. The rest of the backend goes on as over a userptr
+// import (no write tracking, no submission chunks), so a run with it differs from one without in this alone.
+static void za_window_prepare(void) {
+    const char *e = getenv("LARECOMP_VK_GMEM_DRIVER");
+    extern bool game_files_are_la(const char *game_dir), game_files_build_id(const char *game_dir, char hex[41]);
+    za_note_id[0] = 0;
+    // (RADV: the only driver it was tried on. =1: any with placed maps)
+    if ((e ? !atoi(e) : !strstr(g_vk.props.deviceName, "RADV")) || !g_vk.map_placed || gmem_buf || zdrv.buf || game_files_are_la("extracted")) return;
+    pthread_once(&gmem_window_once, gmem_window_init);
+    if (!gmem_window || !game_files_build_id("extracted", za_note_id)) return;
+    const uint64_t end = za_note_read();
+    if (end != ZA_NOTE_OFF && end > ALIAS_BASE + gmem_window) za_driver_make(end - gmem_window, gmem_window + GWIN_RING);
+}
+#endif
+
 void backend_guest_heap_prepare(void) {
     gmem_userptr = false;
 #ifdef __linux__
@@ -5841,6 +5990,7 @@ void backend_guest_heap_prepare(void) {
     if (!g_vk.host_import || getenv("LARECOMP_VK_NO_GMEM") || g_vk.props.vendorID == 0x10DE) return;
     gmem_userptr = true;
     plat_write_tracking_off(gc_lazy ? "the guest heap is imported in userptr chunks" : "the guest heap is a userptr import");
+    za_window_prepare();
 #endif
 }
 
@@ -7187,6 +7337,9 @@ void vk_exec_reset(void) {
     kv_clear(&cs_kv);
     kv_clear(&cs_content_kv);  // (their translations hold the old guest window)
     gcopy_gen++;
+#ifdef __linux__
+    za_driver_free();
+#endif
     if (gmem_buf) {
 #ifdef __linux__
         bool placed = gmem_placed;

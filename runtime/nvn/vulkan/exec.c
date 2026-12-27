@@ -9728,7 +9728,13 @@ static void draw_(CmdRec *r, bool indexed) {
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr) || widescreen_effect_fills(g_cur_fs_hash);
         if (!composite) wide_frame = ~0ull;
         if (!composite) {
-            float pw = shown_w * pass_sx, ph = shown_h * pass_sy, u = fminf(pass_sx, pass_sy);  // (the window's, in pixels)
+            uint32_t piece;
+            memcpy(&piece, &r->f[2], 4);
+            // (a wipe of Pokémon Z-A's covers the window: scaled evenly like the rest, but so far that its sides or its upper and
+            // lower end lie outside - circles stay round, and all its parts move together)
+            bool of_layout = (piece & ~LAYOUT_BITS) == LAYOUT_PIECE, wipe = of_layout && (piece & LAYOUT_WIPE);
+            float pw = shown_w * pass_sx, ph = shown_h * pass_sy;  // (the window's, in pixels)
+            float u = wipe ? fmaxf(pass_sx, pass_sy) : fminf(pass_sx, pass_sy);
             vp_sx = vp_sy = u;
             vp_ox = (pw - shown_w * u) * 0.5f;
             vp_oy = (ph - shown_h * u) * 0.5f;
@@ -9769,16 +9775,13 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (image && image->backend && renderer_is_gpu_owned(image)) edges = 0;
             }
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;
-            if (tilted) at_l = at_r = at_b = at_t = false;
+            if (tilted || wipe) at_l = at_r = at_b = at_t = false;
             // F1 > HUD width: over the world (not a frame laid out whole)
             bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
             // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width: the
             // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
-            uint32_t piece;
-            memcpy(&piece, &r->f[2], 4);
-            bool of_layout = (piece & ~31u) == LAYOUT_PIECE;
             extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame);
-            int to = !hud ? 0 : of_layout ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
+            int to = !hud || wipe ? 0 : of_layout ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
                      : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
             float side = (float)to * (float)g_settings.hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
@@ -9809,12 +9812,12 @@ static void draw_(CmdRec *r, bool indexed) {
                 // in the world, a speech bubble, nor letters wider than the screen. They go on to the window's edge; other panes wait
                 // outside the box for their turn.
                 static uint64_t map_frame = ~0ull;
-                if (za_pane && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
+                if (za_pane && !wipe && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
                 extern bool widescreen_ui_own_world(const float *u, uint64_t size);
                 bool world = !hud ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
-                past_box = !g_game_is_la && (map_frame == fr || world || picture) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || picture) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
             }
         }
     }

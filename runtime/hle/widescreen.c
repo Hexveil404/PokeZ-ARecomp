@@ -202,10 +202,10 @@ static void za_place(Cpu *c) {
     if (w != 1.0f && g_settings.hud_width > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
-static bool za_view_tried, za_layout_tried;
+static bool za_view_tried, za_layout_tried, za_names;  // (za_names: a layout's name is known to be at +0x30)
 static uint64_t za_layout_at;
 RT_ON_RESET(za_view_reset) {  // (codehooks_reset: the pads)
-    za_view_body = za_place_body = NULL; za_view_tried = za_layout_tried = false; za_layout_at = 0;
+    za_view_body = za_place_body = NULL; za_view_tried = za_layout_tried = za_names = false; za_layout_at = 0;
     memset(za_cams, 0, sizeof za_cams), memset(za_fovys, 0, sizeof za_fovys), memset(za_aspects, 0, sizeof za_aspects);
 }
 
@@ -241,12 +241,16 @@ static void za_view_hook(void) {
     extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
     if (at[0] && at[1] && codehooks_entry_body(at[1], za_place, &za_place_body)) codehooks_entry_body(at[0], za_view_update, &za_view_body);
     za_layout_at = at[2];
+    static const uint8_t v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+    za_names = !memcmp(g_main_build_id, v202, sizeof v202);
     LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s\n", (unsigned long long)at[0],
         (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)");
 }
-// F1 > HUD width: the call that records a layout (layouts.c), only once there is something to move
+// The game's wipes, told by their layout's name (layouts.c), cover the window whatever F1 > HUD width says
+bool widescreen_wipes(void) { return za_names && fabsf(g_wide - 1) > 0.01f; }
+// The call that records a layout (layouts.c), only once there is something to move, or in a window that isn't 16:9 for the wipes
 static void za_layout_hook(void) {
-    if (za_layout_tried || !za_view_body || !widescreen_hud_moves()) return;
+    if (za_layout_tried || !za_view_body || !(widescreen_hud_moves() || widescreen_wipes())) return;
     za_layout_tried = true;
     extern bool layouts_hook(uint64_t at);
     LOG("[widescreen] Pokémon Z-A layouts at %llx: %s\n", (unsigned long long)za_layout_at,

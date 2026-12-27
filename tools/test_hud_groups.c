@@ -81,6 +81,8 @@ volatile bool g_rec_note;
 _Thread_local CmdRec *g_rec_first, *g_rec_last;
 static bool moves = true, hooked_by_mod;
 bool widescreen_hud_moves(void) { return moves; }
+static bool wipes;  // (the game's version is known, and the window isn't 16:9)
+bool widescreen_wipes(void) { return wipes; }
 bool codehooks_entry_unhooked(uint64_t addr, GuestFn to, GuestFn *body) {
     (void)addr;
     *body = hooked_by_mod ? NULL : to;
@@ -172,7 +174,7 @@ static void start_job(void) {
 static int side(int i) {  // (9: no answer)
     uint32_t tag;
     memcpy(&tag, &draws[i]->f[2], 4);
-    return (tag & ~15u) == LAYOUT_PIECE ? (int)(tag & 3) - 1 : 9;
+    return (tag & ~LAYOUT_BITS) == LAYOUT_PIECE ? (int)(tag & 3) - 1 : 9;
 }
 static void changed_thread(void) {
     pthread_t t;
@@ -181,9 +183,10 @@ static void changed_thread(void) {
     pthread_create(&t, NULL, other, NULL), pthread_join(t, NULL);
     if (!job_done || ndraws != 2 || side(0) != 9 || side(1) != 9) printf("another thread: done %d, %d draws: %d %d\n", job_done, ndraws, side(0), side(1)), bad++;
 }
+static Cpu *the_layout;  // (its registers: x0 is the layout)
 static void layout(const char *name, int which, int n, const int *across) {
     at = memory[0], ndraws = calls = 0, scene = which;
-    layout_draw(NULL);
+    layout_draw(the_layout);
     if (ndraws != n || calls != (which == 2 ? 2 : 1)) printf("%s: %d draws, %d calls\n", name, ndraws, calls), bad++;
     for (int i = 0; i < n; i++) {
         if (side(i) != across[i]) printf("%s, draw %d: %d, not %d\n", name, i, side(i), across[i]), bad++;
@@ -207,6 +210,23 @@ static void layouts(void) {
     moves = false;
     layout("nothing to move", 0, 3, (const int[]){9, 9, 9});
     if (g_rec_note) printf("records are noted with nothing to move\n"), bad++;
+    // the wipes, by the layout's name: whole, with F1 > HUD width at 0 too
+    static const struct { const char *name; bool wipe; } n[] = {{"transition_dim_00", true}, {"transition_dim_simple_01", true}, {"transition_prebattle_00", true},
+        {"transition_switch_00", true}, {"transition_title_00", false}, {"transition_rankup_00", false}, {"hud_minimap_top_00", false}, {"transition", false}, {"", false}, {NULL, false}};
+    static Cpu cpu;
+    static const char *object[8];
+    cpu.x[0] = (uint64_t)(uintptr_t)object, the_layout = &cpu;
+    for (int known = 0; known < 2; known++)
+        for (int k = 0; k < 2; k++)
+            for (size_t i = 0; i < sizeof n / sizeof *n; i++) {
+                wipes = known, moves = k, object[6] = n[i].name;
+                bool wipe = known && n[i].wipe;
+                layout(n[i].name ? n[i].name : "no name", 0, 3, wipe ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
+                uint32_t tag;
+                memcpy(&tag, &draws[1]->f[2], 4);
+                if (((tag & ~LAYOUT_BITS) == LAYOUT_PIECE && (tag & LAYOUT_WIPE)) != wipe) printf("%s: wipe %d\n", n[i].name, !wipe), bad++;
+            }
+    wipes = moves = false, the_layout = NULL;
     hooked_by_mod = true;
     if (layouts_hook(8) || layouts_hook(0)) printf("a mod's hook was replaced\n"), bad++;
 }

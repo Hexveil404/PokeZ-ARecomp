@@ -53,6 +53,8 @@ _TAKES = re.compile(r'\b(\w+)\(c\s*[,)]')
 _INLINE = re.compile(r'(?:COND|FLAG)_\w+|(?:ld|st)xp?\d+|(?:adds|subs|logic|adcs?|sbcs?)\d+|(?:sl|sv|fp|op|cmp|vcmp|simd|pair)_\w+|'
                      r'v?(?:toint|fromint|frint|rsqrte|recpe)_\w')
 _BARE = re.compile(r'(?<!\w\()\bc\b(?!->)|\bc->[xv]\b(?!\[)')
+# a register written in a way _XW doesn't see: `++c->x[0]`, `(c->x[0]) = 1`, `c->x[i] = 1`
+_UNSEEN = re.compile(r'(?:\+\+|--)[\s(]*c->|\(\s*c->(?:sp|[xv]\[\d+\])\s*\)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|c->[xv]\[(?!\d+\])')
 _RET = re.compile(r'\breturn;')
 _END = '    __attribute__((musttail)) return rt_dispatch(c);'
 
@@ -102,8 +104,13 @@ _GOTO = re.compile(r'\bgoto (\w+);')
 _LINE_LABEL = re.compile(r'(\w+):;')
 _SPW = re.compile(rf'\bc->sp{_ASSIGN}|&c->sp\b')
 _OUT = re.compile(r'\bOUT_(?:CALL|JUMP|RET)\b')
+_WHOLE = re.compile(r'^\s*(?:OUT_RET)?$|\*/$')  # (a line that ends in none of ; { and } and is one all the same)
 _MAYBE = re.compile(r'\b(?:if|else|while|for|do|switch|case|goto)\b|[?]|&&|\|\|')
 _LEAVES = re.compile(r'\s*(?:goto \w+;|return;|\{ OUT_JUMP __attribute__\(\(musttail\)\) return [^;]*; \})$')
+_LOOP = re.compile(r'\b(?:for|while|do|goto)\b')
+# a register's address, but for one lane of a vector (`((sa32 *)&c->v[24])[0]`) and an argument of a call: it may be kept
+_KEPT = re.compile(r'(?:&|[=(,{;?:]\s*&\s+)c->(?!v\[\d+\]\)\[)')
+_ARG = re.compile(r'\w\((?:[^()]*,)?\s*&c->(?:sp|[xv]\[\d+\])\s*[,)]')
 _SP = 1 << 64
 _ALL = (1 << 65) - 1
 
@@ -135,12 +142,17 @@ def _stores(out, defs, vec, shared):
     """Replaces the OUT_ macros in the lines of `out` by the writes that are needed there. shared: the registers (bits)
     IN_CALL reads back. One of them that no path has written since the function's entry or the last call has the same value
     in the struct, so its write is left out. Everything unclear counts as written: a line's own writes stand for before and
-    after its call, a call that may not run clears nothing, and inside a block of several lines every write is made."""
+    after its call, a call that may not run clears nothing, and inside a block of several lines every write is made. The
+    generator writes whole statements, one or more a line: with anything else, or a register's address kept in a variable,
+    every write stays."""
     # runs of lines entered at the top only: [written since the start or the last call, a call passed, next run or None,
     # labels it may go to]
     runs, label, sites = [[0, False, None, ()]], {}, []
     run, depth, open_ = runs[0], 0, False
     for i, ln in enumerate(out):
+        if (ln[-1:] not in ';{}' and not _WHOLE.search(ln)) or ln.count('(') != ln.count(')') or \
+                '&' in ln and 'c->' in ln and len(_KEPT.findall(ln)) > len(_ARG.findall(ln)):
+            return out
         if not open_ and i or ':;' in ln and (m := _LINE_LABEL.match(ln)):
             if open_ or not i:
                 run[2] = len(runs)
@@ -155,9 +167,11 @@ def _stores(out, defs, vec, shared):
             inside = inside or depth > 0
         w = _writes(ln, vec)
         if 'OUT_' in ln:
-            if not inside:
+            # (a runtime call that isn't handed the registers: it may write the struct all the same, and isn't read back)
+            blind = ln.count('OUT_JUMP') > ln.count('IN_ALL') + ln.count('musttail')
+            if not inside and not (blind and (ln.count('OUT_') > 1 or _LOOP.search(ln))):
                 sites.append((i, len(runs) - 1, run[1], run[0] | w))
-            if 'OUT_JUMP' in ln and 'IN_ALL' not in ln:  # (a runtime call that isn't handed the registers: not read back)
+            if blind or 'OUT_JUMP' in ln and 'IN_ALL' not in ln:
                 w = _ALL
         if 'IN_' in ln and ('IN_CALL' in ln or 'IN_ALL' in ln) and not inside and not _MAYBE.search(ln):
             run[0], run[1] = w, True
@@ -165,7 +179,9 @@ def _stores(out, defs, vec, shared):
             run[0] |= w
         if 'goto' in ln or 'return' in ln:
             run[3] = _GOTO.findall(ln)
-            if not _LEAVES.match(ln):
+            if ln.count('goto') != len(run[3]):
+                return out
+            if inside or not _LEAVES.match(ln):
                 run[2] = len(runs)
             open_ = False
     if depth or any(t not in label for r in runs for t in r[3]):
@@ -214,7 +230,7 @@ def promote(lines, name):
     if any(not _INLINE.fullmatch(n) and not n.startswith(('f_', 'rt_', 'hle_')) for n in set(_TAKES.findall(text))):
         return None
     # (the struct reached some other way than by its fields or as a call's first argument: a patch's memset, a copy of c)
-    if _BARE.search(text):
+    if _BARE.search(text) or _UNSEEN.search(text):
         return None
     vec = any(k in text for k in ('c->v[', 'V', 'FP_', 'fp_', 'sl_', 'sv_'))  # (most functions: none, nothing to look for)
     if vec and any(not _KNOWN.fullmatch(m) for m in _VMACRO.findall(text)):

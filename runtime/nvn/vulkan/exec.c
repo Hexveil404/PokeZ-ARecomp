@@ -6907,6 +6907,13 @@ static void gfast_prepare(VkCommandBuffer cb) {
     }
 }
 
+// The descriptor of [at, at+size) alone, and where it starts in there, in words (an offset is a multiple of 256 at most). Not the whole
+// import: on some GPUs one storage buffer doesn't reach that far (gmem_chunk_decide: AMD's reads and writes go wrong past 2 GB).
+static VkDescriptorBufferInfo reach_info(VkBuffer buf, uint64_t at, uint64_t size, uint32_t *word) {
+    uint64_t lo = at & ~255ull;
+    *word = (uint32_t)((at - lo) / 4);
+    return (VkDescriptorBufferInfo){buf, lo, at - lo + size};
+}
 // After a storing dispatch: its ranges back to the heap (before anything else reads them: draws, the CPU after the fence).
 static void gfast_finish(VkCommandBuffer cb) {
     if (!gfast_n) return;
@@ -6918,23 +6925,24 @@ static void gfast_finish(VkCommandBuffer cb) {
     if (!gc_lazy && gfast_back_n && gmerge_init()) {  // (chunks: the plain copy, gmem_copy)
         merged = true;
         for (int i = 0; i < gfast_back_n; i++)
-            if ((gfast_back[i].srcOffset | gfast_back[i].dstOffset | gfast_back[i].size) & 3 || gfast_back[i].dstOffset / 4 > 0xFFFFFFFFull)
+            if ((gfast_back[i].srcOffset | gfast_back[i].dstOffset | gfast_back[i].size) & 3)
                 merged = false;  // (not word-aligned: the plain copy)
     }
     if (merged) {
-        VkDescriptorSet set = vk_alloc_set(gmerge_set_layout);
-        VkDescriptorBufferInfo bi[3] = {gmem_info(), {gfast_buf, 0, GFAST_SIZE}, {gorig_buf, 0, GFAST_SIZE}};
-        VkWriteDescriptorSet w[3];  // (one descriptor a write: record.c)
-        for (uint32_t k = 0; k < 3; k++)
-            w[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = k,
-                                          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[k]};
-        rec_UpdateDescriptorSets(3, w);
         rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gmerge_pipe);
-        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gmerge_layout, 0, 1, &set, 0, NULL);
         for (int i = 0; i < gfast_back_n; i++) {
+            uint32_t dst;
+            VkDescriptorSet set = vk_alloc_set(gmerge_set_layout);
+            VkDescriptorBufferInfo bi[3] = {reach_info(gmem_buf, gfast_back[i].dstOffset, gfast_back[i].size, &dst), {gfast_buf, 0, GFAST_SIZE}, {gorig_buf, 0, GFAST_SIZE}};
+            VkWriteDescriptorSet w[3];  // (one descriptor a write: record.c)
+            for (uint32_t k = 0; k < 3; k++)
+                w[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = k,
+                                              .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[k]};
+            rec_UpdateDescriptorSets(3, w);
+            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gmerge_layout, 0, 1, &set, 0, NULL);
             static int cpu_wins = -1;  // (gfast_merge.comp: a word both rewrote keeps the CPU's; LARECOMP_VK_GFAST_CPU_WINS=0: the dispatch's)
             if (cpu_wins < 0) cpu_wins = !ENV("LARECOMP_VK_GFAST_CPU_WINS") || atoi(ENV("LARECOMP_VK_GFAST_CPU_WINS")) != 0;
-            uint32_t pc[4] = {(uint32_t)(gfast_back[i].srcOffset / 4), (uint32_t)(gfast_back[i].dstOffset / 4), (uint32_t)(gfast_back[i].size / 4),
+            uint32_t pc[4] = {(uint32_t)(gfast_back[i].srcOffset / 4), dst, (uint32_t)(gfast_back[i].size / 4),
                               (uint32_t)cpu_wins};
             rec_CmdPushConstants(cb, gmerge_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
             rec_CmdDispatch(cb, (pc[2] + 255) / 256, 1, 1);
@@ -8653,31 +8661,31 @@ static int xw_below(uint64_t lo, uint64_t hi) {  // (half of the places stay fre
     int i = xw_find(lo, hi, true);
     return i >= 0 ? i : xw_import(lo, hi, xw_n < XW_MAX / 2);
 }
-// One range: what the dispatch changed in its copy, to the game's memory at `at`. *to: the buffer bound for that
-static void smerge_range(VkCommandBuffer cb, VkBuffer *to, uint64_t copy, uint64_t pristine, uint64_t at, uint64_t size) {
+// One range: what the dispatch changed in its copy, to the game's memory at `at`. *begun: not the first one here
+static void smerge_range(VkCommandBuffer cb, bool *begun, uint64_t copy, uint64_t pristine, uint64_t at, uint64_t size) {
     uint64_t lo = at - gwin_base, off = lo - gmem_lo;
     int x = -1;
     if (!GM_IN(at, size)) {
         if ((x = xw_below(lo, lo + size)) < 0) return;
         off = lo - xw[x].lo;
     }
-    if (*to != (x < 0 ? gmem_buf : xw[x].buf)) {
-        if (!*to) {
-            vk_full_barrier(cb);
-            rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_pipe);
-        }
-        VkDescriptorSet set = vk_alloc_set(smerge_set_layout);
-        VkDescriptorBufferInfo bi[2] = {gmem_info()};
-        bi[1] = x < 0 ? bi[0] : (VkDescriptorBufferInfo){xw[x].buf, 0, xw[x].size};
-        VkWriteDescriptorSet w[2];
-        for (uint32_t i = 0; i < 2; i++)
-            w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
-                                          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[i]};
-        rec_UpdateDescriptorSets(2, w);
-        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_layout, 0, 1, &set, 0, NULL);
-        *to = bi[1].buffer;
+    if (!*begun) {
+        vk_full_barrier(cb);
+        rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_pipe);
+        *begun = true;
     }
-    uint32_t pc[4] = {(uint32_t)(GM_OFF(copy) / 4), (uint32_t)(GM_OFF(pristine) / 4), (uint32_t)(off / 4), (uint32_t)(size / 4)};
+    // (the copy and its image, both in the ring, through one descriptor, the original through the other)
+    uint64_t c = GM_OFF(copy), o = GM_OFF(pristine), first = c < o ? c : o, last = c < o ? o : c;
+    uint32_t word, dst;
+    VkDescriptorSet set = vk_alloc_set(smerge_set_layout);
+    VkDescriptorBufferInfo bi[2] = {reach_info(gmem_buf, first, last - first + size, &word), reach_info(x < 0 ? gmem_buf : xw[x].buf, off, size, &dst)};
+    VkWriteDescriptorSet w[2];
+    for (uint32_t i = 0; i < 2; i++)
+        w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
+                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[i]};
+    rec_UpdateDescriptorSets(2, w);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_layout, 0, 1, &set, 0, NULL);
+    uint32_t pc[4] = {word + (uint32_t)((c - first) / 4), word + (uint32_t)((o - first) / 4), dst, (uint32_t)(size / 4)};
     rec_CmdPushConstants(cb, smerge_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     rec_CmdDispatch(cb, (pc[3] + 255) / 256, 1, 1);
     vc_mark_gpu(lo, lo + size);
@@ -8783,7 +8791,7 @@ static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the disp
 
 static void snap_merge_back(VkCommandBuffer cb) {
     if (!sb_eff_on || gc_lazy || !gmem_buf) return;
-    VkBuffer to = VK_NULL_HANDLE;
+    bool begun = false;
     for (int i = 0; i < 16; i++) {
         const Range *o = &st.sbuf[5][i];
         uint64_t c = sb_eff[5][i].addr;
@@ -8799,11 +8807,11 @@ static void snap_merge_back(VkCommandBuffer cb) {
             !GM_IN(e->pristine, o->size))
             continue;
         if (!smerge_init()) return;
-        smerge_range(cb, &to, c, e->pristine, o->addr, o->size);
+        smerge_range(cb, &begun, c, e->pristine, o->addr, o->size);
     }
-    for (int k = 0; k < nbelow; k++) smerge_range(cb, &to, below[k].copy, below[k].pristine, below[k].lo, below[k].hi - below[k].lo);
+    for (int k = 0; k < nbelow; k++) smerge_range(cb, &begun, below[k].copy, below[k].pristine, below[k].lo, below[k].hi - below[k].lo);
     nbelow = 0;
-    if (to) vk_full_barrier(cb);
+    if (begun) vk_full_barrier(cb);
 }
 
 // (snap_apply) a dispatch with these records bound: its storage 1 is the copy from here on. (Not over chunks of the window: the overlap

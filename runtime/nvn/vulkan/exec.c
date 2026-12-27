@@ -9741,8 +9741,12 @@ static void draw_(CmdRec *r, bool indexed) {
             bool taller = pass_sx < pass_sy;
             bool tall = taller && big && high >= 1.95f;  // (the minimap's map is 2.7 or 9.4 high, but not that wide)
             bool flat = taller && za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && t - s >= 0.3f;
-            bool at_b = (tall && b_lo[1] <= -0.99f) || (flat && fabsf(b_lo[1] + 1) < 0.002f);
-            bool at_t = (tall && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
+            // (a band right across the screen, shaded by a narrow image: the backing of a battle's messages, 6x380, ended 40
+            // pixels above a Steam Deck's lower edge; the map's header and its shadows. Wider images are pictures and letters)
+            bool band = taller && za_pane && pr->fi->ntex <= 1 && b_lo[0] <= -0.99f && b_hi[0] >= 0.99f && wide <= 3.6f &&
+                        high < 1.95f && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
+            bool at_b = ((tall || band) && b_lo[1] <= -0.99f) || (flat && fabsf(b_lo[1] + 1) < 0.002f);
+            bool at_t = ((tall || band) && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
             if (taller) at_l = at_r = false;
             if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)

@@ -6656,6 +6656,7 @@ static bool xm_prepare(void) {
 static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t lo, size; bool small; } xw[XW_MAX];  // (window offsets, as gmem_lo)
 static int xw_n;
 static bool xw_off;  // refused by the driver
+static bool xw_cross_off;  // (one that reaches into the import window)
 static uint32_t xw_more;  // (bit i: xw[i] takes some of this draw's buffers too: drawn once more for each)
 static int xw_draw = -1;  // the one this draw's transform feedback goes to (-1: the import or the mirror)
 static int xw_find(uint64_t lo, uint64_t hi, bool small) {  // (window offsets; small: one of the particles' will do)
@@ -6663,7 +6664,10 @@ static int xw_find(uint64_t lo, uint64_t hi, bool small) {  // (window offsets; 
     return -1;
 }
 static int xw_import(uint64_t lo, uint64_t hi, bool small) {
-    uint64_t end = gmem_lo + gmem_size, step = small ? XW_SMALL : XW_STEP;
+    // (it ends where the import window begins, which the driver may have made itself: such memory can't be imported. A
+    // buffer across the border has to reach in; refused, only those are given up)
+    const bool below = hi <= gmem_lo;
+    uint64_t end = below ? gmem_lo : gmem_lo + gmem_size, step = small ? XW_SMALL : XW_STEP;
     lo &= ~(step - 1), hi = (hi + step - 1) & ~(step - 1);
     if (hi > end) hi = end;
     int stay = 0;
@@ -6671,10 +6675,11 @@ static int xw_import(uint64_t lo, uint64_t hi, bool small) {
     if (stay == XW_MAX) return -1;
     VkBuffer buf;
     VkDeviceMemory mem;
-    if (xw_off || gmir_on || hi - lo > g_vk.props.limits.maxStorageBufferRange) return -1;
+    if ((below ? xw_off : xw_cross_off) || gmir_on || hi - lo > g_vk.props.limits.maxStorageBufferRange) return -1;
     if (host_import_ptr((void *)(uintptr_t)(gwin_base + lo), hi - lo, &buf, &mem, false) != VK_SUCCESS) {
         LOG("[vk] memory below the import window: no import of its own (%llu MB)\n", (unsigned long long)((hi - lo) >> 20));
-        xw_off = true;
+        if (below) xw_off = true;
+        else xw_cross_off = true;
         return -1;
     }
     for (int i = 0; i < xw_n;)  // (what it covers goes)
@@ -7306,7 +7311,7 @@ void vk_exec_reset(void) {
     gmem_size = gmem_tried = 0;
     gmem_lo = 0;
     for (int i = 0; i < xw_n; i++) vkDestroyBuffer(g_vk.dev, xw[i].buf, NULL), vkFreeMemory(g_vk.dev, xw[i].mem, NULL);
-    xw_n = 0, xw_draw = -1, xw_off = false;
+    xw_n = 0, xw_draw = -1, xw_off = xw_cross_off = false;
     xm_lo = 0, xm_back_n = 0, xm_moves++;  // (the transform feedback mirror: placed again, nothing written yet)
     memset(xm_written, 0, sizeof xm_written);
     for (int k = 0; k < gc_n; k++) {  // (lazy chunks: their pages are replaced too)
@@ -8674,7 +8679,7 @@ static void smerge_range(VkCommandBuffer cb, VkBuffer *to, uint64_t copy, uint64
 static struct { uint64_t lo, hi, copy, pristine; } below[16];  // (guest addresses)
 static int nbelow;
 static bool below_window(uint64_t a, uint64_t n) {
-    return gmem_lo && !xw_off && !gmir_on && a >= gwin_base && a < gwin_base + gmem_lo && a + n <= gwin_base + gmem_lo + gmem_size;
+    return gmem_lo && !(a + n <= gwin_base + gmem_lo ? xw_off : xw_cross_off) && !gmir_on && a >= gwin_base && a < gwin_base + gmem_lo && a + n <= gwin_base + gmem_lo + gmem_size;
 }
 static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the dispatch's first barrier)
     nbelow = 0;

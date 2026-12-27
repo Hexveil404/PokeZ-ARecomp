@@ -161,13 +161,23 @@ SI T FN(op)(Cpu *c, int op, T a, T b, T d) {
     return r;
 }
 
+SI VTU FN(vsel)(VTS m, VTU x, VTU y) { return (x & (VTU)m) | (y & ~(VTU)m); }
 SN VT SIMD_VCALL FN(vslow)(uint64_t fpcr, int op, VT a, VT b, VT d) {
     VT r;
+    // With FPCR's defaults and no signalling NaN among the operands (by far the most: a lane the game doesn't use), all lanes
+    // at once: a NaN result is the first operand that is one, else the default NaN (FPProcessNaNs).
+    if (!(fpcr & (FPCR_SLOW | FPCR_DN)) && (op == FOP_ADD || op == FOP_SUB || op == FOP_MUL || op == FOP_DIV)) {
+        VTU x = (VTU)a, y = (VTU)b;
+        VTS na = a != a, nb = b != b;
+        if (!__builtin_reduce_or((na & ((x & QB) == 0)) | (nb & ((y & QB) == 0)))) {
+            r = FCALC(op, a, b, d, VK);
+            return (VT)FN(vsel)(r != r, FN(vsel)(na, x, FN(vsel)(nb, y, (VTU){} + DNAN)), (VTU)r);
+        }
+    }
     for (int i = 0; i < NL; i++) r[i] = FN(op1)(fpcr, op, a[i], b[i], d[i]);
     return r;
 }
 
-SI VTU FN(vsel)(VTS m, VTU x, VTU y) { return (x & (VTU)m) | (y & ~(VTU)m); }
 
 // (the noinline helpers take FPCR's value, never the Cpu: a function that keeps the guest's registers in a local copy
 // of it - tools/localregs.py - must not hand its address out, or the compiler leaves them all in memory)

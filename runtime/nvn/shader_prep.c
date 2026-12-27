@@ -91,6 +91,7 @@ void shader_rec_format(const ShaderRec *r, char *out, size_t n) {
     }
     PUT(" k=%u t=%u p=%u", r->a2c, r->topo, r->poly_fill);
     if (r->fstencil || r->fsint) PUT(" x=%x/%x", r->fstencil, r->fsint);  // (only then: other records' lines stay as they were)
+    for (int i = 0; i < 4 && r->xfb_count[i]; i++) PUT("%s%x/%x", i ? "," : " u=", r->xfb_count[i], r->xfb_stride[i]);
 #undef PUT
 }
 
@@ -183,7 +184,15 @@ bool shader_rec_parse(const char *line, ShaderRec *r) {
     if ((v = field(line, "k"))) r->a2c = (uint8_t)strtoul(v, NULL, 16);
     r->topo = (v = field(line, "t")) ? (uint8_t)strtoul(v, NULL, 16) : 2;
     r->poly_fill = (v = field(line, "p")) ? (uint8_t)strtoul(v, NULL, 16) : 1;
-    return r->vs && r->fs;
+    v = field(line, "u");
+    for (int i = 0; v && i < 4 && *v > ' '; i++) {
+        char *e;
+        r->xfb_count[i] = (uint8_t)strtoul(v, &e, 16);
+        if (*e != '/') return false;
+        r->xfb_stride[i] = (uint16_t)strtoul(e + 1, &e, 16);
+        v = *e == ',' ? e + 1 : e;
+    }
+    return r->vs && (r->fs || r->xfb_count[0]);
 }
 
 // ------------------------------------------------------------------ recorder (LARECOMP_RECORD_KEYS)
@@ -832,7 +841,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
                 ShaderRec r;
                 if (l >= sizeof one) continue;
                 memcpy(one, line, l), one[l] = 0;
-                if (!shader_rec_parse(one, &r) || !idx_find(r.vs) || (r.kind == 'G' && !idx_find(r.fs))) continue;
+                if (!shader_rec_parse(one, &r) || !idx_find(r.vs) || (r.fs && !idx_find(r.fs))) continue;
                 memcpy(keep + n, line, l), n += l, keep[n++] = '\n';
             }
             free(seen);
@@ -852,12 +861,12 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         ShaderRec r;
         if (!shader_rec_parse(line, &r)) continue;
         if (own && !getenv("LARECOMP_SHADER_LIST") && shader_seen_shipped(line)) continue;  // (prepared already)
-        const IdxEnt *ev = idx_find(r.vs), *ef = r.kind == 'G' ? idx_find(r.fs) : NULL;
+        const IdxEnt *ev = idx_find(r.vs), *ef = r.fs ? idx_find(r.fs) : NULL;
         ShaderBlob bv = {0}, bf = {0};
         double t_a = ms_now();
         uint8_t *dv = ev ? blob_read(ev, &bv, files) : NULL, *df = ef ? blob_read(ef, &bf, files) : NULL;
         double t_b = ms_now();
-        if (!dv || (r.kind == 'G' && !df)) missing++;
+        if (!dv || (r.fs && !df)) missing++;
         else if (renderer_prepare(&r, &bv, &bf)) *(own ? &prepared_seen : &prepared) += 1;
         else failed++;
         double t_c = ms_now();

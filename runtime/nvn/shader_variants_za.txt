@@ -4,6 +4,8 @@
 # save). Their code comes from the player's own game files (the packs': tools/za/prompt_textures.py --shader-code; the
 # main program's: the preparation reads exefs/main). Only records whose shaders are all in the base game's packs or its
 # main program.
+# The records with u= (no fragment shader) are the transform feedback that puts bones on every character: one for each
+# vertex layout of the game's meshes with bones (of their 28 such programs, the only one a mesh of theirs picks).
 C cs=0484e7076de81c5f l=32,1,1
 C cs=09701dd8f11b2c01 l=32,1,1
 C cs=102629d283ca94d8 l=32,1,1
@@ -2466,6 +2468,12 @@ G vs=c79d4443c5001290 fs=152db9daf8d96667 f=0 a=2e,12e,22e,32e,42e,52e,62e s=10/
 G vs=c79d4443c5001290 fs=5936a7a34cbc191f f=0 a=2e,12e,22e,32e,42e,52e,62e s=10/1,10/1,10/1,10/1,10/1,10/1,10/1 c=3f,0,0,0,0,0,0,0 d=35 n=1 m=f b=0 B= k=0 t=2 p=1
 G vs=c7da45c83fb31f04 fs=edbd0593aa5efa0c f=0 a=2e,12e,22e,32e s=10/1,10/1,10/1,10/1 c=3f,0,0,0,0,0,0,0 d=35 n=1 m=f b=0 B= k=0 t=2 p=1
 G vs=c7f54217b2e8a8e3 fs=acdb21dc131e78dd f=0 a=22,20011,18069,12e,22e,32e,42e,52e s=14/0,10/1,10/1,10/1,10/1,10/1 c=3f,0,0,0,0,0,0,0 d=35 n=1 m=f b=0 B= k=0 t=2 p=1
+G vs=c801b355e22b63c1 fs=0000000000000000 f=0 a=22,18029,0,28029,0,0,0,0,0,0,0,0,48027,5002a s=30/0 c=25,0,0,0,0,0,0,0 d=0 n=1 m=f b=0 B= k=0 t=0 p=1 u=3/c,1/4,1/4
+G vs=c801b355e22b63c1 fs=0000000000000000 f=0 a=22,18029,0,28029,0,0,0,0,0,0,0,0,50027,5802a s=34/0 c=25,0,0,0,0,0,0,0 d=0 n=1 m=f b=0 B= k=0 t=0 p=1 u=3/c,1/4,1/4
+G vs=c801b355e22b63c1 fs=0000000000000000 f=0 a=22,18029,0,28029,0,0,0,0,0,0,0,0,58027,6002a s=38/0 c=25,0,0,0,0,0,0,0 d=0 n=1 m=f b=0 B= k=0 t=0 p=1 u=3/c,1/4,1/4
+G vs=c801b355e22b63c1 fs=0000000000000000 f=0 a=22,18029,0,28029,0,0,0,0,0,0,0,0,68027,7002a s=40/0 c=25,0,0,0,0,0,0,0 d=0 n=1 m=f b=0 B= k=0 t=0 p=1 u=3/c,1/4,1/4
+G vs=c801b355e22b63c1 fs=0000000000000000 f=0 a=22,18029,0,28029,0,0,0,0,0,0,0,0,70027,7802a s=44/0 c=25,0,0,0,0,0,0,0 d=0 n=1 m=f b=0 B= k=0 t=0 p=1 u=3/c,1/4,1/4
+G vs=c801b355e22b63c1 fs=0000000000000000 f=0 a=22,18029,0,28029,0,0,0,0,0,0,0,0,88027,9002a s=50/0 c=25,0,0,0,0,0,0,0 d=0 n=1 m=f b=0 B= k=0 t=0 p=1 u=3/c,1/4,1/4
 G vs=c83aee93ecbe89df fs=4b32eebb86ae00a8 f=0 a=2e,12e,22e,32e,42e,52e,62e s=10/1,10/1,10/1,10/1,10/1,10/1,10/1 c=3f,0,0,0,0,0,0,0 d=35 n=1 m=f b=0 B= k=1 t=2 p=1
 G vs=c8833cacb4fb5825 fs=805010cca23a5ea5 f=0 a=29,2000d,0,18025,12e,22e,32e,42e,52e s=14/0,10/1,10/1,10/1,10/1,10/1 c=29,0,0,0,0,0,0,0 d=35 n=1 m=f b=1 B=0002060106010100 k=0 t=2 p=1
 G vs=c88b7e41821b09af fs=04577198a16af504 f=0 a=22,20011,0,12e,22e,32e,42e,52e s=14/0,10/1,10/1,10/1,10/1,10/1 c=29,0,0,0,0,0,0,0 d=35 n=1 m=f b=1 B=0002060106010100 k=0 t=2 p=1

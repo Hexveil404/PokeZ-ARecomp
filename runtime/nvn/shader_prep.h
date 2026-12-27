@@ -45,6 +45,8 @@ typedef struct {
     uint32_t local[3];       // compute: local size
     uint32_t shared;         // compute: shared memory bytes (0: none, or a record from before it was kept)
     uint32_t fstencil, fsint;  // fragment texture slots sampled as stencil / unsigned, signed integer (ShaderKey's slots)
+    uint8_t xfb_count[4];    // transform feedback (no fragment shader, fs 0): each buffer's 32-bit components
+    uint16_t xfb_stride[4];  // and bytes per vertex (ShaderKey's)
 } ShaderRec;
 
 // The record's text form (one line, no newline) and back

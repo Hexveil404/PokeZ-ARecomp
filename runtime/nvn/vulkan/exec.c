@@ -2924,9 +2924,11 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     const uint64_t vh = shader_stage_hash(&np->stages[0]), fh = shader_stage_hash(&np->stages[1]);
     {   // prepared before the game (the same code and keys)
         key_slots_mask(&vk1, vh), key_slots_mask(&fk1, fh);
+        const bool no_fs = !np->stages[1].code_addr, known = vh && (fh || no_fs);  // (none: transform feedback, depth only)
+        if (no_fs) fk1.stencil_slots = fk1.sint_slots = 0;
         vkey = &vk1, fkey = &fk1;
         uint64_t ck = prog_content_key(vh, fh, vkey, fkey);
-        Prog *pp = vh && fh && prep_progs_n ? PREP_GET(prep_progs, ck) : NULL;
+        Prog *pp = known && prep_progs_n ? PREP_GET(prep_progs, ck) : NULL;
         if (!pp && vh && fh && prep_progs_n && (fkey->stencil_slots || fkey->sint_slots)) {
             ShaderKey f0 = *fkey;
             f0.stencil_slots = f0.sint_slots = 0;
@@ -2940,7 +2942,7 @@ static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
             prog_fp_check(pp, np);
             return pp;
         }
-        if (vh && fh) {  // or made by a draw that differs only in what the shaders don't sample
+        if (known) {  // or made by a draw that differs only in what the shaders don't sample
             own = ck;
             own_settle();
             if ((pp = prep_get(own_progs, own_progs_cap, own)) && !own_failed(pp, np)) {
@@ -8355,6 +8357,7 @@ static void prep_prog_keys(const ShaderRec *r, ShaderKey *vkey, ShaderKey *fkey)
     for (int i = 0; i < r->nattrib; i++) vkey->attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
     for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey->rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
     fkey->stencil_slots = r->fstencil, fkey->sint_slots = r->fsint;
+    memcpy(vkey->xfb_count, r->xfb_count, sizeof vkey->xfb_count), memcpy(vkey->xfb_stride, r->xfb_stride, sizeof vkey->xfb_stride);
 }
 static Prog *prep_prog_new(const ShaderRec *r, const ShaderKey *vkey, const ShaderKey *fkey, const uint32_t cmax[2]) {
     Prog *p = calloc(1, sizeof *p);
@@ -8989,15 +8992,17 @@ static void xfb_note(void) {
 }
 
 // The draw's state as a variant record (shader_prep.h; as renderer.m: both backends record the same lines)
-static void rec_from_state(ShaderRec *r, bool flip_x, uint32_t mode) {
+static void rec_from_state(ShaderRec *r, const ShaderKey *vkey, uint32_t mode) {
     memset(r, 0, sizeof *r);
     r->kind = 'G';
     r->vs = shader_stage_hash(&st.program->stages[0]);
     r->fs = shader_stage_hash(&st.program->stages[1]);
     r->fstencil = stencil_slots(1, &r->fsint);
-    const uint32_t sampled = slots_sampled(r->fs);  // (known: a pipeline is asked for once its program is built)
+    const bool no_fs = !st.program->stages[1].code_addr;
+    if (no_fs) memcpy(r->xfb_count, vkey->xfb_count, sizeof r->xfb_count), memcpy(r->xfb_stride, vkey->xfb_stride, sizeof r->xfb_stride);
+    const uint32_t sampled = no_fs ? 0 : slots_sampled(r->fs);  // (known: a pipeline is asked for once its program is built)
     r->fstencil &= sampled, r->fsint &= sampled;
-    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (flip_x ? SR_FLIP_X : 0);
+    r->flags = (nvn_window_origin() == 0 ? SR_FLIP_Y : 0) | (nvn_depth_mode() == 0 ? SR_DEPTH_MINUS_ONE : 0) | (vkey->flip_x ? SR_FLIP_X : 0);
     r->nattrib = (uint8_t)(st.nattrib < 16 ? st.nattrib : 16);
     memcpy(r->attrib, st.attrib, sizeof r->attrib[0] * r->nattrib);
     r->nstream = (uint8_t)(st.nstream < 16 ? st.nstream : 16);
@@ -9610,7 +9615,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (!pp) {
             if (shader_rec_recording()) {
                 ShaderRec rec;
-                rec_from_state(&rec, vkey.flip_x, mode);
+                rec_from_state(&rec, &vkey, mode);
                 shader_rec_note(&rec);
                 shader_seen_code(rec.vs, &st.program->stages[0]);  // (their code for the next start's preparation)
                 shader_seen_code(rec.fs, &st.program->stages[1]);
@@ -9622,7 +9627,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 shader_first_visit("pipeline", vh, fh, ph);
                 if (prep_check_on()) {
                     ShaderRec rec;
-                    rec_from_state(&rec, vkey.flip_x, mode);
+                    rec_from_state(&rec, &vkey, mode);
                     prep_check(&k, vh, fh, &rec);
                 }
                 pp = calloc(1, sizeof *pp);

@@ -176,6 +176,8 @@ const char *game_level_name(void) { return level; }
 static uint64_t stat_snap_bytes, stat_snap_copies;
 ''' + snap + r'''
 static void snap_ring_import_tail(void) {}
+static uint64_t below_to;  // (an import that is only the heap's top starts here: exec.c below_prepare; 0: all of it imported)
+static bool below_window(uint64_t a, uint64_t n) { (void)n; return a < below_to; }
 static bool heap_is_userptr(void) { return userptr; }
 static uint64_t ring_lo(void) { return HEAP_BASE + snap_base; }
 static bool in_ring(uint64_t a) { return a >= ring_lo() && a < ring_lo() + SNAP_RING; }
@@ -453,6 +455,15 @@ int main(int argc, char **argv) {
     assert(pc != P && nrs == n0 && !memcmp((void *)(uintptr_t)pc, p12, 64));
     assert(snap_storage(P + 256, 64, true) != P + 256 && nrs == n0 + 1);
     pool_flags = 4;
+    // 8b2. below an import of only the heap's top a dispatch's range has no copy here (the GPU makes it: below_prepare),
+    //      but one a draw reads as storage too keeps the snapshot both of them read
+    below_to = P + (1ull << 20);
+    n0 = nrs;
+    assert(snap_storage(P + 8192, 256, true) == P + 8192 && nrs == n0);
+    uint64_t pd = snap_storage(P + 12288, 256, false);
+    assert(pd != P + 12288 && nrs == n0 + 1 && snap_storage(P + 12288, 256, true) == pd);
+    assert(snap_storage(below_to + 8192, 256, true) != below_to + 8192 && nrs == n0 + 2);  // (above it: as before)
+    below_to = 0;
     // 8c. a compute copy's remake keeps the GPU's writes into it where the CPU didn't write (the exposure list's state)
     frame++;
     uint8_t *x = heap_mem + (6ull << 20) + 65536;

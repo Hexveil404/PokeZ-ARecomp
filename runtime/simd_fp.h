@@ -17,9 +17,11 @@ SI int FN(issnan)(U u) { return FN(isnan)(u) && !(u & QB); }
 SI int FN(isqnan)(U u) { return FN(isnan)(u) && (u & QB); }
 SI int FN(isinf)(U u) { return (u & ~SGN) == EXPM; }
 SI int FN(iszero)(U u) { return !(u & ~SGN); }
-SI int FN(isden)(U u) { return !(u & EXPM) && (u & ~SGN); }
-SI T FN(flush)(T x) { U u = FN(fb)(x); return FN(isden)(u) ? FN(fv)(u & SGN) : x; }
-SI T FN(fz)(Cpu *c, T x) { return __builtin_expect(c->fpcr & FPCR_ANYFZ, 0) ? FN(flush)(x) : x; }
+// (a zero is "flushed" too, to itself. Asking for a denormal, "and not zero", went wrong with the host's DAZ on: clang
+// makes that part a float comparison with 0, which every denormal is equal to then - and nothing was flushed)
+SI T FN(flush)(T x) { U u = FN(fb)(x); return u & EXPM ? x : FN(fv)(u & SGN); }
+// (!= 0: __builtin_expect takes a long, 32 bits on Windows, and FPCR_FZ_HOST is bit 32)
+SI T FN(fz)(Cpu *c, T x) { return __builtin_expect((c->fpcr & FPCR_ANYFZ) != 0, 0) ? FN(flush)(x) : x; }
 SI T FN(neg)(T x) { return FN(fv)(FN(fb)(x) ^ SGN); }
 
 // FPProcessNaN(s): first signalling NaN (quietened), else first quiet NaN, else (invalid op) default NaN
@@ -73,8 +75,9 @@ SN T FN(rsqrts)(T a, T b) {
     return __builtin_elementwise_fma(a, b, K(3)) * K(0.5);
 }
 
-// ARM result for a lane flagged by FBAD (operands already flushed).
+// ARM result for a lane flagged by FBAD.
 SN T FN(fix)(uint64_t fpcr, int op, T a, T b, T d) {
+    if (fpcr & FPCR_ANYFZ) a = FN(flush)(a), b = FN(flush)(b), d = FN(flush)(d);  // (the host's DAZ leaves the operands' bits)
     U x = FN(fb)(a), y = FN(fb)(b), z = FN(fb)(d);
     int nan = FN(isnan)(x) || FN(isnan)(y);
     switch (op) {
@@ -104,8 +107,9 @@ SN T FN(fix)(uint64_t fpcr, int op, T a, T b, T d) {
     return FN(nan2)(fpcr, a, b);
 }
 
-// FMAX/FMIN/FMAXNM/FMINNM (operands already flushed)
-SI T FN(minmax)(uint64_t fpcr, int op, T a, T b) {
+// FMAX/FMIN/FMAXNM/FMINNM. They return an operand's bits: with FZ on the host's DAZ compares a denormal as zero, but the
+// result still has to be flushed.
+SI T FN(minmax_)(uint64_t fpcr, int op, T a, T b) {
     U x = FN(fb)(a), y = FN(fb)(b);
     if (__builtin_expect(FN(isnan)(x) || FN(isnan)(y), 0)) {
         if (op == FOP_MAXNM || op == FOP_MINNM) {
@@ -116,6 +120,10 @@ SI T FN(minmax)(uint64_t fpcr, int op, T a, T b) {
     }
     if (op == FOP_MAX || op == FOP_MAXNM) return a == b ? FN(fv)(x & y) : a > b ? a : b;
     return a == b ? FN(fv)(x | y) : a < b ? a : b;
+}
+SI T FN(minmax)(uint64_t fpcr, int op, T a, T b) {
+    T r = FN(minmax_)(fpcr, op, a, b);
+    return __builtin_expect((fpcr & FPCR_ANYFZ) != 0, 0) ? FN(flush)(r) : r;
 }
 #define FMINMAX(op) ((op) >= FOP_MAX && (op) <= FOP_MINNM)
 
@@ -181,6 +189,14 @@ SN VT SIMD_VCALL FN(vslow)(uint64_t fpcr, int op, VT a, VT b, VT d) {
 
 // (the noinline helpers take FPCR's value, never the Cpu: a function that keeps the guest's registers in a local copy
 // of it - tools/localregs.py - must not hand its address out, or the compiler leaves them all in memory)
+SI VT FN(vfz)(Cpu *c, VT a) {
+    if (__builtin_expect((c->fpcr & FPCR_ANYFZ) != 0, 0)) {
+        VTU u = (VTU)a;
+        a = (VT)FN(vsel)((u & EXPM) == 0, u & SGN, u);  // (flush)
+    }
+    return a;
+}
+
 // Vector FP op: native lanes, any NaN (or FPCR.FZ/RMode) reruns all lanes through the scalar path.
 SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
     if (__builtin_expect(c->fpcr & FPCR_SLOW, 0)) return FN(vslow)(c->fpcr, op, a, b, d);
@@ -192,20 +208,11 @@ SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
             r = (VT)FN(vsel)(a > b, x, FN(vsel)(a == b, x & y, y));
         else
             r = (VT)FN(vsel)(a < b, x, FN(vsel)(a == b, x | y, y));
-        return r;
+        return FN(vfz)(c, r);  // (as minmax)
     }
     r = FCALC(op, a, b, d, VK);
     if (__builtin_expect(__builtin_reduce_or(FBAD(op, r)) != 0, 0)) return FN(vslow)(c->fpcr, op, a, b, d);
     return r;
-}
-
-SI VT FN(vfz)(Cpu *c, VT a) {
-    if (__builtin_expect(c->fpcr & FPCR_ANYFZ, 0)) {
-        VTU u = (VTU)a, mag = u & ~((VTU){} + SGN);
-        VTS den = (mag != 0) & ((u & EXPM) == 0);
-        a = (VT)FN(vsel)(den, u & SGN, u);
-    }
-    return a;
 }
 
 // ---- compares

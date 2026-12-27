@@ -9,9 +9,33 @@
 #include <ucontext.h>
 #endif
 #include "hle/layouts.c"
+#include "hle/ui_panes.h"
 
 static int bad;
 
+// ---- which edges a shade goes on to (ui_panes.h): rectangles in pixels of the game's 1920x1080 screens, from the middle, y up
+static void panels(void) {
+    enum { L = UI_LEFT, R = UI_RIGHT, B = UI_BOTTOM, T = UI_TOP };
+    static const struct { const char *name; float x0, y0, x1, y1; int wide, tall; } c[] = {
+        {"the main menu's left shade", -960, -540, -168, 540, L, B | T},
+        {"the rank-up's panel", -969, -540, 172, 540, L, B | T},
+        {"Mable's research", -960, -539, 10, 541, L, B | T},
+        {"the results' corner shade", -962, 27, -120, 542, L, T},
+        {"a link battle's backdrop", -594, -58, 962, 542, R, T},
+        {"the other corner", -962, -542, 594, 58, L, B},
+        {"a full-height light in the middle", -192, -540, 108, 540, 0, B | T},
+        {"a menu's title", -960, 380, -420, 540, 0, 0},          // (letters that end at two edges)
+        {"a portrait", 380, -540, 960, -100, 0, 0},              // (at two edges, but smaller)
+        {"a message's backing", -960, -540, 960, -160, 0, 0},    // (exec.c's own rule: a narrow image)
+        {"a panel that ends short of the edges", -900, -500, -100, 500, 0, 0},
+        {"a narrow strip at the side", -960, -540, -860, 540, 0, 0},
+    };
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
+        float lo[2] = {c[i].x0 / 960, c[i].y0 / 540}, hi[2] = {c[i].x1 / 960, c[i].y1 / 540};
+        int wide = ui_panel(lo, hi, false), tall = ui_panel(lo, hi, true);
+        if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
+    }
+}
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;
 _Thread_local CmdRec *g_rec_first, *g_rec_last;
@@ -168,6 +192,7 @@ static void run(const char *name, const Case *c, int n) {
     CUT(0, 0.415f, (y) + 0.019f, 0.481f, (y) + 0.137f, 1, 0), LABEL(0.492f, (y) + 0.078f, 1, 0), PANE(0.398f, y, 0.41f, (y) + 0.156f, 1, 0)
 
 int main(void) {
+    panels();
     // a battle's log, one to three rows: out in a wider window, in the middle of a taller one, wherever a new one pushes them
     for (float y = 0.2f; y <= 0.275f; y += 0.01f) {
         RUN("log, one row", ROW(y));

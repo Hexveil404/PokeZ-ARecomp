@@ -9741,7 +9741,10 @@ static void draw_(CmdRec *r, bool indexed) {
             float a = fmaxf(b_lo[0], -1), b = fminf(b_hi[0], 1);  // (the pane's part on the 16:9 screen)
             float wide = b_hi[0] - b_lo[0];
             // (nor letters: a Rogue Mega Evolved Pokémon's name was a third too wide at 21:9, its blue layer beside the others)
-            bool picture = za_pane && pr->fi->ntex && ui_picture(b_lo, b_hi, tex_wh[1][0][0], tex_wh[1][0][1]);
+            // (nor a ring that lies on the floor of the Pokédex's start page)
+            extern bool widescreen_ui_tilted(const float *u, uint64_t size);
+            bool tilted = za_pane && widescreen_ui_tilted((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
+            bool picture = tilted || (za_pane && pr->fi->ntex && ui_picture(b_lo, b_hi, tex_wh[1][0][0], tex_wh[1][0][1]));
             bool big = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
             bool plain = za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
@@ -9766,6 +9769,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 if (image && image->backend && renderer_is_gpu_owned(image)) edges = 0;
             }
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;
+            if (tilted) at_l = at_r = at_b = at_t = false;
             // F1 > HUD width: over the world (not a frame laid out whole)
             bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
             // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width: the

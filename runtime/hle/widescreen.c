@@ -60,16 +60,21 @@ bool widescreen_effect_fills(uint64_t fs_hash) {
 // width, two dark bars beside the box at 32:9 (user 2026-10-20). A layout (ui2d) draw's vertex uniforms hold the
 // projection (floats 0-15), the pane's model-view rows (16-27) and its rect (132-135: width, height, left, top; y up).
 static bool ortho(const float *u) { return u[15] == 1 && u[12] == 0 && u[13] == 0 && u[0] > 0; }  // (the projection's)
+// (a layout seen by a camera, its panes a distance away and some of them tilted: the start page of Pokémon Z-A's Pokédex)
+static bool seen(const float *u) { return !g_game_is_la && u[15] == 0 && u[14] < 0 && u[12] == 0 && u[13] == 0 && u[0] > 0; }
+bool widescreen_ui_tilted(const float *u, uint64_t size) { return u && size == 560 && seen(u) && fabsf(u[24]) + fabsf(u[25]) > 0.001f; }
 // The pane's bounds on the screen (-1..1 each way; false: not a layout draw).
 bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float hi[2]) {
-    if (!u || size != 560 || !ortho(u) || u[5] == 0) return false;
+    if (!u || size != 560 || !(ortho(u) || seen(u)) || u[5] == 0) return false;
     float w = u[132], h = u[133], l = u[134], t = u[135];
     if (!(w > 0) || !(h > 0) || !(w < 1e5f) || !(h < 1e5f)) return false;
     lo[0] = lo[1] = 1e9f, hi[0] = hi[1] = -1e9f;
     for (int i = 0; i < 4; i++) {
         float x = l + (i & 1 ? w : 0), y = t - (i & 2 ? h : 0);
         float X = u[16] * x + u[17] * y + u[19], Y = u[20] * x + u[21] * y + u[23], Z = u[24] * x + u[25] * y + u[27];
-        float n[2] = {u[0] * X + u[1] * Y + u[2] * Z + u[3], u[4] * X + u[5] * Y + u[6] * Z + u[7]};
+        float d = u[14] * Z + u[15];  // (1, or how far away it is)
+        if (!(d > 0)) return false;
+        float n[2] = {(u[0] * X + u[1] * Y + u[2] * Z + u[3]) / d, (u[4] * X + u[5] * Y + u[6] * Z + u[7]) / d};
         for (int k = 0; k < 2; k++) lo[k] = fminf(lo[k], n[k]), hi[k] = fmaxf(hi[k], n[k]);
     }
     return true;

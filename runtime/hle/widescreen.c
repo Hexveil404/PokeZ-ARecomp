@@ -9,6 +9,7 @@
 
 #include "../hle.h"
 #include "../settings.h"
+#include "hud_groups.h"
 
 #define BACKDROP_HASHES 0x71fe31bbf03c3515ull
 
@@ -74,10 +75,8 @@ bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float
 #define PLACE_MARK 0.09375f  // (za_place)
 static bool place_mark(float v) { return fabsf(v * 4 - floorf(v * 4) - PLACE_MARK * 4) < 0.004f; }
 // F1 > HUD width (vulkan/exec.c): -1 / 1 for a piece on the left / right side of the 16:9 screen (axis 0; the lower /
-// upper side: axis 1), 0 in the middle. A pane by its edges (past 40% of the half-screen, not 10% into the other half:
-// the battle's eye meter, +-35%, stays whole); one bigger than the screen (the minimap's map) and text (a 128-byte
-// transform, anchored at its text box: the battle panel's "Lv. 42", -0.71) by their origin, past 40% from the middle
-// (centred messages stay).
+// upper side: axis 1), 0 in the middle: by the bounds of the pieces that belong together with it (hud_groups.h; the
+// battle's eye meter, +-35%, stays whole). Text (a 128-byte transform, anchored at its text box) counts with its origin.
 // A row along the lower edge that starts at a side goes with that side as a whole: photo mode's button help runs from the
 // right edge past the middle, and by its pieces' own places it was torn apart, buttons here and their names there (21:9).
 // Only pieces that follow each other without a gap from the screen's edge on (the last frame's: g_row), and only those
@@ -86,7 +85,7 @@ static bool place_mark(float v) { return fabsf(v * 4 - floorf(v * 4) - PLACE_MAR
 #define ROW_GAP 0.03f
 static struct { uint64_t frame; int n; float x[96][2], left, right; } g_row = {.left = -2, .right = 2};
 static int row_cmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
-static int row_side(float lo, float hi, uint64_t frame) {  // (render thread)
+static int row_side(float lo, float hi, bool text, uint64_t frame) {  // (render thread)
     if (g_row.frame != frame) {  // the last frame's pieces: how far the rows at the two edges reach
         int n = g_row.n;
         g_row.left = -2, g_row.right = 2;
@@ -99,23 +98,26 @@ static int row_side(float lo, float hi, uint64_t frame) {  // (render thread)
         }
         g_row.frame = frame, g_row.n = 0;
     }
-    if (lo < 1 && hi > -1 && g_row.n < (int)(sizeof g_row.x / sizeof g_row.x[0]))  // (not one that waits outside the screen)
+    if (!text && lo < 1 && hi > -1 && g_row.n < (int)(sizeof g_row.x / sizeof g_row.x[0]))  // (not one that waits outside the screen)
         g_row.x[g_row.n][0] = lo, g_row.x[g_row.n++][1] = hi;
     return hi <= g_row.left + 0.001f ? -1 : lo >= g_row.right - 0.001f ? 1 : 0;
 }
-int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame) {
-    float o;
-    if (pane ? place_mark(u[19]) && place_mark(u[23]) : u && size == 128 && ortho(u) && place_mark(u[3] * 960) && place_mark(u[7] * 540))
-        return 0;  // (drawn at a place in the world)
-    const float *p = u + 4 * axis;  // (the projection's row)
-    if (pane && hi[axis] - lo[axis] > 2.0f) o = p[0] * u[19] + p[1] * u[23] + p[2] * u[27] + p[3];
-    else if (pane) {
-        int row = !axis && hi[1] < ROW_Y && lo[1] > -1.1f && hi[0] - lo[0] < 0.6f ? row_side(lo[0], hi[0], frame) : 0;
-        return lo[axis] < -0.4f && hi[axis] <= 0.1f ? -1 : hi[axis] > 0.4f && lo[axis] >= -0.1f ? 1 : row;
-    }
-    else if (u && size == 128 && ortho(u)) o = p[3];
-    else return 0;
-    return o < -0.4f ? -1 : o > 0.4f ? 1 : 0;
+// (kind: the draw's shader and image; images: how many)
+int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint32_t kind, int images, uint64_t frame) {
+    static HudGroups groups = {.frame = ~0ull};  // (render thread)
+    HudPiece p = {.kind = kind};
+    if (pane) {
+        p.marks = place_mark(u[19]) + place_mark(u[23]);  // (drawn at a place in the world)
+        p.cut = images > 1 && !(lo[0] <= -0.99f && hi[0] >= 0.99f && hi[0] - lo[0] <= 3.6f);  // (not a shade over the whole screen)
+        for (int k = 0; k < 2; k++) p.lo[k] = lo[k], p.hi[k] = hi[k];
+    } else if (u && size == 128 && ortho(u)) {
+        p.marks = place_mark(u[3] * 960) + place_mark(u[7] * 540);
+        for (int k = 0; k < 2; k++) p.lo[k] = p.hi[k] = u[4 * k + 3];
+    } else return 0;
+    int side = hud_groups_side(&groups, &p, axis, frame);
+    if (axis || p.marks == 2 || p.hi[1] >= ROW_Y || p.lo[1] <= -1.1f || p.hi[0] - p.lo[0] >= 0.6f) return side;
+    int row = row_side(p.lo[0], p.hi[0], !pane, frame);
+    return side ? side : row;
 }
 // true for bounds that don't cover the screen: a smaller pane (such a draw stays in the 16:9 box)
 bool widescreen_ui_bounds_partial(const float lo[2], const float hi[2]) {

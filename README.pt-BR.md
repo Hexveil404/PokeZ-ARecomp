@@ -244,6 +244,9 @@ Na primeira vez que abre, o ZA Recomp escolhe a resolução, o upscaling e o lim
 vem de uma versão anterior recebe uma pergunta única na tela inicial. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
+Um **Steam Deck** começa com a própria predefinição (Configurações > Gráficos > Predefinição gráfica): a resolução da própria
+tela e um limite de 45 FPS no modelo OLED, 30 no modelo LCD. Dá para escolhê-la em qualquer PC, por exemplo em outro portátil.
+
 | Teclado (padrão) | Switch |
 |---|---|
 | W A S D | Analógico esquerdo |

@@ -245,6 +245,9 @@ On its first start, ZA Recomp picks the resolution, upscaling and frame limit fo
 install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
+A **Steam Deck** starts with its own preset (Settings > Graphics > Graphics preset): the screen's own resolution and a
+45 FPS limit on the OLED model, 30 on the LCD model. You can choose it on any PC, for example on another handheld.
+
 | Keyboard (default) | Switch |
 |---|---|
 | W A S D | Left stick |

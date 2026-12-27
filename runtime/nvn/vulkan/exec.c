@@ -3957,8 +3957,8 @@ bool vk_upscale_fail_test(void) {
 // RTX GPU: the game's; FSR 3.1 while its DLL loads and its context works, else FSR 2.
 // Upscaler NVIDIA DLSS, when NGX came up: DLSS resolves the scene (dlaa.c) whatever the temporal anti-aliasing says.
 static bool dlss_upscaling(void) { return g_settings.upscaler == UPSCALE_DLSS && vk_dlaa_available(); }
-// Intel XeSS is what should run (LARECOMP_XESS=1: whatever the settings say)
-static bool xess_chosen(void) { return vk_xess_forced() || (g_settings.taa == TAA_XESS && !dlss_upscaling()); }
+// Intel XeSS is what should run (LARECOMP_XESS=1: whatever the settings say; LARECOMP_FSR2 goes before both)
+static bool xess_chosen(void) { return !ENV("LARECOMP_FSR2") && (vk_xess_forced() || (g_settings.taa == TAA_XESS && !dlss_upscaling())); }
 // ... and still gets ready, its shaders compiled in the background: the scene is drawn whole and smoothed by the game's own
 // meanwhile, with no other upscaler started in between
 static bool xess_waiting(void) {
@@ -4040,7 +4040,7 @@ static void upscalers_idle(void) {
     static int last = -1;
     static uint64_t since;
     static bool done;
-    vk_xess_frame(xess_chosen() && !ENV("LARECOMP_FSR2"));
+    vk_xess_frame(xess_chosen());
     int kind = taa_kind();
     uint64_t f = vk_frame_counter();
     if (kind != last) last = kind, since = f, done = false;

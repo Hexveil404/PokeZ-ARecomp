@@ -8670,7 +8670,7 @@ static void smerge_range(VkCommandBuffer cb, VkBuffer *to, uint64_t copy, uint64
 // was, and what the dispatch changed goes back (smerge_range) to where the draws read it (guest_direct). The GPU makes the
 // copy, not the CPU: what the last frame's dispatch wrote may not be there yet while this one is recorded. All of a
 // dispatch's ranges or none: where one can't be had, they stay as they were, unreachable.
-#define BELOW_MAX (4ull << 20)  // (a dispatch's, together: the particles' take up to 1.6 MB. Not the culling's, whose lists alone are 5 MB)
+#define BELOW_MAX (4ull << 20)  // (a dispatch's, together: the particles' take up to 1.6 MB. The culling's lie inside the import)
 static struct { uint64_t lo, hi, copy, pristine; } below[16];  // (guest addresses)
 static int nbelow;
 static bool below_window(uint64_t a, uint64_t n) {
@@ -8730,7 +8730,7 @@ static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the disp
     for (int i = 0; i < 16; i++)
         for (int k = 0; k < n; k++) {
             uint64_t a = sb_eff[5][i].addr;
-            if (a && sb_eff[5][i].size && a >= below[k].lo && a < below[k].hi) { sb_eff[5][i].addr = below[k].copy + (a - below[k].lo); break; }
+            if (a && sb_eff[5][i].size && a >= below[k].lo && a + sb_eff[5][i].size <= below[k].hi) { sb_eff[5][i].addr = below[k].copy + (a - below[k].lo); break; }
         }
     if (stores) nbelow = n;
 }

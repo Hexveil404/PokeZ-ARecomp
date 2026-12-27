@@ -640,7 +640,7 @@ void vk_compile_crash_note(void) {
     }
     LOG("[vk] the driver's compiler crashed on pipeline vs %016llx fs %016llx: %s\n", (unsigned long long)t_build_vs,
         (unsigned long long)t_build_fs, t_build_guess ? "not prepared from now on, its draws still try" : "skipped from now on");
-    rt_gpu_bad_code = -1;
+    rt_gpu_bad_code = t_build_guess ? -2 : -1;
     bad_shader_add(t_build_guess ? BAD_GUESS : BAD_DRAWN, g_vk.props.driverVersion, t_build_vs, t_build_fs);
 }
 // The game needn't stop for it: a crash on a build worker leaves that thread where it is, for good, and the game goes on without

@@ -8409,6 +8409,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         PrepPipe *a = calloc(1, sizeof *a);
         a->pp = calloc(1, sizeof *a->pp);
         a->r = *r, a->clamp = clamp;
+        a->pp->guess = rec_clamps(r) > 1 || !r->fs;  // (only one of the two was drawn; skinning: two layouts are the files')
         pthread_mutex_lock(&prep_lock);
         if (p->prep_same) p = p->prep_same;  // (prep_same_prog)
         a->pp->k.prog = p;
@@ -9625,7 +9626,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 shader_seen_code(rec.fs, &st.program->stages[1]);
             }
             pp = prep_pipes_n ? PREP_GET(prep_pipes, ph) : NULL;  // prepared before the game
-            if (pp && (memcmp(&pp->k, &k, sizeof k) || atomic_load(&pp->state) == PIPE_LET_GO)) pp = NULL;
+            // (not one let go, nor a guess that failed: this draw's own build tries, and is listed itself if it crashes)
+            const int ps = pp ? atomic_load(&pp->state) : 0;
+            if (pp && (memcmp(&pp->k, &k, sizeof k) || ps == PIPE_LET_GO || (ps == 2 && pp->guess))) pp = NULL;
             if (!pp) {
                 uint64_t vh = shader_stage_hash(&st.program->stages[0]), fh = shader_stage_hash(&st.program->stages[1]);
                 shader_first_visit("pipeline", vh, fh, ph);

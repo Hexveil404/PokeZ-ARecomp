@@ -32,6 +32,14 @@ static int hud_side_of(float lo, float hi, int axis) {
     float out = axis ? HUD_OUT_V : HUD_OUT, middle = (lo + hi) / 2;
     return lo < -out && middle <= -0.15f ? -1 : hi > out && middle >= 0.15f ? 1 : 0;
 }
+// The side of a piece by itself, when what belongs to it isn't known: from 0.4 on, or parts of a panel that begins further out
+// would stay behind (a text: its origin; a mark in both directions: at a place in the world)
+static int hud_alone(const HudPiece *p, int axis) {
+    float lo = p->lo[axis], hi = p->hi[axis], origin = (lo + hi) / 2;
+    if (p->marks == 2) return 0;
+    if (hi - lo > 2 || (p->lo[0] == p->hi[0] && p->lo[1] == p->hi[1])) return origin < -0.4f ? -1 : origin > 0.4f ? 1 : 0;
+    return lo < -0.4f && hi <= 0.1f ? -1 : hi > 0.4f && lo >= -0.1f ? 1 : 0;
+}
 static bool hud_touch(const HudPiece *a, const HudPiece *b) {
     for (int k = 0; k < 2; k++) if (a->lo[k] > b->hi[k] + HUD_GAP || b->lo[k] > a->hi[k] + HUD_GAP) return false;
     return true;
@@ -49,7 +57,7 @@ static void hud_layout(HudPiece *p, int n) {
     static _Thread_local int group[HUD_PIECES], marked[HUD_PIECES], count[HUD_PIECES], sure[HUD_PIECES];
     static _Thread_local bool ties[HUD_PIECES], held[HUD_PIECES];
     static _Thread_local float lo[HUD_PIECES][2], hi[HUD_PIECES][2];
-    for (int i = HUD_PIECES; i < n; i++) for (int k = 0; k < 2; k++) p[i].side[k] = p[i].marks ? 0 : hud_side_of(p[i].lo[k], p[i].hi[k], k);
+    for (int i = HUD_PIECES; i < n; i++) for (int k = 0; k < 2; k++) p[i].side[k] = hud_alone(&p[i], k);
     if (n > HUD_PIECES) n = HUD_PIECES;
     bool all = true;  // (all of the layout has marks; and how sure that is, like sure[] of a group)
     int sum = 0;

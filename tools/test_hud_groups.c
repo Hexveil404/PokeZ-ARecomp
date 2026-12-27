@@ -218,6 +218,13 @@ int main(void) {
             for (int i = 0; i < 10; i++) if (p[i].side[0] != 1 || p[i].side[1]) printf("order %d, piece %d: %d %d\n", turn, i, p[i].side[0], p[i].side[1]), bad++;
         }
     }
+    // pieces by themselves (their layout isn't known): a log's row and the party's icons go to their side, the VS stays
+    {
+        const Case c[] = {ROW(0.096f), PANE(-0.52f, -0.9f, -0.45f, -0.8f, -1, -1), PANE(-0.223f, -0.327f, -0.013f, 0.239f, 0, 0), LABEL(-0.438f, 0, -1, 0),
+                          WORLD(2, 0.5f, 0.42f, 0.7f, 0.56f, 0, 0), PANE(-1, -1, 1, 1, 0, 0)};
+        for (int i = 0; i < (int)(sizeof c / sizeof c[0]); i++)
+            if (hud_alone(&c[i].p, 0) != c[i].across || hud_alone(&c[i].p, 1) != c[i].up) printf("alone, piece %d: %d %d\n", i, hud_alone(&c[i].p, 0), hud_alone(&c[i].p, 1)), bad++;
+    }
     // more pieces than there is room for: those past it by themselves, no write past the end
     static HudPiece many[HUD_PIECES + 100];
     for (int i = 0; i < HUD_PIECES + 100; i++) many[i] = (HudPiece){{0.8f, 0.8f}, {0.9f, 0.9f}, 0, i % 3 == 0, {0, 0}};

@@ -197,6 +197,18 @@ SI VT FN(vfz)(Cpu *c, VT a) {
     return a;
 }
 
+// A result with the host's DAZ on: + -0.0 makes a denormal the zero of its sign and leaves the rest as it is, at half the
+// cost of picking the lanes. (The empty asm: clang leaves an addition of -0.0 out)
+SI VT FN(vdaz)(VT a) {
+#ifdef __x86_64__
+    VT z = (VT)((VTU){} + SGN);  // (-0.0 in every lane; VK would add it to 0, which is 0)
+    __asm__("" : "+x"(z));
+    return a + z;
+#else
+    return a;  // (FPCR_FZ_HOST is x86's)
+#endif
+}
+
 // Vector FP op: native lanes, any NaN (or FPCR.FZ/RMode) reruns all lanes through the scalar path.
 SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
     if (__builtin_expect(c->fpcr & FPCR_SLOW, 0)) return FN(vslow)(c->fpcr, op, a, b, d);
@@ -208,7 +220,7 @@ SI VT FN(vop)(Cpu *c, int op, VT a, VT b, VT d) {
             r = (VT)FN(vsel)(a > b, x, FN(vsel)(a == b, x & y, y));
         else
             r = (VT)FN(vsel)(a < b, x, FN(vsel)(a == b, x | y, y));
-        return FN(vfz)(c, r);  // (as minmax)
+        return __builtin_expect((c->fpcr & FPCR_FZ_HOST) != 0, 0) ? FN(vdaz)(r) : r;  // (as minmax)
     }
     r = FCALC(op, a, b, d, VK);
     if (__builtin_expect(__builtin_reduce_or(FBAD(op, r)) != 0, 0)) return FN(vslow)(c->fpcr, op, a, b, d);
@@ -306,11 +318,12 @@ SI T FN(fromint)(Cpu *c, uint64_t v, int ib, int uns, int fbits) {
 }
 
 // ---- reciprocal estimates (bit-exact ARMv8.0 pseudocode)
+SI int FN(zero)(Cpu *c, U x) { return !(x & EXPM) && ((c->fpcr & FPCR_ANYFZ) || FN(iszero)(x)); }  // (with FZ a denormal is one)
 SI T FN(recpe)(Cpu *c, T a) {
-    U x = FN(fb)(FN(fz)(c, a)), s = x & SGN;
+    U x = FN(fb)(a), s = x & SGN;
     if (FN(isnan)(x)) return FN(nan1)(c->fpcr, a);
     if (FN(isinf)(x)) return FN(fv)(s);
-    if (FN(iszero)(x)) return FN(fv)(s | EXPM);
+    if (FN(zero)(c, x)) return FN(fv)(s | EXPM);
     U mag = x & ~SGN;
     if (mag < ((U)1 << (MB - 2))) { // |x| < 2^(emin - 2): result overflows
         int rm = (c->fpcr >> 22) & 3;
@@ -333,9 +346,9 @@ SI T FN(recpe)(Cpu *c, T a) {
     return FN(fv)(s | ((U)re << MB) | f);
 }
 SI T FN(rsqrte)(Cpu *c, T a) {
-    U x = FN(fb)(FN(fz)(c, a)), s = x & SGN;
+    U x = FN(fb)(a), s = x & SGN;
     if (FN(isnan)(x)) return FN(nan1)(c->fpcr, a);
-    if (FN(iszero)(x)) return FN(fv)(s | EXPM);
+    if (FN(zero)(c, x)) return FN(fv)(s | EXPM);
     if (s) return FN(fv)(DNAN);
     if (FN(isinf)(x)) return K(0);
     int64_t e = (int64_t)(x >> MB);
@@ -350,7 +363,7 @@ SI T FN(rsqrte)(Cpu *c, T a) {
     return FN(fv)(((U)re << MB) | (est << (MB - 8)));
 }
 SI T FN(recpx)(Cpu *c, T a) {
-    U x = FN(fb)(FN(fz)(c, a)), s = x & SGN;
+    U x = FN(fb)(a), s = x & SGN;  // (a denormal gives what a zero gives)
     if (FN(isnan)(x)) return FN(nan1)(c->fpcr, a);
     if (!(x & EXPM)) return FN(fv)(s | (EXPM - MINN));
     return FN(fv)(s | (~x & EXPM));

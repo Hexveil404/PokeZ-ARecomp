@@ -31,6 +31,17 @@ static void check(const char *what, uint64_t got, uint64_t want, int dbl, uint32
     if (got == want && got == (dbl ? zero64(got) : zero32((uint32_t)got))) return;
     if (bad++ < 20) printf("%s %08x %08x %08x: %llx, with zeros %llx\n", what, a, b, d, (unsigned long long)got, (unsigned long long)want);
 }
+// The larger or smaller of two numbers by their bits alone (-0 is less than 0), so that a wrong sign on both sides of
+// the comparison above shows
+static int64_t rank(uint64_t u, int dbl) {
+    uint64_t sign = dbl ? 1ull << 63 : 1ull << 31;
+    return u & sign ? -(int64_t)(u & (sign - 1)) - 1 : (int64_t)u;
+}
+static uint64_t pick(int o, uint64_t a, uint64_t b, int dbl) {
+    int max = o == FOP_MAX || o == FOP_MAXNM;
+    return (rank(a, dbl) > rank(b, dbl)) == max ? a : b;
+}
+static int number(uint32_t a, uint32_t b) { return (a & 0x7fffffff) <= 0x7f800000 && (b & 0x7fffffff) <= 0x7f800000; }
 #define CHECK_OP(o) \
     __attribute__((noinline)) static void check_##o(Cpu *c, uint32_t a, uint32_t b, uint32_t d) { \
         uint32_t x = zero32(a), y = zero32(b), z = zero32(d); \
@@ -43,6 +54,12 @@ static void check(const char *what, uint64_t got, uint64_t want, int dbl, uint32
         vf64 e = vop_d(c, o, (vf64){f64(p), f64(p)}, (vf64){f64(q), 1}, (vf64){f64(r), 1}); \
         vf64 f = vop_d(c, o, (vf64){f64(u), f64(u)}, (vf64){f64(v), 1}, (vf64){f64(w), 1}); \
         for (int i = 0; i < 2; i++) check(#o " 2d", b64(e[i]), b64(f[i]), 1, a, b, d); \
+        if (o >= FOP_MAX && o <= FOP_MINNM && number(a, b)) { \
+            check(#o " s, by bits", b32(op_s(c, o, f32(a), f32(b), f32(d))), pick(o, x, y, 0), 0, a, b, d); \
+            check(#o " d, by bits", b64(op_d(c, o, f64(p), f64(q), f64(r))), pick(o, u, v, 1), 1, a, b, d); \
+            check(#o " 4s, by bits", b32(s[0]), pick(o, x, y, 0), 0, a, b, d); \
+            check(#o " 2d, by bits", b64(e[0]), pick(o, u, v, 1), 1, a, b, d); \
+        } \
     }
 #define OPS(X) X(FOP_ADD) X(FOP_SUB) X(FOP_MUL) X(FOP_MULX) X(FOP_NMUL) X(FOP_DIV) X(FOP_ABD) X(FOP_SQRT) X(FOP_MADD) \
     X(FOP_RECPS) X(FOP_RSQRTS) X(FOP_MAX) X(FOP_MIN) X(FOP_MAXNM) X(FOP_MINNM)

@@ -806,6 +806,9 @@ static void xess_note(void) {
                  "O libxess.dll é antigo demais ou não é o arquivo certo. Substitua-o pelo do XeSS SDK da Intel.");
     else if (why == XESS_WHY_RESTART)
         say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
+    else if (why == XESS_WHY_UNKNOWN)
+        say = TR("This libxess.dll asks for something this version of ZA Recomp doesn't know. Try a newer ZA Recomp or an older libxess.dll.",
+                 "Este libxess.dll pede algo que esta versão do ZA Recomp não conhece. Tente um ZA Recomp mais novo ou um libxess.dll mais antigo.");
     else if (why == XESS_WHY_STOPPED)
         say = TR("It stopped after errors. Change its settings to start it again.",
                  "Parou após erros. Mude as configurações dele para iniciar de novo.");

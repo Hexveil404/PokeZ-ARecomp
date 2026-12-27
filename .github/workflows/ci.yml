@@ -21,6 +21,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: No file of Intel's XeSS library in the repository (players bring their own)
+        run: |
+          if git ls-files | grep -iE '(^|/)lib(xess|xell)[^/]*\.(dll|lib)$'; then echo "remove the files above"; exit 1; fi
       - name: Packages (docs/linux.md)
         run: |
           sudo apt-get update

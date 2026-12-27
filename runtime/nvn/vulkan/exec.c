@@ -1516,6 +1516,7 @@ const char *renderer_stats(void) {
 
 static void st_defaults(void) {
     memset(&st, 0, sizeof st);
+    nvn_slots_changed();  // (stencil_slots: nothing is bound any more)
     for (int i = 0; i < 16; i++) {
         st.viewport[i][2] = 1280; st.viewport[i][3] = 720;
         st.scissor[i][2] = 16384; st.scissor[i][3] = 16384;
@@ -8768,18 +8769,40 @@ static bool topology(uint32_t mode, VkPrimitiveTopology *t, uint8_t *cls) {
 // (ShaderKey.stencil_slots: usamplers), and with a signed integer format (*sint: isamplers). Maxwell's fetches give
 // those formats' bits; a float sampler on them is invalid in Vulkan (VUID-vkCmdDraw-format-07753) - NVIDIA returned the
 // bits anyway, other drivers needn't.
-// Each entry's answer (0 neither, 1 usampler, 2 isampler) is kept per texture pool entry for one submitted command list
-// (exec_gen: the game rewrites its pool between submissions, not within one): every draw went through all 32 slots of
-// its stages, reading each bound texture's NvnTexture and backend - two cache misses a slot, 5.5 % of the render
-// thread at 60 fps. LARECOMP_VK_NO_SLOT_MEMO=1: computed each time.
+// Each entry's answer (0 neither, 1 usampler, 2 isampler) is kept per texture pool entry until something it comes from
+// changes (nvn_slot_gen): every draw went through all 32 slots of its stages, reading each bound texture's NvnTexture and
+// backend - two cache misses a slot, 5.5 % of the render thread at 60 fps. It was kept for one submitted command list
+// only, and Z-A submits 113 of them a frame: in its city 6,700 answers worked out again each frame, with nothing changed.
+// LARECOMP_VK_NO_SLOT_MEMO=1: computed each time. LARECOMP_VK_CHECK_SLOTS=1 (debug): the kept masks compared with
+// computed ones once per submitted list, a difference logged.
 static uint32_t exec_gen;  // (backend_execute: one per submitted command list)
 static int slot_kind(const NvnTexEntry *e) {
     if (!renderer_format_has_stencil(e->tex->format)) return vk_view_int_kind(e->tex, &e->view, e->has_view);
     return (e->has_view && (e->view.setmask & 16) ? e->view.ds_mode : e->tex->ds_mode) == 1;
 }
+static void slots_check(int stage, uint32_t m, uint32_t si) {
+    static int on = -1, nlog;
+    static uint32_t gen[6];
+    if (on < 0 && (on = ENV("LARECOMP_VK_CHECK_SLOTS") != NULL)) LOG("[slots] kept slot kinds are checked once per submitted list\n");
+    if (!on || gen[stage] == exec_gen) return;
+    gen[stage] = exec_gen;
+    uint32_t cm = 0, csi = 0;
+    static uint64_t n;
+    for (int s = 0; s < 32; s++) {
+        uint64_t h = st.tex[stage][s];
+        uint32_t tic = h & 0xFFFFF;
+        const NvnTexEntry *e = h && tic < (uint32_t)st.tpool->count ? &((const NvnTexEntry *)st.tpool->entries)[tic] : NULL;
+        int k = e && e->tex ? slot_kind(e) : 0;
+        if (k == 1) cm |= 1u << s;
+        if (k == 2) csi |= 1u << s;
+    }
+    if ((cm != m || csi != si) && nlog++ < 20)
+        LOG("[slots] stage %d: kept %08x/%08x, computed %08x/%08x\n", stage, m, si, cm, csi);
+    if (++n % 50000 == 0) LOG("[slots] %llu checks, %d differences\n", (unsigned long long)n, nlog);
+}
 // And only the slots bound since the last draw (tex_dirty) are looked at again: the masks of the others stand while the
-// pool and the submission are the same.
-static uint32_t tex_dirty[6];  // (exec_list, CMD_BIND_TEXTURES; a new submission looks at all of them)
+// pool and nvn_slot_gen are the same.
+static uint32_t tex_dirty[6];  // (exec_list, CMD_BIND_TEXTURES; all of them when something changed)
 static uint32_t stencil_slots(int stage, uint32_t *sint) {
     static struct { const NvnDescPool *pool; uint32_t gen, m, sint; } last[6];
     *sint = 0;
@@ -8788,7 +8811,8 @@ static uint32_t stencil_slots(int stage, uint32_t *sint) {
     if (nomemo < 0) nomemo = ENV("LARECOMP_VK_NO_SLOT_MEMO") != NULL;
     static struct { const NvnDescPool *pool; uint32_t tic, gen; int kind; } memo[4096];
     __typeof__(last[0]) *l = &last[stage];
-    if (nomemo || l->pool != st.tpool || l->gen != exec_gen) *l = (__typeof__(*l)){st.tpool, exec_gen, 0, 0}, tex_dirty[stage] = ~0u;
+    uint32_t gen = __atomic_load_n(&nvn_slot_gen, __ATOMIC_ACQUIRE);  // (before the entries are read)
+    if (nomemo || l->pool != st.tpool || l->gen != gen) *l = (__typeof__(*l)){st.tpool, gen, 0, 0}, tex_dirty[stage] = ~0u;
     uint32_t m = l->m & ~tex_dirty[stage], si = l->sint & ~tex_dirty[stage];
     for (uint32_t d = tex_dirty[stage]; d; d &= d - 1) {
         int s = __builtin_ctz(d);
@@ -8797,17 +8821,18 @@ static uint32_t stencil_slots(int stage, uint32_t *sint) {
         if (!h || tic >= (uint32_t)st.tpool->count) continue;
         int k;
         __typeof__(memo[0]) *c = &memo[tic & 4095];
-        if (!nomemo && c->pool == st.tpool && c->tic == tic && c->gen == exec_gen) k = c->kind;
+        if (!nomemo && c->pool == st.tpool && c->tic == tic && c->gen == gen) k = c->kind;
         else {
             NvnTexEntry *e = &((NvnTexEntry *)st.tpool->entries)[tic];
             k = e->tex ? slot_kind(e) : 0;
-            *c = (__typeof__(*c)){st.tpool, tic, exec_gen, k};
+            *c = (__typeof__(*c)){st.tpool, tic, gen, k};
         }
         if (k == 1) m |= 1u << s;
         if (k == 2) si |= 1u << s;
     }
     tex_dirty[stage] = 0;
     *sint = l->sint = si;
+    slots_check(stage, m, si);
     return l->m = m;
 }
 

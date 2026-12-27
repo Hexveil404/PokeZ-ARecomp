@@ -6456,6 +6456,13 @@ static VkPipelineLayout gmerge_layout;
 static VkDescriptorSetLayout gmerge_set_layout;
 static int gmerge_on = -1;
 static bool gfast_stores;  // (set before gfast_prepare: the dispatch stores to global memory)
+static bool gfast_particles;  // (likewise: a dispatch that moves particles, particles_fast)
+// (on an integrated GPU the heap import is not across PCIe: the copy and the table search only cost, 234 -> 97 ms on a Steam Deck)
+static bool gfast_on(void) {
+    static _Atomic int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VK_GMEM_FAST"); on = e ? atoi(e) != 0 : g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
+    return on;
+}
 
 static bool gmerge_init(void) {
     if (gmerge_on < 0) gmerge_on = !ENV("LARECOMP_VK_GFAST_MERGE") || atoi(ENV("LARECOMP_VK_GFAST_MERGE")) != 0;
@@ -6833,14 +6840,11 @@ static void xm_follow(const ShaderInfo *vi, uint64_t index, uint64_t index_n) {
 // outside the copied ranges read and write the heap, as they always could. LARECOMP_GFAST_ALL=1: every bound slot.
 static uint32_t gfast_mask = 0xFFFF;
 static void gfast_prepare(VkCommandBuffer cb) {
-    static int on = -1;
-    // (on an integrated GPU the heap import is not across PCIe: the copy and the table search only cost, 234 -> 97 ms on a Steam Deck)
-    if (on < 0) { const char *e = ENV("LARECOMP_VK_GMEM_FAST"); on = e ? atoi(e) != 0 : g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
     memset(gmap_tab, 0, sizeof gmap_tab);
     gfast_n = 0;
     if (!gc_lazy) gmem_info();  // (the heap import, made on first use)
     gfast_info();
-    if (!on || (!gmem_buf && !gc_lazy) || gmem_lo) return;  // (gmem_lo: a windowed import - its offsets are not the heap's)
+    if (!gfast_on() || (!gmem_buf && !gc_lazy) || gmem_lo) return;  // (gmem_lo: a windowed import - its offsets are not the heap's)
     struct { uint64_t lo, hi; } r[16];
     int n = 0;
     for (int i = 0; i < 16; i++) {  // window offsets of the bound storage buffers, 256-aligned
@@ -6906,7 +6910,7 @@ static void gfast_prepare(VkCommandBuffer cb) {
 // After a storing dispatch: its ranges back to the heap (before anything else reads them: draws, the CPU after the fence).
 static void gfast_finish(VkCommandBuffer cb) {
     if (!gfast_n) return;
-    if (gfast_back_n) atomic_store(&store_seq, submit_seq + 1);  // (the pending submission: renderer_wait_seq)
+    if (gfast_back_n && !gfast_particles) atomic_store(&store_seq, submit_seq + 1);  // (the pending submission: renderer_wait_seq)
     for (int i = 0; i < gfast_back_n; i++)
         gw_note("compute copy back", gwin_base + gfast_back[i].dstOffset, gfast_back[i].size, st.program ? st.program->stages[5].code_addr : 0);
     vk_full_barrier(cb);
@@ -8004,6 +8008,10 @@ static uint32_t cull_wide_groups(uint32_t gx) {
     return groups;
 }
 
+// (by its code: one that may move particles, 32 a group. particles_size: whether a dispatch does)
+static bool particles_prog(const CsProg *cp) {
+    return cp->si->uses_gmem_store && cp->local[0] == 32 && cp->local[1] == 1 && cp->local[2] == 1;
+}
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint64_t addr) {
     ShaderKey k = {0};
     k.glsl = 1;
@@ -8019,7 +8027,8 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
     // Nothing of its buffers is ever copied to video memory (gfast_slots): built again without the search for a copy at
     // every access. Pokemon Z-A's three culling shaders in a street: 0.83 -> 0.70 ms a frame, 129 -> 131 fps (RTX, 4K DLSS).
-    if (cp->si->uses_gmem_map && !maxwell_cs_no_gfast && !gfast_slots(cp->si)) {
+    // (But the programs that move particles may get copies: particles_fast.)
+    if (cp->si->uses_gmem_map && !maxwell_cs_no_gfast && !gfast_slots(cp->si) && !(particles_prog(cp) && gfast_on())) {
         maxwell_free(cp->si);
         maxwell_cs_no_gfast = true;
         cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
@@ -8692,14 +8701,29 @@ static bool below_window(uint64_t a, uint64_t n) {
 static uint64_t particles_size(const CsProg *cp, uint32_t gx, uint32_t gy, uint32_t gz) {
     // (Z-A's particle programs: 32 particles a group, and in storage 0 to 3 a buffer each with 16 bytes a particle)
     const Range *b = st.sbuf[5];
-    if (!cp->si->uses_gmem_store || cp->local[0] != 32 || cp->local[1] != 1 || cp->local[2] != 1 || gy != 1 || gz != 1) return 0;
+    if (!particles_prog(cp) || gy != 1 || gz != 1) return 0;
     if (!b[0].addr || !b[0].size || b[0].size & 15 || (b[0].size / 16 + 31) / 32 != gx) return 0;
     for (int i = 1; i < 4; i++) if (!b[i].addr || b[i].size != b[0].size) return 0;
     return b[0].size;
 }
+// On a discrete GPU with all of the game's memory imported their copies are in video memory (gfast_prepare): the ring is across PCIe
+// as the game's memory is, and the dispatch, its two copies and the merge all went through there. The merge is the same (gfast_merge.comp:
+// what the dispatch changed and the CPU didn't). Rain, uncapped, 720p, RTX 4070: 76 FPS with the copies in the ring, 164 with these.
+static bool particles_fast(const CsProg *cp) {
+    return cs_particles && cp->si->uses_gmem_map && gfast_on() && gmem_buf && !gmem_lo && !gc_lazy && !gmir_on && gmerge_init();
+}
+// (the slots of such a dispatch that get one: all that are in place, small parameters too, but no large range another dispatch left bound)
+static uint32_t particles_slots(void) {
+    uint32_t m = 0;
+    for (int i = 0; i < 16; i++) {
+        const Range *b = &st.sbuf[5][i];
+        if (b->addr && b->size && b->size <= (cs_particles > 65536 ? cs_particles : 65536) && sbufs(5)[i].addr == b->addr) m |= 1u << i;
+    }
+    return m;
+}
 static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the dispatch's first barrier)
     nbelow = 0;
-    const uint64_t own = cs_particles && snap_on() && !gc_lazy && !gmir_on ? cs_particles : 0;
+    const uint64_t own = cs_particles && !gfast_particles && snap_on() && !gc_lazy && !gmir_on ? cs_particles : 0;
     if ((!gmem_lo && !own) || !gmem_buf) return;
     int n = 0;
     for (int i = 0; i < 16; i++) {
@@ -8911,6 +8935,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    gfast_particles = particles_fast(cp);
     if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
     mr_cs = cp->records != 0;
     mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
@@ -8945,7 +8970,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
         }
     }
     gfast_stores = cp->si->uses_gmem_store;
-    gfast_mask = gfast_slots(cp->si);
+    gfast_mask = gfast_particles ? particles_slots() : gfast_slots(cp->si);
     if (cp->si->uses_gmem_map) gfast_prepare(cb);
     VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL);
     if (!atomic_load_explicit(&cp->used, memory_order_relaxed)) first_use(&cp->used, cp->gh, 0x6373);

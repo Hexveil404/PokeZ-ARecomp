@@ -4699,6 +4699,13 @@ static bool ind_pages_hit(uint64_t addr, uint64_t size) {
 }
 
 static bool below_window(uint64_t a, uint64_t n);  // (with below_prepare)
+// The size of each of the particles' buffers, for a dispatch that moves particles (particles_size), else 0. Such a buffer holds what
+// the last frame's dispatch left in it, and the CPU puts new particles in between. A snapshot made by the CPU can't be right then:
+// with the GPU a frame behind it still holds the particles of a step before. The step made from it is one the original has had by
+// the time it is written back, so it is dropped: every second step was lost (Pokémon Z-A's rain reached half its speed and
+// was gone 40 % of the way down). The GPU makes the copies of these itself, at the dispatch (below_prepare).
+static uint64_t cs_particles;
+static uint8_t rs_drawn[4096];  // (by the hash of address and size: a draw has read such a range as storage)
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
     if (!snap_on() || !addr || !size || addr < gwin_base || addr - gwin_base + size > snap_base) return addr;
@@ -4755,18 +4762,22 @@ static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
         return at;
     }
     RangeState *e = NULL;
+    uint32_t h12 = (uint32_t)(((addr >> 4) ^ (size * 0x9E3779B1u)) * 0x9E3779B97F4A7C15ull >> 52) & 4095;
+    if (!cs_slot) rs_drawn[h12] = 1;
+    // (a dispatch's range below the import, or the particles': copied by the GPU, below_prepare. But not one that a draw reads as
+    // storage too: those two share a snapshot)
+    const bool by_gpu = cs_slot && (size == cs_particles || below_window(addr, size));
+    if (by_gpu && !rs_drawn[h12]) return addr;
     {   // (a direct-mapped cache of the last index per address and size, checked - entries move when one is dropped)
         static int16_t rs_cache[4096];
-        uint32_t h = (uint32_t)(((addr >> 4) ^ (size * 0x9E3779B1u)) * 0x9E3779B97F4A7C15ull >> 52) & 4095;
-        int c = rs_cache[h] - 1;
+        int c = rs_cache[h12] - 1;
         if (c >= 0 && c < nrs && rs_tab[c].addr == addr && rs_tab[c].size == size) e = &rs_tab[c];
         else {
             for (int i = 0; i < nrs; i++) if (rs_tab[i].addr == addr && rs_tab[i].size == size) { e = &rs_tab[i]; break; }
-            if (e) rs_cache[h] = (int16_t)(e - rs_tab + 1);
+            if (e) rs_cache[h12] = (int16_t)(e - rs_tab + 1);
         }
     }
-    // (a dispatch's range below the import, unless a draw reads it as storage too: copied by the GPU, below_prepare)
-    if (cs_slot && below_window(addr, size) && !(e && e->draw_bound)) return addr;
+    if (by_gpu && !(e && e->draw_bound)) return addr;
     uint64_t c;
     if (!e) {
         int k = nrs;
@@ -8676,13 +8687,24 @@ static int nbelow;
 static bool below_window(uint64_t a, uint64_t n) {
     return gmem_lo && !xw_off && !gmir_on && a >= gwin_base && a < gwin_base + gmem_lo && a + n <= gwin_base + gmem_lo + gmem_size;
 }
+// The particles' buffers get the same copies wherever they lie, with the overlap on (cs_particles). Not in place: the GPU, a frame
+// behind, would write over a particle the CPU puts in meanwhile.
+static uint64_t particles_size(const CsProg *cp, uint32_t gx, uint32_t gy, uint32_t gz) {
+    // (Z-A's particle programs: 32 particles a group, and in storage 0 to 3 a buffer each with 16 bytes a particle)
+    const Range *b = st.sbuf[5];
+    if (!cp->si->uses_gmem_store || cp->local[0] != 32 || cp->local[1] != 1 || cp->local[2] != 1 || gy != 1 || gz != 1) return 0;
+    if (!b[0].addr || !b[0].size || b[0].size & 15 || (b[0].size / 16 + 31) / 32 != gx) return 0;
+    for (int i = 1; i < 4; i++) if (!b[i].addr || b[i].size != b[0].size) return 0;
+    return b[0].size;
+}
 static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the dispatch's first barrier)
     nbelow = 0;
-    if (!gmem_lo || !gmem_buf) return;
+    const uint64_t own = cs_particles && snap_on() && !gc_lazy && !gmir_on ? cs_particles : 0;
+    if ((!gmem_lo && !own) || !gmem_buf) return;
     int n = 0;
     for (int i = 0; i < 16; i++) {
         uint64_t a = sbufs(5)[i].addr, sz = sbufs(5)[i].size;
-        if (!a || !sz || !below_window(a, sz)) continue;
+        if (!a || !sz || !(below_window(a, sz) || (sz == own && a == st.sbuf[5][i].addr && GM_IN(a, sz)))) continue;
         uint64_t lo = a & ~3ull, hi = (a + sz + 3) & ~3ull;
         for (int k = 0; k < n;)  // (ranges that meet share a copy: a slot sees what the dispatch writes through another)
             if (lo <= below[k].hi && hi >= below[k].lo) {
@@ -8700,25 +8722,25 @@ static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the disp
     else if ((stores && !smerge_init()) || !copy_ring_on()) why = "no ring for copies";
     for (int k = 0; k < n && !why; k++) {
         uint64_t lo = below[k].lo - gwin_base, hi = below[k].hi - gwin_base;
-        if (xw_below(lo, hi) < 0) why = "no import for them";
+        if (!GM_IN(below[k].lo, hi - lo) && xw_below(lo, hi) < 0) why = "no import for them";
     }
     if (!why && !(at = ring_take(need))) why = "the ring's other half is still in flight";
     static int nlog;
     if (nlog < 8 && (why || !nlog)) {
         nlog++;
-        LOG("[vk] compute storage buffers below the import window: %s%s (program %llx, %d ranges, %llu KB)\n", why ? "out of reach, " : "copied for each dispatch",
-            why ? why : "", (unsigned long long)st.program->stages[5].code_addr, n, (unsigned long long)(need >> 10));
+        LOG("[vk] compute storage buffers%s: %s%s (program %llx, %d ranges, %llu KB)\n", own ? " of particles" : " below the import window",
+            why ? "no copies, " : "copied for each dispatch", why ? why : "", (unsigned long long)st.program->stages[5].code_addr, n, (unsigned long long)(need >> 10));
     }
     if (why) return;
     VkBufferCopy img[16];
     for (int k = 0; k < n; k++) {  // (the address keeps its last 8 bits)
         uint64_t sz = below[k].hi - below[k].lo, room = (sz + 511) & ~255ull, in = below[k].lo & 255;
-        int x = xw_find(below[k].lo - gwin_base, below[k].hi - gwin_base, true);
+        int x = GM_IN(below[k].lo, sz) ? -1 : xw_find(below[k].lo - gwin_base, below[k].hi - gwin_base, true);
         below[k].copy = at + in, at += room;
         if (stores) below[k].pristine = at + in, at += room;
         // (the game's bytes are read once, into the image: the CPU may be writing there)
-        VkBufferCopy c = {below[k].lo - gwin_base - xw[x].lo, GM_OFF(stores ? below[k].pristine : below[k].copy), sz};
-        rec_CmdCopyBuffer(cb, xw[x].buf, gmem_buf, 1, &c);
+        VkBufferCopy c = {x < 0 ? GM_OFF(below[k].lo) : below[k].lo - gwin_base - xw[x].lo, GM_OFF(stores ? below[k].pristine : below[k].copy), sz};
+        rec_CmdCopyBuffer(cb, x < 0 ? gmem_buf : xw[x].buf, gmem_buf, 1, &c);
         img[k] = (VkBufferCopy){c.dstOffset, GM_OFF(below[k].copy), sz};
     }
     vk_full_barrier(cb);
@@ -8742,6 +8764,9 @@ static void snap_merge_back(VkCommandBuffer cb) {
         const Range *o = &st.sbuf[5][i];
         uint64_t c = sb_eff[5][i].addr;
         if (!o->addr || !o->size || c == o->addr) continue;
+        bool mine = false;
+        for (int k = 0; k < nbelow && !mine; k++) mine = c >= below[k].copy && c < below[k].copy + (below[k].hi - below[k].lo);
+        if (mine) continue;  // (below_prepare's copy: after these)
         const RangeState *e = NULL;
         for (int k = 0; k < nrs && !e; k++) if (rs_tab[k].addr == o->addr && rs_tab[k].size == o->size) e = &rs_tab[k];
         if (!e || e->copy != c || !e->pristine) continue;  // (a copy without an image: not a compute slot's)
@@ -8881,6 +8906,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
             LOG("\n");
         }
     }
+    cs_particles = particles_size(cp, gx, gy, gz);
     snap_apply(5, 0xFFFF);  // (overlap) every bound slot: the probe / copy decision per range, before gfast and the sets read the table
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();

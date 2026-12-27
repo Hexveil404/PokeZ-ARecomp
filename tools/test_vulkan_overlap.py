@@ -464,6 +464,14 @@ int main(int argc, char **argv) {
     assert(pd != P + 12288 && nrs == n0 + 1 && snap_storage(P + 12288, 256, true) == pd);
     assert(snap_storage(below_to + 8192, 256, true) != below_to + 8192 && nrs == n0 + 2);  // (above it: as before)
     below_to = 0;
+    // 8b3. the particles' buffers (told by their size: exec.c particles_size) neither, wherever they lie, unless a draw reads them as storage
+    cs_particles = 2320;
+    n0 = nrs;
+    assert(snap_storage(P + (2ull << 20), 2320, true) == P + (2ull << 20) && nrs == n0);
+    pd = snap_storage(P + (2ull << 20) + 4096, 2320, false);
+    assert(pd != P + (2ull << 20) + 4096 && snap_storage(P + (2ull << 20) + 4096, 2320, true) == pd);
+    cs_particles = 0;
+    assert(snap_storage(P + (2ull << 20), 2320, true) != 0 && nrs == n0 + 2);  // (another dispatch's: as before)
     // 8c. a compute copy's remake keeps the GPU's writes into it where the CPU didn't write (the exposure list's state)
     frame++;
     uint8_t *x = heap_mem + (6ull << 20) + 65536;

@@ -9,7 +9,7 @@ ROOT = Path(__file__).resolve().parent.parent
 with tempfile.TemporaryDirectory() as directory:
     exe = Path(directory) / ('hud-groups-test.exe' if os.name == 'nt' else 'hud-groups-test')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
-                   ['-std=gnu11', '-O1', '-Iruntime', 'tools/test_hud_groups.c', '-lm', '-o', str(exe)],
+                   ['-std=gnu11', '-O2', '-Iruntime', 'tools/test_hud_groups.c', '-lm', '-lpthread', '-o', str(exe)],
                    cwd=ROOT, check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
     subprocess.run([str(exe)], check=True, env=env)

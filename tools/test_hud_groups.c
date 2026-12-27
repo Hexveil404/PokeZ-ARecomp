@@ -1,7 +1,13 @@
 // F1 > HUD width: which way the pieces of the HUD go (runtime/hle/hud_groups.h), with rectangles read from Pokémon Z-A's own
 // screens (the 16:9 screen is -1..1, y up). The touching pieces of a layout must get one answer. The second part goes through
 // the real runtime/hle/layouts.c, with made-up records of a layout.
+#include <pthread.h>
 #include <stdio.h>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <ucontext.h>
+#endif
 #include "hle/layouts.c"
 
 static int bad;
@@ -38,8 +44,11 @@ static CmdRec *rec(uint32_t op, uint32_t extra) {
     return r;
 }
 static NvnProgram none, one, two;  // (fragment shaders with that many images)
+static bool images_first;  // (bound before their shader)
 static void pane(NvnProgram *shader, int images, const float *rect) {
     static NvnProgram *bound;
+    CmdRec *t = images && images_first ? rec(CMD_BIND_TEXTURES, (uint32_t)images * 8) : NULL;
+    if (t) t->x[0] = 1, t->x[2] = (uint64_t)images;
     if (shader != bound || !images) {
         CmdRec *r = rec(CMD_BIND_PROGRAM, 0);
         r->x[0] = (uint64_t)(uintptr_t)(bound = shader), r->x[1] = 0x3F;
@@ -47,15 +56,16 @@ static void pane(NvnProgram *shader, int images, const float *rect) {
     CmdRec *r = rec(CMD_BIND_UNIFORM_BUFFERS, 16);
     uint64_t range[2] = {(uint64_t)(uintptr_t)rect, 560};
     r->x[2] = 1, memcpy(r->extra, range, sizeof range);
-    if (images) r = rec(CMD_BIND_TEXTURES, (uint32_t)images * 8), r->x[0] = 1, r->x[2] = (uint64_t)images;
+    if (images && !images_first) r = rec(CMD_BIND_TEXTURES, (uint32_t)images * 8), r->x[0] = 1, r->x[2] = (uint64_t)images;
     draws[ndraws++] = rec(CMD_DRAW_ELEMENTS, 0);
 }
-static const float ICON[] = {0.41f, 0.75f, 0.48f, 0.85f}, PANEL[] = {0.404f, 0.2f, 1, 0.36f}, WORD[] = {0.492f, 0.28f, 0.492f, 0.28f},
-                   LEFT[] = {-0.95f, -0.1f, -0.8f, 0.1f};
+static const float ICON[] = {0.41f, 0.75f, 0.48f, 0.85f}, PANEL[] = {0.404f, 0.2f, 1, 0.36f}, LETTERS[] = {0.492f, 0.28f, 0.492f, 0.28f},
+                   LEFT[] = {-0.95f, -0.1f, -0.8f, 0.1f}, BASE[] = {0.404f, 0.7f, 1, 0.9f};
+static void leave(void);
 static int scene;
 static void body(Cpu *c) {
     calls++;
-    if (scene == 0) pane(&two, 2, ICON), pane(&none, 0, PANEL), pane(&one, 1, WORD);  // (the panel's shader reads no image)
+    if (scene == 0) pane(&two, 2, ICON), pane(&none, 0, PANEL), pane(&one, 1, LETTERS);  // (the panel's shader reads no image)
     if (scene == 1) {  // (over a jump to more command memory)
         pane(&one, 1, LEFT);
         CmdRec *j = (CmdRec *)at;
@@ -70,23 +80,63 @@ static void body(Cpu *c) {
         pane(&none, 0, PANEL);
     }
     if (scene == 3) pane(&one, 1, LEFT);
+    if (scene == 5) pane(&one, 1, BASE), pane(&two, 2, ICON), pane(&one, 1, LETTERS);  // (the masked icon lies on a panel)
+    if (scene == 6) pane(&one, 1, LEFT), leave(), pane(&none, 0, PANEL);
+}
+// ---- a job that goes on in another thread: its fiber is left within the layout, and another thread goes on with it
+static bool job_done;
+#ifdef _WIN32
+static void *job, *back;
+static void leave(void) { SwitchToFiber(back); }
+static void WINAPI run_job(void *p) { (void)p, layout_draw(NULL), job_done = true, SwitchToFiber(back); }
+static void *other(void *p) { back = ConvertThreadToFiber(NULL), SwitchToFiber(job), ConvertFiberToThread(); return p; }
+static void start_job(void) {
+    back = ConvertThreadToFiber(NULL), job = CreateFiber(1 << 20, run_job, NULL);
+    SwitchToFiber(job), ConvertFiberToThread();
+}
+#else
+static ucontext_t job, back;
+static _Alignas(16) char job_stack[1 << 18];
+static void leave(void) { swapcontext(&job, &back); }
+static void run_job(void) { layout_draw(NULL), job_done = true, swapcontext(&job, &back); }
+static void *other(void *p) { swapcontext(&back, &job); return p; }
+static void start_job(void) {
+    getcontext(&job), job.uc_stack.ss_sp = job_stack, job.uc_stack.ss_size = sizeof job_stack;
+    makecontext(&job, run_job, 0), swapcontext(&back, &job);
+}
+#endif
+static int side(int i) {  // (9: no answer)
+    uint32_t tag;
+    memcpy(&tag, &draws[i]->f[2], 4);
+    return (tag & ~15u) == LAYOUT_PIECE ? (int)(tag & 3) - 1 : 9;
+}
+static void changed_thread(void) {
+    pthread_t t;
+    at = memory[0], ndraws = calls = 0, scene = 6;
+    start_job();
+    pthread_create(&t, NULL, other, NULL), pthread_join(t, NULL);
+    if (!job_done || ndraws != 2 || side(0) != 9 || side(1) != 9) printf("another thread: done %d, %d draws: %d %d\n", job_done, ndraws, side(0), side(1)), bad++;
 }
 static void layout(const char *name, int which, int n, const int *across) {
     at = memory[0], ndraws = calls = 0, scene = which;
     layout_draw(NULL);
     if (ndraws != n || calls != (which == 2 ? 2 : 1)) printf("%s: %d draws, %d calls\n", name, ndraws, calls), bad++;
     for (int i = 0; i < n; i++) {
-        uint32_t tag;
-        memcpy(&tag, &draws[i]->f[2], 4);
-        int side = (tag & ~15u) == LAYOUT_PIECE ? (int)(tag & 3) - 1 : 9;  // (9: no answer)
-        if (side != across[i]) printf("%s, draw %d: %d, not %d\n", name, i, side, across[i]), bad++;
+        if (side(i) != across[i]) printf("%s, draw %d: %d, not %d\n", name, i, side(i), across[i]), bad++;
     }
 }
 static void layouts(void) {
     none.stage_mask = one.stage_mask = two.stage_mask = 3;
     none.stages[1].code_addr = 0x1000, one.stages[1].code_addr = 0x2000, two.stages[1].code_addr = 0x3000;
     layout_draw_body = body;
-    layout("a panel without images after a masked icon", 0, 3, (const int[]){0, 1, 1});
+    for (int k = 0; k < 2; k++) {
+        images_first = k;
+        layout("a panel without images after a masked icon", 0, 3, (const int[]){0, 1, 1});
+        layout("a masked icon on a panel, letters elsewhere", 5, 3, (const int[]){1, 1, 0});
+        if (!g_piece[1].cut || g_piece[0].cut || g_piece[2].cut) printf("cut, images %s: %d %d %d\n", k ? "first" : "last", g_piece[0].cut, g_piece[1].cut, g_piece[2].cut), bad++;
+    }
+    images_first = false;
+    changed_thread();
     layout("more command memory", 1, 2, (const int[]){-1, 1});
     layout("a layout within a layout", 2, 3, (const int[]){-1, -1, 1});
     layout("nothing drawn", 4, 0, (const int[]){0});
@@ -110,12 +160,12 @@ static void run(const char *name, const Case *c, int n) {
 #define RUN(name, ...) do { const Case c[] = {__VA_ARGS__}; run(name, c, (int)(sizeof c / sizeof c[0])); } while (0)
 #define PIECE(m, cut, x0, y0, x1, y1, across, up) {{{x0, y0}, {x1, y1}, m, cut, {0, 0}}, across, up}
 #define PANE(...) PIECE(0, false, __VA_ARGS__)
-#define TEXT(x, y, across, up) PIECE(0, false, x, y, x, y, across, up)
+#define LABEL(x, y, across, up) PIECE(0, false, x, y, x, y, across, up)
 #define WORLD(m, ...) PIECE(m, false, __VA_ARGS__)  // (with the mark of a place in the world in m directions)
 #define CUT(m, ...) PIECE(m, true, __VA_ARGS__)     // (with a mask)
 // a row of a battle's log at the height y: dark panel, red panel, icon, text, edge
 #define ROW(y) PANE(0.404f, y, 1.0f, (y) + 0.156f, 1, 0), PANE(0.404f, y, 0.617f, (y) + 0.156f, 1, 0), \
-    CUT(0, 0.415f, (y) + 0.019f, 0.481f, (y) + 0.137f, 1, 0), TEXT(0.492f, (y) + 0.078f, 1, 0), PANE(0.398f, y, 0.41f, (y) + 0.156f, 1, 0)
+    CUT(0, 0.415f, (y) + 0.019f, 0.481f, (y) + 0.137f, 1, 0), LABEL(0.492f, (y) + 0.078f, 1, 0), PANE(0.398f, y, 0.41f, (y) + 0.156f, 1, 0)
 
 int main(void) {
     // a battle's log, one to three rows: out in a wider window, in the middle of a taller one, wherever a new one pushes them
@@ -126,12 +176,12 @@ int main(void) {
     // the party's panel and level; its icon bounces. The word that comes up over the list grows past the middle: it stays on its side
     for (float d = 0; d < 0.03f; d += 0.005f)
         RUN("party", PANE(-1.71f, -1.302f, -0.171f, -0.302f, -1, -1), PANE(-0.91f, -0.693f - d, -0.779f, -0.459f - d, -1, -1),
-            PANE(-0.827f, -0.737f, -0.457f, -0.419f, -1, -1), TEXT(-0.71f, -0.494f, -1, -1));
+            PANE(-0.827f, -0.737f, -0.457f, -0.419f, -1, -1), LABEL(-0.71f, -0.494f, -1, -1));
     for (float x = -0.3f; x <= 0.4f; x += 0.05f)
         RUN("switch", PANE(-1, -0.95f, -0.45f, -0.6f, -1, -1), PANE(-0.6f, -1, x, -0.4f, -1, -1));
     RUN("run hint", PANE(-1, -0.383f, -0.883f, -0.328f, -1, -1), PANE(-0.992f, -0.448f, -0.888f, -0.263f, -1, -1), PANE(-0.91f, -0.376f, -0.888f, -0.335f, -1, -1));
     // a battle's message and its "go on" arrow, before a shade
-    RUN("message", PANE(-1, -1, 1, -0.296f, 0, -1), PANE(-0.499f, -0.924f, 0.505f, -0.576f, 0, -1), TEXT(-0.438f, -0.674f, 0, -1), PANE(0.458f, -0.902f, 0.498f, -0.844f, 0, -1));
+    RUN("message", PANE(-1, -1, 1, -0.296f, 0, -1), PANE(-0.499f, -0.924f, 0.505f, -0.576f, 0, -1), LABEL(-0.438f, -0.674f, 0, -1), PANE(0.458f, -0.902f, 0.498f, -0.844f, 0, -1));
     // the big "VS" at a battle's start: the V is two panes, the S a third, and the small one over them; growing. And with masks, on nothing
     for (float k = 0.7f; k < 1.5f; k += 0.1f)
         for (int m = 0; m < 2; m++)
@@ -148,9 +198,9 @@ int main(void) {
         for (float x = -0.4f; x <= 0.4f; x += 0.1f)
             RUN("minimap", PANE(-0.969f, 0.389f, -0.656f, 0.944f, -1, 1), CUT(0, x - 2.67f, x - 4.7f, x + 2.67f, x + 4.7f, -1, 1), PANE(-0.95f, 0.422f, -0.675f, 0.911f, -1, 1),
                 CUT(m, -0.7f, 0.5f, -0.3f, 0.9f, -1, 1), CUT(m, -0.32f, 0.515f, 0.22f, 0.996f, ANY, ANY), CUT(m, -0.95f, 0.3f, 0.3f, 0.8f, -1, 1),
-                WORLD(m, -0.81f, 0.84f, -0.76f, 0.93f, -1, 1), WORLD(m, -0.812f, 0.842f, -0.762f, 0.932f, -1, 1), TEXT(-0.815f, 0.92f, -1, 1));
+                WORLD(m, -0.81f, 0.84f, -0.76f, 0.93f, -1, 1), WORLD(m, -0.812f, 0.842f, -0.762f, 0.932f, -1, 1), LABEL(-0.815f, 0.92f, -1, 1));
     // photo mode's button help: a row from the right edge past the middle, and the dials at the left and right edge
-    RUN("photo mode", PANE(-0.24f, -1.01f, -0.05f, -0.82f, 1, -1), TEXT(-0.02f, -0.91f, 1, -1), PANE(0, -1.01f, 0.4f, -0.82f, 1, -1), PANE(0.42f, -1.01f, 0.98f, -0.82f, 1, -1),
+    RUN("photo mode", PANE(-0.24f, -1.01f, -0.05f, -0.82f, 1, -1), LABEL(-0.02f, -0.91f, 1, -1), PANE(0, -1.01f, 0.4f, -0.82f, 1, -1), PANE(0.42f, -1.01f, 0.98f, -0.82f, 1, -1),
         PANE(-0.97f, -0.3f, -0.9f, 0.3f, -1, 0), PANE(0.88f, -0.3f, 0.97f, 0.3f, 1, 0));
     // the sign over a wild Pokémon that sees the player: its two arrows fly apart, the eye between them; then it shrinks, only its
     // masked images are left, and their common height looks like the mark by chance

@@ -23,6 +23,7 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
     const float *u = NULL;
     uint64_t size = 0, shader = 0;
     int images = 0, n = 0;
+    bool bound = false;  // (images were bound since the last draw)
     for (int left = 1 << 16; left && r; left--) {  // (the records in order, over the jumps to more command memory)
         if (r->op == CMD_JUMP) { r = (CmdRec *)(uintptr_t)r->x[0]; continue; }
         if (r->op == CMD_END || !r->size) return;
@@ -31,15 +32,18 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
             memcpy(b, r->extra, sizeof b);
             u = (const float *)(uintptr_t)b[0], size = b[1];
         } else if (r->op == CMD_BIND_PROGRAM && (!(r->x[1] & 0x3F) || (r->x[1] >> 1 & 1))) {
-            // (another fragment shader: it binds the images it reads. One without any binds none, and the count of the pane
-            // before it would stay)
+            // (another fragment shader: it binds the images it reads, before or after it. One without any binds none, and the
+            // count of the pane before it would stay)
             const NvnProgram *p = (const NvnProgram *)(uintptr_t)r->x[0];
             uint64_t s = p && (p->stage_mask >> 1 & 1) ? p->stages[1].code_addr : 0;
-            if (s != shader) shader = s, images = 0;
+            if (s != shader && !bound) images = 0;
+            shader = s;
         } else if (r->op == CMD_BIND_TEXTURES && r->x[0] == 1) {
-            if (r->x[1] == 0) images = 0;
+            if (r->x[1] == 0 || !bound) images = 0;
+            bound = true;
             if ((int)(r->x[1] + r->x[2]) > images) images = (int)(r->x[1] + r->x[2]);
         } else if (r->op == CMD_DRAW_ELEMENTS || r->op == CMD_DRAW_ARRAYS) {
+            bound = false;
             if (n == g_cap) {
                 int cap = g_cap ? g_cap * 2 : 256;
                 CmdRec **d = realloc(g_draw, (size_t)cap * sizeof *d);
@@ -60,7 +64,12 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
     }
 }
 
-__attribute__((noinline)) static CmdRec **rec_first(void) { return &g_rec_first; }  // (this thread's, asked anew)
+// This thread's, asked anew: the game's jobs run on fibers that may go on in another thread (fiber.c). Without the asm the
+// compiler sees that the answer depends on nothing it knows of, and asks once.
+__attribute__((noinline)) static CmdRec **rec_first(void) {
+    __asm__ volatile("" ::: "memory");
+    return &g_rec_first;
+}
 
 static void layout_draw(Cpu *c) {
     extern bool widescreen_hud_moves(void);  // widescreen.c

@@ -147,6 +147,10 @@ Intel HD Graphics 520 / 530 (#291), and a GPU hang in Wild Zone 4 on Intel Iris 
 Your own files are never changed. Optionally, import your console's fonts on the start screen (**Settings > Files**)
 for the original text and button icons; without them a substitute font is used.
 
+The game's first start prepares its shaders once, so that new places and attacks don't make it stutter. This can take several
+minutes and shows its progress; hold **+** (the message names your key or button) to play at once, the rest follows at the
+next start.
+
 ### Third-party launchers
 
 ZA Recomp is meant to be opened directly (`lasrecomp.exe`). **External launchers aren't supported**, RecompLauncher

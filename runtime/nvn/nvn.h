@@ -131,6 +131,9 @@ typedef struct {
 // calls has that many arguments). A submission looks for exactly those (rqueue.c prescan), and used to read every
 // record of every list for them.
 #define LIST_MARKS(handle) ((handle) ^ 0x6d61726b73ull << 16)
+// A layout's draw (runtime/hle/layouts.c) holds this in f[2], with the side its piece of the HUD goes with: + 1 across, in bits
+// 0 and 1, and + 1 up / down, in bits 2 and 3.
+#define LAYOUT_PIECE 0x4c790000u
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,

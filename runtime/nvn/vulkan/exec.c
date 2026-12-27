@@ -9751,12 +9751,14 @@ static void draw_(CmdRec *r, bool indexed) {
             if (taller) at_l = at_r = false;
             // F1 > HUD width: over the world (not a frame laid out whole)
             bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
-            // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width.
-            // Asked once for every piece, in the order drawn: it tells from them which belong together.
-            extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint32_t kind, int images, uint64_t frame);
-            uint32_t kind = (uint32_t)g_cur_fs_hash ^ (pr->fi->ntex ? (uint32_t)tex_wh[1][0][0] << 16 ^ (uint32_t)tex_wh[1][0][1] : 0);
-            float side = !hud ? 0 : widescreen_ui_hud_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, za_pane, b_lo,
-                                                           b_hi, taller, kind, pr->fi->ntex, fr) * (float)g_settings.hud_width / 100.0f;
+            // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width: the
+            // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
+            uint32_t piece;
+            memcpy(&piece, &r->f[2], 4);
+            extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis);
+            int to = !hud ? 0 : (piece & ~15u) == LAYOUT_PIECE ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
+                     : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller);
+            float side = (float)to * (float)g_settings.hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
             bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {

@@ -1,0 +1,74 @@
+// Pokémon Z-A: its 2D screens and its HUD are layouts (nn::ui2d). Each is recorded by one call of the library's
+// Layout::Draw, so what belongs together is known there, and only there: to the renderer they are single quads. With F1 >
+// HUD width the pieces go out to the window's sides, each group of a layout as a whole (hud_groups.h). The answer travels
+// in the draw's record (CmdRec f[2], which a draw doesn't use).
+#include <stdlib.h>
+#include <string.h>
+
+#include "../hle.h"
+#include "../settings.h"
+#include "../nvn/nvn.h"
+#include "hud_groups.h"
+
+extern volatile bool g_rec_note;  // cmdbuf.c: note what is recorded: the first since g_rec_first was cleared, and the last
+extern _Thread_local CmdRec *g_rec_first, *g_rec_last;
+extern bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p);  // widescreen.c
+
+static GuestFn layout_draw_body;
+static _Thread_local CmdRec **g_draw;  // (the layout's draws, and the same as pieces)
+static _Thread_local HudPiece *g_piece;
+static _Thread_local int g_cap;
+
+static void layout_pieces(CmdRec *r, const CmdRec *last) {
+    const float *u = NULL;
+    uint64_t size = 0;
+    int images = 0, n = 0;
+    for (int left = 1 << 16; left && r; left--) {  // (the records in order, over the jumps to more command memory)
+        if (r->op == CMD_JUMP) { r = (CmdRec *)(uintptr_t)r->x[0]; continue; }
+        if (r->op == CMD_END || !r->size) return;
+        if (r->op == CMD_BIND_UNIFORM_BUFFERS && r->x[0] == 0 && r->x[1] == 0 && r->x[2]) {
+            uint64_t b[2];
+            memcpy(b, r->extra, sizeof b);
+            u = (const float *)(uintptr_t)b[0], size = b[1];
+        } else if (r->op == CMD_BIND_TEXTURES && r->x[0] == 1) {
+            if (r->x[1] == 0) images = 0;
+            if ((int)(r->x[1] + r->x[2]) > images) images = (int)(r->x[1] + r->x[2]);
+        } else if (r->op == CMD_DRAW_ELEMENTS || r->op == CMD_DRAW_ARRAYS) {
+            if (n == g_cap) {
+                int cap = g_cap ? g_cap * 2 : 256;
+                CmdRec **d = realloc(g_draw, (size_t)cap * sizeof *d);
+                if (d) g_draw = d;
+                HudPiece *p = d ? realloc(g_piece, (size_t)cap * sizeof *p) : NULL;
+                if (!p) return;
+                g_piece = p, g_cap = cap;
+            }
+            if (widescreen_ui_piece(u, size, images, &g_piece[n])) g_draw[n++] = r;
+        }
+        if (r == last) break;
+        r = (CmdRec *)((uint8_t *)r + r->size);
+    }
+    hud_layout(g_piece, n);
+    for (int i = 0; i < n; i++) {
+        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2;
+        memcpy(&g_draw[i]->f[2], &tag, 4);
+    }
+}
+
+static void layout_draw(Cpu *c) {
+    extern bool widescreen_hud_moves(void);  // widescreen.c
+    bool moves = widescreen_hud_moves();
+    if (g_rec_note != moves) g_rec_note = moves;
+    if (!moves) { layout_draw_body(c); return; }
+    // (this thread's own: layouts are recorded by several at once. The list is still being recorded, so nothing reads it yet)
+    CmdRec *outer = g_rec_first;
+    g_rec_first = NULL;
+    layout_draw_body(c);
+    if (g_rec_first) layout_pieces(g_rec_first, g_rec_last);
+    if (outer) g_rec_first = outer;  // (a layout within a layout)
+}
+
+RT_ON_RESET(layouts_reset) { layout_draw_body = NULL, g_rec_note = false; }
+bool layouts_hook(uint64_t at) {  // (widescreen.c za_view_hook)
+    extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
+    return at && codehooks_entry_body(at, layout_draw, &layout_draw_body);
+}

@@ -13299,7 +13299,7 @@ static void contact_before_lighting(Prog *pr) {
 // _VIVID=0 / 1 override them). Those need dual-source blending (the game's water x a per-channel transmittance, plus
 // light): without it only the reflections. F1 > Water caustics (LARECOMP_WATER_CAUSTICS) has a pass of its own, before
 // the water: caustics_before.
-static struct { bool pending; uint64_t frame, snap; NvnTexture *target, *depth; TexBackend dsnap, csnap; } water;  // (snap: the frame dsnap is of, + 1)
+static struct { bool pending; uint64_t frame, snap; NvnTexture *target, *depth; TexBackend dsnap, csnap, wsnap; } water;  // (snap: the frame dsnap is of, + 1; wsnap: the lit image with the water)
 
 static int water_env(const char *name) {  // (-1: not set)
     const char *e = getenv(name);
@@ -13365,11 +13365,13 @@ static bool water_image(TexBackend *d, const TexBackend *s, VkFormat f, VkImageA
     }
     return true;
 }
-// d: an image like s; copies s's aspect (colour or depth) into it
-static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect) {
+// d: an image like s; copies s's aspect (colour or depth) into it: the w x h of it that hold the picture (Direct3D 12
+// copies depth only as a whole)
+static bool water_copy(TexBackend *d, TexBackend *s, VkImageAspectFlags aspect, uint32_t w, uint32_t h) {
     if (!water_image(d, s, s->format, s->aspect, VK_IMAGE_USAGE_TRANSFER_DST_BIT)) return false;
     d->scalable = s->scalable, d->sx = s->sx, d->sy = s->sy, d->ax = s->ax, d->ay = s->ay;  // (the picture's part: gtao_content)
-    VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {s->width, s->height, 1}};
+    if (g_vk.dozen && aspect == VK_IMAGE_ASPECT_DEPTH_BIT) w = s->width, h = s->height;
+    VkImageCopy c = {.srcSubresource = {aspect, 0, 0, 1}, .dstSubresource = {aspect, 0, 0, 1}, .extent = {w, h, 1}};
     rec_CmdCopyImage(vk_cmd(), s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     return true;
 }
@@ -13629,7 +13631,10 @@ static void water_before(Prog *pr) {
     if (!after && !(caustics_sun() > 0)) return;  // (... and at night nothing before it either)
     vk_end_pass();
     vk_full_barrier(vk_cmd());
-    if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) || (after && !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT))) return;
+    uint32_t w, h;
+    gtao_content(cb, &w, &h);
+    if (g_gpuprof_frame) gp_mark(vk_cmd(), "copies before the water %ux%u", w, h);
+    if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT, w, h) || (after && !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT, w, h))) return;
     vk_full_barrier(vk_cmd());
     water.snap = frame + 1;
     water.pending = after, water.target = gtao.target, water.depth = st.rt.depth;
@@ -13654,6 +13659,25 @@ static float water_time(void) {
 
 static bool planar_inputs(VkImageView *lit, VkImageView *depth, float *y);  // (planar water reflections: below)
 static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkImageView *out, float *y);  // (and SSPR)
+// The water pass's inputs 6 and 7, for the game's own ripples: the lit image as it is now, with the water, and the water
+// around each point of it (water_body.frag: 60 x 34, whatever the picture's size)
+static TexBackend *planar_image(int i, VkFormat f, uint32_t w, uint32_t h);
+static bool water_ripples(TexBackend *tb, VkImageView dnow, VkImageView dpre, const float *wpc, VkImageView out[2]) {
+    TexBackend *b = planar_image(15, VK_FORMAT_R16G16B16A16_SFLOAT, 60, 34);
+    if (!b) return false;
+    float pc[32];
+    memcpy(pc, wpc, sizeof pc);
+    pc[28] = (float)b->width, pc[29] = (float)b->height;
+    const float *water_pc = post_pc_big;  // (the water pass's, in the middle of setting up)
+    post_pc_big = pc;
+    VkImageView in[3] = {dnow, dpre, post_view(tb)};
+    post_pass_ex(vk_cmd(), "water_body.frag", in, 3, b, NULL, false, NULL, 0);
+    post_pc_big = water_pc;
+    if (g_gpuprof_frame) gp_mark(vk_cmd(), "copy of the water %.0fx%.0f", wpc[26], wpc[27]);
+    if (!water_copy(&water.wsnap, tb, VK_IMAGE_ASPECT_COLOR_BIT, (uint32_t)wpc[26], (uint32_t)wpc[27])) return false;
+    out[0] = post_view(&water.wsnap), out[1] = post_view(b);
+    return true;
+}
 static void water_apply_pending(void) {
     if (!water.pending || st.rt.color[0] == water.target) return;  // (still drawing onto the lit image: later)
     water.pending = false;
@@ -13690,13 +13714,14 @@ static void water_apply_pending(void) {
     }
     post_pc_big = pc;
     // (inputs 4, 5: the mirror image and its depth - planar_inputs -, or stand-ins the shader doesn't read: bit 8 off)
-    VkImageView in[6] = {dnow, dpre, cpre, probe, cpre, dnow};
+    VkImageView in[8] = {dnow, dpre, cpre, probe, cpre, dnow};
     if (planar_inputs(&in[4], &in[5], &pc[31])) pc[21] += 8;
     else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16, pc[24] = pc[25] = 1;  // (its image: the picture alone)
+    if (!water_ripples(tb, dnow, dpre, pc, &in[6])) { post_pc_big = NULL; return; }
     post_area_w = cw, post_area_h = ch;
     post_mips_last = true;  // (the cube: its smaller levels for the blur and the cap)
     // (kind 6: dual-source - the game's water x a per-channel transmittance, plus reflection and light; 5: alpha)
-    post_pass_ex(vk_cmd(), extras ? "water_ssr2.frag" : "water_ssr.frag", in, 6, tb, NULL, false, NULL,
+    post_pass_ex(vk_cmd(), extras ? "water_ssr2.frag" : "water_ssr.frag", in, 8, tb, NULL, false, NULL,
                  pc[30] != 0 ? 0 : extras ? 6 : 5);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL, post_mips_last = false;
@@ -13743,8 +13768,8 @@ static struct {
     float y;                    // the water's plane
     struct { uint64_t src; uint64_t size; float data[1024]; } cb[8];  // (mirrored copies of the frame's constant buffers 5)
     int ncb;
-    TexBackend img[15];         // (0-7 like the G-buffer's targets, 8 its depth, 9-11 like the lighting's targets, 12 that
-                                // depth as the unclipped mirror's: R32F; SSPR: 13 the projection hash, 14 its colours)
+    TexBackend img[16];         // (0-7 like the G-buffer's targets, 8 its depth, 9-11 like the lighting's targets, 12 that
+                                // depth as the unclipped mirror's: R32F; SSPR: 13 the projection hash, 14 its colours; 15 water_ripples)
     float scale;
     NvnTexture *gtex[8], *gdepth;  // (the G-buffer's targets: the lighting reads them as textures)
     float vpm[16], vpm_std[16]; // (the mirrored camera - planar_matrix of the first constant buffer 5 -, and unclipped)

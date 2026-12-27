@@ -1782,6 +1782,9 @@ static const char *builtin_src(const char *name, int *stage) {
     // water_ssr2.frag (exec.c blend kind 6, dual-source: colour = o + dst x o1) also does what prm.y's bits ask: 1 the
     // depth (the light through the water fades per channel with the path to the floor - the depth before the water -,
     // red first, times prj.x; the water's own colour, lit by the cube's sky, fills in), 4 the vivid look.
+    // The game's own ripples are light off the surface: they stay as bright as it drew them (t6 = the lit image with its
+    // water, t7 = the water around each point: water_body.frag). Dimmed with the light from below, and under the
+    // reflection, they all but vanished, most of all at night.
     if (!strcmp(name, "water_ssr.frag") || !strcmp(name, "water_ssr2.frag")) {
         *stage = STAGE_FRAGMENT;
         bool dual = name[9] == '2';
@@ -1793,6 +1796,8 @@ static const char *builtin_src(const char *name, int *stage) {
                 "layout(set = 0, binding = 3) uniform samplerCube t3;\n"
                 "layout(set = 0, binding = 4) uniform sampler2D t4;\n"
                 "layout(set = 0, binding = 5) uniform sampler2D t5;\n"
+                "layout(set = 0, binding = 6) uniform sampler2D t6;\n"
+                "layout(set = 0, binding = 7) uniform sampler2D t7;\n"
                 // (the mirror's depth and SSPR's distance, nearest: filtered, a silhouette mixes a real value with the cleared 0)
                 "vec4 fetch_at(sampler2D t, vec2 uv) {\n"
                 "  vec2 s = vec2(textureSize(t, 0)) * pc.sz.xy;\n"
@@ -1934,10 +1939,18 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec3 col = mix(env * k, mir ? mcol : textureLod(t2, lit_uv(hit), 0.0).rgb, wm) / max(al, 1e-4);\n"
                 "  if (pc.prj.z != 0.0) { o = vec4(pc.prj.z > 1.5 ? env : col, 1.0); return; }\n"  // (2: the cube alone)
                 "  float a = clamp(F * pc.prm.x, 0.0, 1.0) * al;\n"
-                "#ifdef WATER_DUAL\n"
-                "  int fl = int(pc.prm.y + 0.5);\n"
                 "  vec3 B = wpos(uv, db);\n"
                 "  float path = db > 0.0 ? length(B - P) : 30.0;\n"  // (through the water to its floor, metres)
+                // (the surface's own light: what is brighter than the water around it. Where the floor shows through, that would
+                // be its pebbles too: from 5 m on, all of it from 14 m)
+                "  vec3 own = vec3(0.0);\n"
+                "  float deep = smoothstep(5.0, 14.0, path);\n"
+                "  if (deep > 0.0) {\n"
+                "    vec4 b = textureLod(t7, uv, 0.0);\n"
+                "    own = max(min(texelFetch(t6, ivec2(gl_FragCoord.xy), 0).rgb, vec3(100.0)) - exp2(b.rgb / max(b.a, 1e-4)), vec3(0.0)) * deep;\n"
+                "  }\n"
+                "#ifdef WATER_DUAL\n"
+                "  int fl = int(pc.prm.y + 0.5);\n"
                 "  vec3 Tr = vec3(1.0), add = vec3(0.0);\n"
                 "  vec3 sky = textureLod(t3, vec3(0.0, 1.0, 0.0), 16.0).rgb;\n"  // (the light from above: the cube's mean)
                 "  if ((fl & 32) != 0) sky = 0.25 * (game_sky(vec3(0.6, 0.8, 0.0)) + game_sky(vec3(-0.6, 0.8, 0.0)) + game_sky(vec3(0.0, 0.8, 0.6)) + game_sky(vec3(0.0, 0.8, -0.6)));\n"
@@ -1949,10 +1962,10 @@ static const char *builtin_src(const char *name, int *stage) {
                 "    Tr *= vec3(0.88, 0.98, 1.0);\n"
                 "    add += sky * vec3(0.0, 0.035, 0.045) + vec3(0.0, 0.007, 0.009);\n"
                 "  }\n"
-                "  o = vec4(col * a + (1.0 - a) * add, 1.0);\n"
                 "  o1 = vec4((1.0 - a) * Tr, 1.0);\n"
+                "  o = vec4(col * a + (1.0 - a) * add + own * (1.0 - o1.rgb), 1.0);\n"
                 "#else\n"
-                "  o = vec4(col, a);\n"
+                "  o = vec4(col + own, a);\n"
                 "#endif\n"
                 "}\n";
             const char *dual_decl = dual ? "layout(location = 0, index = 1) out vec4 o1;\n#define WATER_DUAL 1\n" : "";
@@ -2154,6 +2167,29 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  int b = 0;\n"
                 "  for (int k = 1; k < 32; k++) if (cnt[k] > cnt[b]) b = k;\n"
                 "  o = vec4(cnt[b] > 0.0 ? sum[b] / cnt[b] : 0.0, cnt[b], 0.0, 1.0);\n"
+                "}\n";
+            size_t n = strlen(gtao_common) + strlen(body) + 1;
+            src = malloc(n);
+            snprintf(src, n, "%s%s", gtao_common, body);
+        }
+        return src;
+    }
+    // the water around each point, for its ripples (water_ssr.frag): a small image over the whole picture, each texel the
+    // mean of up to 6 x 6 water pixels from twice its width and height (its neighbours share them: smooth between texels), a
+    // its share of water. t0 / t1 = the depth with and without the water, t2 = the lit image with it. The mean is of their
+    // logarithms: a glint counts for little, and it lies nearer the dark water between the ripples
+    if (!strcmp(name, "water_body.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        if (!src) {
+            static const char body[] =
+                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+                "void main() {\n"
+                "  o = vec4(0.0);\n"
+                "  for (int k = 0; k < 36; k++) {\n"
+                "    ivec2 p = ivec2(clamp((gl_FragCoord.xy + (vec2(k % 6, k / 6) - 2.5) / 3.0) / pc.prj.xy, 0.0, 0.9999) * pc.sz.zw);\n"
+                "    if (texelFetch(t0, p, 0).r > texelFetch(t1, p, 0).r + 1e-7) o += vec4(log2(clamp(texelFetch(t2, p, 0).rgb, 1e-4, 100.0)), 1.0) / 36.0;\n"
+                "  }\n"
                 "}\n";
             size_t n = strlen(gtao_common) + strlen(body) + 1;
             src = malloc(n);

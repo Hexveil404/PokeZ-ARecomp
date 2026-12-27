@@ -43,12 +43,13 @@ static uint32_t new_event(void) {
 
 #define UNHANDLED(iface) LOG("[am] %s cmd %u (unhandled, ok)\n", iface, req->cmd)
 
-// The mode the game is told: docked (1080p, performance boost) or handheld (720p, normal). Handheld draws far fewer pixels, which is what
-// a Steam Deck's GPU can carry (docked: ~140 ms of GPU per frame in the city at 1920x1080, 1600 MHz).
+// The mode the game is told: docked (1080p, performance boost), or handheld (720p, normal) with operation_mode = handheld. Auto is
+// docked everywhere, on a Steam Deck too: at the display's own resolution both draw the same size, and in handheld the picture is
+// 1280x720 of a 1920x1080 image, which everything placed on it has to allow for. (Fixed sizes count from the mode's own picture:
+// 2x is 1440 lines in handheld, 2160 docked.)
 static bool wanted_handheld(void) {
-    extern int settings_on_steam_deck(void);
     const char *e = ENV("LARECOMP_OPERATION_MODE");
-    return e ? !strcmp(e, "handheld") : g_settings.opmode == 2 || (g_settings.opmode == 0 && settings_on_steam_deck());
+    return e ? !strcmp(e, "handheld") : g_settings.opmode == 2;
 }
 static void say_mode(void) {
     LOG("[am] game mode: %s (%s)\n", g_handheld ? "handheld" : "docked", ENV("LARECOMP_OPERATION_MODE") ? "LARECOMP_OPERATION_MODE" : g_settings.opmode ? "chosen" : "auto");

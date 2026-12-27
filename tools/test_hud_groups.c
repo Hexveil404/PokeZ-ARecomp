@@ -59,6 +59,12 @@ int main(void) {
     // photo mode's button help: a row from the right edge past the middle, and the dials at the left and right edge
     RUN("photo mode", PANE(-0.24f, -1.01f, -0.05f, -0.82f, 1, -1), TEXT(-0.02f, -0.91f, 1, -1), PANE(0, -1.01f, 0.4f, -0.82f, 1, -1), PANE(0.42f, -1.01f, 0.98f, -0.82f, 1, -1),
         PANE(-0.97f, -0.3f, -0.9f, 0.3f, -1, 0), PANE(0.88f, -0.3f, 0.97f, 0.3f, 1, 0));
+    // the sign over a wild Pokémon that sees the player: its two arrows fly apart, the eye between them; then it shrinks, only its
+    // masked images are left, and their common height looks like the mark by chance
+    for (float d = 0; d < 0.12f; d += 0.01f)
+        RUN("warning", PANE(-0.403f - d, 0.376f, -0.14f - d, 0.909f, 0, 1), PANE(0.14f + d, 0.376f, 0.403f + d, 0.909f, 0, 1),
+            CUT(0, -0.179f, 0.509f, 0.029f, 0.776f, 0, 1), CUT(0, 0.029f, 0.509f, 0.179f, 0.776f, 0, 1), CUT(0, -0.066f, 0.583f, 0.066f, 0.702f, 0, 1));
+    RUN("warning, small", CUT(1, -0.141f, 0.746f, 0.091f, 0.835f, 0, 1), CUT(1, 0.091f, 0.746f, 0.141f, 0.835f, 0, 1), CUT(1, -0.022f, 0.764f, 0.022f, 0.817f, 0, 1));
     // The order in which the pieces are drawn doesn't matter (a cut one follows what it lies on).
     {
         const Case c[] = {ROW(0.27f), ROW(0.096f)};

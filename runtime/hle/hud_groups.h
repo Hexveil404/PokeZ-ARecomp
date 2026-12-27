@@ -13,7 +13,8 @@
 #define HUD_PIECES 1024  // (of one layout; those past it are judged by themselves)
 #define HUD_GAP 0.05f    // (of a half-screen: 48 pixels across, 27 up and down at 1920x1080)
 #define HUD_LARGE 1.2f   // (a shade behind half the HUD ties nothing together)
-#define HUD_OUT 0.4f     // how far out a piece or group must reach to go with that side, across
+#define HUD_OUT 0.6f     // how far out a group must reach to go with that side, across: a sign in the middle with parts to
+                         // its left and right (a wild Pokémon that sees the player: to 0.53) stays whole
 #define HUD_OUT_V 0.44f  // the same up and down: a battle's log, 0.43 to -0.2 with a varying number of rows, stays in the middle
 
 // (-1..1, y up; a text: its origin, lo = hi; marks: in how many directions it keeps the mark of a place in the world, 0 to 2;
@@ -41,6 +42,8 @@ static bool hud_ties(const HudPiece *p) {  // (not one that waits outside the sc
 }
 static int hud_root(int *g, int i) { while (g[i] != i) i = g[i] = g[g[i]]; return i; }
 
+static int hud_sure(const HudPiece *p) { return p->marks == 2 ? 2 : p->marks && !p->cut; }  // (that it is no chance: 2 is enough)
+
 // The answers for the pieces of one layout, in the order drawn.
 static void hud_layout(HudPiece *p, int n) {
     static _Thread_local int group[HUD_PIECES], marked[HUD_PIECES], count[HUD_PIECES], sure[HUD_PIECES];
@@ -48,8 +51,9 @@ static void hud_layout(HudPiece *p, int n) {
     static _Thread_local float lo[HUD_PIECES][2], hi[HUD_PIECES][2];
     for (int i = HUD_PIECES; i < n; i++) for (int k = 0; k < 2; k++) p[i].side[k] = p[i].marks ? 0 : hud_side_of(p[i].lo[k], p[i].hi[k], k);
     if (n > HUD_PIECES) n = HUD_PIECES;
-    bool all = true;  // (all of the layout has marks)
-    for (int i = 0; i < n; i++) group[i] = i, ties[i] = hud_ties(&p[i]), held[i] = false, all = all && p[i].marks;
+    bool all = true;  // (all of the layout has marks; and how sure that is, like sure[] of a group)
+    int sum = 0;
+    for (int i = 0; i < n; i++) group[i] = i, ties[i] = hud_ties(&p[i]), held[i] = false, all = all && p[i].marks, sum += hud_sure(&p[i]);
     for (int i = 0; i < n; i++)
         for (int j = 0; j < i && ties[i] && !p[i].cut; j++)
             if (ties[j] && !p[j].cut && hud_touch(&p[i], &p[j])) group[hud_root(group, i)] = hud_root(group, j);
@@ -66,15 +70,16 @@ static void hud_layout(HudPiece *p, int n) {
     for (int i = 0; i < n; i++) {
         int g = group[i] = hud_root(group, i);
         if (held[i]) continue;
-        count[g]++, marked[g] += p[i].marks > 0, sure[g] += p[i].marks == 2 ? 2 : p[i].marks && !p[i].cut;
+        count[g]++, marked[g] += p[i].marks > 0, sure[g] += hud_sure(&p[i]);
         for (int k = 0; k < 2; k++) lo[g][k] = fminf(lo[g][k], p[i].lo[k]), hi[g][k] = fmaxf(hi[g][k], p[i].hi[k]);
     }
-    // Drawn at a place in the world: most of the group has the place's mark, and one of them in both directions, two in one (it
-    // gets lost in a direction in which a piece is scaled), or all of the layout. Else it is chance: an icon or a zone on the
-    // minimap, whose place can be anything.
+    // Drawn at a place in the world: most of the group has the place's mark, and one of them in both directions or two in one (it
+    // gets lost in a direction in which a piece is scaled); the same for a whole layout, whose parts needn't touch (the brackets
+    // around a target). Else it is chance: an icon or a zone on the minimap, whose place can be anything, or the images of a
+    // sign that grows.
     for (int i = 0; i < n; i++) {
         int g = group[i];
-        bool world = marked[g] * 2 > count[g] && (all || sure[g] >= 2);
+        bool world = marked[g] * 2 > count[g] && (sure[g] >= 2 || (all && sum >= 2));
         for (int k = 0; k < 2; k++) p[i].side[k] = world ? 0 : hud_side_of(lo[g][k], hi[g][k], k);
     }
 }

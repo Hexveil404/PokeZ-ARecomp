@@ -43,7 +43,9 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   After those two lists, once per build and driver: every pipeline the game's own files describe
   (`shader_variants_za_files.txt`, made by `tools/za/shader_list.py` from the romfs; `--check` compares it with the
   recorded list), built for the disk caches only. `cache/shader_files.done` says how far; + held skips it until the
-  next start; `LARECOMP_SHADER_FILES=0` off. Full-screen engine passes are in no file: only recording finds those.
+  next start; `LARECOMP_SHADER_FILES=0` off. A driver compiler crash on one of these guessed states goes in
+  `cache/gpu_bad_guesses` (left out there only), one on a draw's own in `cache/gpu_bad_shaders` (never drawn again:
+  `vulkan/bad_shaders.h`). Full-screen engine passes are in no file: only recording finds those.
 - `runtime/crash_explain.c`: the crash dialog's plain-language explanation.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.

@@ -3180,7 +3180,7 @@ typedef struct {
     FixedState fx;    // (no extended dynamic state only: what draw_ sets as dynamic state otherwise)
 } PipeKey;
 
-typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; void *twin; bool driver_cache; } Pipe;  // state: 0 building, 1 ready, 2 failed (contact: contact_pipe); driver_cache: not in ours (prep_pair)
+typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; void *twin; bool driver_cache, guess; } Pipe;  // state: 0 building, 1 ready, 2 failed (contact: contact_pipe); driver_cache: not in ours (prep_pair)
 #define PIPE_LET_GO 3  // (state of a prepared one that was built, for the caches only: prep_pipeline)
 // Pipelines by the time of their first draw / dispatch, for device.c vk_bad_code_suspects: an invalid instruction on the
 // GPU (#180, RTX 5060 Ti, 610.88 and 621.14: Houndoom's Snarl in battle, every time) names no shader, but the driver's
@@ -3478,8 +3478,8 @@ static void pipe_ci_fill(PipeCI *c, const PipeKey *k) {
 static void build_pipeline(void *arg) {
     Pipe *pp = arg;
     PipeKey *k = &pp->k;
-    extern bool vk_shader_bad(uint64_t vs, uint64_t fs);  // (device.c: this driver's compiler crashes on these: never asked again)
-    if (vk_shader_bad(k->prog->hash[0], k->prog->hash[1])) {
+    extern bool vk_shader_bad(uint64_t vs, uint64_t fs, bool guess);  // (device.c: this driver's compiler crashes on these: never asked again)
+    if (vk_shader_bad(k->prog->hash[0], k->prog->hash[1], pp->guess)) {
         atomic_fetch_add(&builds_done, 1);
         atomic_store(&pp->state, 2);
         return;
@@ -3493,7 +3493,8 @@ static void build_pipeline(void *arg) {
     extern bool g_vk_no_opt;  // (device.c vk_bad_code_note: this driver's optimizer gave the GPU invalid instructions)
     extern __thread uint64_t t_build_vs, t_build_fs;
     if (g_vk_no_opt) c.pi.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
-    t_build_vs = k->prog->hash[0], t_build_fs = k->prog->hash[1];
+    extern __thread bool t_build_guess;
+    t_build_vs = k->prog->hash[0], t_build_fs = k->prog->hash[1], t_build_guess = pp->guess;
     t_build_state = &pp->state, t_build_slot = bs;
     {   // (test) LARECOMP_TEST_COMPILE_CRASH=<n>: the n-th pipeline fails as a compiler crash would
         static _Atomic long left = -1;
@@ -3505,7 +3506,7 @@ static void build_pipeline(void *arg) {
             *(volatile int *)(uintptr_t)8 = 1;
     }
     VkResult r = vkCreateGraphicsPipelines(g_vk.dev, pp->driver_cache ? VK_NULL_HANDLE : g_vk.pcache, 1, &c.pi, NULL, &pp->pipe);
-    t_build_vs = t_build_fs = 0;
+    t_build_vs = t_build_fs = 0, t_build_guess = false;
     t_build_state = NULL;
     SLOW_FEEDBACK_HIT();
     build_end(bs);
@@ -3520,7 +3521,9 @@ static void build_pipeline(void *arg) {
         static int n;
         if (n++ < 10) LOG("[vk] pipeline creation failed: %d\n", r);
         extern bool plat_mem_out(void);  // (asked: a driver may say it of a pipeline it can't make, at every start)
-        if (t_prep_job && (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY) && plat_mem_out()) atomic_store(&prep_no_mem, true);
+        // (NVIDIA under a memory limit: VK_ERROR_UNKNOWN)
+        if (t_prep_job && (r == VK_ERROR_OUT_OF_HOST_MEMORY || r == VK_ERROR_OUT_OF_DEVICE_MEMORY || r == VK_ERROR_UNKNOWN) && plat_mem_out())
+            atomic_store(&prep_no_mem, true);
     }
     atomic_fetch_add(&stat_compiles, 1);
     atomic_fetch_add(&builds_done, 1);
@@ -7627,8 +7630,8 @@ static void build_compute(void *arg) {
     const uint64_t cs_mark = 0x6373;
     uint64_t gh = 1469598103934665603ull;
     for (const char *q = cp->si->msl; *q; q++) gh = (gh ^ (uint8_t)*q) * 1099511628211ull;
-    extern bool vk_shader_bad(uint64_t vs, uint64_t fs);
-    if (vk_shader_bad(gh, cs_mark)) {
+    extern bool vk_shader_bad(uint64_t vs, uint64_t fs, bool guess);
+    if (vk_shader_bad(gh, cs_mark, false)) {
         LOG("[compute] cs %llx: skipped (the driver's compiler crashed on it before)\n", (unsigned long long)cp->code);
         vkDestroyShaderModule(g_vk.dev, m, NULL);
         atomic_store(&cp->p.state, 2);
@@ -8423,11 +8426,12 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
 // keep: one the game has just made the program of (shader_prep_program): put where the draws look, each once it is built.
 typedef struct { void *code[2]; uint32_t cmax[2]; bool keep; int n; ShaderRec r[]; } PrepPair;
 static _Atomic int prep_pair_pipes, prep_pair_failed;
+static bool pair_cut(const PrepPair *a) { return !a->keep && atomic_load(&prep_dropping); }  // (asked before each pipeline: a pair has up to 28)
 static void prep_pair(void *arg) {
     PrepPair *a = arg;
     uint64_t *made = calloc((size_t)a->n * 2, sizeof *made);  // (this program's pipelines so far: states that share one are built once)
     bool *done = calloc((size_t)a->n, sizeof *done);
-    for (int i = 0; i < a->n && !(atomic_load(&prep_dropping) && !a->keep); i++) {
+    for (int i = 0; i < a->n && !pair_cut(a); i++) {
         if (done[i]) continue;
         int nmade = 0;  // (not over all of them: the key holds the program's address, which the next one may get again)
         ShaderKey vkey, fkey, v, f;
@@ -8440,9 +8444,9 @@ static void prep_pair(void *arg) {
         const uint64_t ck = prog_content_key(a->r[i].vs, a->r[i].fs, &vkey, &fkey);
         bool ours = true;
         Prog *have = a->keep ? PREP_GET(prep_progs, ck) : NULL;
-        if (ok && !have) compile_program(p);
+        if (ok && !have && !pair_cut(a)) compile_program(p);
         ok = have || atomic_load(&p->state) == 1;
-        if (!ok) atomic_fetch_add(&prep_pair_failed, 1);
+        if (!ok && !pair_cut(a)) atomic_fetch_add(&prep_pair_failed, 1);
         if (ok && a->keep) {
             pthread_mutex_lock(&prep_lock);
             if (!(have = prep_get(prep_progs, prep_progs_cap, ck))) prep_put(&prep_progs, &prep_progs_cap, &prep_progs_n, ck, p);
@@ -8455,14 +8459,14 @@ static void prep_pair(void *arg) {
             prep_prog_keys(&a->r[j], &v, &f), key_slots_mask(&f, a->r[j].fs);
             if (done[j] || memcmp(&v, &vkey, sizeof v) || memcmp(&f, &fkey, sizeof f)) continue;
             done[j] = true;
-            for (int clamp = 0; ok && clamp < rec_clamps(&a->r[j]); clamp++) {
+            for (int clamp = 0; ok && clamp < rec_clamps(&a->r[j]) && !pair_cut(a); clamp++) {
                 Pipe *pp = calloc(1, sizeof *pp);
                 const uint64_t ph = prep_pipe_key(&pp->k, p, &a->r[j], clamp);
                 int m = 0;
                 while (m < nmade && made[m] != ph) m++;
                 if (m == nmade && !(a->keep && PREP_GET(prep_pipes, ph))) {
                     made[nmade++] = ph;
-                    pp->driver_cache = !a->keep;
+                    pp->driver_cache = !a->keep, pp->guess = true;
                     build_pipeline(pp);
                     if (pp->pipe && a->keep) {
                         pthread_mutex_lock(&prep_lock);

@@ -587,7 +587,7 @@ static void main_nso_path(char *out, size_t n, const char *romfs) {
 static const char *files_state[FILES_STATES];
 static int files_nstates;
 #define FILES_BLOCK 512
-typedef struct { const char *pairs; int total, from, tries; char tag[1200]; } FilesList;
+typedef struct { const char *pairs; int total, had, from, tries; char tag[1200]; } FilesList;
 static bool digit(char c) { return c >= '0' && c <= '9'; }
 static int files_line_states(const char *line, bool ahead) {  // (0: not a pair's line) ahead: only those before a ';'
     int n = 0;
@@ -673,7 +673,7 @@ void shader_prep_program(const struct NvnProgram *p) {
     renderer_prepare_job(made_job, j);
 }
 
-// What is left to do of it: l->total states, from pair l->from on (none: all done by an earlier start)
+// What is left to do of it: l->total states, from pair l->from on (none: all done by an earlier start), after l->had
 static void files_open(FilesList *l) {
     const char *e = getenv("LARECOMP_SHADER_FILES");
     if (g_game_is_la || !renderer_prepare_pair || (e && !atoi(e))) return;
@@ -706,7 +706,7 @@ static void files_open(FilesList *l) {
     }
     atomic_store(&made_ready, made_tab != NULL);
     int i = 0;
-    for (const char *p = l->pairs; p && *p; FILES_NEXT(p)) if (i++ >= l->from) l->total += files_line_states(p, false);
+    for (const char *p = l->pairs; p && *p; FILES_NEXT(p)) *(i++ >= l->from ? &l->total : &l->had) += files_line_states(p, false);
 }
 
 // from: how many pairs are done; tries: the starts that ended in the middle of the next ones
@@ -761,7 +761,7 @@ static bool files_run(const FilesList *l, FILE **files, int before, int total, v
         if (progress && !(i & 7)) progress(before + done, total);
         if (i - saved < FILES_BLOCK && ms_now() - t_saved < 5000) continue;
         if (!files_wait(before + done, total, progress, cancel) || (no_mem = renderer_prepare_no_mem())) break;
-        t_saved = ms_now(), files_done(l, saved = i, 0);
+        t_saved = ms_now(), files_done(l, saved = i, 1);  // (1: this start is at the next ones now)
     }
     const bool all = !*p && !no_mem && files_wait(before + done, total, progress, cancel) && !(no_mem = renderer_prepare_no_mem());
     if (all) files_done(l, saved = i, 0);
@@ -826,7 +826,8 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     double t_idx = ms_now() - t0;
     FilesList more = {0};
     if (!getenv("LARECOMP_SHADER_LIST")) files_open(&more);
-    total += more.total;
+    const int had = more.total ? more.had : 0;  // (done by an earlier start: the percentage goes on from there)
+    total += more.total + had;
     if (idx_n) {  // (the player's list of other game files - none yet, or an update: only what this game has)
         uint64_t game = idx_game_id();
         char *keep = NULL;
@@ -878,11 +879,11 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         }
         free(dv);
         free(df);
-        if (progress && (++done & 7) == 0) progress(lists_built(done), total + 1);
+        if (progress && (++done & 7) == 0) progress(had + lists_built(done), total + 1);
     }
     double t_builds = ms_now();
     while (!stopped(cancel) && renderer_prepare_pending()) {  // (the last builds)
-        if (progress) progress(lists_built(done), total + 1);
+        if (progress) progress(had + lists_built(done), total + 1);
         struct timespec ts = {0, 5000000};
         nanosleep(&ts, NULL);
     }
@@ -896,7 +897,7 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
     extern volatile int g_rt_unwind;
     if (!g_rt_unwind) lists_ready = true;  // (skipped: a game draws now, with what the tables get from here on. Never let go again)
     if (renderer_prepare_all_cores) renderer_prepare_all_cores(false);
-    if (progress) progress(total + 1, total + 1);
+    if (progress && !prep_cut) progress(total + 1, total + 1);
     for (int i = 0; i < idx_nfiles; i++) if (files[i]) fclose(files[i]);
     free(files);
     free(list);

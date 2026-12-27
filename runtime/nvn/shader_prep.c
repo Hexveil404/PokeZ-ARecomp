@@ -778,6 +778,11 @@ bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), c
     return ok;
 }
 
+// How many of the lines read are built. (A line is one to three jobs, and its pipelines are queued only once its program
+// is built: lines less what is queued stood at 0 % for half of the time.)
+static int lists_built(int lines) {
+    return renderer_prepare_part ? (int)((float)lines * renderer_prepare_part()) : lines - renderer_prepare_pending();
+}
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel) {
     double t0 = ms_now();
     char *list = NULL;
@@ -864,11 +869,11 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         }
         free(dv);
         free(df);
-        if (progress && (++done & 7) == 0) progress(done - renderer_prepare_pending(), total + 1);
+        if (progress && (++done & 7) == 0) progress(lists_built(done), total + 1);
     }
     double t_builds = ms_now();
     while (!stopped(cancel) && renderer_prepare_pending()) {  // (the last builds)
-        if (progress) progress(done - renderer_prepare_pending(), total + 1);
+        if (progress) progress(lists_built(done), total + 1);
         struct timespec ts = {0, 5000000};
         nanosleep(&ts, NULL);
     }

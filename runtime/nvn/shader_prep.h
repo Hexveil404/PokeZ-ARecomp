@@ -135,6 +135,7 @@ void renderer_prepare_all_cores(bool on) __attribute__((weak));  // (Vulkan) the
 // (Vulkan) two shaders with every state they may be drawn with, n records: built for the driver's cache, not kept
 void renderer_prepare_pair(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
 void renderer_prepare_pairs_built(int *pipelines, int *failed) __attribute__((weak));
+float renderer_prepare_part(void) __attribute__((weak));  // (Vulkan) how much of the lists' work so far is done: 0 to 1
 bool renderer_prepare_no_mem(void) __attribute__((weak));  // a build failed for want of memory since the last call
 // (Vulkan) the preparation is cut short: what is queued isn't built; lists: nor is anything of the two lists kept
 void renderer_prepare_drop(bool lists) __attribute__((weak));

@@ -2756,6 +2756,7 @@ typedef struct { uint64_t key; void *obj; } PrepEnt;
 static PrepEnt *prep_progs, *prep_pipes, *prep_cs;  // program / pipeline / compute content key -> Prog / Pipe / CsProg
 static size_t prep_progs_cap, prep_pipes_cap, prep_cs_cap, prep_progs_n, prep_pipes_n, prep_cs_n;
 static _Atomic int prep_pending;
+static _Atomic int prep_finished, prep_waiting;  // jobs that ended; pipelines whose program isn't built yet (renderer_prepare_part)
 static _Atomic bool prep_no_mem;  // (the preparation: a build failed for want of memory)
 
 static void *prep_get(PrepEnt *t, size_t cap, uint64_t key) {
@@ -3535,7 +3536,7 @@ bool vk_compile_abandon(void) {
     atomic_store(t_build_state, 2);
     extern bool rt_crash_no_mem(void);  // (crash_explain.c)
     if (t_prep_job && rt_crash_no_mem()) atomic_store(&prep_no_mem, true);
-    if (t_prep_job) prep_pending--;
+    if (t_prep_job) prep_pending--, prep_finished++;
     return build_thread_leave();
 }
 
@@ -8118,7 +8119,7 @@ static void prep_job_run(void *a) {
     j->fn(j->arg);
     t_prep_job = false;
     free(j);
-    prep_pending--;
+    prep_pending--, prep_finished++;
 }
 static void prep_job(void (*fn)(void *), void *arg) {
     PrepJob *j = malloc(sizeof *j);
@@ -8133,8 +8134,15 @@ static _Atomic int prep_tr_failed;  // programs whose translation failed (prep_t
 // in, and before that it's Link's Awakening's heap: the start screen's preparation would have made every program with
 // the wrong one. Z-A's runs at its start instead, shader_prep.c shader_prep_boot)
 bool game_files_are_la(const char *game_dir);  // (runtime/game_addresses.c)
-bool renderer_prepare_begin(void) { return g_vk.dev != VK_NULL_HANDLE && (gwin()->phys || game_files_are_la("extracted")); }
+bool renderer_prepare_begin(void) {
+    prep_finished = 0;
+    return g_vk.dev != VK_NULL_HANDLE && (gwin()->phys || game_files_are_la("extracted"));
+}
 int renderer_prepare_pending(void) { return prep_pending; }
+float renderer_prepare_part(void) {  // how much of what is known of is built: 0 to 1
+    const int n = prep_finished;
+    return n ? (float)n / (float)(n + prep_pending + prep_waiting) : 0;
+}
 static void gpl_probe(void);
 static void gpl_probe_note(Pipe *pp);
 static void gpl_probe_forget(void);
@@ -8313,7 +8321,7 @@ static bool prep_same_prog(Prog *p) {
     }
     pthread_mutex_unlock(&prep_lock);
     free(stub);
-    for (PrepPipe *n; w; w = n) n = w->next, w->pp->k.prog = q, prep_job(prep_pipeline, w);
+    for (PrepPipe *n; w; w = n) n = w->next, w->pp->k.prog = q, prep_waiting--, prep_job(prep_pipeline, w);
     return q != NULL;
 }
 
@@ -8334,7 +8342,7 @@ static void prep_translate(void *arg) {
     PrepPipe *w = p->prep_wait;
     p->prep_wait = NULL;
     pthread_mutex_unlock(&prep_lock);
-    for (PrepPipe *n; w; w = n) n = w->next, prep_job(prep_pipeline, w);  // (a failed program's: freed there)
+    for (PrepPipe *n; w; w = n) n = w->next, prep_waiting--, prep_job(prep_pipeline, w);  // (a failed program's: freed there)
 }
 
 // The program keys the draw path makes for a record's state (draw_)
@@ -8399,7 +8407,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         if (p->prep_same) p = p->prep_same;  // (prep_same_prog)
         a->pp->k.prog = p;
         bool wait = atomic_load(&p->state) == 0;  // (still translating or compiling: prep_translate queues it)
-        if (wait) a->next = p->prep_wait, p->prep_wait = a;
+        if (wait) a->next = p->prep_wait, p->prep_wait = a, prep_waiting++;
         pthread_mutex_unlock(&prep_lock);
         if (!wait) prep_job(prep_pipeline, a);
     }

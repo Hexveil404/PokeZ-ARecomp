@@ -1,9 +1,102 @@
 // F1 > HUD width: which way the pieces of the HUD go (runtime/hle/hud_groups.h), with rectangles read from Pokémon Z-A's own
-// screens (the 16:9 screen is -1..1, y up). The touching pieces of a layout must get one answer.
+// screens (the 16:9 screen is -1..1, y up). The touching pieces of a layout must get one answer. The second part goes through
+// the real runtime/hle/layouts.c, with made-up records of a layout.
 #include <stdio.h>
-#include "hle/hud_groups.h"
+#include "hle/layouts.c"
 
 static int bad;
+
+// ---- what layouts.c asks from the rest of the runtime
+volatile bool g_rec_note;
+_Thread_local CmdRec *g_rec_first, *g_rec_last;
+static bool moves = true, hooked_by_mod;
+bool widescreen_hud_moves(void) { return moves; }
+bool codehooks_entry_unhooked(uint64_t addr, GuestFn to, GuestFn *body) {
+    (void)addr;
+    *body = hooked_by_mod ? NULL : to;
+    return !hooked_by_mod;
+}
+bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p) {  // (made-up uniforms: the rectangle)
+    if (!u || size != 560) return false;
+    *p = (HudPiece){{u[0], u[1]}, {u[2], u[3]}, 0, images > 1, {0, 0}};
+    return true;
+}
+// ---- the records of a layout
+static _Alignas(8) uint8_t memory[2][16384];
+static uint8_t *at;
+static CmdRec *draws[16];
+static int ndraws, calls;
+static CmdRec *rec(uint32_t op, uint32_t extra) {
+    CmdRec *r = (CmdRec *)at;
+    uint32_t size = (uint32_t)(sizeof *r + extra + 7) & ~7u;
+    memset(r, 0, size);
+    r->op = op, r->size = size, at += size;
+    if (g_rec_note) {
+        if (!g_rec_first) g_rec_first = r;
+        g_rec_last = r;
+    }
+    return r;
+}
+static NvnProgram none, one, two;  // (fragment shaders with that many images)
+static void pane(NvnProgram *shader, int images, const float *rect) {
+    static NvnProgram *bound;
+    if (shader != bound || !images) {
+        CmdRec *r = rec(CMD_BIND_PROGRAM, 0);
+        r->x[0] = (uint64_t)(uintptr_t)(bound = shader), r->x[1] = 0x3F;
+    }
+    CmdRec *r = rec(CMD_BIND_UNIFORM_BUFFERS, 16);
+    uint64_t range[2] = {(uint64_t)(uintptr_t)rect, 560};
+    r->x[2] = 1, memcpy(r->extra, range, sizeof range);
+    if (images) r = rec(CMD_BIND_TEXTURES, (uint32_t)images * 8), r->x[0] = 1, r->x[2] = (uint64_t)images;
+    draws[ndraws++] = rec(CMD_DRAW_ELEMENTS, 0);
+}
+static const float ICON[] = {0.41f, 0.75f, 0.48f, 0.85f}, PANEL[] = {0.404f, 0.2f, 1, 0.36f}, WORD[] = {0.492f, 0.28f, 0.492f, 0.28f},
+                   LEFT[] = {-0.95f, -0.1f, -0.8f, 0.1f};
+static int scene;
+static void body(Cpu *c) {
+    calls++;
+    if (scene == 0) pane(&two, 2, ICON), pane(&none, 0, PANEL), pane(&one, 1, WORD);  // (the panel's shader reads no image)
+    if (scene == 1) {  // (over a jump to more command memory)
+        pane(&one, 1, LEFT);
+        CmdRec *j = (CmdRec *)at;
+        memset(j, 0, sizeof *j);
+        j->op = CMD_JUMP, j->size = sizeof *j, j->x[0] = (uint64_t)(uintptr_t)memory[1];
+        at = memory[1];
+        pane(&none, 0, PANEL);
+    }
+    if (scene == 2) {  // (a layout within a layout)
+        pane(&one, 1, LEFT);
+        scene = 3, layout_draw(c), scene = 2;
+        pane(&none, 0, PANEL);
+    }
+    if (scene == 3) pane(&one, 1, LEFT);
+}
+static void layout(const char *name, int which, int n, const int *across) {
+    at = memory[0], ndraws = calls = 0, scene = which;
+    layout_draw(NULL);
+    if (ndraws != n || calls != (which == 2 ? 2 : 1)) printf("%s: %d draws, %d calls\n", name, ndraws, calls), bad++;
+    for (int i = 0; i < n; i++) {
+        uint32_t tag;
+        memcpy(&tag, &draws[i]->f[2], 4);
+        int side = (tag & ~15u) == LAYOUT_PIECE ? (int)(tag & 3) - 1 : 9;  // (9: no answer)
+        if (side != across[i]) printf("%s, draw %d: %d, not %d\n", name, i, side, across[i]), bad++;
+    }
+}
+static void layouts(void) {
+    none.stage_mask = one.stage_mask = two.stage_mask = 3;
+    none.stages[1].code_addr = 0x1000, one.stages[1].code_addr = 0x2000, two.stages[1].code_addr = 0x3000;
+    layout_draw_body = body;
+    layout("a panel without images after a masked icon", 0, 3, (const int[]){0, 1, 1});
+    layout("more command memory", 1, 2, (const int[]){-1, 1});
+    layout("a layout within a layout", 2, 3, (const int[]){-1, -1, 1});
+    layout("nothing drawn", 4, 0, (const int[]){0});
+    moves = false;
+    layout("nothing to move", 0, 3, (const int[]){9, 9, 9});
+    if (g_rec_note) printf("records are noted with nothing to move\n"), bad++;
+    hooked_by_mod = true;
+    if (layouts_hook(8) || layouts_hook(0)) printf("a mod's hook was replaced\n"), bad++;
+}
+
 typedef struct { HudPiece p; int across, up; } Case;  // (up: up / down; ANY: not seen, either will do)
 #define ANY 9
 static void run(const char *name, const Case *c, int n) {
@@ -81,6 +174,7 @@ int main(void) {
     hud_layout(many, HUD_PIECES + 100);
     for (int i = 0; i < HUD_PIECES + 100; i++) if (many[i].side[0] != 1 || many[i].side[1] != 1) printf("many, piece %d\n", i), bad++;
     hud_layout(many, 0);
+    layouts();
     printf(bad ? "%d wrong\n" : "HUD groups: all as expected\n", bad);
     return bad != 0;
 }

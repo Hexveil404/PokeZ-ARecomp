@@ -21,7 +21,7 @@ static _Thread_local int g_cap;
 
 static void layout_pieces(CmdRec *r, const CmdRec *last) {
     const float *u = NULL;
-    uint64_t size = 0;
+    uint64_t size = 0, shader = 0;
     int images = 0, n = 0;
     for (int left = 1 << 16; left && r; left--) {  // (the records in order, over the jumps to more command memory)
         if (r->op == CMD_JUMP) { r = (CmdRec *)(uintptr_t)r->x[0]; continue; }
@@ -30,6 +30,12 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
             uint64_t b[2];
             memcpy(b, r->extra, sizeof b);
             u = (const float *)(uintptr_t)b[0], size = b[1];
+        } else if (r->op == CMD_BIND_PROGRAM && (!(r->x[1] & 0x3F) || (r->x[1] >> 1 & 1))) {
+            // (another fragment shader: it binds the images it reads. One without any binds none, and the count of the pane
+            // before it would stay)
+            const NvnProgram *p = (const NvnProgram *)(uintptr_t)r->x[0];
+            uint64_t s = p && (p->stage_mask >> 1 & 1) ? p->stages[1].code_addr : 0;
+            if (s != shader) shader = s, images = 0;
         } else if (r->op == CMD_BIND_TEXTURES && r->x[0] == 1) {
             if (r->x[1] == 0) images = 0;
             if ((int)(r->x[1] + r->x[2]) > images) images = (int)(r->x[1] + r->x[2]);
@@ -54,21 +60,24 @@ static void layout_pieces(CmdRec *r, const CmdRec *last) {
     }
 }
 
+__attribute__((noinline)) static CmdRec **rec_first(void) { return &g_rec_first; }  // (this thread's, asked anew)
+
 static void layout_draw(Cpu *c) {
     extern bool widescreen_hud_moves(void);  // widescreen.c
     bool moves = widescreen_hud_moves();
     if (g_rec_note != moves) g_rec_note = moves;
     if (!moves) { layout_draw_body(c); return; }
     // (this thread's own: layouts are recorded by several at once. The list is still being recorded, so nothing reads it yet)
-    CmdRec *outer = g_rec_first;
-    g_rec_first = NULL;
+    CmdRec **first = rec_first(), *outer = *first;
+    *first = NULL;
     layout_draw_body(c);
-    if (g_rec_first) layout_pieces(g_rec_first, g_rec_last);
-    if (outer) g_rec_first = outer;  // (a layout within a layout)
+    if (rec_first() != first) return;  // (a job that went on in another thread: its pieces go by their own edges)
+    if (*first) layout_pieces(*first, g_rec_last);
+    if (outer) *first = outer;  // (a layout within a layout)
 }
 
 RT_ON_RESET(layouts_reset) { layout_draw_body = NULL, g_rec_note = false; }
-bool layouts_hook(uint64_t at) {  // (widescreen.c za_view_hook)
-    extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
-    return at && codehooks_entry_body(at, layout_draw, &layout_draw_body);
+bool layouts_hook(uint64_t at) {  // (widescreen.c za_layout_hook; a mod's hook there stays)
+    extern bool codehooks_entry_unhooked(uint64_t addr, GuestFn to, GuestFn *body);
+    return at && codehooks_entry_unhooked(at, layout_draw, &layout_draw_body);
 }

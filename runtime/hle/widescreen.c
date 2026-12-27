@@ -191,9 +191,10 @@ static void za_place(Cpu *c) {
     if (w != 1.0f && g_settings.hud_width > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
-static bool za_view_tried;
+static bool za_view_tried, za_layout_tried;
+static uint64_t za_layout_at;
 RT_ON_RESET(za_view_reset) {  // (codehooks_reset: the pads)
-    za_view_body = za_place_body = NULL; za_view_tried = false;
+    za_view_body = za_place_body = NULL; za_view_tried = za_layout_tried = false; za_layout_at = 0;
     memset(za_cams, 0, sizeof za_cams), memset(za_fovys, 0, sizeof za_fovys), memset(za_aspects, 0, sizeof za_aspects);
 }
 
@@ -228,10 +229,17 @@ static void za_view_hook(void) {
     za_view_find(at);
     extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
     if (at[0] && at[1] && codehooks_entry_body(at[1], za_place, &za_place_body)) codehooks_entry_body(at[0], za_view_update, &za_view_body);
-    extern bool layouts_hook(uint64_t at);  // layouts.c
-    bool layouts = za_view_body && layouts_hook(at[2]);
-    LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s; layouts at %llx: %s\n", (unsigned long long)at[0],
-        (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)", (unsigned long long)at[2], layouts ? "hooked" : "not hooked (F1 > HUD width moves each piece by its own edges)");
+    za_layout_at = at[2];
+    LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s\n", (unsigned long long)at[0],
+        (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)");
+}
+// F1 > HUD width: the call that records a layout (layouts.c), only once there is something to move
+static void za_layout_hook(void) {
+    if (za_layout_tried || !za_view_body || !widescreen_hud_moves()) return;
+    za_layout_tried = true;
+    extern bool layouts_hook(uint64_t at);
+    LOG("[widescreen] Pokémon Z-A layouts at %llx: %s\n", (unsigned long long)za_layout_at,
+        layouts_hook(za_layout_at) ? "hooked" : "not hooked, F1 > HUD width moves each piece by its own edges");
 }
 
 // (Link's Awakening: its widescreen hooks. Pokémon Z-A: only with its camera hook on - without it a filled window was the
@@ -254,6 +262,7 @@ RT_ON_RESET(widescreen_reset) { g_indoor = false; g_indoor_streak = g_outdoor_st
 
 void widescreen_frame_end(uint64_t frame) {
     za_view_hook();
+    za_layout_hook();
     extern void effects_frame(void);
     effects_frame();
     extern void characters_frame(void);

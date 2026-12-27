@@ -70,7 +70,7 @@ int main(void) {
     assert(!memcmp(&a, &b, sizeof a) && !memcmp(&a, &c, sizeof a));  // (three draws, one program)
     printf("keys: only the slots a shader samples count\n");
     // 3. a full table
-    const int many = 40000;
+    const int many = 100000;  // (more than SLOT_TAB)
     for (int i = 1; i <= many; i++) translated((uint64_t)i * 0x9E3779B97F4A7C15ull, (const int[]){i & 31}, 1, -1);
     int known = 0;
     for (int i = 1; i <= many; i++) {

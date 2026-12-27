@@ -40,6 +40,10 @@ Machine-specific paths (game files, install folder) are in `CLAUDE.local.md` whe
   A fresh install has none of those yet: the shipped Z-A list (`runtime/nvn/shader_variants_za.txt`, hashes and state
   only) gets its code from the player's own packs, taken out once by `zaprompts --shader-code` (the start screen,
   `shader_code_kick`) into `cache/shader_code_game.bin`.
+  After those two lists, once per build and driver: every pipeline the game's own files describe
+  (`shader_variants_za_files.txt`, made by `tools/za/shader_list.py` from the romfs; `--check` compares it with the
+  recorded list), built for the disk caches only. `cache/shader_files.done` says how far; + held skips it until the
+  next start; `LARECOMP_SHADER_FILES=0` off. Full-screen engine passes are in no file: only recording finds those.
 - `runtime/crash_explain.c`: the crash dialog's plain-language explanation.
 - `runtime/nvn/vulkan/device.c`: present, `[mem]` and `[scale]` log lines, screenshots.
 - `runtime/nvn/maxwell/translate.c`: Maxwell shader -> GLSL/MSL.

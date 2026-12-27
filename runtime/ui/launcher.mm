@@ -3198,7 +3198,7 @@ static void party_icons_kick(void) {  // made when missing (3 tries: cache/party
 // (the game files' size and date, then each code hash), copied to ".made" when done; 3 tries for each request.
 #define SHADER_GAME_CODE "cache/shader_code_game.bin"
 static PlatProc g_shader_code_proc;  // (stop_game_file_helpers)
-extern "C" const char *shader_prep_shipped_list_za(void);  // runtime/nvn/shader_prep.c
+extern "C" const char *shader_prep_shipped_list_za(void), *shader_prep_files_list_za(void);  // runtime/nvn/shader_prep.c
 static void shader_code_kick(void) {
     static bool asked;  // (once a start)
     char tool[1100];
@@ -3216,6 +3216,10 @@ static void shader_code_kick(void) {
         unsigned long long h;
         if ((p[-1] == 'v' || p[-1] == 'f' || p[-1] == 'c') && p[-2] == ' ' && sscanf(p + 2, "%16llx", &h) == 1 && h)
             snprintf(line, sizeof line, "%016llx\n", h), need += line;
+    }
+    for (const char *p = shader_prep_files_list_za(); p && *p; p = strchr(p, '\n'), p += p != nullptr) {  // (a pair of hashes a line)
+        if (*p != '#' && *p != '=')
+            snprintf(line, sizeof line, "%016llx\n%016llx\n", strtoull(p, nullptr, 16), strtoull(p + 17, nullptr, 16)), need += line;
     }
     auto read = [](const char *path) {
         std::string s;

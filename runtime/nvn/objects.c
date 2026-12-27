@@ -5,6 +5,7 @@
 
 #include "../kernel.h"
 #include "nvn.h"
+#include "shader_prep.h"
 #include "rqueue.h"
 #include "../settings.h"
 
@@ -932,6 +933,7 @@ static void set_shaders(Cpu *c, int stride) {
         p->stages[stage].const_size = *(const uint32_t *)(control + 0x6FC);
         p->stage_mask |= 1u << stage;
     }
+    shader_prep_program(p);
     RET(1);
 }
 

@@ -94,6 +94,15 @@ typedef struct { uint64_t hash; uint32_t size, const_offset, const_size, pad; } 
 // once per game files (runtime/ui/launcher.mm shader_code_kick): a fresh install prepares them before its first play.
 #define SHADER_GAME_CODE_FILE "cache/shader_code_game.bin"
 const char *shader_prep_shipped_list_za(void);
+// The pipelines Pokémon Z-A's own files describe (shader_variants_za_files.txt, made by tools/za/shader_list.py: effects,
+// materials, 2D layouts; the shipped list holds what was met in play). Prepared once, after the other two lists, for the
+// caches alone: SHADER_FILES_DONE says how far, for this build, driver and list. LARECOMP_SHADER_FILES=0: not.
+#define SHADER_FILES_DONE "cache/shader_files.done"
+const char *shader_prep_files_list_za(void);
+// The game made a program (nvnProgramSetShaders): one of an effect or a 2D layout is drawn 30 ms to seconds later, and
+// its pipelines are taken out of the caches until then, on the build threads (kept from the start they would cost GBs).
+struct NvnProgram;
+void shader_prep_program(const struct NvnProgram *p);
 void shader_seen_code(uint64_t hash, const struct NvnShaderStage *s);
 bool shader_seen_shipped(const char *line);  // the record (its text form) is in the shipped list
 // (preparation) the file's text (NULL: none) and the game id in its header (0: none)
@@ -123,6 +132,13 @@ bool renderer_prepare_begin(void);
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs);
 int renderer_prepare_pending(void);
 void renderer_prepare_all_cores(bool on) __attribute__((weak));  // (Vulkan) the builds may take every core: nothing else runs
+// (Vulkan) two shaders with every state they may be drawn with, n records: built for the driver's cache, not kept
+void renderer_prepare_pair(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
+void renderer_prepare_pairs_built(int *pipelines, int *failed) __attribute__((weak));
+// (Vulkan, in play, on a build thread) the same, kept for the draws to find; and: runs fn on a build thread
+void renderer_prepare_made(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
+void renderer_prepare_job(void (*fn)(void *), void *arg) __attribute__((weak));
+void renderer_prepare_tag(char *out, size_t n) __attribute__((weak));  // this build, GPU and driver
 void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cache)
 
 // Prepares every record of the shipped list (LARECOMP_SHADER_LIST=<file>: that list instead) from the game files in

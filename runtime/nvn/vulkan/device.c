@@ -762,6 +762,8 @@ static void pipeline_cache_tag(char *out, size_t n) {
     shader_cache_tag(out, n, gpu);
 }
 
+void renderer_prepare_tag(char *out, size_t n) { pipeline_cache_tag(out, n); }  // (shader_prep.c: the driver's cache's, too)
+
 static void *pipeline_cache_saver(void *a) {  // every 3 minutes, when it grew
     (void)a;
     for (;;) {

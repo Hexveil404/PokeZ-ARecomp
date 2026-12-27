@@ -3176,7 +3176,7 @@ typedef struct {
     FixedState fx;    // (no extended dynamic state only: what draw_ sets as dynamic state otherwise)
 } PipeKey;
 
-typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; void *twin; } Pipe;  // state: 0 building, 1 ready, 2 failed (contact: contact_pipe)
+typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; void *twin; bool driver_cache; } Pipe;  // state: 0 building, 1 ready, 2 failed (contact: contact_pipe); driver_cache: not in ours (prep_pair)
 #define PIPE_LET_GO 3  // (state of a prepared one that was built, for the caches only: prep_pipeline)
 // Pipelines by the time of their first draw / dispatch, for device.c vk_bad_code_suspects: an invalid instruction on the
 // GPU (#180, RTX 5060 Ti, 610.88 and 621.14: Houndoom's Snarl in battle, every time) names no shader, but the driver's
@@ -3500,7 +3500,7 @@ static void build_pipeline(void *arg) {
         if (t_worker == MAX_WORKERS && ENV("LARECOMP_TEST_COMPILE_CRASH_URGENT") && !atomic_exchange(&urgent_once, 1))
             *(volatile int *)(uintptr_t)8 = 1;
     }
-    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &c.pi, NULL, &pp->pipe);
+    VkResult r = vkCreateGraphicsPipelines(g_vk.dev, pp->driver_cache ? VK_NULL_HANDLE : g_vk.pcache, 1, &c.pi, NULL, &pp->pipe);
     t_build_vs = t_build_fs = 0;
     t_build_state = NULL;
     SLOW_FEEDBACK_HIT();
@@ -8165,6 +8165,16 @@ static bool prep_release_on(void) {
     if (e && *e) return atoi(e) == 0;
     return g_settings.gpu_compat[GPU_SHADER_PREP] != GPU_ON && SDL_GetSystemRAM() < 24 * 1024;
 }
+static void prep_prog_free(Prog *p) {
+    VkShaderModule m[3] = {p->vs, p->fs, p->fs_late};
+    for (int j = 0; j < 3; j++) if (m[j]) vkDestroyShaderModule(g_vk.dev, m[j], NULL);
+    if (p->layout) vkDestroyPipelineLayout(g_vk.dev, p->layout, NULL);
+    for (int j = 0; j < 2; j++)  // ([2]: the shared heap chunk set's, gmem_chunk_layout)
+        if (p->set_layout[j]) vkDestroyDescriptorSetLayout(g_vk.dev, p->set_layout[j], NULL);
+    maxwell_free(p->vi);
+    maxwell_free(p->fi);
+    free(p);
+}
 static void prep_release(void) {
     pthread_mutex_lock(&prep_lock);
     size_t np = 0, ng = 0;
@@ -8177,14 +8187,7 @@ static void prep_release(void) {
     for (size_t i = 0; i < prep_progs_cap; i++) {
         Prog *p = prep_progs[i].obj;
         if (!prep_progs[i].key || !p) continue;
-        VkShaderModule m[3] = {p->vs, p->fs, p->fs_late};
-        for (int j = 0; j < 3; j++) if (m[j]) vkDestroyShaderModule(g_vk.dev, m[j], NULL);
-        if (p->layout) vkDestroyPipelineLayout(g_vk.dev, p->layout, NULL);
-        for (int j = 0; j < 2; j++)  // ([2]: the shared heap chunk set's, gmem_chunk_layout)
-            if (p->set_layout[j]) vkDestroyDescriptorSetLayout(g_vk.dev, p->set_layout[j], NULL);
-        maxwell_free(p->vi);
-        maxwell_free(p->fi);
-        free(p), ng++;
+        prep_prog_free(p), ng++;
     }
     free(prep_pipes), free(prep_progs);
     prep_pipes = prep_progs = NULL;
@@ -8195,7 +8198,6 @@ static void prep_release(void) {
         np, ng);
 }
 
-typedef struct PrepPipe { Pipe *pp; ShaderRec r; bool clamp; struct PrepPipe *next; } PrepPipe;
 // A record says nothing of the depth clamp, which is part of the pipeline where draw_ lets the game have it: passes
 // without depth (the menus' and the HUD's quads ask for it: none of theirs was ever found prepared), without colour,
 // and sun shadow maps (depth format 0x34). Those are made both ways.
@@ -8204,11 +8206,8 @@ static int rec_clamps(const ShaderRec *r) {
     for (int i = 0; i < r->ncolor && i < 8; i++) colour |= r->color[i] != 0;
     return !colour || !r->depth || r->depth == 0x34 ? 2 : 1;
 }
-static void prep_pipeline(void *arg) {
-    PrepPipe *a = arg;
-    Prog *pr = a->pp->k.prog;
-    if (atomic_load(&pr->state) != 1) { free(a->pp); free(a); return; }  // (its program failed: queued only once built)
-    const ShaderRec *r = &a->r;
+// The pipeline key the draw path makes for a record's state (draw_), -> its hash
+static uint64_t prep_pipe_key(PipeKey *k, Prog *pr, const ShaderRec *r, bool clamp) {
     // the pass's attachment formats as begin_pass makes them for these targets
     VkFormat color[8] = {0}, depth = VK_FORMAT_UNDEFINED, stencil = VK_FORMAT_UNDEFINED;
     uint32_t ncolor = r->ncolor;
@@ -8226,10 +8225,18 @@ static void prep_pipeline(void *arg) {
     }
     const PipeIn in = {r->attrib, r->nattrib, r->stream, r->nstream, r->color, r->channel_mask, r->blend_on, r->blend,
                        r->a2c, r->topo, r->poly_fill};
-    pipe_key_fill(&a->pp->k, pr, &in, color, ncolor, depth, stencil, r->samples ? r->samples : 1, NULL);
-    a->pp->k.depth_clamp = a->clamp;
-    uint64_t ph = hash_words(0xcbf29ce484222325ull, &a->pp->k, sizeof a->pp->k);
-    if (!ph) ph = 1;
+    pipe_key_fill(k, pr, &in, color, ncolor, depth, stencil, r->samples ? r->samples : 1, NULL);
+    k->depth_clamp = clamp;
+    uint64_t ph = hash_words(0xcbf29ce484222325ull, k, sizeof *k);
+    return ph ? ph : 1;
+}
+
+typedef struct PrepPipe { Pipe *pp; ShaderRec r; bool clamp; struct PrepPipe *next; } PrepPipe;
+static void prep_pipeline(void *arg) {
+    PrepPipe *a = arg;
+    Prog *pr = a->pp->k.prog;
+    if (atomic_load(&pr->state) != 1) { free(a->pp); free(a); return; }  // (its program failed: queued only once built)
+    const uint64_t ph = prep_pipe_key(&a->pp->k, pr, &a->r, a->clamp);
     // Another record makes the same pipeline (with dynamic vertex input: every record differing only in its vertex
     // layout): built once. Claimed before the build, so records on other worker threads at the same time see it too
     // (the game skips a draw whose prepared pipeline is still building or failed, as with one it builds itself).
@@ -8301,6 +8308,29 @@ static void prep_translate(void *arg) {
     for (PrepPipe *n; w; w = n) n = w->next, prep_job(prep_pipeline, w);  // (a failed program's: freed there)
 }
 
+// The program keys the draw path makes for a record's state (draw_)
+static void prep_prog_keys(const ShaderRec *r, ShaderKey *vkey, ShaderKey *fkey) {
+    memset(vkey, 0, sizeof *vkey), memset(fkey, 0, sizeof *fkey);
+    vkey->glsl = fkey->glsl = 1;
+    vkey->flip_y = fkey->flip_y = (r->flags & SR_FLIP_Y) != 0;
+    vkey->depth_minus_one = (r->flags & SR_DEPTH_MINUS_ONE) != 0;
+    vkey->flip_x = fkey->flip_x = (r->flags & SR_FLIP_X) != 0;
+    for (int i = 0; i < r->nattrib; i++) vkey->attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
+    for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey->rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
+    fkey->stencil_slots = r->fstencil, fkey->sint_slots = r->fsint;
+}
+static Prog *prep_prog_new(const ShaderRec *r, const ShaderKey *vkey, const ShaderKey *fkey, const uint32_t cmax[2]) {
+    Prog *p = calloc(1, sizeof *p);
+    for (int s = 0; s < 2; s++) p->cmax[s] = cmax[s] ? cmax[s] : 0x10000;
+    p->vkey = *vkey, p->fkey = *fkey;
+    p->hash[0] = p->prep_vh = r->vs, p->hash[1] = p->prep_fh = r->fs;
+    return p;
+}
+static void *prep_code_copy(const ShaderBlob *b) {  // (with blob_read's zero padding)
+    void *d = b->code ? malloc(b->size + 0x100) : NULL;
+    return d ? memcpy(d, b->code, b->size + 0x100) : NULL;
+}
+
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlob *fsb) {
     if (r->kind == 'C') {
         uint64_t ck = cs_content_key(r->vs, r->local, r->shared);
@@ -8314,31 +8344,14 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         prep_job(build_compute, cp);
         return true;
     }
-    // the keys the draw path makes for this state (draw_)
-    ShaderKey vkey = {0}, fkey = {0};
-    vkey.glsl = fkey.glsl = 1;
-    vkey.flip_y = fkey.flip_y = (r->flags & SR_FLIP_Y) != 0;
-    vkey.depth_minus_one = (r->flags & SR_DEPTH_MINUS_ONE) != 0;
-    vkey.flip_x = fkey.flip_x = (r->flags & SR_FLIP_X) != 0;
-    for (int i = 0; i < r->nattrib; i++) vkey.attr_kind[i] = (uint8_t)attr_kind(r->attrib[i] & 0xFF);
-    for (int i = 0; i < r->ncolor && i < 8; i++) if (r->color[i]) fkey.rt_kind[i] = (uint8_t)rt_kind(r->color[i]);
-    fkey.stencil_slots = r->fstencil, fkey.sint_slots = r->fsint;
+    ShaderKey vkey, fkey;
+    prep_prog_keys(r, &vkey, &fkey);
     uint64_t ck = prog_content_key(r->vs, r->fs, &vkey, &fkey);
     Prog *p = PREP_GET(prep_progs, ck);
     if (!p) {
-        p = calloc(1, sizeof *p);
-        p->cmax[0] = vsb->const_offset ? vsb->const_offset : 0x10000;
-        p->cmax[1] = fsb->const_offset ? fsb->const_offset : 0x10000;
-        p->vkey = vkey;
-        p->fkey = fkey;
-        p->prep_vh = r->vs, p->prep_fh = r->fs;
-        p->hash[0] = r->vs, p->hash[1] = r->fs;
-        // (the game files' copies are gone after this call: the job gets its own, with blob_read's zero padding)
-        for (int s = 0; s < 2; s++) {
-            const ShaderBlob *b = s ? fsb : vsb;
-            void *d = b->code ? malloc(b->size + 0x100) : NULL;
-            if (d) p->code[s] = (uintptr_t)memcpy(d, b->code, b->size + 0x100);
-        }
+        p = prep_prog_new(r, &vkey, &fkey, (const uint32_t[2]){vsb->const_offset, fsb->const_offset});
+        // (the game files' copies are gone after this call: the job gets its own)
+        p->code[0] = (uintptr_t)prep_code_copy(vsb), p->code[1] = (uintptr_t)prep_code_copy(fsb);
         pthread_mutex_lock(&prep_lock);  // (a worker may have given another program this key since: prep_same_prog)
         Prog *q = prep_get(prep_progs, prep_progs_cap, ck);
         if (!q) prep_put(&prep_progs, &prep_progs_cap, &prep_progs_n, ck, p);  // (failed ones too: the game then skips them as it would its own)
@@ -8361,6 +8374,88 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         if (!wait) prep_job(prep_pipeline, a);
     }
     return true;
+}
+
+// A pair of shaders out of the game's own files with the states it may be drawn with (shader_variants_za_files.txt):
+// built for the caches only, and everything let go at once. There are thousands of them, of which a play draws a few
+// hundred, and each one kept costs half a MB (prep_release): the game's first draw makes its own again from the caches.
+// keep: one the game has just made the program of (shader_prep_program): put where the draws look, each once it is built.
+typedef struct { void *code[2]; uint32_t cmax[2]; bool keep; int n; ShaderRec r[]; } PrepPair;
+static _Atomic int prep_pair_pipes, prep_pair_failed;
+static void prep_pair(void *arg) {
+    PrepPair *a = arg;
+    uint64_t *made = calloc((size_t)a->n * 2, sizeof *made);  // (this program's pipelines so far: states that share one are built once)
+    bool *done = calloc((size_t)a->n, sizeof *done);
+    for (int i = 0; i < a->n; i++) {
+        if (done[i]) continue;
+        int nmade = 0;  // (not over all of them: the key holds the program's address, which the next one may get again)
+        ShaderKey vkey, fkey, v, f;
+        prep_prog_keys(&a->r[i], &vkey, &fkey), key_slots_mask(&fkey, a->r[i].fs);
+        Prog *p = prep_prog_new(&a->r[i], &vkey, &fkey, a->cmax);
+        for (int s = 0; s < 2; s++) p->code[s] = (uintptr_t)a->code[s];
+        bool ok = translate_program_now(p);
+        p->code[0] = p->code[1] = 0;
+        key_slots_mask(&fkey, a->r[i].fs);  // (what its shader samples is known now: states that differ only in the rest share it)
+        const uint64_t ck = prog_content_key(a->r[i].vs, a->r[i].fs, &vkey, &fkey);
+        bool ours = true;
+        Prog *have = a->keep ? PREP_GET(prep_progs, ck) : NULL;
+        if (ok && !have) compile_program(p);
+        ok = have || atomic_load(&p->state) == 1;
+        if (!ok) atomic_fetch_add(&prep_pair_failed, 1);
+        if (ok && a->keep) {
+            pthread_mutex_lock(&prep_lock);
+            if (!(have = prep_get(prep_progs, prep_progs_cap, ck))) prep_put(&prep_progs, &prep_progs_cap, &prep_progs_n, ck, p);
+            ours = false;
+            pthread_mutex_unlock(&prep_lock);
+            if (have) prep_prog_free(p), p = have->prep_same ? have->prep_same : have;
+            if (atomic_load(&p->state) != 1) ok = false;  // (the preparation's, skipped: still being built)
+        }
+        for (int j = i; j < a->n; j++) {  // (every state of this program)
+            prep_prog_keys(&a->r[j], &v, &f), key_slots_mask(&f, a->r[j].fs);
+            if (done[j] || memcmp(&v, &vkey, sizeof v) || memcmp(&f, &fkey, sizeof f)) continue;
+            done[j] = true;
+            for (int clamp = 0; ok && clamp < rec_clamps(&a->r[j]); clamp++) {
+                Pipe *pp = calloc(1, sizeof *pp);
+                const uint64_t ph = prep_pipe_key(&pp->k, p, &a->r[j], clamp);
+                int m = 0;
+                while (m < nmade && made[m] != ph) m++;
+                if (m == nmade && !(a->keep && PREP_GET(prep_pipes, ph))) {
+                    made[nmade++] = ph;
+                    pp->driver_cache = !a->keep;
+                    build_pipeline(pp);
+                    if (pp->pipe && a->keep) {
+                        pthread_mutex_lock(&prep_lock);
+                        if (!prep_get(prep_pipes, prep_pipes_cap, ph)) prep_put(&prep_pipes, &prep_pipes_cap, &prep_pipes_n, ph, pp), pp = NULL;
+                        pthread_mutex_unlock(&prep_lock);
+                    }
+                    if (pp && pp->pipe) vkDestroyPipeline(g_vk.dev, pp->pipe, NULL), atomic_fetch_add(&prep_pair_pipes, 1);
+                }
+                free(pp);
+            }
+        }
+        if (ours) prep_prog_free(p);
+    }
+    free(a->code[0]), free(a->code[1]), free(made), free(done), free(a);
+}
+static PrepPair *prep_pair_new(const ShaderRec *r, int n, const ShaderBlob *vsb, const ShaderBlob *fsb) {
+    PrepPair *a = calloc(1, sizeof *a + (size_t)n * sizeof *r);
+    a->n = n;
+    memcpy(a->r, r, (size_t)n * sizeof *r);
+    a->code[0] = prep_code_copy(vsb), a->code[1] = prep_code_copy(fsb);
+    a->cmax[0] = vsb->const_offset, a->cmax[1] = fsb->const_offset;
+    return a;
+}
+void renderer_prepare_pair(const ShaderRec *r, int n, const ShaderBlob *vsb, const ShaderBlob *fsb) {
+    prep_job(prep_pair, prep_pair_new(r, n, vsb, fsb));
+}
+void renderer_prepare_made(const ShaderRec *r, int n, const ShaderBlob *vsb, const ShaderBlob *fsb) {
+    PrepPair *a = prep_pair_new(r, n, vsb, fsb);
+    a->keep = true;
+    prep_pair(a);
+}
+void renderer_prepare_job(void (*fn)(void *), void *arg) { run_job(fn, arg, NULL); }
+void renderer_prepare_pairs_built(int *pipelines, int *failed) {
+    *pipelines = atomic_load(&prep_pair_pipes), *failed = atomic_load(&prep_pair_failed);
 }
 
 // ================================================================== graphics pipeline library probe (measurement only)

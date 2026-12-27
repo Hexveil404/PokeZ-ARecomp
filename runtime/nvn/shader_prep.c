@@ -542,6 +542,11 @@ static const char shipped_list_za[] =  // (Pokémon Z-A: its code comes from SHA
 #include "shader_variants_za.inc"
     ;
 
+static const char files_list_za[] =
+#include "shader_variants_za_files.inc"
+    ;
+
+const char *shader_prep_files_list_za(void) { return files_list_za; }
 const char *shader_prep_shipped_list(void) { return g_game_is_la ? shipped_list : shipped_list_za; }
 const char *shader_prep_shipped_list_za(void) { return shipped_list_za; }
 
@@ -553,6 +558,7 @@ static uint64_t idx_game_id(void) {
     return g ? g : 1;
 }
 
+static bool boot_files;  // (the game's files' pairs are being prepared: shader_prep_boot's notice says so)
 static double ms_now(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -565,6 +571,180 @@ static void main_nso_path(char *out, size_t n, const char *romfs) {
     const char *end = romfs + strlen(romfs);
     while (end > romfs && end[-1] != '/' && end[-1] != '\\') end--;
     snprintf(out, n, "%.*sexefs/main", (int)(end - romfs), romfs);
+}
+
+// The list out of the game's own files (SHADER_FILES_DONE): a pair of shaders a line, with the numbers of its states
+#define FILES_STATES 2048
+static const char *files_state[FILES_STATES];
+static int files_nstates;
+typedef struct { const char *pairs; int total, from; char tag[1200]; } FilesList;
+static bool digit(char c) { return c >= '0' && c <= '9'; }
+static int files_line_states(const char *line, bool ahead) {  // (0: not a pair's line) ahead: only those before a ';'
+    int n = 0;
+    if (strnlen(line, 35) < 35 || line[0] == '#' || line[0] == '=') return 0;
+    for (const char *p = line + 33; *p && *p != '\n' && !(ahead && *p == ';'); p++) n += digit(*p) && !digit(p[-1]);
+    return n;
+}
+static int files_line_records(const char *line, bool ahead, ShaderRec *r) {  // r: files_line_states(line, ahead) of them
+    int n = 0;
+    for (const char *p = line + 33; *p && *p != '\n' && !(ahead && *p == ';'); p++) {
+        if (!digit(*p) || digit(p[-1])) continue;
+        char rec[2048];
+        const int s = atoi(p);
+        if (s >= files_nstates) continue;
+        snprintf(rec, sizeof rec, "G vs=%.16s fs=%.16s %.*s", line, line + 17, (int)strcspn(files_state[s], "\n"), files_state[s]);
+        n += shader_rec_parse(rec, &r[n]);
+    }
+    return n;
+}
+#define FILES_NEXT(p) ((p) = strchr((p), '\n') ? strchr((p), '\n') + 1 : (p) + strlen(p))
+
+// ---- way ahead of its first draw (shader_prep.h shader_prep_program): an effect's or a layout's program, as the game
+// makes it. Which pairs have states to make then, by their hashes; made_size: the sizes of their shaders' code, so that
+// the 14000 programs of the game's start (all materials) cost a look at a bit each and no hash.
+typedef struct { uint64_t vs, fs; const char *line; _Atomic bool made; } MadePair;
+#define MADE_TAB 32768
+static MadePair *made_tab;
+static uint8_t made_size[8192];
+static _Atomic bool made_ready;
+static uint32_t made_slot(uint64_t vs, uint64_t fs) { return (uint32_t)((vs ^ (fs * 0x9E3779B97F4A7C15ull)) >> 40) & (MADE_TAB - 1); }
+static uint32_t size_bit(uint32_t vs, uint32_t fs) { return (vs * 0x9E3779B1u ^ fs * 0x85EBCA77u) >> 16; }
+static void made_add(const char *line) {
+    if (atomic_load(&made_ready) || !files_line_states(line, true)) return;
+    const uint64_t vs = strtoull(line, NULL, 16), fs = strtoull(line + 17, NULL, 16);
+    const IdxEnt *ev = idx_find(vs), *ef = idx_find(fs);
+    if (!ev || !ef) return;
+    if (!made_tab) made_tab = calloc(MADE_TAB, sizeof *made_tab);
+    uint32_t i = made_slot(vs, fs), n = 0;
+    while (made_tab[i].line && n++ < MADE_TAB / 2) i = (i + 1) & (MADE_TAB - 1);
+    if (made_tab[i].line) return;
+    made_tab[i].vs = vs, made_tab[i].fs = fs, made_tab[i].line = line;
+    const uint32_t b = size_bit(ev->size, ef->size);
+    made_size[b >> 3] |= (uint8_t)(1u << (b & 7));
+}
+
+typedef struct { uint8_t *code[2]; uint32_t size[2], const_offset[2], const_size[2]; } MadeJob;
+static void made_job(void *arg) {  // (on a build thread)
+    MadeJob *j = arg;
+    const uint64_t vs = shader_code_hash(j->code[0], j->size[0]), fs = shader_code_hash(j->code[1], j->size[1]);
+    uint32_t i = made_slot(vs, fs);
+    while (made_tab[i].line && (made_tab[i].vs != vs || made_tab[i].fs != fs)) i = (i + 1) & (MADE_TAB - 1);
+    if (made_tab[i].line && !atomic_exchange(&made_tab[i].made, true)) {
+        ShaderRec *r = malloc((size_t)files_line_states(made_tab[i].line, true) * sizeof *r);
+        const int n = files_line_records(made_tab[i].line, true, r);
+        ShaderBlob b[2];
+        for (int s = 0; s < 2; s++) b[s] = (ShaderBlob){j->code[s], j->size[s], NULL, j->const_offset[s], j->const_size[s]};
+        if (n) renderer_prepare_made(r, n, &b[0], &b[1]);
+        free(r);
+    }
+    free(j->code[0]), free(j->code[1]), free(j);
+}
+void shader_prep_program(const struct NvnProgram *p) {
+    if (!atomic_load(&made_ready) || p->stage_mask != 3) return;
+    const struct NvnShaderStage *st[2] = {&p->stages[0], &p->stages[1]};
+    const uint32_t size[2] = {fp_len(st[0]), fp_len(st[1])}, b = size_bit(size[0], size[1]);
+    if (size[0] < 4 || size[1] < 4 || !(made_size[b >> 3] >> (b & 7) & 1)) return;
+    // (the same program again, at another address or not: a menu makes its own each time it opens)
+    uint32_t w[8];
+    fp_sample(st[0], size[0], w), fp_sample(st[1], size[1], w + 4);
+    uint64_t h = shader_code_hash((const uint8_t *)w, sizeof w) ^ ((uint64_t)size[0] << 32 | size[1]);
+    static uint64_t had[4096];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    const bool again = had[h & 4095] == h;
+    had[h & 4095] = h;
+    pthread_mutex_unlock(&lock);
+    if (again) return;
+    MadeJob *j = calloc(1, sizeof *j);
+    for (int s = 0; s < 2; s++) {  // (its own copy: the game may free the code before the job gets to it)
+        j->size[s] = size[s], j->const_offset[s] = st[s]->const_offset, j->const_size[s] = st[s]->const_size;
+        memcpy(j->code[s] = calloc(1, (size_t)size[s] + 0x100), (const void *)(uintptr_t)st[s]->code_addr, size[s]);
+    }
+    renderer_prepare_job(made_job, j);
+}
+
+// What is left to do of it: l->total states, from pair l->from on (none: all done by an earlier start)
+static void files_open(FilesList *l) {
+    const char *e = getenv("LARECOMP_SHADER_FILES");
+    if (g_game_is_la || !renderer_prepare_pair || (e && !atoi(e))) return;
+    const bool first = !files_nstates;
+    int missing = 0, npairs = 0;
+    uint64_t list = 0xcbf29ce484222325ull;
+    for (const char *p = files_list_za; *p; FILES_NEXT(p)) {
+        if (first && *p == '=' && files_nstates < FILES_STATES) files_state[files_nstates++] = p + 2;
+        if (!files_line_states(p, false)) continue;
+        made_add(p);
+        if (!npairs++) l->pairs = p;
+        missing += !idx_find(strtoull(p, NULL, 16)) || !idx_find(strtoull(p + 17, NULL, 16));
+    }
+    for (const char *p = files_list_za; *p; p++) list = (list ^ (uint8_t)*p) * 0x100000001B3ull;
+    for (size_t i = 0; i < sizeof g_settings.gpu_compat; i++)  // (F1 > Compatibility: other GPU features, other pipelines)
+        list = (list ^ ((const uint8_t *)g_settings.gpu_compat)[i]) * 0x100000001B3ull;
+    // (without: the pairs whose code isn't there. Done again once the player's game files gave it)
+    char tag[1024], have[1200] = {0};
+    renderer_prepare_tag(tag, sizeof tag);
+    snprintf(l->tag, sizeof l->tag, "%s | list %016" PRIx64 " without %d\n", tag, list, missing);
+    if (missing == npairs) return;  // (their code isn't taken out of the game files yet)
+    FILE *f = fopen(SHADER_FILES_DONE, "rb");
+    if (f) {
+        if (fread(have, 1, sizeof have - 1, f) && !strncmp(have, l->tag, strlen(l->tag))) l->from = atoi(have + strlen(l->tag));
+        fclose(f);
+    }
+    atomic_store(&made_ready, made_tab != NULL);
+    int i = 0;
+    for (const char *p = l->pairs; p && *p; FILES_NEXT(p)) if (i++ >= l->from) l->total += files_line_states(p, false);
+}
+
+static void files_done(const FilesList *l, int pairs) {
+    char s[1300];
+    snprintf(s, sizeof s, "%s%d\n", l->tag, pairs);
+    shader_cache_write(SHADER_FILES_DONE, s, strlen(s));
+}
+
+static bool files_wait(int done, int total, void (*progress)(int done, int total), const volatile int *cancel) {
+    while (renderer_prepare_pending()) {
+        if (cancel && *cancel) return false;
+        if (progress) progress(done, total);
+        nanosleep(&(struct timespec){0, 2000000}, NULL);
+    }
+    return true;
+}
+
+// (few ahead: each holds its code, and what is built is written down as done)
+static void files_run(const FilesList *l, FILE **files, int before, int total, void (*progress)(int done, int total), const volatile int *cancel) {
+    enum { AHEAD = 64 };
+    int i = 0, n = 0, done = 0, cap = 0;
+    ShaderRec *r = NULL;
+    double t_saved = ms_now(), t0 = t_saved;
+    const char *p = l->pairs;
+    boot_files = true;
+    for (; *p && !(cancel && *cancel); FILES_NEXT(p)) {
+        if (!(n = files_line_states(p, false)) || i++ < l->from) continue;
+        if (n > cap) r = realloc(r, (size_t)(cap = n) * sizeof *r);
+        const int got = files_line_records(p, false, r);
+        const IdxEnt *ev = got ? idx_find(r[0].vs) : NULL, *ef = got ? idx_find(r[0].fs) : NULL;
+        ShaderBlob bv = {0}, bf = {0};
+        uint8_t *dv = ev && ef ? blob_read(ev, &bv, files) : NULL, *df = dv ? blob_read(ef, &bf, files) : NULL;
+        if (df) renderer_prepare_pair(r, got, &bv, &bf);
+        free(dv);
+        free(df);
+        done += n;
+        while (renderer_prepare_pending() > AHEAD && !(cancel && *cancel)) {
+            if (progress) progress(before + done, total);
+            nanosleep(&(struct timespec){0, 2000000}, NULL);
+        }
+        if (progress && !(i & 7)) progress(before + done, total);
+        // (they don't finish in their order: written down once all so far are built, a skip repeats the few since)
+        if (ms_now() - t_saved > 5000 && files_wait(before + done, total, progress, cancel)) t_saved = ms_now(), files_done(l, i);
+    }
+    const bool all = !*p && files_wait(before + done, total, progress, cancel);
+    if (all) files_done(l, i);
+    free(r);
+    boot_files = false;
+    int pipes, failed;
+    renderer_prepare_pairs_built(&pipes, &failed);
+    LOG("[shader] from the game's files: pairs %d to %d%s, %d pipelines built (%d programs failed) in %.0f ms\n", l->from, i,
+        all ? "" : " (skipped: the rest at the next start)", pipes, failed, ms_now() - t0);
 }
 
 static bool prep_run_locked(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
@@ -608,6 +788,9 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         idx_store(SHADER_GAME_CODE_FILE);
     }
     double t_idx = ms_now() - t0;
+    FilesList more = {0};
+    if (!getenv("LARECOMP_SHADER_LIST")) files_open(&more);
+    total += more.total;
     if (idx_n) {  // (the player's list of other game files - none yet, or an update: only what this game has)
         uint64_t game = idx_game_id();
         char *keep = NULL;
@@ -667,8 +850,11 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
         struct timespec ts = {0, 5000000};
         nanosleep(&ts, NULL);
     }
+    if (!(cancel && *cancel)) {
+        renderer_prepare_end();
+        if (more.total) files_run(&more, files, total - more.total, total + 1, progress, cancel);
+    }
     if (renderer_prepare_all_cores) renderer_prepare_all_cores(false);  // (skipped: what is left builds beside the game)
-    if (!(cancel && *cancel)) renderer_prepare_end();
     if (progress) progress(total + 1, total + 1);
     for (int i = 0; i < idx_nfiles; i++) if (files[i]) fclose(files[i]);
     free(files);
@@ -687,13 +873,19 @@ static bool prep_run_locked(const char *romfs, void (*progress)(int done, int to
 // it has taken over 1.5 s - with warm caches it is done in well under a second and nothing shows. After a driver or
 // ZA Recomp update it can take minutes on a slow driver (#291: 338 s on an Intel HD 520) with the window black, and
 // players closed it as a hang (#291 #297). Ten frames a second at most.
+// The first start takes minutes (SHADER_FILES_DONE): + held for a second leaves the rest to the next one.
 static bool boot_shown;
+static volatile int boot_skip;
 static void boot_progress(int done, int total) {
     extern void backend_notice_frame(void) __attribute__((weak));  // (Vulkan only: Metal shows nothing)
     extern void menu_notice(const char *text, int seconds);
+    extern bool input_plus_held(void);  // (runtime/hle/input.c)
     static double t0, last;
     double now = ms_now();
     if (!t0) t0 = now;
+    static double held;
+    if (!input_plus_held() || !boot_files) held = now;
+    else if (now - held > 1000) boot_skip = 1;
     static double after = -1;  // (LARECOMP_PREP_NOTICE_MS: from how long; 0 at once, tests)
     if (after < 0) after = getenv("LARECOMP_PREP_NOTICE_MS") ? atof(getenv("LARECOMP_PREP_NOTICE_MS")) : 1500;
     if (!backend_notice_frame || now - t0 < after || now - last < 100) return;
@@ -703,6 +895,10 @@ static void boot_progress(int done, int total) {
     snprintf(s, sizeof s, UI_TR("Preparing the game's shaders: %d%% (after an update or a new graphics driver: it can take "
                                 "a few minutes, please wait)", "Preparando os shaders do jogo: %d%% (depois de uma atualização ou de um driver de vídeo "
                                 "novo: pode levar alguns minutos, aguarde)"), pct > 100 ? 100 : pct);
+    if (boot_files)
+        snprintf(s, sizeof s, UI_TR("Preparing all of the game's shaders: %d%% (once, several minutes. Hold + to play now: the rest at the "
+                                    "next start)", "Preparando todos os shaders do jogo: %d%% (uma vez, vários minutos. Segure + para jogar agora: o resto "
+                                    "no próximo início)"), pct > 100 ? 100 : pct);
     menu_notice(s, 2);
     backend_notice_frame();
 }
@@ -716,7 +912,7 @@ void shader_prep_boot(const char *romfs) {
         const char *e = getenv("LARECOMP_SHADER_PREP");
         if (!(e && atoi(e))) return;  // (=1 still forces it, Link's Awakening included)
     }
-    shader_prep_run(romfs, boot_progress, NULL);
+    shader_prep_run(romfs, boot_progress, &boot_skip);
     if (boot_shown) {
         extern void menu_notice(const char *text, int seconds);
         menu_notice(UI_TR("Shaders ready.", "Shaders prontos."), 2);

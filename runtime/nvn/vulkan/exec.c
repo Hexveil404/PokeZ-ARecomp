@@ -2626,11 +2626,9 @@ static void gwin_pick(void) {
         else if (sz >= (64ull << 20)) {
             gwin_ = (GWin){a, sz < HEAP_MAX ? sz : HEAP_MAX, 0, true};
             uint64_t roff = (gwin_.max + 0xFFFF) & ~0xFFFFull;  // (minImportedHostPointerAlignment: 64 KB at most)
-            // (reserved unless the overlap or the copies are turned off: overlap_on would look at the page tables,
-            // which ask the window - this. Unused, it costs only addresses the game never maps)
-            const char *e = getenv("LARECOMP_OVERLAP_SNAP"), *ov = getenv("LARECOMP_GPU_OVERLAP");
-            if (sz <= HEAP_MAX && (!e || atoi(e) != 0) && (!ov || atoi(ov) != 0) && roff + GWIN_RING <= HEAP_MAX &&
-                kernel_phys_ring(a + roff, GWIN_RING))
+            // (always, also with the overlap or its copies off: the particles' copies are made in it too, copy_ring_on and
+            // below_prepare. Unused, it costs only addresses the game never maps)
+            if (sz <= HEAP_MAX && roff + GWIN_RING <= HEAP_MAX && kernel_phys_ring(a + roff, GWIN_RING))
                 gwin_.ring = roff, gwin_.max = roff + GWIN_RING;
             LOG("[vk] guest memory window: physical memory %llx +%llx (no heap)%s\n", (unsigned long long)a,
                 (unsigned long long)sz, gwin_.ring ? ", the storage copies' ring right after it" : "");

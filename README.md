@@ -254,8 +254,8 @@ known problems: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, render scale,
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
-On its first start, ZA Recomp picks the output resolution and frame limit for your PC (from your GPU, CPU, RAM and display); an
-install from an earlier version is asked once on the start screen whether to use them. On game version 2.0.2 the limit
+On its first start, ZA Recomp draws at your display's own resolution and picks a frame limit for your PC (from your GPU, CPU,
+RAM and display); an install from an earlier version is asked once on the start screen whether to use them. On game version 2.0.2 the limit
 is your display's own refresh rate with Ultra, up to 120 FPS with High, 60 with Medium and 30 with Light (above 60 only
 with 12 CPU threads or more); 1.0.0 and 2.0.0 get 60 with High and Ultra, 30 otherwise. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).

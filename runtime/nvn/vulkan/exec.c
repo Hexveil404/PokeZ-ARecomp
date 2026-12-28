@@ -12221,8 +12221,9 @@ void vk_lightmap_smooth_pass(TexBackend *src, TexBackend *dst, float sigma_s, fl
 // 0.85 at 100%), _FLIPY (ndc y sign, -1), _FROM=<frame> (on from that frame: A/B in one run), _DEBUG (1 the AO alone,
 // 2 the normals, 3 distance bands).
 // (fx / fy: the part of the images the lighting draws - its viewport -, as fractions of them: gtao_content)
-// (ready: the frame, + 1, whose main view these are of; dtex, cam: that view - its depth and its camera's rows 12 to 15)
-static struct { bool pending, half_depth, lean; float view[32]; NvnTexture *target, *dtex; VkImageView ao, depth, hdep; uint64_t frame, ready; float pc[32], fx, fy, cam[16]; } gtao;
+// (ready: the frame, + 1, whose main view these are of; dtex, cam: that view - its depth and its camera's rows 12 to 15;
+// texel: a texel of hdep's image and of ao's, as shares of their width and height)
+static struct { bool pending, half_depth, lean; float view[32]; NvnTexture *target, *dtex; VkImageView ao, depth, hdep; uint64_t frame, ready; float pc[32], fx, fy, cam[16], texel[4]; } gtao;
 
 // The part of an image of the scene's size (tb) that holds the picture, in texels: its top-left part under DLSS, FSR or
 // Dynamic resolution (the render scale), and in handheld mode, where Z-A draws 1280x720 into its 1920x1080 targets (the
@@ -12483,6 +12484,8 @@ static void gtao_before_lighting(Prog *pr) {
         post_area_w = aw, post_area_h = ah;
         gtao.half_depth = true;  // (this frame's: SSGI's taps read it too)
         in[2] = gtao.hdep = post_view(hd);
+        gtao.texel[0] = 1.0f / (float)hd->width, gtao.texel[1] = 1.0f / (float)hd->height;
+        gtao.texel[2] = 1.0f / (float)raw->width, gtao.texel[3] = 1.0f / (float)raw->height;
         if (gtao.lean && fx_lean(FX_AO)) {
             float v[32];
             memcpy(v, gtao.view, sizeof v);
@@ -12765,6 +12768,36 @@ static bool contact_patch(char **src, int *mask) {
     return true;
 }
 
+// Where the shader reads its texture t%d at the pixel it draws, on the way to `at`: the end of that line. NULL: it doesn't,
+// or not so that it is sure
+static char *own_read(char *src, int tex, const char *at) {
+    char w[80];
+    int r[2], n = 0;
+    snprintf(w, sizeof w, "{ vec4 t = texelFetch(t%d, ivec2(rscf(uvec2(r%%d, r%%d), %%n", tex);
+    char *p = strstr(src, "{ vec4 t = texelFetch(t");
+    while (p && p < at && (sscanf(p, w, &r[0], &r[1], &n) != 2 || !n)) p = strstr(p + 1, "{ vec4 t = texelFetch(t");
+    char *end = p && p < at ? strchr(p, '\n') : NULL;
+    if (!end || !n) return NULL;
+    // (the two registers: last set from the pixel's place, cut to whole numbers)
+    for (int i = 0; i < 2; i++) {
+        const char *set = NULL, *from = NULL;
+        int f;
+        snprintf(w, sizeof w, " r%d = ", r[i]);
+        for (const char *q = src; (q = strstr(q, w)) && q < p; q++) set = q;
+        if (!set || sscanf(set + strlen(w), "uint(int(clamp(trunc(as_f(r%d))", &f) != 1) return NULL;
+        snprintf(w, sizeof w, " r%d = ", f);
+        for (const char *q = src; (q = strstr(q, w)) && q < set; q++) from = q;
+        snprintf(w, sizeof w, "as_u((gl_FragCoord[%d] - rscale[0][%d]) / rscale[0][%d]);", i, i + 2, i);
+        if (!from || strncmp(strchr(from, '=') + 2, w, strlen(w))) return NULL;
+    }
+    // (and the block it is in still open at `at`: never there without it)
+    const char *q = strchr(end, '}');
+    int in = 0;
+    if (!q || q > at) return NULL;
+    for (q++; q < at; q++) if ((in += *q == '{' ? 1 : *q == '}' ? -1 : 0) < 0) return NULL;
+    return end;
+}
+
 // The reflections' part: the game adds two, its reflection cube (the shader's only cube read at a level from the
 // roughness) and the reflection probes near by, drawn on screen before (the 2D texture read last before the cube). Both
 // times keep_: how much of the mirrored side is open (GTAO), less what the screen's own reflections stand in for.
@@ -12793,58 +12826,75 @@ static bool refl_patch(ShaderInfo *fi, char **src) {
     }
     if (!q || q > at) return false;
     for (int i = 0; i < 3; i++) if (reads_reg(q, at, r[i])) return false;
-    char ins[400];
-    snprintf(ins, sizeof ins, "\n      float keep = keep_(vec3(as_f(r%d), as_f(r%d), -as_f(r%d)), as_f(r%d) / max(log2(float(textureSize(t%d, 0).x)), 1.0f));\n"
+    // (the pixel's depth and normal: as the shader has read them itself, or read once more)
+    char *own[2];
+    for (int i = 0; i < 2; i++) own[i] = own_read(*src, i + 1, at);
+    char ins[600];
+    snprintf(ins, sizeof ins, "\n      %s%s\n      float keep = keep_(vec3(as_f(r%d), as_f(r%d), -as_f(r%d)), as_f(r%d), textureSize(t%d, 0).x);\n"
              "      t.rgb *= keep;\n      r%d = as_u(as_f(r%d) * keep); r%d = as_u(as_f(r%d) * keep); r%d = as_u(as_f(r%d) * keep);",
+             own[0] ? "" : "keep_d = texelFetch(t1, ivec2(gl_FragCoord.xy), 0).r;", own[1] ? "" : " keep_n = texelFetch(t2, ivec2(gl_FragCoord.xy), 0).rgb;",
              x, y, z, l, c, r[0], r[0], r[1], r[1], r[2], r[2]);
-    char *nl = strchr(at, '\n');
-    *src = splice(*src, nl, 0, ins);
+    size_t to[2] = {own[0] ? (size_t)(own[0] - *src) : 0, own[1] ? (size_t)(own[1] - *src) : 0};
+    *src = splice(*src, strchr(at, '\n'), 0, ins);  // (from the back: the places before it stay where they are)
+    for (int k = 0; k < 2; k++) {
+        int i = to[1] > to[0] ? 1 - k : k;
+        if (to[i]) *src = splice(*src, *src + to[i], 0, i ? " keep_n = t.rgb;" : " keep_d = t.r;");
+    }
     return true;
 }
 // (rows LIT_ROW + 1: the half-size picture's size, the AO's factor, whether there is one; + 2: whether the screen's
-// reflections are on. The occlusion: the cone of open directions around their mean, as wide as GTAO's visibility says
-// (Jimenez 2016), against the cone a surface this rough mirrors around R - how much of the second lies in the first
-// (two caps' overlap: Oat & Sander 2007), next to the same with nothing in the way. The AO multiplies the whole lit
-// image later (gtao_apply_pending): that part is left to it, so a reflection is never brighter than without this.)
+// reflections are on; + 3: gtao.texel. The occlusion: the cone of open directions around their mean, as wide as GTAO's
+// visibility says (Jimenez 2016), against the cone a surface this rough mirrors around R - how much of the second lies in
+// the first (two caps' overlap: Oat & Sander 2007), next to the same with nothing in the way. The AO multiplies the whole
+// lit image later (gtao_apply_pending): that part is left to it, so a reflection is never brighter than without this.
+// Every pixel of the screen pays for this, on a Steam Deck once a quarter of the lighting. So: one gather of the four
+// half-size texels around it, and where the AO is above 0.8202 in all of them - most of the screen -, that was it: from
+// there on the later multiplication takes more than this would, whatever the cones say, and the result is 1. Else a second
+// gather for their depths, and how well each fits the pixel's gives the mean of the four. The open direction's comes from
+// one filtered read, at the place where the filter's weights are about these: exact with one, two side by side or all four
+// in the same surface; with three, the fourth still counts a ninth, and of two across a corner it can't tell which. That
+// is single pixels at the edges of leaves and grass, by up to 15 steps of 255 in the pictures compared.)
 static const char keep_glsl[] =
-    "float caps_(float ca, float cb, vec3 a, vec3 b) {\n"
-    "  float ra = acos(clamp(ca, 0.0, 1.0)), rb = acos(clamp(cb, 0.0, 1.0)), d = acos(clamp(dot(a, b), -1.0, 1.0)), lo = abs(ra - rb);\n"
-    "  return smoothstep(0.0, 1.0, 1.0 - clamp((d - lo) / max(ra + rb - lo, 1e-3), 0.0, 1.0)) * (1.0 - max(ca, cb));\n"
-    "}\n"
-    "float keep_(vec3 R, float rough) {\n"
-    "  vec4 a = rscale[LIT_ROW + 1], s = rscale[LIT_ROW + 2];\n"
+    "float keep_d = 0.0; vec3 keep_n = vec3(0.0);\n"  // (the pixel's depth and normal: refl_patch)
+    "float acos1_(float x) { return sqrt(abs(1.0 - x)) * ((0.05138 * x - 0.20549) * x + 1.57047); }\n"  // (0 to 1; 0.0004 off at most)
+    "float asin_(float x) { float r = 1.57079633 - acos1_(abs(x)); return x < 0.0 ? -r : r; }\n"
+    "float keep_(vec3 R, float lod, int size) {\n"
+    "  vec4 a = rscale[LIT_ROW + 1], s = rscale[LIT_ROW + 2], px = rscale[LIT_ROW + 3];\n"
     "  if (a.w + s.x <= 0.0) return 1.0;\n"
-    "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(a.xy) - 1;\n"
-    "  vec2 zk = vec2(as_f(cb5[14][3]), as_f(cb5[15][3]));\n"
-    "  float w = 1.0 / (texelFetch(t1, ip, 0).r * zk.x + zk.y), n = 0.0, sure = 0.0;\n"
-    "  vec2 hp = (gl_FragCoord.xy - 0.5) * 0.5, b = floor(hp), fr = hp - b;\n"
-    "  vec4 o = vec4(0.0);\n"
-    "  for (int i = 0; i < 4; i++) {\n"
-    "    ivec2 o2 = ivec2(i & 1, i >> 1), q = clamp(ivec2(b) + o2, ivec2(0), last);\n"
-    "    float k = ((o2.x == 1 ? fr.x : 1.0 - fr.x) * (o2.y == 1 ? fr.y : 1.0 - fr.y) + 1e-3) *\n"
-    "              exp(-abs(1.0 / (texelFetch(hdep_, q, 0).r * zk.x + zk.y) - w) / (0.02 * w + 0.02));\n"
-    "    if (a.w > 0.0) o += k * texelFetch(open_, q, 0);\n"
-    "    if (s.x > 0.0) sure += k * texelFetch(sure_, q, 0).r;\n"
-    "    n += k;\n"
+    "  vec2 hp = gl_FragCoord.xy * 0.5 - 0.25, b = min(floor(hp), a.xy - 2.0);\n"
+    "  vec4 v4 = a.w > 0.0 ? textureGather(open_, b * px.zw + px.zw, 0) : vec4(1.0);\n"  // (x: below left, y: below right, z: right, w: this one)
+    "  bool open4 = min(min(v4.x, v4.y), min(v4.z, v4.w)) >= 0.8203;\n"
+    "  if (open4 && s.x <= 0.0) return 1.0;\n"
+    "  vec2 zk = vec2(as_f(cb5[14][3]), as_f(cb5[15][3])), f = min(hp - b, 1.0) + 1e-3, g = 1.002 - f;\n"
+    "  float w = 1.0 / (keep_d * zk.x + zk.y);\n"
+    // (exp(-|difference in distance| / (0.02 * distance + 0.02)))
+    "  vec4 k = exp2(abs(1.0 / (textureGather(hdep_, b * px.xy + px.xy, 0) * zk.x + zk.y) - w) * (-72.1348 / (w + 1.0))) * vec4(g.x, f.x, f.x, g.x);\n"
+    "  k *= vec4(f.y, f.y, g.y, g.y);\n"
+    "  float n = k.x + k.y + k.z + k.w, keep = 1.0;\n"
+    "  if (!(n > 1e-6)) return 1.0;\n"
+    "  k /= n;\n"
+    "  vec2 at = (b + 0.5 + k.yx + k.zy) * px.zw;\n"
+    "  if (!open4) {\n"
+    "    float ao = dot(v4, k);\n"
+    "    float hi = floor(keep_n.g * 15.9375 + 0.03125);\n"  // (the normal: two numbers of 12 bits, folded)
+    "    vec2 e = vec2(keep_n.r * 4080.0 + hi, (keep_n.g * 255.0 - hi * 16.0) * 256.0 + keep_n.b * 255.0) * (2.0 / 4095.0) - 1.0;\n"
+    "    vec3 N = vec3(e, 1.0 - abs(e.x) - abs(e.y)), B = textureLod(open_, at, 0.0).gba * 2.0 - 1.0;\n"
+    "    float t = max(-N.z, 0.0);\n"
+    "    N.x += N.x >= 0.0 ? -t : t; N.y += N.y >= 0.0 ? -t : t;\n"
+    "    float RR = dot(R, R), rough = clamp(lod / max(float(findMSB(size)), 1.0), 0.1, 1.0), m = rough * rough;\n"
+    "    float v = pow(ao, 0.625), co = sqrt(max(1.0 - v, 0.0)), ro = acos1_(co);\n"  // (v: GTAO's own, before its power of 1.6; ro: the open cone)
+    "    float cs = exp2(-3.32193 * m), rs = rough * ((0.17153 * m - 0.84949) * m + 2.1483);\n"  // (the mirrored one: rs = acos(cs))
+    // (how far each reaches into it, 0 to 1: all with the horizon alone, open with what is there)
+    "    float all = clamp(0.5 + asin_(dot(N, R) * inversesqrt(dot(N, N) * RR)) * 0.5 / rs, 0.0, 1.0);\n"
+    "    float open = clamp((ro + rs - 1.57079633 + asin_(dot(B, R) * inversesqrt(max(dot(B, B) * RR, 1e-9)))) * 0.5 / max(min(ro, rs), 5e-4), 0.0, 1.0);\n"
+    // (some: little in the way, no opinion. The cone is round and stops short of the horizon at once, where a polished
+    // floor seen from afar mirrors: it would go dull at the first pebble. Whoever changes this: 0.8203 above goes with it)
+    "    float some = clamp(3.03125 - 3.125 * v, 0.0, 1.0);\n"
+    "    all *= all * (3.0 - 2.0 * all) * (1.0 - cs); open *= open * (3.0 - 2.0 * open) * (1.0 - max(co, cs)); some *= some * (3.0 - 2.0 * some);\n"
+    "    keep = 1.0 - min(a.z, 1.0) * some * (1.0 - min(open / max(all, 1e-3), 1.0));\n"
+    "    keep = min(1.0, keep / max(1.0 + (ao - 1.0) * a.z, 0.02));\n"
     "  }\n"
-    "  if (n < 1e-6) return 1.0;\n"
-    "  float keep = 1.0;\n"
-    "  o /= n;\n"
-    "  if (a.w > 0.0 && o.r < 0.998) {\n"
-    "    uvec3 g = uvec3(texelFetch(t2, ip, 0).rgb * 255.0 + 0.5);\n"
-    "    vec2 e = vec2(float(g.r * 16u + (g.g >> 4)), float((g.g & 15u) * 256u + g.b)) / 4095.0 * 2.0 - 1.0;\n"
-    "    vec3 N = vec3(e, 1.0 - abs(e.x) - abs(e.y));\n"
-    "    if (N.z < 0.0) N.xy = (1.0 - abs(e.yx)) * vec2(e.x >= 0.0 ? 1.0 : -1.0, e.y >= 0.0 ? 1.0 : -1.0);\n"
-    "    N = normalize(N); R = normalize(R);\n"
-    "    vec3 B = normalize(o.gba * 2.0 - 1.0 + N * 1e-3);\n"
-    "    float v = pow(o.r, 0.625), cs = exp2(-3.32193 * max(rough * rough, 0.01));\n"  // (v: GTAO's own, before its power of 1.6)
-    "    float all = caps_(0.0, cs, N, R), open = caps_(sqrt(1.0 - v), cs, B, R);\n"
-    // (little in the way: no opinion. The cone is round and stops short of the horizon at once, where a polished floor
-    // seen from afar mirrors: it would go dull at the first pebble)
-    "    keep = mix(1.0, clamp(open / max(all, 1e-3), 0.0, 1.0), smoothstep(0.03, 0.35, 1.0 - v));\n"
-    "    keep = min(1.0, mix(1.0, keep, min(a.z, 1.0)) / max(mix(1.0, o.r, a.z), 0.02));\n"
-    "  }\n"
-    "  return keep * (1.0 - clamp(sure / n, 0.0, 1.0));\n"
+    "  return s.x > 0.0 ? keep * (1.0 - textureLod(sure_, at, 0.0).r) : keep;\n"
     "}\n";
 
 // The lighting program pr's twin; NULL: still building, or a shader without any of the places to change
@@ -12869,7 +12919,7 @@ static Prog *lit_twin(Prog *pr) {
         for (int i = 0; i < LIT_TEX; i++) n += snprintf(decl + n, sizeof decl - (size_t)n, "\nlayout(set = 1, binding = %d) uniform sampler2D %s;", 32 + nt + i, names[i]);
         n += snprintf(decl + n, sizeof decl - (size_t)n, "\n");
         if (refl) m = splice(m, strstr(m, "\nvoid main"), 0, keep_glsl);
-        m = splice(m, strstr(m, refl ? "float caps_(" : "\nvoid main"), 0, decl);
+        m = splice(m, strstr(m, refl ? "float keep_d" : "\nvoid main"), 0, decl);
         pr->contact_mask = con ? mask : -1, pr->refl_part = refl;
         t = twin_make(pr, TWIN_LIGHT, m);
     }
@@ -13142,6 +13192,7 @@ static bool lit_inputs(Prog *pr) {
         lit_view[3] = gtao.hdep;
         float *a = lit_row[1];
         a[0] = gtao.pc[24], a[1] = gtao.pc[25], a[2] = gtao.pc[21], a[3] = 1;
+        memcpy(lit_row[3], gtao.texel, sizeof gtao.texel);
     }
     return lit_view[0] || lit_view[3];
 }

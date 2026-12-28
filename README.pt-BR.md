@@ -162,6 +162,8 @@ abrindo o `lasrecomp.exe` direto, e anexe os logs dessa execução (`logs/`).
 
 Um launcher que entra direto no jogo pula a nossa tela inicial. As configurações de vídeo recomendadas para o seu PC só são
 usadas então se você ainda não escolheu nenhuma; **F1 > Tela > Configurações recomendadas** mostra as duas lado a lado e troca.
+Elas sempre deixam a Escala de renderização em 100%: o que uma placa mais lenta não consegue desenhar é poupado pelo
+Upscaling ou por uma Resolução de saída menor.
 
 ### DLC Mega Dimension
 

@@ -211,13 +211,27 @@ void settings_display(int w, int h, const int (*modes)[2], int n) {
 static double g_window_w, g_window_h;
 void settings_window(double w, double h) { g_window_w = w, g_window_h = h; }
 
-int settings_res_sizes(int w, int h, int (*out)[2], int most) {
+// The usual sizes, for a display that doesn't report one (Wayland) or only bigger ones: of its shape, 2560x1440 at 16:9
+static const int usual_lines[] = {2160, 1440, 1080, 900, 720};
+enum { N_USUAL = sizeof usual_lines / sizeof *usual_lines };
+static int usual_width(int lines, int w, int h) { return (int)((double)lines * w / h / 2 + .5) * 2; }
+static bool usual_size(int mw, int mh) {
+    int w, h;
+    for (int i = 0; i < N_USUAL && settings_native(&w, &h); i++)
+        if (mh == usual_lines[i]) return abs(mw - usual_width(mh, w, h)) <= 2;
+    return false;
+}
+
+static int res_sizes(int w, int h, int (*out)[2], int most, bool chosen) {
     int n = 0;
     const int dh = g_display_h > 0 ? g_display_h : h;
-    for (int i = 0; i < g_mode_n; i++) {
-        const int mw = g_modes[i][0], mh = g_modes[i][1];
+    // (chosen: the size recommended for this PC and the one set too, if they are usual ones - a slow card's 1600x900 on 4K.
+    // It must go on being drawn, whatever a later version recommends)
+    const int extra[2][2] = {{g_video_rec.out_w, g_video_rec.out_h}, {g_settings.res_w, g_settings.res_h}};
+    for (int i = chosen ? -2 : 0; i < g_mode_n; i++) {
+        const int mw = i < 0 ? extra[i + 2][0] : g_modes[i][0], mh = i < 0 ? extra[i + 2][1] : g_modes[i][1];
         // (the same shape within 2%, as picture_box; smaller than Native; about half the display's height: 640x480 on 800)
-        if (mw <= 0 || mh <= 0 || mw > w || mh > h || (mw >= w - 2 && mh >= h - 2) || mh * 100 < dh * 47 ||
+        if (mw <= 0 || mh <= 0 || mw > w || mh > h || (mw >= w - 2 && mh >= h - 2) || (i < 0 ? !usual_size(mw, mh) : mh * 100 < dh * 47) ||
             (double)mw * h > (double)mh * w * 1.02 || (double)mw * h * 1.02 < (double)mh * w)
             continue;
         int at = 0;
@@ -229,19 +243,21 @@ int settings_res_sizes(int w, int h, int (*out)[2], int most) {
     }
     return n;
 }
+int settings_res_sizes(int w, int h, int (*out)[2], int most) { return res_sizes(w, h, out, most, true); }
 
-bool settings_res_box(double w, double h, int *bw, int *bh) {
-    if (!g_settings.res_w || !g_settings.res_h) return false;
+static bool res_fits(double w, double h, int rw, int rh) {
     // (only a size of the picture's own shape inside it: in a window Native is the window)
     int list[64][2];
-    if (g_display_w <= 0 || g_display_h <= 0) return false;
+    if (!rw || !rh || g_display_w <= 0 || g_display_h <= 0) return false;
     const int n = settings_res_sizes((int)(w + .5), (int)(h + .5), list, 64);
-    for (int i = 0; i < n; i++) {
-        if (list[i][0] != g_settings.res_w || list[i][1] != g_settings.res_h) continue;
-        *bw = list[i][0], *bh = list[i][1];
-        return true;
-    }
+    for (int i = 0; i < n; i++)
+        if (list[i][0] == rw && list[i][1] == rh) return true;
     return false;
+}
+bool settings_res_box(double w, double h, int *bw, int *bh) {
+    if (!res_fits(w, h, g_settings.res_w, g_settings.res_h)) return false;
+    *bw = g_settings.res_w, *bh = g_settings.res_h;
+    return true;
 }
 
 bool settings_native(int *w, int *h) {
@@ -293,16 +309,18 @@ extern bool am_wants_handheld(void) __attribute__((weak));  // (services/am.c)
 int settings_render_pct(int m) {
     return m == RES_Q75 ? 75 : m == RES_Q50 ? 50 : m == RES_Q25 ? 25 : m == RES_PCT ? g_settings.render_pct : 100;
 }
-VideoSize settings_video_size(int size, bool up, bool mine, bool stopped) {
-    int nw = 1920, nh = 1080, bw, bh;
-    double w = g_window_w, h = g_window_h;
-    if (w <= 0 || h <= 0) settings_native(&nw, &nh), w = nw, h = nh;
+static VideoSize size_in(double w, double h, int size, bool up, int rw, int rh, bool stopped) {
+    int nw = 1920, nh = 1080;
+    const bool display = settings_native(&nw, &nh);
+    if (w <= 0 || h <= 0) w = nw, h = nh;
     picture_fit(&w, &h);
     if (fabs(w / h / (16.0 / 9) - 1) <= 0.005) w = fmin(w, h * 16 / 9), h = w * 9 / 16;  // (output_scale: not reshaped)
-    VideoSize s = {.pct = settings_render_pct(size)};
+    VideoSize s = {.pct = settings_render_pct(size), .out = OUT_NATIVE, .out_w = w, .out_h = h};
     const double shape = w / h;
-    if (mine && settings_res_box(w, h, &bw, &bh) && bh < h) s.box_w = bw, s.box_h = bh;
-    double full = s.box_h ? s.box_h : h;
+    double full = h;
+    if (res_fits(w, h, rw, rh) && rh < h) full = rh, s.out = OUT_SET;
+    else if (display && res_fits(nw, nh, rw, rh)) s.out = OUT_FULLSCREEN;
+    if (s.out != OUT_NATIVE) s.out_w = rw, s.out_h = rh;
     if (size == RES_X15 || (size >= 1 && size <= 8)) {  // (lines of its own, whatever the window and Output resolution)
         full = h;
         s.h = settings_fixed_lines(size, up, am_wants_handheld && am_wants_handheld());
@@ -311,6 +329,12 @@ VideoSize settings_video_size(int size, bool up, bool mine, bool stopped) {
     if (stopped && s.h > full) s.h = full;
     s.w = s.h * shape;
     return s;
+}
+VideoSize settings_video_size(int size, bool up, bool stopped) {
+    return size_in(g_window_w, g_window_h, size, up, g_settings.res_w, g_settings.res_h, stopped);
+}
+VideoSize settings_video_rec_size(void) {
+    return size_in(g_window_w, g_window_h, RES_MATCH, false, g_video_rec.out_w, g_video_rec.out_h, false);
 }
 void settings_render_set(int pct) {
     g_settings.res_mode = pct == 100 ? RES_MATCH : pct == 75 ? RES_Q75 : pct == 50 ? RES_Q50 : pct == 25 ? RES_Q25 : RES_PCT;
@@ -403,15 +427,16 @@ void settings_resolve_defaults(bool integrated) {
 // The profile comes from the GPU first (integrated or dedicated, video memory, the model number in its name), then the
 // CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
 // a budget of drawn pixels and a frame rate:
-//   Light   1440x810 (75% of a 1080p display), 30 FPS, plain texture filtering, never an upscaler that rebuilds
+//   Light   1600x900, on a GPU in the processor 1280x720, 30 FPS, plain texture filtering, never an upscaler that rebuilds
 //   Medium  1920x1080 (the Switch's), 60 FPS, no such upscaler either
 //   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
 //   Ultra   2880x1620, the display's own rate, 60 at the least
 // (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
-// The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
-// budget (rec_picture). The limit is a ceiling: below it the game keeps its pace down to 30 FPS, a PC that can't hold it only
-// loses some evenness. High starts at the slowest cards that held 60 in the players' logs (README.md, Measured performance:
-// 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
+// Render scale is always 100%. With DLSS or FSR 3.1 the picture has the display's size and Upscaling mode draws the world
+// smaller until it fits the budget; without one Output resolution does (rec_picture). The limit is a ceiling: below it the
+// game keeps its pace down to 30 FPS, a PC that can't hold it only loses some evenness. High starts at the slowest cards that
+// held 60 in the players' logs (README.md, Measured performance: 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX
+// 3050, RTX 3050 Ti Laptop, RX 6600).
 // LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile; LARECOMP_VIDEO_DISPLAY=<w>x<h>[@<hz>]: that display (tests).
 VideoRec g_video_rec;
 
@@ -461,48 +486,58 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
     return gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;  // (other dedicated GPUs: Intel Arc, unknown names)
 }
 
-// The lines of F1's fixed Resolutions (docked: 1080 a step)
-static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
-
 // Above 60 FPS only where there is room for it: the 12 threads the logs' 60 FPS had
 static bool room_above_60(const VideoPc *pc) { return pc->threads >= 12; }
 
 // Game versions 1.0.0 and 2.0.0 have 30 and 60 only: what each profile gets there
 static int old_rate(int profile) { return profile == VPROF_HIGH || profile == VPROF_ULTRA ? 60 : 30; }
 
-static void rec_picture(const VideoPc *pc, VideoRec *r) {
-    const double shape = (double)r->w / r->h;
-    const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
-    r->up = VUP_OFF, r->share = 100;
-    if (p == VPROF_LIGHT) {
-        // 75% of the display, as always. A bigger display doesn't make the GPU faster (75% of 4K was 2.3 times the pixels
-        // Medium draws): above 1080p or 1200 lines no more than 1x, which is 1280x720 on an integrated GPU
-        r->size = r->h > 1200 && r->h * .75 > (pc->integrated ? 720 : 1080) ? 1 : RES_Q75;
-        return;
+// Output resolution for a budget in pixels: the size nearest to it that the display reports, from 75% to 115% of it, else a
+// usual one of its shape. None is that small (very wide displays): the smallest. lines: the largest with no more instead
+static void rec_output(VideoRec *r, double budget, int lines) {
+    int list[64][2], best = -1;
+    int n = res_sizes(r->w, r->h, list, 64 - N_USUAL, false);
+    for (int pass = 0; pass < 2 && best < 0; pass++) {
+        for (int i = 0; pass && i < N_USUAL; i++)
+            if (usual_lines[i] < r->h) list[n][0] = usual_width(usual_lines[i], r->w, r->h), list[n++][1] = usual_lines[i];
+        for (int i = 0; i < n; i++) {
+            const double px = (double)list[i][0] * list[i][1], had = best < 0 ? 0 : (double)list[best][0] * list[best][1];
+            if (lines ? list[i][1] <= lines && px > had
+                      : px <= budget * 1.15 && (pass || px >= budget * .75) && (best < 0 || fabs(px - budget) < fabs(had - budget))) best = i;
+        }
     }
-    // What is drawn without upscaling, and never a smaller picture with it
-    r->size = p == VPROF_ULTRA ? RES_X15 : 1;
-    const double budget = p == VPROF_ULTRA ? 2880.0 * 1620 : 1920.0 * 1080;
+    if (best < 0) best = n - 1;  // (the last usual one)
+    if (best >= 0) r->out_w = list[best][0], r->out_h = list[best][1];
+}
+
+static void rec_picture(const VideoPc *pc, VideoRec *r) {
+    static const double budgets[VPROF_N] = {1600.0 * 900, 1920.0 * 1080, 1920.0 * 1080, 2880.0 * 1620};
+    const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
+    const double budget = p == VPROF_LIGHT && pc->integrated ? 1280.0 * 720 : budgets[p];
+    r->up = VUP_OFF, r->share = 100;
     // DLSS where it runs right now, else FSR 3.1 where it is known to work: with NVIDIA's own driver. On AMD under Windows
     // the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186, #364), and nobody knows yet why; nobody has
     // tried AMD's bigger cards on Linux, Intel's, Mesa's driver for NVIDIA or DirectX 12
     const int up = pc->dlss ? VUP_DLSS : pc->nvidia ? VUP_FSR3 : VUP_OFF;
     // (not for Medium: what rebuilding the picture costs isn't measured on cards that slow, and below 30 FPS the game slows down)
-    if (up == VUP_OFF || p == VPROF_MEDIUM) return;
-    // The fixed size nearest to the display's lines, but no more than 4K, and 1.5x with less than 8 GB of video memory: a
-    // picture rebuilt at 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms
-    // (DLSS) - several times that on the cards that small. Not Native: the game starts in a 1280x720 window, and Native at
-    // Quality draws 858x482 there
-    int size = r->h > sqrt(1620.0 * 2160) && gb >= 8 ? 2 : r->h > sqrt(1080.0 * 1620) ? RES_X15 : 1;
-    if (size == 1) size = r->size;  // (Ultra on a 1080p display: 1.5x, smoother than its own size)
+    if (up == VUP_OFF || p < VPROF_HIGH) {
+        if ((double)r->w * r->h > budget * 1.15) rec_output(r, budget, 0);
+        return;
+    }
+    // The display's own size, but no more than 4K, and 1440 lines with less than 8 GB of video memory: a picture rebuilt at
+    // 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms (DLSS) - several times
+    // that on the cards that small
+    const int most = gb < 8 ? 1440 : 2160;
+    if (r->h > most) rec_output(r, 0, most);
+    const double w = r->out_w ? r->out_w : r->w, h = r->out_h ? r->out_h : r->h;
     // The best quality that stays within the budget, or at most 15% above it. F1's own steps (menu_video.h) without Ultra
     // Performance: too blurry to choose for somebody
-    const double lines = size_lines(size);
     const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
     int q = 0;
-    while (q < 3 && lines * shape * lines * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
-    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
-    r->up = up, r->size = size, r->share = pct[q];
+    while (q < 3 && w * h * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
+    // (on a fast display the frames are worth more than the last bit of sharpness; at 1080p Quality draws too little)
+    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc) && h > 1200) q = 1;
+    r->up = up, r->share = pct[q];
 }
 
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
@@ -560,10 +595,12 @@ void settings_video_recommend(const VideoPc *gpu) {
     g_pc = pc, g_pc.gpu = g_pc_gpu;
     snprintf(g_pc_gpu, sizeof g_pc_gpu, "%s", r->gpu);
     memcpy(g_pc_chosen, g_settings.gpu_name, sizeof g_pc_chosen);
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
+    char out[24] = "native";
+    if (r->out_w) snprintf(out, sizeof out, "%dx%d", r->out_w, r->out_h);
+    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): output "
         "%s, upscaling %s %d%%, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
-        pc.ram_gb, pc.w, pc.h, pc.hz, res_name(r->size), up_name(r->up), r->share, r->fps,
+        pc.ram_gb, pc.w, pc.h, pc.hz, out, up_name(r->up), r->share, r->fps,
         g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
         g_settings.video_rec == VREC_ASK ? " - offered" : "");
     // A yes that took DLSS without knowing: this start knows, DLSS was chosen. Where it doesn't run, the picture recommended
@@ -642,8 +679,8 @@ static void apply_to(Settings *s, const VideoRec *r) {
     if (!r->known) return;
     const bool had_up = choice_of(s, true).up != VUP_OFF;
     s->up_dynamic = false;
-    s->res_mode = r->size, s->res_auto = false;
-    s->res_w = s->res_h = 0;
+    s->res_mode = RES_MATCH, s->res_auto = false;
+    s->res_w = r->out_w, s->res_h = r->out_h;
     // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
     if (r->up == VUP_DLSS && r->share < 100) {
         s->upscaler = UPSCALE_DLSS, s->upscaler_auto = false;
@@ -693,11 +730,15 @@ VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr) {
 bool settings_video_matches_recommended(bool any_rate) {
     const VideoRec *r = &g_video_rec;
     const VideoChoice c = settings_video_now(any_rate);
-    // (by what is drawn: 50% of a 4K display and 1x are one picture in full screen, and so are Native and 1x at 1080p. In
-    // a window a percentage is the window's: Native draws 720 lines in the one a new player starts with)
-    const bool size = c.size == r->size || (c.size != RES_DYNAMIC && lround(settings_video_size(c.size, c.share != 100, false, false).h) ==
-                                                                         lround(settings_video_size(r->size, r->share != 100, false, false).h));
-    return r->known && size && !g_settings.res_w && c.up == r->up && c.share == r->share && c.fps == r->fps;
+    // (by what is drawn, in this window and in full screen: an older file's 2x is Native there at 4K, but not in the 1280x720
+    // window a new player starts with, and 1080p on a 4K display is Native only in such a window)
+    bool size = c.size == RES_MATCH && g_settings.res_w == r->out_w && g_settings.res_h == r->out_h;
+    if (!size && c.size != RES_DYNAMIC) {
+        const int rw = g_settings.res_w, rh = g_settings.res_h;
+        size = lround(settings_video_size(c.size, c.share != 100, false).h) == lround(settings_video_rec_size().h) &&
+               lround(size_in(0, 0, c.size, c.share != 100, rw, rh, false).h) == lround(size_in(0, 0, RES_MATCH, false, r->out_w, r->out_h, false).h);
+    }
+    return r->known && size && c.up == r->up && c.share == r->share && c.fps == r->fps;
 }
 bool settings_video_in_use(void) {
     const VideoRec *r = &g_video_rec;

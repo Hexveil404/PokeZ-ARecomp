@@ -98,7 +98,7 @@ static void run(void) {
         else if (!strcmp(cmd, "handheld")) s_handheld = a, g_present_crop[3] = a ? 720 : 1080;
         else if (!strcmp(cmd, "shown")) {  // (ui/video_recommend.mm)
             const VideoChoice c = settings_video_drawn(true, s_running, !s_stopped);
-            const VideoSize z = settings_video_size(c.size, c.up != VUP_OFF && c.share != 100, true, s_stopped);
+            const VideoSize z = settings_video_size(c.size, c.up != VUP_OFF && c.share != 100, s_stopped);
             printf("%.0f %.0f %.0f %.0f %d %d\n", z.w, z.h, z.w * c.share / 100, z.h * c.share / 100, z.pct, c.up);
         } else if (!strcmp(cmd, "same")) printf("%d\n", settings_video_matches_recommended(true));
         else if (!strcmp(cmd, "list")) {  // (F1 > Output resolution in a window: the sizes for the picture drawn)

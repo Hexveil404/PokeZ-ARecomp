@@ -57,8 +57,8 @@ typedef struct {
     int hud_width;       // Pokémon Z-A wider than 16:9: % of the extra width the HUD's sides move out by (0: the 16:9 box)
     bool fullscreen;
     // F1 > Output resolution and Render scale: the size drawn is the one times the other
-    int res_w, res_h;    // Resolution: a smaller size the display reports, 0 x 0: Native. Kept while this display or shape
-                         // doesn't have it (Native then: settings_res_box)
+    int res_w, res_h;    // Output resolution: a smaller size the display reports, or a usual one (settings_res_sizes), 0 x 0:
+                         // Native. Kept while this display or shape doesn't have it (Native then: settings_res_box)
     int res_mode;        // Render scale, the one size, with upscaling and without: RES_MATCH (100%), RES_Q75/50/25,
                          // RES_PCT (render_pct). From an older file 1..4 and RES_X15 too, N x the Switch's 1080p whatever
                          // Output resolution is, until a row is changed (RES_DYNAMIC: a word of the ini's only)
@@ -266,7 +266,8 @@ typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (R
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
-    int size, up, share; // as in VideoChoice
+    int out_w, out_h;    // Output resolution (0: Native). Render scale is always 100%
+    int up, share;       // as in VideoChoice
     int fps;             // the frame limit
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;
@@ -296,12 +297,14 @@ void settings_display(int w, int h, const int (*modes)[2], int n);
 // The game's window in pixels, or the picture's box in it: the start screen's, which the game goes on in, then the game's.
 // In full screen it is the display's size (0 x 0: not known, taken as that)
 void settings_window(double w, double h);
-// The picture a Render scale (RES_*) comes to in that window, as output_scale.c draws it: with upscaling (up) what the
-// upscaler puts out. mine: with the player's Output resolution (box_*: its size, 0: Native), stopped: vk_taa_up_stopped
-typedef struct { double w, h; int pct, box_w, box_h; } VideoSize;  // (pct: as F1 > Render scale says it)
-VideoSize settings_video_size(int size, bool up, bool mine, bool stopped);
+// The picture in that window, as output_scale.c draws it: with upscaling (up) what the upscaler puts out. A Render scale
+// (RES_*) with the player's Output resolution (stopped: vk_taa_up_stopped), and the recommended one
+enum { OUT_NATIVE, OUT_SET, OUT_FULLSCREEN };  // (Output resolution; the last: only there, this window is no larger)
+typedef struct { double w, h; int pct, out; double out_w, out_h; } VideoSize;  // (pct: as F1 > Render scale says it)
+VideoSize settings_video_size(int size, bool up, bool stopped);
+VideoSize settings_video_rec_size(void);
 // Resolution's sizes below Native for a picture of w x h (Native) on that display, largest first: of its shape, inside it,
-// not under about half the display's height
+// not under about half the display's height. Also the size set and the one recommended for this PC, where they are usual ones
 int settings_res_sizes(int w, int h, int (*out)[2], int most);
 // The chosen Resolution, if this display and shape have it, in a picture whose Native is w x h; else false (Native)
 bool settings_res_box(double w, double h, int *bw, int *bh);

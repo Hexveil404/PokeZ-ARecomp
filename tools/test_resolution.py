@@ -210,7 +210,7 @@ with tempfile.TemporaryDirectory() as directory:
     FSR1, DLSS = 1, 3
     modes = [(FSR1, 0, 100, 0), (FSR1, 0, 100, 1), (FSR1, 3, 100, 0), (FSR1, 3, 100, 1), (FSR1, 3, 67, 0), (FSR1, 3, 50, 1),
              (FSR1, 2, 100, 1), (DLSS, 0, 67, 0), (DLSS, 0, 100, 1), (DLSS, 0, 33, 1)]
-    for pct, (rw, rh) in itertools.product([50, 75, 100, 150, 200], [(0, 0), (1920, 1080)]):
+    for pct, (rw, rh) in itertools.product([50, 75, 100, 150, 200], [(0, 0), (1920, 1080), (1600, 900)]):
         lines = (rh or 2160) * pct / 100
         commands = ['known', f'res {rw} {rh}', f'scale {pct}']
         for m in modes + modes[::-1]:
@@ -248,10 +248,15 @@ with tempfile.TemporaryDirectory() as directory:
     assert [drawn(x)[1] for x in got] == [2160, 2160], got
     count += 2
 
-    # the recommendation takes Resolution back to Native
-    start = 'resolution = 50%\nrender = 1920x1080 100 50%\n'
+    # the recommendation sets its own Output resolution, a usual size (here 1600x900, for a slow PC), at Render scale 100%
+    start = 'resolution = 50%\nrender = 1920x1080 125 50%\n'
     got = run(start, display(tv), 'draw', 'recommend', 'draw', 'save')
-    assert drawn(got[0]) == (1920, 1080) and drawn(got[1])[1] == 1080 and saved()['render'] == 'native 1x 1x', (got, saved())
+    assert drawn(got[0]) == (2400, 1350) and drawn(got[1]) == (1600, 900) and saved()['render'] == '1600x900 100 50%', (got, saved())
+    # ... which stays drawn when it is no longer the recommended one, though the display's list ends at half its height
+    got = run(ini.read_text(), display(tv), 'draw', 'sizes', 'res 0 0', 'sizes', 'res 1600 901', 'draw')
+    assert drawn(got[0]) == (1600, 900) and drawn(got[3]) == (3840, 2160), got
+    assert got[1:3] == ['3840x2160 2560x1440 1920x1080 1600x900', '3840x2160 2560x1440 1920x1080'], got
+    count += 1
     count += 1
     # the Aspect ratio row: the ratios the display reports a size for, and the one in use
     for d, commands, want in [
@@ -345,14 +350,16 @@ with tempfile.TemporaryDirectory() as directory:
     # ... and with FSR behind it that is what runs
     got = run('resolution = match\n' + dlss + 'temporal_aa = fsr3\ntemporal_aa_render = 50\n', display(tv), 'known', 'norun', 'shown')
     assert got[0].split()[2:4] == ['1920', '1080'], got
-    # the recommended picture is drawn already: 50% of 4K in full screen is its 1x, in a window it isn't
-    for wnd, scale, same in [(None, 50, '1'), (None, 75, '0'), ((1280, 720), 50, '0'), ((1280, 720), 100, '0'), ((1920, 1080), 100, '1')]:
-        got = run('', display(tv), 'recommend', *([f'window {wnd[0]} {wnd[1]}'] if wnd else []), f'scale {scale}', 'same')
-        assert got == [same], (wnd, scale, got)
+    # the recommended picture (1600x900 here) is drawn already? In the window and in full screen: tools/test_video_recommend.py
+    # has more
+    for wnd, commands, same in [(None, [], '1'), ((1280, 720), [], '1'), (None, ['scale 75'], '0'), (None, ['res 0 0'], '0'),
+                                ((1280, 720), ['res 0 0'], '0'), ((1600, 900), ['res 0 0'], '0')]:
+        got = run('', display(tv), 'recommend', *([f'window {wnd[0]} {wnd[1]}'] if wnd else []), *commands, 'same')
+        assert got == [same], (wnd, commands, got)
         count += 1
     count += 2
     body = window[window.index('int video_window('):]
-    assert body.count('settings_video_size(') == 2 and 'settings_video_drawn(' in body
+    assert 'settings_video_size(' in body and 'settings_video_rec_size(' in body and 'settings_video_drawn(' in body
     # an upscaler that stopped is tried again after another Output resolution
     exec_c = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
     key = exec_c[exec_c.index('unsigned vk_taa_settings_key(void) {'):]

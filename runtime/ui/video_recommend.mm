@@ -45,6 +45,12 @@ static void video_sizes(const VideoSize &z, int up, int share, std::string &scal
     const double part = share / 100.0;
     mode = std::string(mode_name(up, share)) + ", " + std::to_string(share) + "% (" + dims_text(z.w * part, z.h * part) + ")";
 }
+// Output resolution: "Native (3840 x 2160)", or a smaller one
+static std::string out_text(const VideoSize &z) {
+    const std::string d = dims_text(z.out_w, z.out_h);
+    return z.out == OUT_NATIVE ? std::string(TR("Native", "Nativa")) + " (" + d + ")"
+         : z.out == OUT_FULLSCREEN ? d + TR(" (full screen)", " (tela cheia)") : d;
+}
 std::string video_fps_text(int fps) {
     return fps >= 1000 ? TR("Uncapped", "Sem limite") : std::to_string(fps) + " FPS";
 }
@@ -87,12 +93,12 @@ int video_window(float s, float font, bool asked, bool in_game) {
         row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
         // (as F1 > Display has them. Upscaling mode: the saved one, also while Dynamic moves it)
         std::string scale, mode, my_scale, my_mode, my_up = video_up_text(now.up, now.share, true);
-        const VideoSize mine = settings_video_size(now.size, !video_drawn_whole(now.up, now.share), true, stopped);
-        video_sizes(settings_video_size(r->size, !video_drawn_whole(r->up, r->share), false, false), r->up, r->share, scale, mode);
+        const VideoSize best = settings_video_rec_size(), mine = settings_video_size(now.size, !video_drawn_whole(now.up, now.share), stopped);
+        video_sizes(best, r->up, r->share, scale, mode);
         video_sizes(mine, now.up, now.share, my_scale, my_mode);
         if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
         if (now.up == VUP_OFF && chosen != VUP_OFF) my_up = video_up_text(chosen, 100, true) + TR(" (not running)", " (não está rodando)");
-        if (mine.box_h) row(TR("Output resolution", "Resolução de saída"), TR("Native", "Nativa"), dims_text(mine.box_w, mine.box_h));
+        row(TR("Output resolution", "Resolução de saída"), out_text(best), out_text(mine));
         row(TR("Render scale", "Escala de renderização"), scale, my_scale);
         row("Upscaling", video_up_text(r->up, r->share, true), my_up);
         row(TR("Upscaling mode", "Modo do upscaling"), mode, my_mode);

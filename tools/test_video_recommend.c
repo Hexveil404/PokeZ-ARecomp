@@ -4,6 +4,7 @@
 //   steps <hz>                       F1 > Frame limit's list on a display of that rate
 //   start <any rate> <dlss> <w> <h> <hz>   a start of the program on an RTX 4070 with 16 threads
 #include <assert.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,26 +52,35 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "pick")) {
-        char line[256], gpu[96];
+        char line[1024], gpu[96];
         while (fgets(line, sizeof line, stdin)) {
             VideoPc pc = {.gpu = gpu};
-            int igpu, mb, nvidia, dlss, file;
-            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
-                          &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file) == 12);
+            int igpu, mb, nvidia, dlss, file, at, modes[MAX_DISPLAY_MODES][2], n = 0, used;
+            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d%n", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
+                          &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file, &at) == 12);
+            // (then the sizes the display reports)
+            for (const char *p = line + at; sscanf(p, " %dx%d%n", &modes[n][0], &modes[n][1], &used) == 2; n++) p += used;
+            settings_display(pc.w, pc.h, (const int (*)[2])modes, n);
+            memset(&g_settings, 0, sizeof g_settings);
+            memset(&g_video_rec, 0, sizeof g_video_rec);
             pc.game = test_game();
             pc.integrated = igpu, pc.vram = (uint64_t)mb << 20, pc.nvidia = nvidia, pc.dlss = dlss, pc.dlss_file = file;
             VideoRec *r = &g_video_rec;
             settings_video_pick(&pc, r);
             assert(r->known);
-            printf("%s|%s|%d|%d|%d|", video_profile_name(r->profile, false), settings_res_name(r->size), r->up, r->share, r->fps_any);
+            printf("%s|%dx%d|%d|%d|%d|", video_profile_name(r->profile, false), r->out_w, r->out_h, r->up, r->share, r->fps_any);
             printf("%d|%d|", r->aniso16, r->dlss_missing);
             g_gpu_integrated = pc.integrated;
             settings_video_apply_recommended();
+            assert(g_settings.res_mode == RES_MATCH && !g_settings.up_dynamic);  // (Render scale 100%, always)
+            settings_window(r->w, r->h);
+            assert(settings_video_matches_recommended(test_game() != -1));
+            // (what the window with the question says is what is drawn)
+            OutScale o;
+            output_scale(r->w, r->h, true, 1, -1, -1, &o);
+            const VideoSize z = settings_video_rec_size();
+            assert(z.pct == 100 && fabs(1920 * o.sx - z.w) <= 1 && fabs(1080 * o.sy - z.h) <= 1);
             printf("%d|%d|%d", r->fps, g_settings.fps60, g_settings.fps_target);
-            drawn(1280, 720), drawn(r->w, r->h);
-            // v0.1.34's: 75%, 1x, 1x, 1.5x, drawn whole
-            g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_GAME;
-            g_settings.res_mode = r->profile == VPROF_LIGHT ? RES_Q75 : r->profile == VPROF_ULTRA ? RES_X15 : 1;
             drawn(1280, 720), drawn(r->w, r->h);
             printf("\n");
         }
@@ -103,6 +113,11 @@ int main(int argc, char **argv) {
                         .nvidia = !amd, .dlss = atoi(argv[3]) != 0, .dlss_known = !getenv("TEST_NGX_OFF"), .dlss_file = getenv("TEST_FILE") != NULL,
                         .driver = getenv("TEST_DRIVER") ? atoi(getenv("TEST_DRIVER")) : 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
     // (the game's window: the display in full screen, else the one it starts with)
+    static const int sizes[][2] = {{5120, 2880}, {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720}, {2560, 1600}, {1920, 1200}, {1280, 800}};
+    int modes[9][2], n = 0;
+    for (int i = 0; i < 9; i++)
+        if (sizes[i][0] <= pc.w && sizes[i][1] <= pc.h) modes[n][0] = sizes[i][0], modes[n++][1] = sizes[i][1];
+    settings_display(pc.w, pc.h, (const int (*)[2])modes, n);
     if (g_settings.fullscreen) settings_window(pc.w, pc.h); else settings_window(1280, 720);
     settings_dlss_known(pc.dlss);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);

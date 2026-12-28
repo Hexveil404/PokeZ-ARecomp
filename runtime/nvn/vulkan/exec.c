@@ -31,6 +31,7 @@
 #include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
+#include "../../game_addresses.h"
 #include "../../settings.h"
 
 // LARECOMP_SKIP_WHY=1: skipped draws / dispatches per source line, with the stats
@@ -12766,10 +12767,11 @@ static Prog *twin_make(Prog *pr, int kind, char *src) {
 // edge_ takes the place in the mask from the pixel drawn, and compares with the depth the pixel's own surface has at the
 // texel (depth is linear on screen along a plane): all four count on the same ground, next to nothing from behind a silhouette. All
 // four texels become its result, which the game's weights then leave as it is.
+// (by itself on 2.0.2 only: never checked on the older versions' lighting and mask)
 static int sun_edges_on(void) {  // (LARECOMP_SUN_EDGES=0: the game's own way; 2: only the first fault corrected)
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("LARECOMP_SUN_EDGES"); on = e ? atoi(e) : 1; }
-    return g_game_is_la ? 0 : on;
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_SUN_EDGES"); env = e ? atoi(e) : -1; }
+    return g_game_is_la ? 0 : env >= 0 ? env : game_is_202();
 }
 static const char edge_glsl[] =  // (%d: the mask, four times, then twice the half-size depth it was made from; rscale: a row for each texture, from 1)
     "\nvec4 edge_(float mode, vec2 part) {\n"  // (part: how much of the images the lighting's viewport covers. Handheld, 1280x720 of 1920x1080)
@@ -13007,10 +13009,11 @@ static bool slice_reg(const char *from, const char *to, int r, char *out, size_t
 // G-buffer's (leaves and hair have made-up ones: as they were; so are the steepest pixels of a joint, a speck here and there).
 // It goes back into the G-buffer's own form, so that the game's lines after the read stay as they are. LARECOMP_SUN_FLAT=0: the
 // game's normals.
+// (by itself on 2.0.2 only: never checked on the older versions)
 static bool sun_flat_on(void) {
-    static int on = -1;
-    if (on < 0) { const char *e = getenv("LARECOMP_SUN_FLAT"); on = !e || atoi(e) != 0; }
-    return on && !g_game_is_la;
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_SUN_FLAT"); env = e ? atoi(e) != 0 : -1; }
+    return !g_game_is_la && (env >= 0 ? env : game_is_202());
 }
 static const char flat_glsl[] =
     "\nvec4 flat_c; vec2 flat_x;\n"  // (the pixel's clip position; how far x and y go to the next one: taken before any discard)

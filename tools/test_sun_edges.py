@@ -193,6 +193,30 @@ def glsl():
     return True
 
 
+def gate(cxx, d):
+    """sun_edges_on and sun_flat_on: by themselves on 2.0.2 only, the environment's choice on every version."""
+    code = ('#include <stdio.h>\n#include <stdlib.h>\n#include "game_addresses.h"\nuint8_t g_main_build_id[8];\nstatic int g_game_is_la;\n'
+            + ''.join(SRC[SRC.index(f'static {kind} {name}(void) {{'):].split('\n}\n')[0] + '\n}\n'
+                      for kind, name in [('int', 'sun_edges_on'), ('bool', 'sun_flat_on')])
+            + 'int main(int argc, char **argv) {\n    unsigned long long id = strtoull(argv[1], 0, 16);\n'
+              '    for (int i = 0; i < 8; i++) g_main_build_id[i] = (uint8_t)(id >> (56 - 8 * i));\n'
+              '    printf("%d %d\\n", sun_edges_on(), sun_flat_on());\n}\n')
+    src, exe = os.path.join(d, 'gate.cpp'), os.path.join(d, 'gate')
+    with open(src, 'w', encoding='utf-8', newline='\n') as f:
+        f.write(code)
+    subprocess.run(cxx.split() + ['-std=c++17', '-Wno-everything', '-I' + os.path.join(HERE, '..', 'runtime'), src, '-o', exe], check=True)
+    plain = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_SUN_')}
+    for build, on in [('b1f12fd919eae86a', 1), ('7222e13ecf6adb32', 0), ('8a1c86c437394b69', 0), ('0123456789abcdef', 0), ('0', 0)]:
+        for set_, want in [(None, f'{on} {on}'), ('1', '1 1'), ('0', '0 0')]:
+            env = plain if set_ is None else dict(plain, LARECOMP_SUN_EDGES=set_, LARECOMP_SUN_FLAT=set_)
+            out = subprocess.run([exe, build], env=env, check=True, capture_output=True, text=True).stdout.strip()
+            if out != want:
+                print(f'FAIL gate: build {build}, LARECOMP_SUN_*={set_}: {out}, not {want}')
+                return False
+    print('ok   on by themselves on 2.0.2 only')
+    return True
+
+
 def main():
     cxx = next((c for c in (os.environ.get('CXX'), 'clang++') if c and 'clang' in c and shutil.which(c.split()[-1])), None)
     if not cxx:
@@ -206,9 +230,10 @@ def main():
             f.write(CPP.replace('@SHADER@', shader()))
         subprocess.run(cxx.split() + ['-std=c++17', '-O2', '-Wno-everything', src, '-o', exe], check=True)
         r = subprocess.run([exe], capture_output=True, text=True)
+        gated = gate(cxx, d)
     print(r.stdout, end='')
-    print('test_sun_edges:', 'FAILED' if r.returncode else 'passed')
-    return 1 if r.returncode else 0
+    print('test_sun_edges:', 'FAILED' if r.returncode or not gated else 'passed')
+    return 1 if r.returncode or not gated else 0
 
 
 if __name__ == '__main__':

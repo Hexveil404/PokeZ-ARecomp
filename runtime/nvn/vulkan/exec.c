@@ -5065,6 +5065,9 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
     return s;
 }
 
+// A layout pane that is stretched while its image stays where it was: its own vertex uniforms (draw_), else NULL.
+static const float *ui_uniforms;
+
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
 static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32_t gx, uint32_t gy, uint32_t gz) {
     static const uint8_t zeros[0x10000];
@@ -5163,6 +5166,7 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
     Range r = (idx >= 0 && idx < 18) ? st.ubuf[stage][idx] : (Range){0, 0};
     uint64_t size = si->cbuf_size[k] ? si->cbuf_size[k] : 256;
     if (!r.addr) return ubo_span(vk_transient_copy(zeros, size, 256), size);
+    if (ui_uniforms && stage == 0 && idx == 0) return ubo_span(vk_transient_copy(ui_uniforms, r.size, 256), r.size);
     if ((si->cbuf_dynamic & (1u << k)) && r.size) size = r.size > 0x10000 ? 0x10000 : r.size;
     if (size > r.size && r.size) size = r.size;
     if (size < 16) size = 16;
@@ -9568,6 +9572,8 @@ static void draw_(CmdRec *r, bool indexed) {
     float *vp = st.viewport[0];
     float zn = st.depth_range[0][0], zf = st.depth_range[0][1];
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
+    int stretched = -1;  // (a layout pane that is stretched across, 0, or down, 1: where it began and how long it was, and is now)
+    float pane_was[2] = {0}, pane_now[2] = {0};
     // The hooks below look for known textures (texpatch ids, TexBackend.tp > 0) among the fragment textures: one pass
     // finds the texture objects and whether any is known; the loops only run when one is (most draws have none).
     // LARECOMP_VK_NO_HOOK_PASS=1: every loop looks its textures up, as before.
@@ -9779,6 +9785,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
                 float nw = 2 * (R - L) / (b - a), nx = L - (a + 1) * 0.5f * nw;
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
+                if (za_pane) stretched = 0;
+                pane_was[0] = vx + (b_lo[0] + 1) * 0.5f * vw, pane_was[1] = wide * 0.5f * vw;
+                pane_now[0] = nx + (b_lo[0] + 1) * 0.5f * nw, pane_now[1] = wide * 0.5f * nw;
             } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
                 if (all_high) whole_frame = fr, side = 0;
                 // (the same: a band's other edge would grow over the picture by all of the extra height)
@@ -9786,6 +9795,9 @@ static void draw_(CmdRec *r, bool indexed) {
                 float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? ph : vy + (1 - s) * 0.5f * vh;
                 float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
+                if (za_pane) stretched = 1;
+                pane_was[0] = vy + (1 - b_hi[1]) * 0.5f * vh, pane_was[1] = high * 0.5f * vh;
+                pane_now[0] = ny + (1 - b_hi[1]) * 0.5f * nh, pane_now[1] = high * 0.5f * nh;
             } else {
                 // The others move out by that share of the extra width (vp_ox: half of it), never stretched: the minimap, the
                 // party, the battle panels reach the corners (and markers over the world there).
@@ -9805,6 +9817,14 @@ static void draw_(CmdRec *r, bool indexed) {
             vx += fsr2_jx * vw / (float)fsr2_scene_w, vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)fsr2_scene_h;
         else if (pv_pass() && pv_note() && (fsr2_jx != 0 || fsr2_jy != 0))  // (the clothing screen's character: its own pixels)
             vx += fsr2_jx * vw / (float)st.rt.color[0]->width, vy += fsr2_jy * fabsf(vp[3] * vp_sy) / (float)st.rt.color[0]->height;
+        const Range ui = st.ubuf[0][0];
+        float u[140];
+        if (stretched >= 0 && ui.addr && ui.size == 560) memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
+        if (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, pr->fi->ntex, stretched, pane_was, pane_now)) {
+            ui_uniforms = u, ndyn = 0;
+            vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
+            ui_uniforms = NULL, nv_dyn = ndyn;
+        }
         set_viewport(vx, vy, vw, vp[3] * vp_sy, zn, zf);
         if (g_debug_frame) {
             VkRect2D sr = scissor_rect();

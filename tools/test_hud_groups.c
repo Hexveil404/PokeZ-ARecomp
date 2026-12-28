@@ -36,6 +36,33 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
+// An image that a stretched pane holds at its own size: the same part of it at the same place in the window
+static void images(void) {
+    // (the matrices of the main menu's shade, of its backdrop's dots with two glows over them, and of an image that fits its pane)
+    static const struct { int n; float m[24]; unsigned stay; } pane[] = {
+        {1, {1, 0, 0, 0, 0, -4, 0, 1}, 1},
+        {3, {46, 0, 0, -22.5f, 0, -26, 0, 14, 2, 0, 0, -0.588f, 0, -1, 0, 1, 0, -2, 0, 1.28f, -0.5f, 0, 0, 1.206f}, 1},
+        {1, {1, 0, 0, 0, 0, -1, 0, 1}, 0}, {0, {0}, 0}};
+    static const float was[2] = {120, 720}, now[][2] = {{0, 960}, {0, 840}, {120, 840}, {120, 720}};
+    for (size_t p = 0; p < sizeof pane / sizeof *pane; p++)
+        for (size_t w = 0; w < sizeof now / sizeof *now; w++)
+            for (int axis = 0; axis < 2; axis++) {
+                float u[140] = {[16] = 1, [21] = 1}, old[140];
+                memcpy(u + 28, pane[p].m, sizeof pane[p].m), memcpy(old, u, sizeof u);
+                unsigned stay = pane[p].n == 1 && !axis ? 0 : pane[p].stay;  // (the shade's image fits its pane across)
+                if (ui_image_stays(u, pane[p].n, axis, was, now[w]) != (stay != 0)) printf("image %zu, axis %d: not told\n", p, axis), bad++;
+                for (int i = 0; i < 3; i++)
+                    for (float at = now[w][0]; at <= now[w][0] + now[w][1]; at += 60) {
+                        float a[2] = {0.3f, 0.3f}, b[2] = {0.3f, 0.3f}, *f = stay >> i & 1 ? (float *)was : (float *)now[w];
+                        a[axis] = (at - f[0]) / f[1], b[axis] = (at - now[w][0]) / now[w][1];
+                        for (int r = 28 + 8 * i; r < 36 + 8 * i; r += 4)
+                            if (fabsf(old[r] * a[0] + old[r + 1] * a[1] + old[r + 3] - u[r] * b[0] - u[r + 1] * b[1] - u[r + 3]) > 0.001f)
+                                printf("image %d of pane %zu, axis %d, window %zu: moved\n", i, p, axis, w), bad++;
+                    }
+            }
+    float turned[140] = {[16] = 0.7f, [17] = 0.7f, [20] = -0.7f, [21] = 0.7f, [28] = 9, [33] = 9};
+    if (ui_image_stays(turned, 1, 0, was, now[0])) printf("a turned pane's image\n"), bad++;
+}
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;
 _Thread_local CmdRec *g_rec_first, *g_rec_last;
@@ -193,6 +220,7 @@ static void run(const char *name, const Case *c, int n) {
 
 int main(void) {
     panels();
+    images();
     // a battle's log, one to three rows: out in a wider window, in the middle of a taller one, wherever a new one pushes them
     for (float y = 0.2f; y <= 0.275f; y += 0.01f) {
         RUN("log, one row", ROW(y));

@@ -67,6 +67,9 @@ typedef struct {
     int taa_render;      // with it: the scene's share of the resolution in percent, 50-100 (F1: 67 / 59 / 50, FSR upscales it; 100: anti-aliasing only)
     int dlss_render;     // Upscaler NVIDIA DLSS: the scene's share of the internal resolution in percent, 33-99 (F1 DLSS mode:
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
+    bool up_dynamic;     // F1 > Upscaling quality, Dynamic: the scene's share follows the load (nvn/output_scale.c) in place of the two above
+    int dyn_lowest;      // Dynamic, with and without upscaling: the least share of the full size per side in percent, 33-100; 0: Auto
+                         // (nvn/output_scale.c output_scale_lowest)
     int dlss_model;      // DLSS's and DLAA's model, NVIDIA's render preset: 0 the one DLSS picks for the mode, 6 F (DLSS 3), 11 K
                          // (DLSS 4), 12 L, 13 M (DLSS 4.5); ini: auto / f / k / l / m
     int gpu_compat[GPU_COMPAT_N];  // GPU_AUTO / GPU_ON / GPU_OFF per GPU_* feature (Compatibility)

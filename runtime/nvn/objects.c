@@ -1,5 +1,6 @@
 // NVN objects, builders, and state objects (everything except command recording).
 #include <pthread.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -1042,7 +1043,12 @@ static void present_pace(int interval) {
     extern void za_pace_wait(void);
     extern double g_out_frame_vsyncs;
     int target = za_fps_target();
-    g_out_frame_vsyncs = target && !za_uncapped() ? 60.0 / target : 0;  // (uncapped: dynamic resolution keeps to 60 fps)
+    extern uint64_t za_frame_period(void);
+    extern volatile uint32_t g_display_any_mhz __attribute__((weak));  // (vulkan/device.c)
+    // (dynamic resolution's target: the limit, with frame generation the lower one; uncapped the display's rate)
+    double ms = target ? za_frame_period() / 1e6 : 0;
+    if (target && za_uncapped()) ms = fmax(ms, &g_display_any_mhz && g_display_any_mhz > 1000 ? 1e6 / g_display_any_mhz : 1000 / 60.0);
+    g_out_frame_vsyncs = ms * 60 / 1000;
     if (forced < 0 && target) { za_pace_wait(); next = 0; return; }  // (fps_target: one present an update, its own pacing)
     if (interval <= 0) return;
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)

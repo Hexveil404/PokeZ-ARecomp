@@ -17,6 +17,13 @@ typedef struct {
 void output_scale_size(double *w, double *h);
 void output_scale(double dw, double dh, bool reshape_allowed, double now, double game_ms, double win_ms, OutScale *o);
 double output_scale_dynamic_factor(void);
+// Dynamic with upscaling (F1 > Upscaling quality): the scene's share of the finished picture's width and height for the
+// next frame, below 1 (exec.c vk_taa_render_share)
+double output_scale_dynamic_share(void);  // F1 > Show FPS: how large the game is drawn now (0: not Dynamic)
+double output_scale_up_share(void);
+// The least share Dynamic goes down to, for a picture of so many lines: F1 > Lowest resolution (pct; 0: its Auto) and,
+// with upscaling (up), what the running upscaler takes
+double output_scale_lowest(double lines, bool up, int pct);
 bool output_scale_handheld(void);
 double output_scale_dynamic_hold_fps(void);
 // (diagnostics) "[scale] frame f drawable WxH -> render scale sx x sy" whenever the render scale or the window changes

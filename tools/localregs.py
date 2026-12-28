@@ -55,8 +55,12 @@ _INLINE = re.compile(r'(?:COND|FLAG)_\w+|(?:ld|st)xp?\d+|(?:adds|subs|logic|adcs
 _BARE = re.compile(r'(?<!\w\()\bc\b(?!->)|\bc->[xv]\b(?!\[)')
 # a register written in a way _XW doesn't see: `++c->x[0]`, `(c->x[0]) = 1`, `c->x[i] = 1`
 _UNSEEN = re.compile(r'(?:\+\+|--)[\s(]*c->|\(\s*c->(?:sp|[xv]\[\d+\])\s*\)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|c->[xv]\[(?!\d+\])')
-# a copy to or from a register's address. Longer than the register it takes the next ones along, which no pattern counts
-_COPY = re.compile(r'mem(?:cpy|move|set)\(')
+# a register's address is taken (an `and` has a space on both sides), and the two forms that are known: one lane of a vector
+# register, `((sa32 *)&c->v[24])[0]`, and a plain copy
+_ADDRESS = re.compile(r'(?<!&)&(?!&)(?:(?! )|(?<![\w\])] &)|(?<=\*\) &))(?=[\s(]*(?:c->(?:sp|[xv])\b|V[A-Z0-9_]+\(|\w+ \*\)\s*&))')
+_LANE = re.compile(r'\(\((?:sa64 \*\)&c->v\[\d+\]\)\[[01]|sa32 \*\)&c->v\[\d+\]\)\[[0-3]|sa16 \*\)&c->v\[\d+\]\)\[[0-7]|'
+                   r'uint8_t \*\)&c->v\[\d+\]\)\[(?:\d|1[0-5]))\]')
+_COPY = re.compile(r'(?<![a-z])mem(?:cpy|move|set)\((?:&c->([xv])\[\d+\], \w+|\w+, &c->([xv])\[\d+\]), (\d+)\)')
 _RET = re.compile(r'\breturn;')
 _END = '    __attribute__((musttail)) return rt_dispatch(c);'
 
@@ -102,16 +106,11 @@ def _runtime(s):
     return out + s[i:]
 
 
-def _long_copy(s):
-    """Whether a memcpy, memmove or memset on a register's address may reach past that register."""
-    for m in _COPY.finditer(s):
-        args = s[m.end():_close(s, m.end())]
-        if '&c->' in args:
-            size = args.rpartition(',')[2].strip()
-            if not size.isdecimal() or int(size) > (16 if '&c->x' not in args and '&c->sp' not in args else 8) or \
-                    re.search(r'&c->(?:sp|[xv]\[\d+\])(?!\s*,)', args):
-                return True
-    return False
+def _handed_out(s):
+    """Whether a register's address is taken in any form but the known ones, a copy of no more than that register among them:
+    it may be kept, or reach the next registers, and no pattern sees such a write."""
+    known = len(_LANE.findall(s)) + sum(int(m[3]) <= (8 if 'x' in (m[1], m[2]) else 16) for m in _COPY.finditer(s))
+    return len(_ADDRESS.findall(s)) > known
 
 
 _GOTO = re.compile(r'\bgoto (\w+);')
@@ -123,9 +122,6 @@ _NOTE = re.compile(r'(?:\s*/\*(?:(?!\*/).)*\*/)+\s*$')
 _MAYBE = re.compile(r'\b(?:if|else|while|for|do|switch|case|goto)\b|[?]|&&|\|\|')
 _LEAVES = re.compile(r'\s*(?:goto \w+;|return;|\{ OUT_JUMP __attribute__\(\(musttail\)\) return [^;]*; \})$')
 _LOOP = re.compile(r'\b(?:for|while|do|goto)\b')
-# a register's address, but for one lane of a vector (`((sa32 *)&c->v[24])[0]`) and an argument of a call: it may be kept
-_KEPT = re.compile(r'(?:&|[=(,{;?:]\s*&\s+)c->(?!v\[\d+\]\)\[)')
-_ARG = re.compile(r'\w\((?:[^()]*,)?\s*&c->(?:sp|[xv]\[\d+\])\s*[,)]')
 _SP = 1 << 64
 _ALL = (1 << 65) - 1
 
@@ -158,16 +154,14 @@ def _stores(out, defs, vec, shared):
     IN_CALL reads back. One of them that no path has written since the function's entry or the last call has the same value
     in the struct, so its write is left out. Everything unclear counts as written: a line's own writes stand for before and
     after its call, a call that may not run clears nothing, and inside a block of several lines every write is made. The
-    generator writes whole statements, one or more a line: with anything else, or a register's address kept in a variable,
-    every write stays."""
+    generator writes whole statements, one or more a line: with anything else every write stays."""
     # runs of lines entered at the top only: [written since the start or the last call, a call passed, next run or None,
     # labels it may go to]
     runs, label, sites = [[0, False, None, ()]], {}, []
     run, depth, open_ = runs[0], 0, False
     for i, ln in enumerate(out):
         code = _NOTE.sub('', ln) if ln.endswith('*/') else ln
-        if (code[-1:] not in ';{}' and not _WHOLE.fullmatch(code)) or ln.count('(') != ln.count(')') or \
-                '&' in ln and 'c->' in ln and len(_KEPT.findall(ln)) > len(_ARG.findall(ln)):
+        if (code[-1:] not in ';{}' and not _WHOLE.fullmatch(code)) or ln.count('(') != ln.count(')') or '//' in ln:
             return out
         if not open_ and i or ':;' in ln and (m := _LINE_LABEL.match(ln)):
             if open_ or not i:
@@ -246,7 +240,7 @@ def promote(lines, name):
     if any(not _INLINE.fullmatch(n) and not n.startswith(('f_', 'rt_', 'hle_')) for n in set(_TAKES.findall(text))):
         return None
     # (the struct reached some other way than by its fields or as a call's first argument: a patch's memset, a copy of c)
-    if _BARE.search(text) or _UNSEEN.search(text) or '&c->' in text and _long_copy(text):
+    if _BARE.search(text) or _UNSEEN.search(text) or '&' in text and _handed_out(text):
         return None
     vec = any(k in text for k in ('c->v[', 'V', 'FP_', 'fp_', 'sl_', 'sv_'))  # (most functions: none, nothing to look for)
     if vec and any(not _KNOWN.fullmatch(m) for m in _VMACRO.findall(text)):

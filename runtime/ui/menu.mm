@@ -23,6 +23,7 @@ extern "C" int launcher_maxlod_state(void);
 extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
 extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
+extern "C" int launcher_game_202(void);    // the start screen's chosen game is 2.0.2: 1, another: 0, none yet: -1
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
@@ -993,7 +994,8 @@ static void row_frame_rate(bool in_game, bool la) {
             const char *rates[] = {TR("30 FPS (Switch)", "30 FPS (Switch)"), "40 FPS", "45 FPS", "50 FPS", "60 FPS", "72 FPS", "75 FPS",
                                    "90 FPS", "100 FPS", "120 FPS", "144 FPS", "165 FPS", "240 FPS", TR("Uncapped", "Sem limite")};
             const int nfps = (int)(sizeof fps / sizeof fps[0]);
-            bool two = in_game && !g_za_any_rate;
+            // (1.0.0 and 2.0.0 have 30 and 60 only: also on the start screen, once the chosen game is known to be one)
+            bool two = in_game ? !g_za_any_rate : launcher_game_202() == 0;
             int now = g_settings.fps_target && !two ? g_settings.fps_target : g_settings.fps60 ? 60 : 30, fr = 0;
             while (fr < nfps - 1 && fps[fr + 1] <= now) fr++;  // (another number in larecomp.ini: shown as the one below it)
             static const int fps_two[] = {30, 60};
@@ -1567,7 +1569,7 @@ static void row_ao_strength(bool in_game, bool la) {
 static void rows_game_effects(bool in_game, bool la) {
     (void)in_game, (void)la;
     if (!la) {  // the game's own effects (runtime/hle/effects.c)
-        bool can = !in_game || effects_supported();
+        bool can = in_game ? effects_supported() : launcher_game_202() != 0;  // (start screen: also without a game yet)
         if (!can) opt_disable_next();
         opt_toggle(TR("Depth of field", "Profundidade de campo"), &g_settings.dof, true,
                    TR("Blurs what is in front of and behind the point the camera focuses on, for example when you talk "

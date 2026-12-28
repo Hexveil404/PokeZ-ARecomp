@@ -136,7 +136,7 @@ int vk_rfx_state(void) {
 bool vk_rfx_stale(void) { return rev && sc && sc_low != (wanted() != 0); }
 
 // latencyModeEnable only while the setting is on: it changes the driver's present path, and off is to be exactly what it
-// was. So switching between off and on makes a new swapchain (as HDR and Frame pacing do); On and Boost share one.
+// was. So switching between off and on makes a new swapchain (as HDR and V-Sync do); On and Boost share one.
 const void *vk_rfx_swapchain_next(VkSwapchainLatencyCreateInfoNV *own, const void *next) {
     if (!rev || !wanted()) return next;
     *own = (VkSwapchainLatencyCreateInfoNV){.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV, .pNext = next,

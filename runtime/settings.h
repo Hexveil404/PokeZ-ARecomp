@@ -6,6 +6,7 @@
 
 #define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
+enum { VSYNC_FAST, VSYNC_ON, VSYNC_OFF };  // (mailbox, fifo, immediate presents; Fast is the default)
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13 };
 // (11 was 67% of the display: larecomp.ini "67%" now loads as RES_Q75)
@@ -89,7 +90,7 @@ typedef struct {
     bool hdr;            // HDR output when Windows has the display in HDR mode (vulkan/device.c, exec.c vk_hdr_encode)
     int hdr_peak;        // HDR: the brightest highlights, nits
     int hdr_paper;       // HDR: white in the HUD and menus, and the scene below its highlights, nits ("paper white")
-    bool present_fifo;   // Frame pacing Smooth: FIFO presents, each frame shown on its own refresh (vulkan/device.c present_mode)
+    int vsync;           // F1 > Display > V-Sync, VSYNC_* (vulkan/present_rules.h); the ini's present_mode
     int frame_generation; // vulkan/framegen.c: 0 off, 2 .. 4: frames shown for each of the game's
     int fg_engine;       // ... and what makes them, FG_ENGINE_*
     int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost

@@ -351,7 +351,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
-        else if (!strcmp(key, "present_mode")) g_settings.present_fifo = !strcmp(val, "fifo");
+        else if (!strcmp(key, "present_mode")) g_settings.vsync = !strcmp(val, "fifo") ? VSYNC_ON : !strcmp(val, "immediate") ? VSYNC_OFF : VSYNC_FAST;
         else if (!strcmp(key, "frame_generation")) { int n = atoi(val); g_settings.frame_generation = n < 2 ? 0 : n > 4 ? 4 : n; }
         else if (!strcmp(key, "frame_generation_engine"))
             g_settings.fg_engine = !strcmp(val, "dlss") ? FG_ENGINE_DLSS : !strcmp(val, "builtin") ? FG_ENGINE_BUILTIN : FG_ENGINE_AUTO;
@@ -556,7 +556,7 @@ void settings_save(void) {
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
-    fprintf(f, "present_mode = %s\n", g_settings.present_fifo ? "fifo" : "mailbox");
+    fprintf(f, "present_mode = %s\n", g_settings.vsync == VSYNC_ON ? "fifo" : g_settings.vsync == VSYNC_OFF ? "immediate" : "mailbox");
     fprintf(f, "frame_generation = %d\n", g_settings.frame_generation);
     fprintf(f, "frame_generation_engine = %s\n", g_settings.fg_engine == FG_ENGINE_DLSS ? "dlss" : g_settings.fg_engine == FG_ENGINE_BUILTIN ? "builtin" : "auto");
     fprintf(f, "reflex = %d\n", g_settings.reflex);

@@ -59,7 +59,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
 - Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native
-- Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
+- V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
   card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next

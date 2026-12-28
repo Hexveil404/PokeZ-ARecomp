@@ -57,7 +57,7 @@ para *The Legend of Zelda: Link's Awakening*.
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
 - Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa
-- Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
+- V-Sync (Desligado / Ligado / Rápido, os que a sua placa de vídeo oferece); experimente Ligado se o fps parecer irregular
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o

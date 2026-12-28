@@ -15,6 +15,7 @@
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "../rqueue.h"
+#include "present_rules.h"
 #include "vk.h"
 #include "../../dll_check.h"
 #include "record.h"
@@ -1442,28 +1443,48 @@ void vk_pipeline_cache_save(void) {
 
 // ================================================================== swapchain
 static bool swapchain_synced;    // (the swapchain shows a frame a refresh at most: FIFO, chosen or all there is)
-static bool present_fifo_made;  // (the Frame pacing setting the swapchain was made with: vk_frame_begin)
+static int present_made;         // (the V-Sync setting the swapchain was made with: vk_frame_begin)
+static int present_running = -1;  // (... and the mode it got)
+static unsigned present_offered;  // (the present modes of the window's surface, a bit each: present_rules.h; 0: not asked yet)
+// MAILBOX (V-Sync Fast) by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
+// queued behind the one waiting for a window image, so the game's fence waits followed the presentation engine: a
+// throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox: 60). No
+// tearing. V-Sync On: FIFO. With MAILBOX the game's own 60 Hz clock (vi.c) and the display's drift apart, and while they
+// cross, frames are dropped and shown twice for a few seconds at a steady 60 fps (judder running through the city); FIFO
+// shows every frame on its own refresh. Off: IMMEDIATE, nothing waits for the display.
+// LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
 static VkPresentModeKHR present_mode(void) {
-    present_fifo_made = g_settings.present_fifo;
-    if (g_present_fifo) return VK_PRESENT_MODE_FIFO_KHR;  // (present_watch: the display stopped taking the frames twice)
-    // MAILBOX by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
-    // queued behind the one waiting for a window image, so the game's fence waits followed the presentation engine:
-    // a throttled / captured / busy compositor slowed the whole game (4-21 fps with the GPU mostly idle; mailbox:
-    // 60). No tearing. LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
-    // F1 > Video > Frame pacing Smooth: FIFO. With MAILBOX the game's own 60 Hz clock (vi.c) and the display's drift
-    // apart, and while they cross, frames are dropped and shown twice for a few seconds at a steady 60 fps (judder
-    // running through the city); FIFO shows every frame on its own refresh.
-    const char *e = ENV("LARECOMP_VK_PRESENT");
-    VkPresentModeKHR want = !e ? (g_settings.present_fifo ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR)
-                          : !strcmp(e, "mailbox") ? VK_PRESENT_MODE_MAILBOX_KHR
-                          : !strcmp(e, "immediate") ? VK_PRESENT_MODE_IMMEDIATE_KHR : VK_PRESENT_MODE_FIFO_KHR;
+    present_made = g_settings.vsync;
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
     if (n > 16) n = 16;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, m);
-    for (uint32_t i = 0; i < n; i++) if (m[i] == want) return want;
-    return VK_PRESENT_MODE_FIFO_KHR;
+    present_offered = 1u << PM_FIFO;
+    for (uint32_t i = 0; i < n; i++) if ((int)m[i] <= PM_FIFO) present_offered |= 1u << m[i];
+    if (g_present_fifo) return VK_PRESENT_MODE_FIFO_KHR;  // (present_watch: the display stopped taking the frames twice)
+    const char *e = ENV("LARECOMP_VK_PRESENT");
+    const int want = !e ? present_want(g_settings.vsync) : !strcmp(e, "mailbox") ? PM_MAILBOX : !strcmp(e, "immediate") ? PM_IMMEDIATE : PM_FIFO;
+    return (VkPresentModeKHR)present_pick(present_offered, want);
+}
+// (F1 > Display > V-Sync) What it can offer. On the start screen with another card or Graphics API chosen for the next
+// start than the one drawing it: all
+unsigned vk_present_modes(bool in_game) {
+    const unsigned all = 1u << PM_IMMEDIATE | 1u << PM_MAILBOX | 1u << PM_FIFO;
+    if (!present_offered) return all;
+    if (!in_game) {
+        VkPhysicalDeviceProperties p;
+        vkGetPhysicalDeviceProperties(g_vk.phys, &p);
+        if ((g_settings.gpu_name[0] && strcmp(p.deviceName, g_settings.gpu_name)) || g_settings.dx12 != (bool)g_vk.dozen) return all;
+    }
+    return present_offered;
+}
+// ... and the mode that runs (present_watch's fallback and LARECOMP_VK_PRESENT included). Just switched, or another card
+// chosen for the next start: the one the setting will get
+int vk_present_runs(bool in_game) {
+    const unsigned offered = vk_present_modes(in_game);
+    if (present_running >= 0 && present_made == g_settings.vsync && offered == present_offered) return present_running;
+    return present_pick(offered, present_want(g_settings.vsync));
 }
 
 static void create_swapchain(void) {
@@ -1550,6 +1571,7 @@ static void create_swapchain(void) {
 #endif
         if (sr != VK_SUCCESS) FATAL("vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain) failed: %d (%s:%d)\n", sr, __FILE__, __LINE__);
     }
+    present_running = (int)ci.presentMode;
     swapchain_synced = ci.presentMode == VK_PRESENT_MODE_FIFO_KHR || ci.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s%s\n", ext.width, ext.height, count,
@@ -1709,7 +1731,7 @@ bool vk_frame_begin(const float clear[4]) {
     if (rec_present_recreate()) recreate_swapchain();
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
     else if (g_vk.hdr != (g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR"))) recreate_swapchain();  // (HDR switched)
-    else if (present_fifo_made != g_settings.present_fifo) recreate_swapchain();  // (Frame pacing switched)
+    else if (present_made != g_settings.vsync) recreate_swapchain();  // (V-Sync switched)
     else if (vk_rfx_stale() || vk_fg_stale()) recreate_swapchain();  // (NVIDIA Reflex, frame generation switched on or off)
     if (!g_vk.swapchain) return false;
     static int trace = -1;
@@ -2806,6 +2828,7 @@ static bool dx12_no_files;  // (DirectX 12 chosen at the start, its files not th
 // F1 > Graphics API. 1: DirectX 12 runs; -1: chosen at the start, but its files weren't there; 0: Vulkan
 int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
 #endif
+
 
 void ui_window_init(void) {
     if (window) return;

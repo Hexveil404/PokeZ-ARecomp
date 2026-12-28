@@ -48,6 +48,8 @@ extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 #include "../nvn/vulkan/vk_framegen.h"  // (vk_fg_state, vk_fg_rates: frame generation)
 #include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
+extern "C" unsigned vk_present_modes(bool in_game);  // device.c: V-Sync's choices
+extern "C" int vk_present_runs(bool in_game);  // ... and the one that runs
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
 extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulkan 1.2 GPUs (the Graphics card row)
 #endif
@@ -55,6 +57,9 @@ extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulk
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#ifndef __APPLE__
+#include "../nvn/vulkan/present_rules.h"
+#endif
 #include "../bugrec.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
 #include "menu.h"
@@ -919,6 +924,54 @@ static void row_gpu(bool in_game, bool la) {
 #endif
 }
 
+static void row_vsync(bool in_game, bool la) {
+    (void)in_game, (void)la;
+#ifndef __APPLE__
+    {   // V-Sync (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once. Only what the card offers is listed
+        static const int order[] = {VSYNC_OFF, VSYNC_ON, VSYNC_FAST};
+        const char *const names[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("Fast", "Rápido")};
+        const unsigned offered = vk_present_modes(in_game);
+        const int runs = vk_present_runs(in_game);
+        const char *list[3], *running = "";
+        int of[3], n = 0, cur = 0, def = 0;
+        for (int i = 0; i < 3; i++) {
+            const int mode = present_want(order[i]);
+            if (!(offered >> mode & 1)) continue;
+            if (mode == runs) cur = n, running = names[i];
+            if (mode == present_pick(offered, PM_MAILBOX)) def = n;
+            of[n] = order[i], list[n++] = order[i] == VSYNC_FAST ? TR("Fast (default)", "Rápido (padrão)") : names[i];
+        }
+        if (opt_choice("V-Sync", &cur, list, n, def,
+                       TR("Whether finished frames wait for your display. On shows every frame in turn. Fast shows the "
+                          "newest frame at each refresh and keeps the game at full speed while Windows is busy, for "
+                          "example with screen recording. Off shows each frame at once, for the least delay, but the "
+                          "picture can tear. Try On if the game sometimes stutters for a few seconds while the counter "
+                          "still shows 60 FPS. With G-SYNC or FreeSync, Fast is the better choice with frame generation, "
+                          "because the game then stays a little under the display's refresh rate by itself; with On it "
+                          "runs at exactly that rate.",
+                          "Se os quadros prontos esperam a tela. Ligado mostra todos os quadros, um de cada vez. Rápido "
+                          "mostra o quadro mais novo a cada atualização e mantém o jogo na velocidade total enquanto o "
+                          "Windows está ocupado, por exemplo gravando a tela. Desligado mostra cada quadro na hora, com "
+                          "o menor atraso, mas a imagem pode rasgar. Experimente Ligado se o jogo às vezes engasgar por "
+                          "alguns segundos com o contador ainda em 60 FPS. Com G-SYNC ou FreeSync, Rápido é a melhor "
+                          "escolha com geração de quadros, porque aí o jogo fica sozinho um pouco abaixo da taxa da "
+                          "tela; com Ligado ele roda exatamente nessa taxa.")))
+            g_settings.vsync = of[cur];
+        else if (runs != present_want(g_settings.vsync)) {
+            static char note[200];
+            snprintf(note, sizeof note,
+                     offered >> present_want(g_settings.vsync) & 1
+                         ? TR("%s runs instead of your saved choice for now (details in the log). The choice stays saved.",
+                              "%s roda no lugar da sua escolha salva por enquanto (detalhes no log). A escolha continua salva.")
+                         : TR("This graphics card doesn't offer your saved choice here, so %s runs. The choice stays saved.",
+                              "Esta placa de vídeo não oferece aqui a sua escolha salva, então roda %s. A escolha continua salva."),
+                     running);
+            opt_note(note);
+        }
+    }
+#endif
+}
+
 static void row_aspect(bool in_game, bool la) {
     (void)in_game, (void)la;
     {
@@ -1002,12 +1055,12 @@ static void row_frame_rate(bool in_game, bool la) {
             if (opt_choice(TR("Frame limit", "Limite de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
                            TR("The most frames per second (FPS) the game may draw. Higher looks smoother and makes the "
                               "CPU and GPU work harder. With fewer FPS the game keeps its normal speed down to 30 and "
-                              "slows down below that, as on the Switch. With Frame pacing on Smooth, it never goes "
+                              "slows down below that, as on the Switch. With V-Sync On, it never goes "
                               "above your display's refresh rate. Before game version 2.0.2 there are only 30 and 60.",
                               "O máximo de quadros por segundo (FPS) que o jogo pode desenhar. Mais alto fica mais "
                               "fluido e exige mais da CPU e da GPU. Com menos FPS o jogo mantém a velocidade normal "
-                              "até 30 e fica mais lento abaixo disso, como no Switch. Com Ritmo dos quadros em "
-                              "Suave, nunca passa da taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
+                              "até 30 e fica mais lento abaixo disso, como no Switch. Com V-Sync "
+                              "Ligado, nunca passa da taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
                               "só têm 30 e 60."))) {
                 int n = two ? fps_two[fr] : fps[fr];
                 g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
@@ -1228,26 +1281,6 @@ static void rows_hdr(bool in_game, bool la) {
                               "CPU: nenhum. GPU: nenhum.")))
                 g_settings.hdr_paper = papers[pw];
         }
-    }
-#endif
-}
-
-static void row_pacing(bool in_game, bool la) {
-    (void)in_game, (void)la;
-#ifndef __APPLE__
-    {   // Frame pacing (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once
-        int fp = g_settings.present_fifo ? 1 : 0;
-        const char *fps_[] = {TR("Standard", "Padrão"), TR("Smooth", "Suave")};
-        if (opt_choice(TR("Frame pacing", "Ritmo dos quadros"), &fp, fps_, 2, 0,
-                       TR("How finished frames reach your display. Standard shows the newest frame at each refresh and "
-                          "keeps the game at full speed while Windows is busy, for example with screen recording. "
-                          "Smooth shows every frame in turn. Try Smooth if the game sometimes stutters for a few "
-                          "seconds while the counter still shows 60 FPS.",
-                          "Como os quadros prontos chegam à tela. Padrão mostra o quadro mais novo a cada "
-                          "atualização e mantém o jogo na velocidade total enquanto o Windows está ocupado, por "
-                          "exemplo gravando a tela. Suave mostra todos os quadros, um de cada vez. Experimente Suave "
-                          "se o jogo às vezes engasgar por alguns segundos com o contador ainda em 60 FPS.")))
-            g_settings.present_fifo = fp == 1;
     }
 #endif
 }
@@ -1756,6 +1789,7 @@ static void page_display(bool in_game, bool la) {
     row_fullscreen(in_game, la);
     row_resolution(in_game, la);
     row_aspect(in_game, la);
+    row_vsync(in_game, la);
     rows_hdr(in_game, la);
     opt_section(TR("Performance", "Desempenho"));
     rows_upscaling(in_game, la);
@@ -1793,7 +1827,6 @@ static void page_advanced(bool in_game, bool la) {
 #ifndef __APPLE__
     if (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA) dlss_model_choice();
 #endif
-    row_pacing(in_game, la);
     row_smooth_anim(in_game, la);
     row_game_drs(in_game, la);
     opt_section(TR("HD texture pack", "Pacote de texturas HD"));

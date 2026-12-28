@@ -2879,10 +2879,8 @@ static void recommend_video(void) {
     VkPhysicalDeviceProperties2 p0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d0};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
     pc.nvidia = d0.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
-    pc.dlss = vk_dlaa_available(), pc.dlss_file = vk_dlss_there();
-    // (NGX not started: it takes over a second, too long just for a row in F1 - vk_dlaa_wanted. Then the card, its driver
-    // and the file say it, and DLSS starts with the next start. Its GTX cards have none)
-    if (!vk_dlaa_wanted()) pc.dlss = pc.dlss_file && pc.nvidia && strstr(pc.gpu, "RTX");
+    pc.dlss = vk_dlaa_available(), pc.dlss_known = vk_dlaa_wanted(), pc.dlss_file = vk_dlss_there();
+    pc.driver = g_vk.props.driverVersion;
     pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
     settings_video_recommend(&pc);
 }

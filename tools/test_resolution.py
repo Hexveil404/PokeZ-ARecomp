@@ -315,6 +315,44 @@ with tempfile.TemporaryDirectory() as directory:
     window = (ROOT / 'runtime/ui/video_recommend.mm').read_text(encoding='utf-8')
     body = window[window.index('int video_size_lines('):]
     assert 'settings_fixed_lines' in body[:body.index('\n}')]
+    # the recommended settings' window: its sizes are the ones drawn, in full screen the display's, in a window the window's
+    for d, wnd, commands, want in [
+            ((3840, 2160), None, ['fixed 0'], '3840 2160 100'), ((3840, 2160), (1280, 720), ['fixed 0'], '1280 720 100'),
+            ((3840, 2160), None, ['fixed 1'], '1920 1080 50'), ((3840, 2160), (1280, 720), ['fixed 1'], '1920 1080 150'),
+            ((3840, 2160), (1280, 720), ['scale 50'], '640 360 50'),
+            ((2560, 1440), None, ['fixed 13'], '2880 1620 113'), ((3440, 1440), None, ['fixed 13'], '3870 1620 113'),
+            ((2560, 1600), None, ['fixed 1'], '1728 1080 68')]:  # (13: RES_X15)
+        got = run('', display((d, [])), *([f'window {wnd[0]} {wnd[1]}'] if wnd else []), *commands, 'shown')[0].split()
+        assert got[0:2] + got[4:5] == want.split(), (d, wnd, commands, got)
+        count += 1
+    kinds = [f'upscale {FSR1} 0 100 0', f'upscale {FSR1} 3 67 0', f'upscale {DLSS} 0 50 0', f'upscale {DLSS} 0 67 1', f'upscale {DLSS} 3 59 0']
+    for d in [(3840, 2160), (3440, 1440), (2560, 1600), (1920, 1080), (1366, 768)]:
+        for wnd in [d, (1280, 720), (1280, 800), (1920, 1001)]:
+            for state in [[], ['norun'], ['stop'], ['handheld 1']]:
+                cases = [(aspect, res, size, kind) for aspect in (AUTO, A43) for res in ('0 0', '1920 1080')
+                         for size in ('fixed 0', 'fixed 1', 'fixed 2', 'fixed 3', 'fixed 4', 'fixed 13', 'scale 75', 'scale 125') for kind in kinds]
+                got = run('', display((d, [d, (1920, 1080)])), f'window {wnd[0]} {wnd[1]}', *state,
+                          *(x for aspect, res, size, kind in cases for x in (f'aspect {aspect}', f'res {res}', size, kind, 'draw', 'shown')))
+                assert len(got) == 2 * len(cases), (d, wnd, state)
+                for case, real, says in zip(cases, got[::2], got[1::2]):
+                    real, says = list(map(int, real.split())), list(map(int, says.split()))
+                    n = 2 if state == ['stop'] else 4  # (stopped: the test's upscaler goes on, only the size ends at 100%)
+                    assert all(abs(a - b) <= 1 for a, b in zip(real[:n], says[:n])), (d, wnd, state, case, real, says)
+                    count += 1
+    # DLSS chosen that doesn't run (another card, DirectX 12, not started yet): 67% is set, the whole size is drawn and shown
+    got = run('resolution = match\n' + dlss, display(tv), 'known', 'shown', 'norun', 'shown', 'draw')
+    assert got[0].split()[2] != '3840' and got[1].split()[:4] == ['3840', '2160'] * 2 == got[2].split(), got
+    # ... and with FSR behind it that is what runs
+    got = run('resolution = match\n' + dlss + 'temporal_aa = fsr3\ntemporal_aa_render = 50\n', display(tv), 'known', 'norun', 'shown')
+    assert got[0].split()[2:4] == ['1920', '1080'], got
+    # the recommended picture is drawn already: 50% of 4K in full screen is its 1x, in a window it isn't
+    for wnd, scale, same in [(None, 50, '1'), (None, 75, '0'), ((1280, 720), 50, '0'), ((1280, 720), 100, '0'), ((1920, 1080), 100, '1')]:
+        got = run('', display(tv), 'recommend', *([f'window {wnd[0]} {wnd[1]}'] if wnd else []), f'scale {scale}', 'same')
+        assert got == [same], (wnd, scale, got)
+        count += 1
+    count += 2
+    body = window[window.index('int video_window('):]
+    assert body.count('settings_video_size(') == 2 and 'settings_video_drawn(' in body
     # an upscaler that stopped is tried again after another Output resolution
     exec_c = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
     key = exec_c[exec_c.index('unsigned vk_taa_settings_key(void) {'):]
@@ -353,7 +391,16 @@ with tempfile.TemporaryDirectory() as directory:
     # RecompLauncher's sizes (recomplauncher.json) put into a file the game saved: each is the picture its name says, with an
     # upscaler and without, and what the game saves afterwards still is that choice there (all of its lines are compared)
     sizes = next(s for s in json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings'] if s['id'] == 'resolution')
-    assert set(sizes['defaults']) == set(sizes['choices'][0]['set'])
+    # (if it writes the defaults of lines a file doesn't have: that never changes what is drawn, and answers no question)
+    entries = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings']
+    assert [s['defaults'] for s in entries if 'video_recommended' in str(s)] == [{'video_recommended': 'none'}]
+    for text in ['resolution = dynamic\n', 'resolution = 1.5x\noutput_resolution = 2x\n' + dlss, 'resolution = 1.5x\noutput_resolution = match\n' + fsr,
+                 'resolution = 75%\nrender = 1920x1080 75 75%\n', 'resolution = 1.5x\n']:
+        lines = {**sizes['defaults'], 'video_recommended': 'none', **dict(x.split(' = ') for x in text.splitlines())}
+        got = [run(t, display(tv), 'known', 'draw', 'state', 'save') + [saved()['video_recommended']]
+               for t in (text, ''.join(f'{k} = {v}\n' for k, v in lines.items()))]
+        assert got[0] == got[1] and got[0][-1] == 'none', (text, got)
+        count += 1
     for before, up in itertools.product(['resolution = 2x\n', 'resolution = dynamic\n', 'resolution = 75%\n'], ['off', 'fsr', 'dlss']):
         for choice in sizes['choices']:
             run(before + 'video_recommended = done\n' + ups[up][0], display(tv), 'known', 'save')

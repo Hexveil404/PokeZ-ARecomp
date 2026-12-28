@@ -245,10 +245,22 @@ with tempfile.TemporaryDirectory() as directory:
                 start(release, first, **pc)
                 got = start(ini.read_text(), any_rate, **pc)[2]
             assert (got['fps60'], got['fps_target']) == want, (profile, first, any_rate, got)
-    # ... but never over what the player changed meanwhile: on 2.0.2 and on an older version it stays
-    for any_rate in (1, 0):
-        got = start(release, any_rate, TEST_MINE='1', **slow)[2]
-        assert got['fps60'] == '1' and got['resolution'] == '75%' and 'video_recommended_wait' not in got, (any_rate, got)
+    # ... but never over what the player changed meanwhile: on 2.0.2 and on an older version it stays, and only the rest goes
+    # to that version's
+    for card in (slow, dict(display=(3840, 2160, 165))):
+        for any_rate in (1, 0):
+            fresh = start(release, any_rate, **card)[2]
+            for mine, own in [('size', {'resolution': '75%'}), ('filter', {'aniso16': '0'}), ('edges', {'antialias': 'smaa'}),
+                              ('limit', {'fps60': '1', 'fps_target': '40'})]:
+                got = start(release, any_rate, TEST_MINE=mine, **card)[2]
+                want = {k: fresh[k] for k in picture}
+                if mine == 'size':  # (the upscaler stays with it: together they are one picture)
+                    newer = start(release, 1, **card)[2]
+                    want = dict(want, output_resolution=got['output_resolution'],
+                                **{k: newer[k] for k in ('upscaler', 'dlss_render', 'temporal_aa', 'temporal_aa_render', 'antialias')})
+                want.update(own)
+                assert {k: got[k] for k in picture} == want, (card, any_rate, mine, {k: got[k] for k in picture}, want)
+                assert 'video_recommended_wait' not in got, (card, any_rate, mine)
 
     # a player who answered: nothing changes, not a byte
     for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
@@ -281,11 +293,40 @@ with tempfile.TemporaryDirectory() as directory:
     for had, smaa in [('upscaler = dlss\ndlss_render = 50\n', 1), ('temporal_aa = fsr3\n', 1), ('upscaler = fsr1\n', 0)]:
         *_, now = start('resolution = 1.5x\nantialias = off\n' + had, display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='medium')
         assert now == smaa, (had, now)
+    # yes in a game started with --play: DLSS was taken by the card, its driver and the file. The next start knows. Where it
+    # doesn't run, what is recommended without it takes its place, and stays the recommendation with that driver
+    ask = 'fullscreen = 1\n' + old
+    file = dict(TEST_FILE='1', TEST_DRIVER='77')
+    without = start(release, dlss=0, **file)[2]
+    def yes():
+        rec, _, got, _ = start(ask, dlss=0, TEST_NGX_OFF='1', TEST_YES='1', **file)
+        assert got['upscaler'] == 'dlss' and got['video_recommended_dlss'] == 'try' and got['video_recommended'] == 'done', got
+        return ini.read_text()
+    rec, same, got, _ = start(yes(), dlss=0, **file)
+    assert [got[k] for k in picture] == [without[k] for k in picture] and got['temporal_aa'] == 'fsr3' and same == 2, got
+    assert got['video_no_dlss_driver'] == '77' and 'video_recommended_dlss' not in got, got
+    failed = ini.read_text()
+    for driver, use in [('77', 2), ('78', 0)]:  # (another driver: worth another try)
+        assert start(failed, dlss=0, TEST_NGX_OFF='1', TEST_FILE='1', TEST_DRIVER=driver)[1] == use, driver
+        assert ini.read_text() == failed
+    rec, same, got, _ = start(yes(), **file)  # (it runs)
+    assert got['upscaler'] == 'dlss' and same == 2 and not {'video_no_dlss_driver', 'video_recommended_dlss'} & set(got), got
+    mine = yes().replace('dlss_render = 67', 'dlss_render = 50')  # (changed since: left alone)
+    got = start(mine, dlss=0, **file)[2]
+    assert (got['upscaler'], got['dlss_render']) == ('dlss', '50'), got
+    # a card without the file, or one that isn't an RTX: never guessed
+    assert start(ask, dlss=0, TEST_NGX_OFF='1', TEST_YES='1')[2]['temporal_aa'] == 'fsr3'
+    assert start(ask, dlss=0, TEST_NGX_OFF='1', TEST_YES='1', TEST_GPU='NVIDIA GeForce GTX 1080 Ti', **file)[2]['upscaler'] != 'dlss'
+    # Native in the window a new player starts with draws 720 lines, not 1x's 1080: asked. In full screen it is the same
+    for full, equal in [(0, False), (1, True)]:
+        rec, same, *_ = start(f'resolution = match\nfullscreen = {full}\nfps60 = 1\nfps60_lock = 1\naniso16 = 1\n', dlss=0,
+                              display=(1920, 1080, 60), TEST_GPU='AMD Radeon RX 6600')
+        assert rec == 1 and bool(same) == equal, (full, same)
     # sizes are compared by what they come to on this display: in full screen 50% of 4K is 1x, in a window it is less
     for word, full, equal in [('50%', 1, True), ('75%', 1, False), ('1x', 1, True), ('50%', 0, False), ('1x', 0, True)]:
         rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\nfps60 = 0\n', display=(3840, 2160, 60), LARECOMP_VIDEO_PROFILE='light')
         assert bool(same) == equal, (word, full, rec, same)
-    mine = 'resolution = 1x\noutput_resolution = {}\nupscaler = dlss\ndlss_render = 67\nfps60 = 1\nfps_target = {}\n'
+    mine = 'fullscreen = 1\nresolution = 1x\noutput_resolution = {}\nupscaler = dlss\ndlss_render = 67\nfps60 = 1\nfps_target = {}\n'
     for size, fps, any_rate, equal in [('2x', 165, 1, True), ('match', 165, 1, True), ('1x', 165, 1, False), ('2x', 0, 1, False),
                                        ('2x', 0, 0, True), ('2x', 165, 0, True)]:  # (any_rate 0: a game version with 30 and 60)
         rec, same, *_ = start(mine.format(size, fps), any_rate)

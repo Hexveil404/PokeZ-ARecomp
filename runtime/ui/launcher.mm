@@ -3629,9 +3629,9 @@ extern "C" void launcher_run(const char *root) {
         // and setup go on in their threads; nothing to draw until the window is back
         if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
 
-#ifdef __APPLE__
         int w, h;
-        SDL_GetWindowSizeInPixels(win, &w, &h);
+        if (SDL_GetWindowSizeInPixels(win, &w, &h)) settings_window(w, h);  // (the game goes on in it)
+#ifdef __APPLE__
         layer.drawableSize = CGSizeMake(w, h);
         @autoreleasepool {
             id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -4050,7 +4050,7 @@ extern "C" void launcher_run(const char *root) {
                     program_prompt(s);  // (ZA Recomp's own files changed since the download: program_check_kick)
                     if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
                     if (g_video_test && g_video_rec.known) ImGui::OpenPopup(VIDEO_WINDOW), g_video_test = false;
-                    if (video_window(s, 1.25f, true) != VIDEO_OPEN) {
+                    if (video_window(s, 1.25f, true, false) != VIDEO_OPEN) {
                         if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }

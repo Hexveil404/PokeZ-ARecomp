@@ -213,10 +213,8 @@ static void row_recommended(void) {
 static void recommended_window(float scale, bool in_game) {
 #ifndef __APPLE__
     if (g_video_ask) g_video_ask = false, ImGui::OpenPopup(VIDEO_WINDOW);
-    double w = 0, h = 0;
-    if (in_game) video_native(&w, &h);
     // (its layout is the start screen's, at 720 lines and with bigger text)
-    const int did = video_window(scale * 1.2f, 1, false, (int)lround(w), (int)lround(h));
+    const int did = video_window(scale * 1.2f, 1, false, in_game);
     if ((did == VIDEO_USED || did == VIDEO_KEPT) && g_rs_taken)  // (the answer needs no restart. Another graphics card's does)
         g_rs.video_rec = strcmp(g_rs.gpu_name, g_settings.gpu_name) ? VREC_DONE : g_settings.video_rec;
 #else
@@ -2823,6 +2821,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)tw, (float)th);
     io.DisplayFramebufferScale = ImVec2(1, 1);
+    double pw, ph;
+    video_native(&pw, &ph);
+    settings_window(pw, ph);  // (what F1's first row and its window go by)
     static double last;
     double now = SDL_GetTicks() / 1000.0;
     io.DeltaTime = last > 0 && now > last ? (float)(now - last) : 1.0f / 60;

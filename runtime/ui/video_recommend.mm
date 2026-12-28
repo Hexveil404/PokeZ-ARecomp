@@ -9,7 +9,12 @@
 extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" void rt_launcher_log(const char *fmt, ...);  // runtime/launcher_log.c
 #ifndef __APPLE__
-extern "C" bool vk_dlaa_available(void);  // runtime/nvn/vulkan/dlaa.c
+extern "C" bool vk_dlaa_available(void), vk_dlaa_wanted(void), vk_dlss_there(void);  // runtime/nvn/vulkan/dlaa.c
+extern "C" bool vk_taa_upscaling(void), vk_taa_up_stopped(void);                     // runtime/nvn/vulkan/exec.c
+// (not started yet with its file there: it starts with the next game, on an NVIDIA card)
+bool video_dlss_runs(bool in_game) {
+    return vk_dlaa_available() || (!in_game && !vk_dlaa_wanted() && vk_dlss_there() && (!g_gpu_vendor || g_gpu_vendor == 0x10de));
+}
 #endif
 
 int video_size_lines(int size, bool whole) {
@@ -33,32 +38,24 @@ static std::string dims_text(double w, double h) {
     return b;
 }
 bool video_drawn_whole(int up, int share) { return up == VUP_OFF || share == 100; }
-// F1 > Display's Render scale and Upscaling mode for a Native of w x h, a size (RES_*) and an upscaler's quality: "150%
-// (2880 x 1620)", "Quality, 67% (1929 x 1085)". mine: the player's own, with their Output resolution
-static void video_sizes(int w, int h, int size, int up, int share, bool mine, std::string &scale, std::string &mode, std::string *out = nullptr) {
-    int bw, bh;
-    const int lines = video_size_lines(size, video_drawn_whole(up, share));
-    const int pct = lines ? (int)lround(lines * 100.0 / h) : settings_render_pct(size);
-    const bool small = mine && settings_res_box(w, h, &bw, &bh) && bh < h;
-    if (small) w = bw, h = bh;
-    if (small && out) *out = dims_text(w, h);
-    const double sw = w * pct / 100.0, sh = h * pct / 100.0;
-    scale = std::to_string(pct) + "% (" + dims_text(sw, sh) + ")";
+// F1 > Display's Render scale and Upscaling mode for that picture: "150% (2880 x 1620)", "Quality, 67% (1930 x 1085)"
+static void video_sizes(const VideoSize &z, int up, int share, std::string &scale, std::string &mode) {
+    scale = std::to_string(z.pct) + "% (" + dims_text(z.w, z.h) + ")";
     if (up == VUP_OFF) { mode = "-"; return; }
     const double part = share / 100.0;
-    mode = std::string(mode_name(up, share)) + ", " + std::to_string(share) + "% (" + dims_text(sw * part, sh * part) + ")";
+    mode = std::string(mode_name(up, share)) + ", " + std::to_string(share) + "% (" + dims_text(z.w * part, z.h * part) + ")";
 }
 std::string video_fps_text(int fps) {
     return fps >= 1000 ? TR("Uncapped", "Sem limite") : std::to_string(fps) + " FPS";
 }
 
-int video_window(float s, float font, bool asked, int w, int h) {
+int video_window(float s, float font, bool asked, bool in_game) {
     const ImVec2 ds = ImGui::GetIO().DisplaySize;
     ImGui::SetNextWindowPos(ImVec2(ds.x * 0.5f, ds.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
     ImGui::SetNextWindowSize(ImVec2(fminf(ds.x * 0.8f, (asked ? 760 : 900) * s), 0));
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(36 * s, 28 * s));  // (as launcher.mm begin_question)
     ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, 16 * s);
-    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.03f, 0.07f, 0.12f, 0.97f));
+    ImGui::PushStyleColor(ImGuiCol_PopupBg, ImVec4(0.03f, 0.07f, 0.12f, asked ? 0.97f : 1));  // (F1's page has text right behind it)
     ImGui::PushStyleColor(ImGuiCol_Border, ImVec4(0.95f, 0.71f, 0.27f, 0.5f));
     const bool open = ImGui::BeginPopupModal(VIDEO_WINDOW, NULL, ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                                              ImGuiWindowFlags_NoMove | ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings);
@@ -67,9 +64,15 @@ int video_window(float s, float font, bool asked, int w, int h) {
     if (!open) return VIDEO_OPEN;
     ImGui::SetWindowFontScale(font);
     const VideoRec *r = &g_video_rec;
-    const VideoChoice now = settings_video_now(settings_video_any_rate());
+    bool dlss = true, fsr = true, stopped = false;
+#ifndef __APPLE__
+    dlss = video_dlss_runs(in_game);
+    if (in_game) fsr = vk_taa_upscaling(), stopped = vk_taa_up_stopped();
+#endif
+    // (what the player chose, and what is drawn: an upscaler that doesn't run leaves the picture whole)
+    const int chosen = settings_video_now(settings_video_any_rate()).up;
+    const VideoChoice now = settings_video_drawn(settings_video_any_rate(), dlss, fsr);
     const bool used = !asked && settings_video_in_use();
-    if (w <= 0 || h <= 0) { if (!settings_native(&w, &h)) w = r->w, h = r->h; }
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
     ImGui::Spacing();
@@ -83,15 +86,15 @@ int video_window(float s, float font, bool asked, int w, int h) {
         };
         row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
         // (as F1 > Display has them. Upscaling mode: the saved one, also while Dynamic moves it)
-        const int share = now.up == VUP_DLSS
-                        ? (g_settings.upscaler == UPSCALE_DLSS ? g_settings.dlss_render : 100) : g_settings.taa_render;
-        std::string scale, mode, my_scale, my_mode, my_out;
-        video_sizes(w, h, r->size, r->up, r->share, false, scale, mode);
-        video_sizes(w, h, g_settings.res_mode, now.up, share, true, my_scale, my_mode, &my_out);
+        std::string scale, mode, my_scale, my_mode, my_up = video_up_text(now.up, now.share, true);
+        const VideoSize mine = settings_video_size(now.size, !video_drawn_whole(now.up, now.share), true, stopped);
+        video_sizes(settings_video_size(r->size, !video_drawn_whole(r->up, r->share), false, false), r->up, r->share, scale, mode);
+        video_sizes(mine, now.up, now.share, my_scale, my_mode);
         if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
-        if (!my_out.empty()) row(TR("Output resolution", "Resolução de saída"), TR("Native", "Nativa"), my_out);
+        if (now.up == VUP_OFF && chosen != VUP_OFF) my_up = video_up_text(chosen, 100, true) + TR(" (not running)", " (não está rodando)");
+        if (mine.box_h) row(TR("Output resolution", "Resolução de saída"), TR("Native", "Nativa"), dims_text(mine.box_w, mine.box_h));
         row(TR("Render scale", "Escala de renderização"), scale, my_scale);
-        row("Upscaling", video_up_text(r->up, r->share, true), video_up_text(now.up, share, true));
+        row("Upscaling", video_up_text(r->up, r->share, true), my_up);
         row(TR("Upscaling mode", "Modo do upscaling"), mode, my_mode);
         row(TR("Frame limit", "Limite de quadros"), video_fps_text(r->fps), video_fps_text(now.fps));
         const char *const tf[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};

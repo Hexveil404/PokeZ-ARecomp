@@ -98,12 +98,20 @@ int main(int argc, char **argv) {
     assert(argc == 7 && !strcmp(argv[1], "start"));
     settings_load();
     const char *gpu = getenv("TEST_GPU");
-    const VideoPc pc = {.vendor = 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
-                        .dlss = atoi(argv[3]) != 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
+    const bool amd = gpu && strstr(gpu, "AMD");
+    const VideoPc pc = {.vendor = amd ? 0x1002 : 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = (amd ? 8ull : 12ull) << 30,
+                        .nvidia = !amd, .dlss = atoi(argv[3]) != 0, .dlss_known = !getenv("TEST_NGX_OFF"), .dlss_file = getenv("TEST_FILE") != NULL,
+                        .driver = getenv("TEST_DRIVER") ? atoi(getenv("TEST_DRIVER")) : 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
+    // (the game's window: the display in full screen, else the one it starts with)
+    if (g_settings.fullscreen) settings_window(pc.w, pc.h); else settings_window(1280, 720);
     settings_dlss_known(pc.dlss);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);
     // (changed by the player before the version was known)
-    if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
+    const char *mine = getenv("TEST_MINE") ? getenv("TEST_MINE") : "";
+    if (!strcmp(mine, "size")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
+    if (!strcmp(mine, "filter")) g_settings.aniso16 = false;
+    if (!strcmp(mine, "edges")) g_settings.antialias = AA_SMAA;
+    if (!strcmp(mine, "limit")) g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 40;
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
     printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec,
            settings_video_in_use() ? 2 : settings_video_matches_recommended(atoi(argv[2]) != 0));  // (2: F1's row says In use)
@@ -114,6 +122,7 @@ int main(int argc, char **argv) {
         printf("applied %d\n", g_settings.antialias);
         settings_video_answered();
         assert(g_settings.video_rec == VREC_DONE);
+        if (getenv("TEST_YES")) settings_save();
         // (another graphics card chosen for the next start: that one's are offered then)
         snprintf(g_settings.gpu_name, sizeof g_settings.gpu_name, "Another one");
         g_settings.res_w = 1280, g_settings.res_h = 720;

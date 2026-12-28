@@ -147,6 +147,8 @@ typedef struct {
     int video_rec;       // VREC_*: the recommended video settings (settings_video_recommend) - applied, to apply, to offer
     bool video_wait;     // ... applied before the game version was known (settings_video_game)
     bool video_note;     // ... the note in the game that they are there was shown (menu.mm video_note)
+    bool video_dlss_try; // ... with DLSS, before anybody knew that it runs: the next start sees (settings_video_recommend)
+    unsigned video_dlss_no;  // the NVIDIA driver that DLSS didn't run with (VideoPc.driver), 0: none
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
@@ -255,6 +257,8 @@ typedef struct {         // the PC, as the rules see it
     bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
     bool dlss;           // DLSS runs here right now, or will after a restart (device.c recommend_video)
     bool dlss_file;      // NVIDIA's file for it is there
+    bool dlss_known;     // dlss is what NVIDIA's library said (else it wasn't asked: settings_video_recommend guesses)
+    unsigned driver;     // the driver's version, whatever its form
     int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
 } VideoPc;
 typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
@@ -277,7 +281,10 @@ void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
-bool settings_video_matches_recommended(bool any_rate);
+// ... and what comes of it, with the saved size and quality where Dynamic moves them. dlss: DLSS runs, or starts with the
+// game (else FSR behind it does, if there is one); fsr: FSR isn't off after errors
+VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
+bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in this window, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
 bool settings_video_in_use(void);             // matches, texture filtering and anti-aliasing too: F1's row
 void settings_video_answered(void);           // the player used them or kept their own (not saved)
@@ -286,6 +293,13 @@ const char *settings_res_name(int res_mode);
 // The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at
 #define MAX_DISPLAY_MODES 256
 void settings_display(int w, int h, const int (*modes)[2], int n);
+// The game's window in pixels, or the picture's box in it: the start screen's, which the game goes on in, then the game's.
+// In full screen it is the display's size (0 x 0: not known, taken as that)
+void settings_window(double w, double h);
+// The picture a Render scale (RES_*) comes to in that window, as output_scale.c draws it: with upscaling (up) what the
+// upscaler puts out. mine: with the player's Output resolution (box_*: its size, 0: Native), stopped: vk_taa_up_stopped
+typedef struct { double w, h; int pct, box_w, box_h; } VideoSize;  // (pct: as F1 > Render scale says it)
+VideoSize settings_video_size(int size, bool up, bool mine, bool stopped);
 // Resolution's sizes below Native for a picture of w x h (Native) on that display, largest first: of its shape, inside it,
 // not under about half the display's height
 int settings_res_sizes(int w, int h, int (*out)[2], int most);

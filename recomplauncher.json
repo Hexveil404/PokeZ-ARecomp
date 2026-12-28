@@ -237,13 +237,19 @@
     {
       "id": "video_recommended",
       "label": "Recommended video settings",
-      "help": "Render scale, upscaling, frame limit and texture filtering, chosen for this PC's graphics card, processor and display.",
+      "help": "Render scale, upscaling, frame limit and texture filtering, chosen for this PC's graphics card, processor and display. The game uses them by itself only at its very first start, and otherwise offers them.",
       "group": "Display",
       "choices": [
         {
           "label": "Use them at the next start",
           "set": {
             "video_recommended": "auto"
+          }
+        },
+        {
+          "label": "Leave it to the game",
+          "set": {
+            "video_recommended": "none"
           }
         },
         {
@@ -254,7 +260,7 @@
         }
       ],
       "defaults": {
-        "video_recommended": "auto"
+        "video_recommended": "none"
       }
     },
     {
@@ -268,8 +274,7 @@
           "set": {
             "resolution": "match",
             "render": "native 100 match",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -277,8 +282,7 @@
           "set": {
             "resolution": "25%",
             "render": "native 25 25%",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -286,8 +290,7 @@
           "set": {
             "resolution": "50%",
             "render": "native 50 50%",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -295,8 +298,7 @@
           "set": {
             "resolution": "75%",
             "render": "native 75 75%",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -304,8 +306,7 @@
           "set": {
             "resolution": "1x",
             "render": "native 1x 1x",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -313,8 +314,7 @@
           "set": {
             "resolution": "1.5x",
             "render": "native 1.5x 1.5x",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -322,8 +322,7 @@
           "set": {
             "resolution": "2x",
             "render": "native 2x 2x",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -331,8 +330,7 @@
           "set": {
             "resolution": "3x",
             "render": "native 3x 3x",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -340,8 +338,7 @@
           "set": {
             "resolution": "4x",
             "render": "native 4x 4x",
-            "resolution_dynamic": "0",
-            "video_recommended": "done"
+            "resolution_dynamic": "0"
           }
         },
         {
@@ -349,16 +346,12 @@
           "set": {
             "resolution": "dynamic",
             "render": "native 100 dynamic",
-            "resolution_dynamic": "1",
-            "video_recommended": "done"
+            "resolution_dynamic": "1"
           }
         }
       ],
       "defaults": {
-        "resolution": "1.5x",
-        "render": "native 1.5x 1.5x",
-        "resolution_dynamic": "0",
-        "video_recommended": "done"
+        "resolution": "1.5x"
       }
     },
     {
@@ -370,112 +363,98 @@
           "label": "30 FPS",
           "set": {
             "fps60": "0",
-            "fps_target": "0",
-            "video_recommended": "done"
+            "fps_target": "0"
           }
         },
         {
           "label": "40 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "40",
-            "video_recommended": "done"
+            "fps_target": "40"
           }
         },
         {
           "label": "45 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "45",
-            "video_recommended": "done"
+            "fps_target": "45"
           }
         },
         {
           "label": "50 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "50",
-            "video_recommended": "done"
+            "fps_target": "50"
           }
         },
         {
           "label": "60 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "0",
-            "video_recommended": "done"
+            "fps_target": "0"
           }
         },
         {
           "label": "72 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "72",
-            "video_recommended": "done"
+            "fps_target": "72"
           }
         },
         {
           "label": "75 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "75",
-            "video_recommended": "done"
+            "fps_target": "75"
           }
         },
         {
           "label": "90 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "90",
-            "video_recommended": "done"
+            "fps_target": "90"
           }
         },
         {
           "label": "100 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "100",
-            "video_recommended": "done"
+            "fps_target": "100"
           }
         },
         {
           "label": "120 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "120",
-            "video_recommended": "done"
+            "fps_target": "120"
           }
         },
         {
           "label": "144 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "144",
-            "video_recommended": "done"
+            "fps_target": "144"
           }
         },
         {
           "label": "165 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "165",
-            "video_recommended": "done"
+            "fps_target": "165"
           }
         },
         {
           "label": "240 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "240",
-            "video_recommended": "done"
+            "fps_target": "240"
           }
         },
         {
           "label": "Uncapped",
           "set": {
             "fps60": "1",
-            "fps_target": "1000",
-            "video_recommended": "done"
+            "fps_target": "1000"
           }
         }
       ],

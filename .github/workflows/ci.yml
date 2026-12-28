@@ -180,14 +180,14 @@ jobs:
         run: |
           sudo apt-get install -y --no-install-recommends glslc spirv-tools
           tools/test_spirv_val.sh
-      # (after glslc: it compiles the shader's text too)
-      - name: Sun shadows' edges
-        run: python3 tools/test_sun_edges.py
       # (blocking again: the FZ fast path's host bits now follow every FPCR write - runtime/simd.h simd_fpcr_sync)
       - name: FP/SIMD lowering vs a CPU emulator (a sample)
         run: |
           python3 -m venv tools/venv && tools/venv/bin/pip install -q unicorn capstone lz4
           tools/venv/bin/python tools/test_simd.py --encodings 3000 --cases 4 --jobs "$(nproc)"
+      # (after glslc: it compiles the shader's text too)
+      - name: Sun shadows' edges
+        run: python3 tools/test_sun_edges.py
 
   windows:
     runs-on: windows-2022

@@ -9393,7 +9393,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lighting = gtao_is_lighting(pr);
     bool lit_ours = false;  // (the lighting has something of ours to read)
     if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr), lit_ours = lit_inputs(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
-    Prog *const sun = lighting ? NULL : sun_draw(pr);  // (the sun shadow mask: its program with the surface's own normals, or with soft shadows)
+    Prog *const sun = lighting ? NULL : sun_draw(pr);  // (soft shadows: the sun shadow mask's own program with them)
     if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();

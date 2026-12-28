@@ -30,6 +30,21 @@ static int ui_panel(const float lo[2], const float hi[2], float scale, bool tall
 // window's edge for a moment whenever its own edge came by the screen's.
 static bool ui_fill(int images, unsigned image_w, unsigned image_h) { return !images || (images == 1 && image_w <= 64 && image_h <= 64); }
 
+// As large as the screen, for a pane that is as wide: as high too, or a band that covers nearly all of the width.
+static bool ui_backdrop(const float lo[2], const float hi[2]) {
+    return hi[1] - lo[1] >= 1.95f || fminf(hi[0], 1) - fmaxf(lo[0], -1) >= 1.9f;
+}
+
+// Where a pane's viewport (its first pixel and its size, along one axis) goes so that the pane reaches the window's edge at the
+// low end, the high end or both: from..to is the part of the pane on the 16:9 screen, -1..1. A backdrop, as large as the screen,
+// is stretched as a whole, wherever it lies: by its own edges, two layers of a picture that shakes were stretched differently,
+// and one that drifts or grows jumped when its edge came by the screen's.
+static void ui_stretch(bool backdrop, bool at_low, bool at_high, float from, float to, float window, float *first, float *size) {
+    if (backdrop) { *first = 0, *size = window; return; }
+    float low = at_low ? 0 : *first + (from + 1) * 0.5f * *size, high = at_high ? window : *first + (to + 1) * 0.5f * *size;
+    *size = 2 * (high - low) / (to - from), *first = low - (from + 1) * 0.5f * *size;
+}
+
 // Letters, lines and logos as wide as a backdrop, told by their image alone: a pane's own size changes while it grows, and the
 // layers of one logo have different sizes, but all of them need one answer. Such an image is a good deal wider than high, and not
 // of the screen's shape (within 2 %), as a backdrop's is; glows and shades have square images or small ones. laid: the rows at

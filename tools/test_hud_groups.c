@@ -57,6 +57,30 @@ static void fills(void) {
     if (ui_fill(2, 16, 16) || ui_fill(3, 16, 16) || ui_fill(2, 48, 48)) printf("a masked shape is taken for a plain fill\n"), bad++;
     if (ui_fill(1, 65, 16) || ui_fill(1, 288, 48)) printf("a picture is taken for a plain fill\n"), bad++;
 }
+// ---- where a stretched pane goes (ui_panes.h), in a window of 2520 by 1080: the 16:9 screen is 1920 of it, from 300 on
+static void stretched_to(const char *what, bool backdrop, bool at_low, bool at_high, float lo, float hi, float low, float high) {
+    float first = 300, size = 1920;
+    ui_stretch(backdrop, at_low, at_high, fmaxf(lo, -1), fminf(hi, 1), 2520, &first, &size);
+    float is[2] = {first + (lo + 1) * 0.5f * size, first + (hi + 1) * 0.5f * size};
+    if (fabsf(is[0] - low) > 0.5f || fabsf(is[1] - high) > 0.5f) printf("%s: %.1f..%.1f, not %.1f..%.1f\n", what, is[0], is[1], low, high), bad++;
+}
+static void stretches(void) {
+    stretched_to("a side panel", false, true, false, -1, -0.2f, 0, 1068);
+    stretched_to("a side panel on the right", false, false, true, 0.2f, 1, 1452, 2520);
+    stretched_to("a bar right across", false, true, true, -1, 1, 0, 2520);
+    stretched_to("a side panel sliding in", false, true, false, -1.05f, -0.25f, -68, 1020);
+    // (the Pokédex's backdrop: two layers, both larger than or beside the screen, and one that grows by an edge)
+    stretched_to("a backdrop", true, true, true, -1, 1, 0, 2520);
+    stretched_to("the Pokédex's layer that shakes", true, true, true, -1.04f, 0.965f, -50.4f, 2475.9f);
+    stretched_to("the layer under it", true, true, true, -1.16f, 1.16f, -201.6f, 2721.6f);
+    static const float back[][4] = {{-1.04f, -1.0037f, 0.9646f, 1.0037f}, {-1.4871f, -1.01f, 0.5329f, 1.01f}, {-0.9896f, -1.113f, 1.0104f, -0.2241f}};
+    static const float strip[][4] = {{-0.8438f, -0.113f, 1.1562f, 0.1093f}, {-0.7544f, -0.1222f, 1.6377f, 0.1222f}, {-0.7292f, -0.8352f, 1.4208f, -0.7574f}};
+    for (int i = 0; i < 3; i++) {
+        if (!ui_backdrop(back[i], back[i] + 2)) printf("backdrop %d isn't stretched as a whole\n", i), bad++;
+        if (ui_backdrop(strip[i], strip[i] + 2)) printf("strip %d is stretched as a whole\n", i), bad++;
+    }
+    stretched_to("a backdrop still outside", true, true, true, 1.2f, 3.2f, 2772, 5292);
+}
 // ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
     static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
@@ -309,6 +333,7 @@ static void run(const char *name, const Case *c, int n) {
 int main(void) {
     panels();
     fills();
+    stretches();
     pictures();
     windows();
     images();

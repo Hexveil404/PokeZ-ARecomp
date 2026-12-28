@@ -9769,6 +9769,12 @@ static void draw_(CmdRec *r, bool indexed) {
                         high < 1.95f && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             bool at_b = ((tall || band) && b_lo[1] <= -0.99f) || (flat && fabsf(b_lo[1] + 1) < 0.002f);
             bool at_t = ((tall || band) && b_hi[1] >= 0.99f) || (flat && fabsf(b_hi[1] - 1) < 0.002f);
+            // (one as large as the screen is stretched as a whole, wherever it lies: ui_stretch. Not a strip that lights up beside a
+            // card and grows out over an edge. It says that the screen is laid out whole, so that nothing in it goes out with the
+            // HUD, only where it reaches an edge and is seen)
+            bool whole = big && ui_backdrop(b_lo, b_hi);
+            bool filling = tall ? (at_b || at_t) && t > s + 0.01f : big && (at_l || at_r) && b > a + 0.01f;
+            at_b |= tall, at_t |= tall, at_l |= whole, at_r |= whole;
             if (taller) at_l = at_r = false;
             bool all_wide = big || (at_l && at_r), all_high = tall || (at_t && at_b);  // (a screen laid out whole)
             // (and a shade with a wide image. Not a picture that the GPU drew, a character's)
@@ -9792,24 +9798,24 @@ static void draw_(CmdRec *r, bool indexed) {
             float side = (float)to * (float)hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
             bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
-            if ((at_l || at_r) && b > a + 0.01f && vp[2] > 0) {
+            if ((at_l || at_r) && (whole || b > a + 0.01f) && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)
-                if (all_wide && !backing) whole_frame = fr, side = 0;
+                if (all_wide && !backing) whole_frame = !big || filling ? fr : whole_frame, side = 0;
                 // That side stretched out, its other edge where the text and icons over it are, other panes: where it was, or
                 // out with the HUD (a row of a battle's log: its dark panel stuck out to the left of it by the extra width).
                 float vx = vp[0] * vp_sx + vp_ox + side * vp_ox, vw = vp[2] * vp_sx;
-                float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
-                float nw = 2 * (R - L) / (b - a), nx = L - (a + 1) * 0.5f * nw;
+                float nx = vx, nw = vw;
+                ui_stretch(whole, at_l, at_r, a, b, pw, &nx, &nw);
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
                 if (shade) stretched = 0;
                 pane_was[0] = vx + (b_lo[0] + 1) * 0.5f * vw, pane_was[1] = wide * 0.5f * vw;
                 pane_now[0] = nx + (b_lo[0] + 1) * 0.5f * nw, pane_now[1] = wide * 0.5f * nw;
-            } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
-                if (all_high) whole_frame = fr, side = 0;
+            } else if ((at_t || at_b) && (tall || t > s + 0.01f) && vp[3] > 0) {  // (a taller window: up and down)
+                if (all_high) whole_frame = !tall || filling ? fr : whole_frame, side = 0;
                 // (the same: a band's other edge would grow over the picture by all of the extra height)
                 float vy = vp[1] * vp_sy + vp_oy - side * vp_oy, vh = vp[3] * vp_sy;
-                float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? ph : vy + (1 - s) * 0.5f * vh;
-                float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
+                float ny = vy, nh = vh;
+                ui_stretch(tall, at_t, at_b, -t, -s, ph, &ny, &nh);
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
                 if (shade) stretched = 1;
                 pane_was[0] = vy + (1 - b_hi[1]) * 0.5f * vh, pane_was[1] = high * 0.5f * vh;

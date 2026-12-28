@@ -261,6 +261,14 @@ static int upscaling_now(void) {
          : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3 : g_settings.taa == TAA_FSR4 ? U_FSR4 : U_OFF;
 }
 
+// The Upscaling mode an upscaler starts in: Quality, or Performance for a 4K picture (1080 lines of it drawn). Not once the
+// player has chosen a mode, or had DLSS on already: off and on again is the same picture
+static bool g_up_mode_chosen;
+static int upscaling_start(bool in_game) {
+    double w, h;
+    return base_size(in_game, &w, &h) && h * render_pct_now(in_game, g_settings.res_mode) / 100 >= 2100 ? 50 : 67;
+}
+
 static void rows_upscaling(bool in_game, bool la) {
     (void)in_game;
 #ifndef __APPLE__
@@ -291,12 +299,15 @@ static void rows_upscaling(bool in_game, bool la) {
                       "O FSR funciona em qualquer placa de vídeo, e o 3.1 deixa menos rastros atrás de coisas em movimento "
                       "do que o 2. O DLSS precisa de uma placa NVIDIA RTX. Desligado: a suavização do próprio jogo, mais "
                       "simples.\nEscolha o quanto em Modo do upscaling."))) {
-        const int k = kind[cur];
-        if (k == U_DLSS) g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
-        else {
+        const int k = kind[cur], start = upscaling_start(in_game);
+        if (now == U_DLSS) g_up_mode_chosen = true;
+        if (k == U_DLSS) {
+            g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
+            if (now != k && g_settings.dlss_render == 67 && !g_up_mode_chosen) g_settings.dlss_render = start;
+        } else {
             if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
             if (now != k && (now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA)) && g_settings.taa_render == 100)
-                g_settings.taa_render = 67;  // (turned on for FPS: Quality, not Native AA)
+                g_settings.taa_render = start;  // (turned on for FPS: not Native AA)
             g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : TAA_GAME;
         }
     }
@@ -358,6 +369,7 @@ static void row_upscaling_quality(bool in_game, bool la) {
                       "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Qualidade é a mais nítida "
                       "que aumenta o FPS, Desempenho a mais rápida e borrada. AA nativo não desenha menor: só suaviza as "
                       "bordas, e custa FPS (no DLSS, é o DLAA)."), false)) {
+        g_up_mode_chosen = true;
         if (k != U_DLSS) g_settings.taa_render = pct[q];
         else {
             g_settings.upscaler_auto = false;

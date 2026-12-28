@@ -77,7 +77,10 @@ PCS = [
         ((NV, 'NVIDIA GeForce RTX 5060 Ti', 0, 16 * GB, 12, 16), '', ''),
         ((NV, 'NVIDIA GeForce RTX 5050', 0, 8 * GB, 12, 16), '', '1920x1080'),
         ((AMD, 'AMD Radeon RX 7600M XT', 0, 8 * GB, 12, 16), '', '1920x1080'),
+        ((AMD, 'AMD Radeon RX 7600S', 0, 8 * GB, 12, 16), '', '1920x1080'),
         ((INTEL, 'Intel(R) Arc(TM) A550M Graphics', 0, 8 * GB, 12, 16), '1920x1080', '1920x1080'),
+        ((INTEL, 'Intel(R) Arc(TM) A580 Graphics', 0, 8 * GB, 12, 16), '', '1920x1080'),
+        ((INTEL, 'Intel(R) Arc(TM) Pro B50 Graphics', 0, 16 * GB, 12, 16), '1920x1080', '1920x1080'),
         ((AMD, 'AMD Radeon RX 5700 XT', 0, 8 * GB, 12, 16), '', '1920x1080'),
         ((AMD, 'AMD Radeon RX 6600', 0, 8 * GB, 12, 16), '', '1920x1080'),
         ((AMD, 'AMD Radeon RX 6650 XT', 0, 8 * GB, 12, 16), '', ''),
@@ -113,10 +116,11 @@ PCS = [
         (NV, 'NVIDIA GeForce RTX 4090 Laptop GPU', '2560x1440'), (NV, 'NVIDIA GeForce RTX 4070 Ti SUPER', '2560x1440'),
         (NV, 'NVIDIA GeForce RTX 5070', '2560x1440'), (NV, 'NVIDIA GeForce RTX 5070 Ti', ''), (AMD, 'AMD Radeon RX 6950 XT', '2560x1440'),
         (AMD, 'AMD Radeon RX 7800 XT', '2560x1440'), (AMD, 'AMD Radeon RX 9070 XT', ''),
-        (AMD, 'AMD Radeon RX 7900 GRE', '2560x1440'), (AMD, 'AMD Radeon RX 7900M', '2560x1440')]],
+        (AMD, 'AMD Radeon RX 7900 GRE', '2560x1440'), (AMD, 'AMD Radeon RX 9070 GRE', '2560x1440'), (AMD, 'AMD Radeon RX 7900M', '2560x1440')]],
     # ... and the slower ones of laptops not at 60 either
     *[((vendor, name, 0, 16 * GB, 16, 32), UHD, ('Ultra', size, 60)) for vendor, name, size in [
         (NV, 'NVIDIA GeForce RTX 3080 Laptop GPU', '2560x1440'), (NV, 'NVIDIA GeForce RTX 4080 Laptop GPU', ''),
+        (NV, 'NVIDIA GeForce RTX 4070 Ti SUPER', ''), (NV, 'NVIDIA GeForce RTX 5070 Laptop GPU', '2560x1440'), (NV, 'NVIDIA GeForce RTX 5070 Ti Laptop GPU', ''),
         (AMD, 'AMD Radeon RX 6700M', '2560x1440'), (AMD, 'AMD Radeon RX 6700 XT', ''), (AMD, 'AMD Radeon RX 7900M', '')]],
     # AMD, also on Linux; Intel; NVIDIA's cards with NVK
     ((AMD, 'AMD Radeon RX 9070 XT', 0, 16 * GB, 16, 32), UHD, ('Ultra', '', 60)),
@@ -215,7 +219,7 @@ with tempfile.TemporaryDirectory() as directory:
                              capture_output=True, text=True).stdout.splitlines()
         for (card, _, want), line in zip(PCS, out):
             vendor, name, vram = card[0], card[1], card[3]
-            model = next((int(w.rstrip('M')) for w in name.split() if w.rstrip('M').isdigit()), 0)
+            model = next((int(w.rstrip('MS')) for w in name.split() if w.rstrip('MS').isdigit()), 0)
             slow = (vendor == NV and ('GTX ' in name or 'RTX ' in name and (model < 3000 or model % 100 < 60 or vram < 8 * GB))
                     or vendor == AMD and 'RX ' in name and (model < 6000 or model % 1000 < 600 or vram < 8 * GB))
             expect = 'Medium' if slow and want[0] in ('High', 'Ultra') else want[0]
@@ -504,6 +508,12 @@ with tempfile.TemporaryDirectory() as directory:
     for steps, size in (('2', (1920, 1440)), ('20', (2560, 1440))):
         start(had, display=(3840, 2160, 60), TEST_SCREEN=steps, **ultra)
         assert world == size and values(ini)['fps_target'] == '144', (steps, world, values(ini))
+    # ... and where the new shape has no size with as many lines it is the recommended one, not Native
+    slower = dict(TEST_GPU='AMD Radeon RX 6600')
+    start(release, display=(3840, 2400, 60), **slower)
+    assert world == (2560, 1600), world
+    start(ini.read_text(), display=(3840, 2400, 165), TEST_SCREEN='1', **slower)
+    assert world == (1920, 1080), world
     # a file with 16:9 at Native there is asked: it draws more than the recommended size
     assert start('fullscreen = 1\naspect = original\nresolution = match\nfps60 = 1\naniso16 = 1\n', display=(3840, 2400, 60), **gtx)[:2] == (1, 0)
 

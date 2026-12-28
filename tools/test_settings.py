@@ -77,7 +77,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert f'video_recommended = {saved}\n' in text and text.count('video_recommended_note = 1\n') == note, (lines, note)
             count += 1
     # ... and what was taken for which display (video_recommended_for) comes back as it was, a damaged line doesn't
-    for line, kept in [('1920x1080 0x0 60 High', True), ('3840x2160 1920x1080 165 Ultra 5', True), ('1920x1080', False), ('1920x1080 0x0 0 100 60 High', False), ('?', False)]:
+    for line, kept in [('1920x1080 60 High', True), ('3840x2160 165 Ultra 3', True), ('1920x1080', False), ('1920x1080 0x0 60 High', False), ('?', False)]:
         ini.write_text(f'fullscreen = 1\nfullscreen_from_play = 1\nvideo_recommended = done\nvideo_recommended_for = {line}\n')
         subprocess.run([str(exe), 'video', '2', '0'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
         text = ini.read_text()

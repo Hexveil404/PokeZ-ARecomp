@@ -248,12 +248,12 @@ with tempfile.TemporaryDirectory() as directory:
     assert [drawn(x)[1] for x in got] == [2160, 2160], got
     count += 2
 
-    # the recommendation sets its own Output resolution, a usual size (here 1600x900, for a slow card), at Render scale 100%
+    # the recommendation takes Output resolution back to Native, at Render scale 100%
     start = 'resolution = 50%\nrender = 1920x1080 125 50%\n'
     got = run(start, display(tv), 'draw', 'recommend', 'draw', 'save')
-    assert drawn(got[0]) == (2400, 1350) and drawn(got[1]) == (1600, 900) and saved()['render'] == '1600x900 100 50%', (got, saved())
-    # ... which stays drawn when it is no longer the recommended one, though the display's list ends at half its height
-    got = run(ini.read_text(), display(tv), 'draw', 'sizes', 'res 0 0', 'sizes', 'res 1600 901', 'draw')
+    assert drawn(got[0]) == (2400, 1350) and drawn(got[1]) == (3840, 2160) and saved()['render'] == 'native 100 match', (got, saved())
+    # a usual size in the file is drawn, though the display's list ends at half its height
+    got = run('resolution = 50%\nrender = 1600x900 100 50%\n', display(tv), 'draw', 'sizes', 'res 0 0', 'sizes', 'res 1600 901', 'draw')
     assert drawn(got[0]) == (1600, 900) and drawn(got[3]) == (3840, 2160), got
     assert got[1:3] == ['3840x2160 2560x1440 1920x1080 1600x900', '3840x2160 2560x1440 1920x1080'], got
     count += 1
@@ -350,10 +350,10 @@ with tempfile.TemporaryDirectory() as directory:
     # ... and with FSR behind it that is what runs
     got = run('resolution = match\n' + dlss + 'temporal_aa = fsr3\ntemporal_aa_render = 50\n', display(tv), 'known', 'norun', 'shown')
     assert got[0].split()[2:4] == ['1920', '1080'], got
-    # the recommended picture (1600x900 here) is drawn already? In the window and in full screen: tools/test_video_recommend.py
+    # the recommended picture (Native) is drawn already? In the window and in full screen: tools/test_video_recommend.py
     # has more
-    for wnd, commands, same in [(None, [], '1'), ((1280, 720), [], '1'), (None, ['scale 75'], '0'), (None, ['res 0 0'], '0'),
-                                ((1280, 720), ['res 0 0'], '0'), ((1600, 900), ['res 0 0'], '0')]:
+    for wnd, commands, same in [(None, [], '1'), ((1280, 720), [], '1'), (None, ['scale 75'], '0'), (None, ['res 1920 1080'], '0'),
+                                ((1280, 720), ['res 1920 1080'], '0'), ((1600, 900), ['res 1600 900'], '0')]:
         got = run('', display(tv), 'recommend', *([f'window {wnd[0]} {wnd[1]}'] if wnd else []), *commands, 'same')
         assert got == [same], (wnd, commands, got)
         count += 1

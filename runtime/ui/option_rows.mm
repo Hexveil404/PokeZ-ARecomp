@@ -268,8 +268,8 @@ void opt_note(const char *text) {
     if (g_last_first) g_note_first = text;
 }
 
-bool opt_toggle(const char *label, bool *v, bool def, const char *desc) {
-    if (!row(label, *v ? UI_TR("On", "Ligado") : UI_TR("Off", "Desligado"), *v != def, desc)) return false;  // (any step flips it)
+bool opt_toggle(const char *label, bool *v, bool def, const char *desc, const char *on) {
+    if (!row(label, *v ? on ? on : UI_TR("On", "Ligado") : UI_TR("Off", "Desligado"), *v != def, desc)) return false;  // (any step flips it)
     *v = !*v;
     return true;
 }
@@ -302,14 +302,17 @@ bool opt_slider(const char *label, float *v, float lo, float hi, float step, flo
 }
 
 bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const char *fmt, const char *desc,
-             const char *lo_name) {
+             const char *lo_name, const char *zero_name, const char *hi_name) {
     char buf[48];
     if (lo_name && *v == lo) snprintf(buf, sizeof buf, "%s", lo_name);
+    else if (zero_name && *v == 0) snprintf(buf, sizeof buf, "%s", zero_name);
+    else if (hi_name && *v == hi) snprintf(buf, sizeof buf, "%s", hi_name);
     else snprintf(buf, sizeof buf, fmt, *v);
     char ends[2][48];
     snprintf(ends[0], sizeof ends[0], fmt, lo), snprintf(ends[1], sizeof ends[1], fmt, hi);
     float vw = fmaxf(ImGui::CalcTextSize(ends[0]).x, ImGui::CalcTextSize(ends[1]).x);
-    if (lo_name) vw = fmaxf(vw, ImGui::CalcTextSize(lo_name).x);
+    for (const char *name : {lo_name, zero_name, hi_name})
+        if (name) vw = fmaxf(vw, ImGui::CalcTextSize(name).x);
     int s = row(label, buf, *v != def, desc, true, true, false, vw);
     if (!s) return false;
     int d = s == 2 ? step : s * step * (g_held && hi - lo > 40 * step ? 10 : 1);

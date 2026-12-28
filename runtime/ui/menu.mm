@@ -48,6 +48,10 @@ extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 #include "../nvn/vulkan/vk_framegen.h"  // (vk_fg_state, vk_fg_rates: frame generation)
 #include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
+extern "C" unsigned vk_present_modes(bool in_game);  // device.c: V-Sync's choices
+extern "C" int vk_present_runs(bool in_game);  // ... and the one that runs
+extern "C" double vk_display_hz(void);
+extern "C" double vk_fg_game_rate(double hz, bool waits);  // fg_present.c
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
 extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulkan 1.2 GPUs (the Graphics card row)
 #endif
@@ -55,6 +59,9 @@ extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulk
 extern "C" {
 #include "../hle.h"
 #include "../settings.h"
+#ifndef __APPLE__
+#include "../nvn/vulkan/present_rules.h"
+#endif
 #include "../bugrec.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
 #include "menu.h"
@@ -572,10 +579,17 @@ extern "C" bool menu_la_rows(void) { return menu_la_tabs; }  // (runtime/ui/cont
 extern "C" void renderer_get_scale(float *sx, float *sy);
 extern "C" int input_pad_family(void);  // runtime/hle/input.c
 extern "C" double output_scale_dynamic_factor(void);
+extern "C" double output_scale_dynamic_share(void);
+extern "C" double output_scale_dynamic_target_fps(void);
+extern "C" bool za_uncapped(void);  // (hle/framepace.c)
+extern "C" uint64_t za_frame_period(void);
+extern "C" volatile uint32_t g_display_any_mhz __attribute__((weak));  // (vulkan/device.c)
 extern "C" bool output_scale_handheld(void);
 extern "C" void output_scale_size(double *w, double *h);
+extern "C" double output_scale_lowest(double lines, bool up, int pct);
 #ifndef __APPLE__
 extern "C" bool vk_taa_upscaling(void);
+extern "C" double vk_dlaa_least_share(void);
 #endif
 
 #ifndef __APPLE__
@@ -919,15 +933,65 @@ static void row_gpu(bool in_game, bool la) {
 #endif
 }
 
+static void row_vsync(bool in_game, bool la) {
+    (void)in_game, (void)la;
+#ifndef __APPLE__
+    {   // V-Sync (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once. Only what the card offers is listed
+        static const int order[] = {VSYNC_OFF, VSYNC_ON, VSYNC_FAST};
+        const char *const names[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("Fast", "Rápido")};
+        const unsigned offered = vk_present_modes(in_game);
+        const int runs = vk_present_runs(in_game);
+        const char *list[3], *running = "";
+        int of[3], n = 0, cur = 0, def = 0;
+        for (int i = 0; i < 3; i++) {
+            const int mode = present_want(order[i]);
+            if (!(offered >> mode & 1)) continue;
+            if (mode == runs) cur = n, running = names[i];
+            if (mode == present_pick(offered, PM_MAILBOX)) def = n;
+            of[n] = order[i], list[n++] = order[i] == VSYNC_FAST ? TR("Fast (default)", "Rápido (padrão)") : names[i];
+        }
+        if (opt_choice("V-Sync", &cur, list, n, def,
+                       TR("Whether finished frames wait for your display. On shows every frame in turn. Fast shows the "
+                          "newest frame at each refresh and keeps the game at full speed while Windows is busy, for "
+                          "example with screen recording. Off shows each frame at once, for the least delay, but the "
+                          "picture can tear. Try On if the game sometimes stutters for a few seconds while the counter "
+                          "still shows 60 FPS. With G-SYNC or FreeSync, Fast is the better choice with frame generation, "
+                          "because the game then stays a little under the display's refresh rate by itself; with On it "
+                          "runs at exactly that rate.",
+                          "Se os quadros prontos esperam a tela. Ligado mostra todos os quadros, um de cada vez. Rápido "
+                          "mostra o quadro mais novo a cada atualização e mantém o jogo na velocidade total enquanto o "
+                          "Windows está ocupado, por exemplo gravando a tela. Desligado mostra cada quadro na hora, com "
+                          "o menor atraso, mas a imagem pode rasgar. Experimente Ligado se o jogo às vezes engasgar por "
+                          "alguns segundos com o contador ainda em 60 FPS. Com G-SYNC ou FreeSync, Rápido é a melhor "
+                          "escolha com geração de quadros, porque aí o jogo fica sozinho um pouco abaixo da taxa da "
+                          "tela; com Ligado ele roda exatamente nessa taxa.")))
+            g_settings.vsync = of[cur];
+        else if (runs != present_want(g_settings.vsync)) {
+            static char note[200];
+            snprintf(note, sizeof note,
+                     offered >> present_want(g_settings.vsync) & 1
+                         ? TR("%s runs instead of your saved choice for now (details in the log). The choice stays saved.",
+                              "%s roda no lugar da sua escolha salva por enquanto (detalhes no log). A escolha continua salva.")
+                         : TR("This graphics card doesn't offer your saved choice here, so %s runs. The choice stays saved.",
+                              "Esta placa de vídeo não oferece aqui a sua escolha salva, então roda %s. A escolha continua salva."),
+                     running);
+            opt_note(note);
+        }
+    }
+#endif
+}
+
 static void row_aspect(bool in_game, bool la) {
     (void)in_game, (void)la;
     {
-        const char *aspects[] = {TR("Auto", "Auto"), "4:3", "16:10", "16:9", "21:9"};
-        static const int order[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
-        int pick = 0;
-        for (int i = 0; i < 5; i++) if (order[i] == g_settings.aspect) pick = i;
+        static const char *const ratio[] = {"Auto", "16:9", "4:3", "16:10", "21:9"};  // (ASPECT_*)
+        // (those the display reports a size for, and the one in use)
+        const char *aspects[5];
+        int order[5], pick = 0;
+        const int n = settings_aspect_rows(order, &pick);
+        for (int i = 0; i < n; i++) aspects[i] = ratio[order[i]];
         // (Pokémon Z-A: with its camera hook - runtime/hle/widescreen.c -, else always 16:9)
-        if (opt_choice(TR("Aspect ratio", "Proporção"), &pick, aspects, 5, 0,
+        if (opt_choice(TR("Aspect ratio", "Proporção"), &pick, aspects, n, 0,
                        TR("The shape of the picture. Auto fills your display or window without black bars: a wider one "
                           "shows more at the sides, a taller one more above and below. The other choices keep their own "
                           "shape and add black bars where it doesn't fit. 16:9 is the original game's shape.",
@@ -937,18 +1001,10 @@ static void row_aspect(bool in_game, bool la) {
                           "original.")))
             g_settings.aspect = order[pick];
     }
-    if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
-    if (!la)  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
-        opt_int(TR("HUD width", "Largura do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
-                TR("How far the minimap, your party and the other corners of the HUD move out to the edges when the "
-                   "picture isn't 16:9. 16:9 leaves them where the original game has them, 100% moves them all the way "
-                   "out. Menus always stay in the middle.\n"
-                   "CPU: none. GPU: none.",
-                   "O quanto o minimapa, a equipe e os outros cantos do HUD vão até as bordas quando a imagem não é "
-                   "16:9. 16:9 deixa tudo onde o jogo original coloca, 100% leva até a borda. Os menus ficam sempre "
-                   "no meio.\n"
-                   "CPU: nenhum. GPU: nenhum."),
-                "16:9");
+}
+
+static void row_field_of_view(bool in_game, bool la) {
+    (void)in_game;
     if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
         ImGui::BeginDisabled(widescreen_no_camera());
         opt_int(TR("Field of view", "Campo de visão"), &g_settings.fov, 60, 110, 2, FOV_GAME, "%d°",
@@ -960,6 +1016,24 @@ static void row_aspect(bool in_game, bool la) {
         ImGui::EndDisabled();
         if (widescreen_no_camera())
             opt_note(TR("Not available with this version of the game.", "Não disponível com esta versão do jogo."));
+    }
+}
+
+// (right after Aspect ratio: it has no effect while the picture is 16:9)
+static void row_hud_position(bool in_game, bool la) {
+    (void)in_game;
+    if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
+    if (!la) {  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
+        opt_int(TR("HUD position", "Posição do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
+                TR("Where the minimap, your party and the other corners of the HUD sit when the picture isn't 16:9. "
+                   "Original leaves them where the game puts them, Screen edges moves them all the way out, and the "
+                   "percentages are in between. Menus always stay in the middle.\n"
+                   "CPU: none. GPU: none.",
+                   "Onde ficam o minimapa, a equipe e os outros cantos do HUD quando a imagem não é 16:9. Original deixa "
+                   "tudo onde o jogo coloca, Bordas da tela leva até a borda, e as porcentagens ficam no meio do caminho. "
+                   "Os menus ficam sempre no meio.\n"
+                   "CPU: nenhum. GPU: nenhum."),
+                NULL, TR("Original", "Original"), TR("Screen edges", "Bordas da tela"));
     }
 }
 
@@ -977,11 +1051,13 @@ static void row_fullscreen(bool in_game, bool la) {
 static void row_show_fps(bool in_game, bool la) {
     (void)in_game, (void)la;
     opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
-               TR("Shows the frames per second (FPS) in the top right corner.",
-                  "Mostra os quadros por segundo (FPS) no canto superior direito."));
+               TR("Shows the frames per second (FPS) in the top right corner. With dynamic resolution, also how large the "
+                  "game is drawn at the moment.",
+                  "Mostra os quadros por segundo (FPS) no canto superior direito. Com a resolução dinâmica, também o tamanho em "
+                  "que o jogo é desenhado no momento."));
 }
 
-static void row_frame_rate(bool in_game, bool la) {
+static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two rows below it that older versions have
     (void)in_game, (void)la;
     {   // Pokémon Z-A's frame rate (runtime/hle/framepace.c za_fps_target): applies from the next frame. fps60 goes along
         // for the game versions that only have 30 and 60 (1.0.0, 2.0.0), as do the two rows after it, shown in those only.
@@ -999,22 +1075,22 @@ static void row_frame_rate(bool in_game, bool la) {
             static const int fps_two[] = {30, 60};
             const char *rates_two[] = {rates[0], rates[4]};
             if (two) fr = g_settings.fps60;
-            if (opt_choice(TR("Frame limit", "Limite de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
+            if (!old && opt_choice(TR("Frame limit", "Limite de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
                            TR("The most frames per second (FPS) the game may draw. Higher looks smoother and makes the "
                               "CPU and GPU work harder. With fewer FPS the game keeps its normal speed down to 30 and "
-                              "slows down below that, as on the Switch. With Frame pacing on Smooth, it never goes "
+                              "slows down below that, as on the Switch. With V-Sync On, it never goes "
                               "above your display's refresh rate. Before game version 2.0.2 there are only 30 and 60.",
                               "O máximo de quadros por segundo (FPS) que o jogo pode desenhar. Mais alto fica mais "
                               "fluido e exige mais da CPU e da GPU. Com menos FPS o jogo mantém a velocidade normal "
-                              "até 30 e fica mais lento abaixo disso, como no Switch. Com Ritmo dos quadros em "
-                              "Suave, nunca passa da taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
+                              "até 30 e fica mais lento abaixo disso, como no Switch. Com V-Sync "
+                              "Ligado, nunca passa da taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
                               "só têm 30 e 60."))) {
                 int n = two ? fps_two[fr] : fps[fr];
                 g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
             }
-            if (two && g_settings.fps60 && g_fps60_fell_back)
+            if (!old && two && g_settings.fps60 && g_fps60_fell_back)
                 opt_note(TR("Running at 30 FPS: this PC didn't keep 60 FPS.", "Rodando a 30 FPS: este PC não segurou 60 FPS."));
-            if (two) {
+            if (old && two) {
                 bool fall = !g_settings.fps60_lock;
                 ImGui::BeginDisabled(!g_settings.fps60);
                 if (opt_toggle(TR("Drop to 30 FPS when needed", "Cair para 30 FPS quando preciso"), &fall, false,
@@ -1041,6 +1117,9 @@ static void row_frame_rate(bool in_game, bool la) {
         }
     }
 }
+
+static void row_frame_rate(bool in_game, bool la) { rows_frame_rate(in_game, la, false); }
+static void rows_old_frame_rate(bool in_game, bool la) { rows_frame_rate(in_game, la, true); }
 
 static void row_smooth_anim(bool in_game, bool la) {
     (void)in_game, (void)la;
@@ -1200,54 +1279,35 @@ static void rows_hdr(bool in_game, bool la) {
                               "with HDR turned on in Windows (Settings > System > Display > Use HDR).",
                               "Deixa o céu, o sol, as luzes e o neon mais claros que o branco normal. Precisa de uma "
                               "tela HDR com o HDR ligado no Windows (Configurações > Sistema > Tela > Usar HDR)."));
-        if (g_settings.hdr) {  // (its own rows only with it on, below it)
-            static const int peaks[] = {400, 600, 800, 1000, 1500}, papers[] = {100, 150, 200, 250, 300};
-            static const char *const peak_names[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"};
-            static const char *const paper_names[] = {"100 nits", "150 nits", "200 nits", "250 nits", "300 nits"};
-            int pk = 0, pw = 0;
-            for (int i = 0; i < 5; i++) {
-                if (abs(peaks[i] - g_settings.hdr_peak) < abs(peaks[pk] - g_settings.hdr_peak)) pk = i;
-                if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
-            }
-            if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
-                           TR("How bright the brightest spots get. Set it to your display's peak brightness or a little "
-                              "below. The display's HDR rating tells you: DisplayHDR 600 means 600 nits.\n"
-                              "CPU: none. GPU: none.",
-                              "O quão claros ficam os pontos mais claros. Use o brilho máximo da sua tela ou um "
-                              "pouco menos. A classificação HDR da tela diz qual é: DisplayHDR 600 significa 600 "
-                              "nits.\n"
-                              "CPU: nenhum. GPU: nenhum.")))
-                g_settings.hdr_peak = peaks[pk];
-            if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
-                           TR("How bright white is in the HUD, in menus and in the normal parts of the picture (\"paper "
-                              "white\"). Raise it if the game looks too dark, lower it if menus are too bright.\n"
-                              "CPU: none. GPU: none.",
-                              "O quão claro é o branco no HUD, nos menus e nas partes normais da imagem (\"branco de "
-                              "papel\"). Aumente se o jogo parecer escuro, diminua se os menus estiverem claros "
-                              "demais.\n"
-                              "CPU: nenhum. GPU: nenhum.")))
-                g_settings.hdr_paper = papers[pw];
+        // (its own rows: there with it off too, greyed out, so the rows below stay where they are)
+        static const int peaks[] = {400, 600, 800, 1000, 1500}, papers[] = {100, 150, 200, 250, 300};
+        static const char *const peak_names[] = {"400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits"};
+        static const char *const paper_names[] = {"100 nits", "150 nits", "200 nits", "250 nits", "300 nits"};
+        int pk = 0, pw = 0;
+        for (int i = 0; i < 5; i++) {
+            if (abs(peaks[i] - g_settings.hdr_peak) < abs(peaks[pk] - g_settings.hdr_peak)) pk = i;
+            if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
         }
-    }
-#endif
-}
-
-static void row_pacing(bool in_game, bool la) {
-    (void)in_game, (void)la;
-#ifndef __APPLE__
-    {   // Frame pacing (runtime/nvn/vulkan/device.c present_mode): a new swapchain at once
-        int fp = g_settings.present_fifo ? 1 : 0;
-        const char *fps_[] = {TR("Standard", "Padrão"), TR("Smooth", "Suave")};
-        if (opt_choice(TR("Frame pacing", "Ritmo dos quadros"), &fp, fps_, 2, 0,
-                       TR("How finished frames reach your display. Standard shows the newest frame at each refresh and "
-                          "keeps the game at full speed while Windows is busy, for example with screen recording. "
-                          "Smooth shows every frame in turn. Try Smooth if the game sometimes stutters for a few "
-                          "seconds while the counter still shows 60 FPS.",
-                          "Como os quadros prontos chegam à tela. Padrão mostra o quadro mais novo a cada "
-                          "atualização e mantém o jogo na velocidade total enquanto o Windows está ocupado, por "
-                          "exemplo gravando a tela. Suave mostra todos os quadros, um de cada vez. Experimente Suave "
-                          "se o jogo às vezes engasgar por alguns segundos com o contador ainda em 60 FPS.")))
-            g_settings.present_fifo = fp == 1;
+        if (!g_settings.hdr) opt_disable_next();
+        if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
+                       TR("How bright the brightest spots get. Set it to your display's peak brightness or a little "
+                          "below. The display's HDR rating tells you: DisplayHDR 600 means 600 nits.\n"
+                          "CPU: none. GPU: none.",
+                          "O quão claros ficam os pontos mais claros. Use o brilho máximo da sua tela ou um "
+                          "pouco menos. A classificação HDR da tela diz qual é: DisplayHDR 600 significa 600 "
+                          "nits.\n"
+                          "CPU: nenhum. GPU: nenhum.")))
+            g_settings.hdr_peak = peaks[pk];
+        if (!g_settings.hdr) opt_disable_next();
+        if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
+                       TR("How bright white is in the HUD, in menus and in the normal parts of the picture (\"paper "
+                          "white\"). Raise it if the game looks too dark, lower it if menus are too bright.\n"
+                          "CPU: none. GPU: none.",
+                          "O quão claro é o branco no HUD, nos menus e nas partes normais da imagem (\"branco de "
+                          "papel\"). Aumente se o jogo parecer escuro, diminua se os menus estiverem claros "
+                          "demais.\n"
+                          "CPU: nenhum. GPU: nenhum.")))
+            g_settings.hdr_paper = papers[pw];
     }
 #endif
 }
@@ -1288,11 +1348,13 @@ static void rows_frame_gen(bool in_game, bool la) {
         if (st != FG_READY) opt_disable_next();
         if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, most, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
 #ifndef __APPLE__
-        if (m && st == FG_READY && (nvidia_offered() || g_settings.fg_engine == FG_ENGINE_DLSS)) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file
-            const bool dlss = vk_fg_dlss(m + 1) && !(vk_fg_n() == m + 1 && vk_fg_engine_now() == FG_ENGINE_BUILTIN);
+        if (nvidia_offered() || g_settings.fg_engine == FG_ENGINE_DLSS) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file
+            const bool on = m && st == FG_READY;
+            const bool dlss = vk_fg_dlss(on ? m + 1 : 2) && !(on && vk_fg_n() == m + 1 && vk_fg_engine_now() == FG_ENGINE_BUILTIN);
             const char *engines[] = {dlss ? TR("Auto (DLSS)", "Auto (DLSS)") : TR("Auto (built-in)", "Auto (embutido)"), "NVIDIA DLSS",
                                      TR("Built-in", "Embutido")};
             int e = g_settings.fg_engine;
+            if (!on) opt_disable_next();
             if (opt_choice(TR("Frame generation engine", "Motor da geração de quadros"), &e, engines, 3, 0, TR("What makes the generated frames. NVIDIA DLSS: a little cleaner in motion, on RTX 40 cards and newer. "
                               "Built-in: works on every graphics card. Auto: DLSS where it can run.\nCPU: low. GPU: medium with DLSS, "
                               "low with the built-in one.",
@@ -1301,7 +1363,8 @@ static void rows_frame_gen(bool in_game, bool la) {
                               "com DLSS, baixo com o embutido.")))
                 g_settings.fg_engine = e;
             char note[300];
-            if (e != FG_ENGINE_BUILTIN && !vk_dlssg_most()) dlssg_note(e == FG_ENGINE_DLSS);
+            if (!on) ;
+            else if (e != FG_ENGINE_BUILTIN && !vk_dlssg_most()) dlssg_note(e == FG_ENGINE_DLSS);
             else if (e == FG_ENGINE_AUTO && m > vk_dlssg_most()) {
                 snprintf(note, sizeof note, TR("DLSS makes %dx at most on this card, so the built-in engine makes the %dx.",
                                                "O DLSS faz no máximo %dx nesta placa, então o motor embutido faz os %dx."), vk_dlssg_most() + 1, m + 1);
@@ -1311,7 +1374,7 @@ static void rows_frame_gen(bool in_game, bool la) {
                                                "O DLSS faz no máximo %dx nesta placa. Para mais, escolha Auto ou Embutido."), vk_dlssg_most() + 1);
                 opt_note(note);
             }
-            if (e != FG_ENGINE_BUILTIN && vk_dlssg_most() >= m && !dlss)
+            if (on && e != FG_ENGINE_BUILTIN && vk_dlssg_most() >= m && !dlss)
                 opt_note(TR("Right now the built-in engine makes the frames: DLSS needs the game drawn at a fixed size, so not with Dynamic "
                             "resolution or in handheld mode.",
                             "No momento o motor embutido gera os quadros: o DLSS precisa do jogo desenhado em tamanho fixo, então não com a "
@@ -1366,12 +1429,12 @@ static void row_game_drs(bool in_game, bool la) {
             if (opt_choice(TR("Game's dynamic resolution", "Res. dinâmica do jogo"), &dr, drs, 2, 0,
                            TR("Lets the game lower its own resolution when it thinks the GPU is busy, as on the Switch. "
                               "On a PC it does so almost all the time, down to about 55%, and the picture gets blurry. "
-                              "Off: always the full resolution. To adapt the picture to your GPU, set "
-                              "Resolution to Dynamic instead.",
+                              "Off: always the full resolution. To adapt the picture to your GPU, turn "
+                              "Dynamic resolution on instead.",
                               "Deixa o jogo baixar a própria resolução quando acha que a GPU está ocupada, como no "
                               "Switch. Num PC ele faz isso quase o tempo todo, até uns 55%, e a imagem fica borrada. "
-                              "Desligada: sempre a resolução cheia. Para adaptar a imagem à sua GPU, ponha a "
-                              "Resolução em Dinâmica.")))
+                              "Desligada: sempre a resolução cheia. Para adaptar a imagem à sua GPU, ligue a "
+                              "Resolução dinâmica.")))
                 g_settings.game_drs = dr == 1;
         }
     }
@@ -1437,16 +1500,16 @@ static void rows_hd_pack(bool in_game, bool la) {
     }
 }
 
-#include "menu_video.h"  // (Resolution, Upscaling, View distance and the graphics preset)
+#include "menu_video.h"  // (Resolution, Upscaling, Render scale, View distance and the graphics preset)
 
 static void row_smaa(bool in_game, bool la) {
     (void)in_game, (void)la;
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
                TR("Smooths jagged edges in the finished picture. SMAA only touches the edges, so textures stay sharp. "
-                  "It helps most at a low Resolution. You don't need it with DLSS, DLAA or FSR 2 and newer.",
+                  "It helps most at a low Output resolution or Render scale. You don't need it with DLSS, DLAA or FSR 2 and newer.",
                   "Suaviza as bordas serrilhadas da imagem pronta. O SMAA só mexe nas bordas, então as texturas "
-                  "continuam nítidas. Ajuda mais numa Resolução baixa. Não é necessário com DLSS, DLAA ou "
+                  "continuam nítidas. Ajuda mais com Resolução de saída ou Escala de renderização baixas. Não é necessário com DLSS, DLAA ou "
                   "FSR 2 e mais novos."));
 }
 
@@ -1756,12 +1819,18 @@ static void page_display(bool in_game, bool la) {
     row_fullscreen(in_game, la);
     row_resolution(in_game, la);
     row_aspect(in_game, la);
-    rows_hdr(in_game, la);
-    opt_section(TR("Performance", "Desempenho"));
+    row_hud_position(in_game, la);
+    row_vsync(in_game, la);
+    row_render_scale(in_game, la);
     rows_upscaling(in_game, la);
-    row_frame_rate(in_game, la);
+    row_upscaling_quality(in_game, la);
     rows_frame_gen(in_game, la);
     row_reflex(in_game, la);
+    row_frame_rate(in_game, la);
+    rows_old_frame_rate(in_game, la);
+    rows_dynamic(in_game, la);
+    rows_hdr(in_game, la);
+    row_field_of_view(in_game, la);
     row_show_fps(in_game, la);
 }
 static void page_graphics(bool in_game, bool la) {
@@ -1793,7 +1862,6 @@ static void page_advanced(bool in_game, bool la) {
 #ifndef __APPLE__
     if (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA) dlss_model_choice();
 #endif
-    row_pacing(in_game, la);
     row_smooth_anim(in_game, la);
     row_game_drs(in_game, la);
     opt_section(TR("HD texture pack", "Pacote de texturas HD"));
@@ -2190,6 +2258,9 @@ static const char *fps_text(char *out, size_t cap) {
 #endif
     if (shown > 0) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
     else snprintf(out, cap, "%.0f fps", game);
+    const double share = output_scale_dynamic_share();
+    const size_t n = strlen(out);
+    if (share > 0 && n < cap) snprintf(out + n, cap - n, TR(", drawn at %.0f%%", ", desenhado em %.0f%%"), share * 100);
     return out;
 }
 
@@ -2700,7 +2771,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            char ft[48];
+            char ft[64];
             if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %s | %s", tw, th, g_settings.show_fps ? fps_text(ft, sizeof ft) : "", rk);
         }
         ImDrawData *dd = ImGui::GetDrawData();
@@ -2758,7 +2829,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::SetNextWindowBgAlpha(0.5f);
         ImGui::Begin("##fps", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
-        char ft[48];
+        char ft[64];
         ImGui::TextUnformatted(fps_text(ft, sizeof ft));
         ImGui::End();
     }

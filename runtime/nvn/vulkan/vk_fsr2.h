@@ -20,6 +20,8 @@ typedef struct {
     uint32_t w, h, ow, oh, cw, ch;
     float jx, jy, dt_ms, near_z, fov_y, sharpness;
     bool reset;
+    uint32_t iw, ih;  // the motion and mask images' own size (Dynamic: larger than what they hold)
+    bool dynamic;     // the render size follows the load: no feature for each one
     int slot;  // (DLAA) which DLSS feature - history: 0 the scene's, 1 / 2 the clothing screen's character (exec.c pv_resolve)
 } VkFsr2Frame;
 

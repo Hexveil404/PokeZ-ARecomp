@@ -163,9 +163,9 @@ bool vk_fsr4_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     d.header.type = FFX_API_DISPATCH_DESC_TYPE_UPSCALE;
     d.commandList = (void *)cmd;
     const uint32_t rd = FFX_API_RESOURCE_STATE_GENERIC_READ;
-    d.color = res(f->color, f->color_format, f->w, f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
+    d.color = res(f->color, f->color_format, f->dynamic ? f->cw : f->w, f->dynamic ? f->ch : f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
     d.depth = (FfxApiResource){};  // (see the header: a real R32 colour copy can replace this later)
-    d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
+    d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->iw, f->ih, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
     d.reactive = (FfxApiResource){};  // (the provider ignores it; FSR 2/3 use it on fallback)
     d.output = res(f->out, f->out_format, f->ow, f->oh, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
     d.jitterOffset = {f->jx, f->jy};

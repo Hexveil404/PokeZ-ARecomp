@@ -17,6 +17,7 @@
 #include "../../rt.h"
 #include "../../settings.h"
 #include "../../dll_check.h"
+#include "../output_scale.h"
 
 #if defined(_WIN32) || defined(__linux__)
 #ifdef _WIN32
@@ -37,8 +38,10 @@ typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
 #ifdef _WIN32
+#define DLSS_THERE (!dll_check("nvngx_dlss.dll"))
 #define DLSSG_THERE (!dll_check("nvngx_dlssg.dll"))
 #else
+#define DLSS_THERE vk_dlaa_file_there(DLSS_SO)
 #define DLSSG_THERE vk_dlaa_file_there(DLSSG_SO)
 #endif
 #define NGX_APP 231313132ull  // (the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id)
@@ -95,6 +98,7 @@ typedef NgxResult (*PFN_DestroyParams)(NgxParam *);
 typedef NgxResult (*PFN_Create)(VkCommandBuffer, int feature, NgxParam *, NgxHandle **);
 typedef NgxResult (*PFN_Evaluate)(VkCommandBuffer, const NgxHandle *, const NgxParam *, void *callback);
 typedef NgxResult (*PFN_Release)(NgxHandle *);
+typedef NgxResult (*PFN_Sizes)(NgxParam *);  // ("DLSSOptimalSettingsCallback" in the capability parameters)
 
 static struct {
 #ifdef _WIN32
@@ -121,6 +125,7 @@ static struct {
     unsigned model[3]; // (the preset it was made with)
     int bad[3];        // (failures in a row)
     unsigned key;      // (the settings they came with: vk_taa_settings_key)
+    bool moving[3];    // (made for Dynamic)
     uint64_t used[3];  // (the submission number the feature's last evaluation went into)
     // Features left behind by a size change, released once the GPU is done with the submission that last used them
     // (#400 #408: released at once, after a vkDeviceWaitIdle, the previous frames' evaluations - recorded, but still in
@@ -131,6 +136,8 @@ static struct {
     int why;         // (vk_dlaa_why)
     unsigned why_code;
     bool driver_old;
+    PFN_Sizes sizes;
+    struct { uint32_t ow, oh, w, h, mw, mh; int mode; } dyn;  // Dynamic at that output: its mode, the least and the largest size
 } N;
 
 static struct {  // DLSS Frame Generation (vk_dlssg_record)
@@ -141,6 +148,7 @@ static struct {  // DLSS Frame Generation (vk_dlssg_record)
     NgxParam *params;
     NgxHandle *feat;
     uint32_t w, h, rw, rh;
+    bool moving;         // made for Dynamic
     uint64_t at, used;   // the frame of its last evaluation, the submission that went into
 } G;
 
@@ -488,6 +496,8 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     if (NGX_OK(N.caps(&caps)) && caps) {
         p_geti(caps, "SuperSampling.Available", &avail);
         p_geti(caps, "SuperSampling.NeedsUpdatedDriver", &driver);
+        void *v = NULL;
+        if (p_getp(caps, "DLSSOptimalSettingsCallback", &v)) N.sizes = (PFN_Sizes)v;
     }
     if (vk_dlssg_wanted()) dlssg_init(caps);
     if (!vk_dlaa_wanted()) return;
@@ -513,6 +523,7 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
 }
 
 extern unsigned vk_taa_settings_key(void);
+extern double vk_taa_top_share(void);  // (exec.c)
 extern bool vk_upscale_fail_test(void);
 extern uint64_t vk_frame_counter(void);
 
@@ -525,6 +536,7 @@ bool vk_dlaa_available(void) {
     return vk_dlaa_wanted() && N.available && !N.failed;
 }
 bool vk_dlaa_stopped(void) { return N.available && N.failed; }
+bool vk_dlss_there(void) { return DLSS_THERE; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) {
     *code = N.why_code, *driver_old = N.driver_old;
     return N.why;
@@ -541,6 +553,39 @@ void vk_dlaa_idle(bool scene) {
         if (N.feat[i] && (!scene || (i && N.at[i] + 600 < vk_frame_counter()))) retire(i);
     if (G.feat && G.at + 600 < vk_frame_counter()) retire_handle(G.feat, G.used), G.feat = NULL;
     reap();
+}
+
+// Dynamic resolution: the mode that takes the widest range of sizes at this output, asked of DLSS once for each output
+// size, and that range. Without an answer: half the output to all of it
+static void dynamic_range(uint32_t ow, uint32_t oh) {
+    if (N.dyn.ow == ow && N.dyn.oh == oh) return;
+    N.dyn.ow = ow, N.dyn.oh = oh, N.dyn.mode = NGX_PERFQ_MAXQUALITY;
+    N.dyn.w = (ow + 1) / 2, N.dyn.h = (oh + 1) / 2, N.dyn.mw = ow, N.dyn.mh = oh;
+    if (!N.params && !NGX_OK(N.alloc_params(&N.params))) { N.params = NULL; return; }
+    static const struct { int q; const char *name; } modes[] = {{NGX_PERFQ_MAXQUALITY, "Quality"}, {NGX_PERFQ_BALANCED, "Balanced"}, {NGX_PERFQ_MAXPERF, "Performance"},
+                                                                {NGX_PERFQ_ULTRAPERF, "Ultra Performance"}, {NGX_PERFQ_DLAA, "DLAA"}};
+    NgxParam *p = N.params;
+    bool have = false;
+    for (int i = 0; N.sizes && i < 5; i++) {
+        unsigned v[6] = {0};
+        static const char *const name[6] = {"OutWidth", "OutHeight", "DLSS.Get.Dynamic.Min.Render.Width", "DLSS.Get.Dynamic.Min.Render.Height",
+                                            "DLSS.Get.Dynamic.Max.Render.Width", "DLSS.Get.Dynamic.Max.Render.Height"};
+        for (int k = 0; k < 6; k++) p_setu(p, name[k], 0);
+        p_setu(p, "Width", ow), p_setu(p, "Height", oh), p_seti(p, "PerfQualityValue", modes[i].q), p_seti(p, "RTXValue", 0);
+        const NgxResult r = N.sizes(p);
+        for (int k = 0; k < 6; k++) p_getu(p, name[k], &v[k]);
+        LOG("[dlaa] DLSS %s at %ux%u: %ux%u, from %ux%u to %ux%u (%08x)\n", modes[i].name, ow, oh, v[0], v[1], v[2], v[3], v[4], v[5], (unsigned)r);
+        if (!NGX_OK(r) || !v[2] || !v[3] || v[4] <= v[2] || v[5] <= v[3] || v[4] > ow || v[5] > oh) continue;
+        if (have && (float)(v[4] - v[2]) <= (float)(N.dyn.mw - N.dyn.w) * 1.01f) continue;  // (the first of those as wide)
+        have = true, N.dyn.mode = modes[i].q, N.dyn.w = v[2], N.dyn.h = v[3], N.dyn.mw = v[4], N.dyn.mh = v[5];
+    }
+}
+double vk_dlaa_least_share(void) {
+    double w, h;
+    output_scale_size(&w, &h);
+    if (!N.available || w < 100 || h < 100) return 0.5;
+    if (fabs(w - N.dyn.ow) > 4 || fabs(h - N.dyn.oh) > 4) dynamic_range((uint32_t)lround(w), (uint32_t)lround(h));  // (a pixel off in handheld mode)
+    return fmax((double)N.dyn.w / N.dyn.ow, (double)N.dyn.h / N.dyn.oh);
 }
 
 static NgxResourceVK res_image(VkImageView v, VkImage img, VkFormat f, uint32_t w, uint32_t h, VkImageAspectFlags a, bool rw) {
@@ -578,12 +623,18 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     const char *pe = getenv("LARECOMP_DLAA_PRESET");
     unsigned pr = pe ? (unsigned)atoi(pe) : (unsigned)g_settings.dlss_model;
     if (N.feat[sl] && N.model[sl] != pr) retire(sl);
-    if (N.feat[sl] && (N.fw[sl] != f->w || N.fh[sl] != f->h || N.fow[sl] != f->ow || N.foh[sl] != f->oh)) retire(sl);  // (another size: a new feature)
+    // (Dynamic: one feature for the largest size, each frame's own handed over below. NVIDIA's guide asks for it so: a size
+    // over the one it was made for makes it take new memory in the middle of a frame)
+    const bool dynamic = f->dynamic && !sl;
+    if (dynamic) dynamic_range(f->ow, f->oh);
+    const uint32_t cw = dynamic ? N.dyn.mw : f->w, ch = dynamic ? N.dyn.mh : f->h;
+    if (N.feat[sl] && N.moving[sl] != dynamic) retire(sl);
+    if (N.feat[sl] && (N.fw[sl] != cw || N.fh[sl] != ch || N.fow[sl] != f->ow || N.foh[sl] != f->oh)) retire(sl);  // (another size: a new feature)
     if (!N.feat[sl]) {
         p_setu(p, "CreationNodeMask", 1);
         p_setu(p, "VisibilityNodeMask", 1);
-        p_setu(p, "Width", f->w);
-        p_setu(p, "Height", f->h);
+        p_setu(p, "Width", cw);
+        p_setu(p, "Height", ch);
         p_setu(p, "OutWidth", f->ow);
         p_setu(p, "OutHeight", f->oh);
         p_seti(p, "DLSS.Feature.Create.Flags", NGX_FLAG_MV_LOWRES | NGX_FLAG_DEPTH_INVERTED);
@@ -597,7 +648,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
         // size. Below it (F1 > Upscaler NVIDIA DLSS: exec.c vk_taa_render_share) DLSS upscales, in the mode whose share
         // of the output is nearest: Quality 67%, Balanced 58%, Performance 50%, Ultra Performance 33%
         float share = f->ow ? (float)f->w / f->ow : 1;
-        int mode = f->w >= f->ow ? NGX_PERFQ_DLAA : share > 0.625f ? NGX_PERFQ_MAXQUALITY
+        int mode = dynamic ? N.dyn.mode : f->w >= f->ow ? NGX_PERFQ_DLAA : share > 0.625f ? NGX_PERFQ_MAXQUALITY
                                                   : share > 0.54f  ? NGX_PERFQ_BALANCED
                                                   : share > 0.42f  ? NGX_PERFQ_MAXPERF : NGX_PERFQ_ULTRAPERF;
         p_seti(p, "PerfQualityValue", mode);
@@ -613,10 +664,10 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
             }
             LOG("[dlaa] this DLSS has no DLAA quality value: Max Quality at the scene's size\n");
         }
-        N.model[sl] = pr, N.fw[sl] = f->w, N.fh[sl] = f->h, N.fow[sl] = f->ow, N.foh[sl] = f->oh;
+        N.model[sl] = pr, N.moving[sl] = dynamic, N.fw[sl] = cw, N.fh[sl] = ch, N.fow[sl] = f->ow, N.foh[sl] = f->oh;
         reset = true;
         if (sl) LOG("[dlaa] DLSS feature %d (clothing screen's character) created at %ux%u\n", sl, f->w, f->h);
-        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u (preset %c, %s)\n", f->w, f->h, f->ow, f->oh, pr ? 'A' + (int)pr - 1 : '0',
+        else LOG("[dlaa] DLSS feature created at %ux%u -> %ux%u%s (preset %c, %s)\n", cw, ch, f->ow, f->oh, dynamic ? ", Dynamic" : "", pr ? 'A' + (int)pr - 1 : '0',
                  mode == NGX_PERFQ_DLAA ? "DLAA" : mode == NGX_PERFQ_MAXQUALITY ? "DLSS Quality"
                  : mode == NGX_PERFQ_BALANCED ? "DLSS Balanced" : mode == NGX_PERFQ_MAXPERF ? "DLSS Performance"
                  : "DLSS Ultra Performance");
@@ -625,7 +676,7 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
     NgxResourceVK rc = res_image(f->color_view, f->color, f->color_format, f->cw, f->ch, VK_IMAGE_ASPECT_COLOR_BIT, false);
     NgxResourceVK ro = res_image(f->out_view, f->out, f->out_format, f->ow, f->oh, VK_IMAGE_ASPECT_COLOR_BIT, true);
     NgxResourceVK rz = res_image(f->depth_view, f->depth, f->depth_format, f->cw, f->ch, VK_IMAGE_ASPECT_DEPTH_BIT, false);
-    NgxResourceVK rm = res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK rm = res_image(f->mv_view, f->mv, VK_FORMAT_R16G16_SFLOAT, f->iw, f->ih, VK_IMAGE_ASPECT_COLOR_BIT, false);
     // LARECOMP_DLAA_JX / _JY = -1: the jitter handed over the other way on that axis (test)
     static float sx = 0, sy = 0;
     if (!sx) {
@@ -706,7 +757,11 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
     if (!G.params && !NGX_OK(N.alloc_params(&G.params))) return dlssg_fail("parameter allocation", 0);
     NgxParam *p = G.params;
     reap();
-    if (G.feat && (G.w != f->w || G.h != f->h || G.rw != f->rw || G.rh != f->rh)) retire_handle(G.feat, G.used), G.feat = NULL;
+    // (Dynamic: the depth's and motion's size changes from frame to frame, within images that stay. NVIDIA's guide: a fixed
+    // internal size, about the middle of what is drawn, that changes with F1's settings only)
+    const double mid = f->dynamic ? (vk_taa_top_share() + output_scale_lowest(f->h, true, g_settings.dyn_lowest)) / 2 : 1;
+    const uint32_t rw = f->dynamic ? (uint32_t)(f->w * mid) & ~1u : f->rw, rh = f->dynamic ? (uint32_t)(f->h * mid) & ~1u : f->rh;
+    if (G.feat && (G.w != f->w || G.h != f->h || G.rw != rw || G.rh != rh || G.moving != f->dynamic)) retire_handle(G.feat, G.used), G.feat = NULL;
     bool first = !G.feat || f->reset || G.at + 1 != f->frame;
     if (!G.feat) {
         p_setu(p, "CreationNodeMask", 1);
@@ -716,16 +771,16 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
         p_setu(p, "DLSSG.Width", f->w);
         p_setu(p, "DLSSG.Height", f->h);
         p_setu(p, "DLSSG.BackbufferFormat", (unsigned)VK_FORMAT_R8G8B8A8_UNORM);
-        p_setu(p, "DLSSG.InternalWidth", f->rw);  // (the depth's and the motion's)
-        p_setu(p, "DLSSG.InternalHeight", f->rh);
-        p_setu(p, "DLSSG.DynamicResolution", 0);
+        p_setu(p, "DLSSG.InternalWidth", rw);  // (the depth's and the motion's)
+        p_setu(p, "DLSSG.InternalHeight", rh);
+        p_setu(p, "DLSSG.DynamicResolution", f->dynamic);
         NgxResult r = N.create(cmd, NGX_FEATURE_FRAME_GENERATION, p, &G.feat);
         if (!NGX_OK(r) || !G.feat) {
             G.feat = NULL;
             return dlssg_fail("creation", r);
         }
-        G.w = f->w, G.h = f->h, G.rw = f->rw, G.rh = f->rh;
-        LOG("[dlssg] DLSS Frame Generation at %ux%u, depth and motion %ux%u\n", f->w, f->h, f->rw, f->rh);
+        G.w = f->w, G.h = f->h, G.rw = rw, G.rh = rh, G.moving = f->dynamic;
+        LOG("[dlssg] DLSS Frame Generation at %ux%u, depth and motion %ux%u%s\n", f->w, f->h, rw, rh, f->dynamic ? " (Dynamic)" : "");
     }
     // the camera out of its view x projection, whose clip x, y and w are the view's axes (x and y times the projection's
     // scales) and whose z is a + b / w: the view looks along +z
@@ -755,8 +810,8 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
     memcpy(c2p, f->to_prev, sizeof c2p), memcpy(p2c, f->to_cur, sizeof p2c);
     NgxResourceVK shown = res_image(f->shown.view, f->shown.image, VK_FORMAT_R8G8B8A8_UNORM, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
     NgxResourceVK hudless = res_image(f->hudless.view, f->hudless.image, VK_FORMAT_R8G8B8A8_UNORM, f->w, f->h, VK_IMAGE_ASPECT_COLOR_BIT, false);
-    NgxResourceVK depth = res_image(f->depth.view, f->depth.image, VK_FORMAT_R32_SFLOAT, f->rw, f->rh, VK_IMAGE_ASPECT_COLOR_BIT, false);
-    NgxResourceVK mv = res_image(f->mv.view, f->mv.image, VK_FORMAT_R16G16_SFLOAT, f->rw, f->rh, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK depth = res_image(f->depth.view, f->depth.image, VK_FORMAT_R32_SFLOAT, f->iw, f->ih, VK_IMAGE_ASPECT_COLOR_BIT, false);
+    NgxResourceVK mv = res_image(f->mv.view, f->mv.image, VK_FORMAT_R16G16_SFLOAT, f->iw, f->ih, VK_IMAGE_ASPECT_COLOR_BIT, false);
     p_setp(p, "DLSSG.Backbuffer", &shown);
     p_setp(p, "DLSSG.HUDLess", f->hudless.image ? &hudless : NULL);
     p_setp(p, "DLSSG.Depth", &depth);
@@ -834,10 +889,12 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
 bool vk_dlaa_available(void) { return false; }
 bool vk_dlaa_stopped(void) { return false; }
+bool vk_dlss_there(void) { return false; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_NOT_STARTED; }
 void vk_dlaa_drop(int sl) { (void)sl; }
 void vk_dlaa_idle(bool scene) { (void)scene; }
 bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) { (void)dev, (void)cmd, (void)f; return false; }
+double vk_dlaa_least_share(void) { return 0.5; }
 bool vk_dlssg_wanted(void) { return false; }
 int vk_dlssg_most(void) { return 0; }
 int vk_dlssg_card(void) { return 0; }

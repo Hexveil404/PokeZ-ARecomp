@@ -1146,7 +1146,17 @@ static VkSpan copy_dedupe(int slot, const void *data, uint64_t size, uint64_t al
 
 // Guest memory copied once per submission: draws binding the same range share the copy.
 #define GCOPY_TAB 4096
-static struct { uint64_t addr, size, seq; VkSpan span; uint64_t scanned; } gcopy[GCOPY_TAB];  // (scanned: heap size then, 0 not)
+// The entry is picked by the address alone, so the bind can already ask for it (gcopy_ahead): the table is 256 KB, and a
+// draw's lookups waited for memory (Steam Deck: 0.13 ms a frame of the render thread). A range that starts at the same
+// address and is no longer than the copy shares it too. One entry is one cache line.
+static struct {
+    uint64_t addr, size, seq;
+    VkSpan span;
+    uint64_t scanned;  // (heap size then, 0 not)
+    uint64_t pad;
+} __attribute__((aligned(64))) gcopy[GCOPY_TAB];
+static inline uint32_t gcopy_slot(uint64_t addr) { return (uint32_t)((addr * 0x9E3779B97F4A7C15ull) >> 52) & (GCOPY_TAB - 1); }
+static inline void gcopy_ahead(uint64_t addr) { __builtin_prefetch(&gcopy[gcopy_slot(addr)], 1); }
 static uint64_t gcopy_gen;  // bumped to drop every shared copy (guest memory written mid-list)
 static void guest_copy_flush(void) { gcopy_gen++; }
 // scan: (lazy heap chunks, a uniform buffer of a shader with global memory) the range is also scanned for heap
@@ -1155,13 +1165,14 @@ static void guest_copy_flush(void) { gcopy_gen++; }
 static bool gc_scan_needed(void);
 static uint64_t prof_scan_calls, prof_scan_bytes, prof_scan_skipped;  // (VK_PROF, lazy chunks) pointer scans
 static VkSpan guest_copy_ex(uint64_t addr, uint64_t size, bool scan) {
-    uint64_t seq = vk_pending_seq() + (gcopy_gen << 40), h = (addr * 0x9E3779B97F4A7C15ull) ^ (size * 0xC2B2AE3D27D4EB4Full);
-    uint32_t slot = (uint32_t)(h ^ (h >> 32)) & (GCOPY_TAB - 1);
-    bool hit = gcopy[slot].seq == seq && gcopy[slot].addr == addr && gcopy[slot].size == size;
+    uint64_t seq = vk_pending_seq() + (gcopy_gen << 40);
+    uint32_t slot = gcopy_slot(addr);
+    bool hit = gcopy[slot].seq == seq && gcopy[slot].addr == addr && gcopy[slot].size >= size;
     uint64_t heap = 0;
     if (scan) {
         heap = gmem_heap_size();
-        if ((!hit || gcopy[slot].scanned != heap) && gc_scan_needed()) gc_scan_pointers((const uint32_t *)(uintptr_t)addr, size);
+        if ((!hit || gcopy[slot].scanned != heap) && gc_scan_needed())
+            gc_scan_pointers((const uint32_t *)(uintptr_t)addr, hit ? gcopy[slot].size : size);  // (all of the copy: longer ranges share it)
         else prof_scan_skipped++;
     }
     if (hit) {
@@ -15056,8 +15067,11 @@ static void exec_list(uint64_t handle, int depth) {
             for (uint64_t i = 0; i < r->x[1] && r->x[0] + i < 16; i++) memcpy(&st.vbuf[r->x[0] + i], (uint8_t *)x + i * 16, 16);
             break;
         case CMD_BIND_UNIFORM_BUFFERS:
-            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 18 && r->x[0] < 6; i++)
-                memcpy(&st.ubuf[r->x[0]][r->x[1] + i], (uint8_t *)x + i * 16, 16);
+            for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 18 && r->x[0] < 6; i++) {
+                Range *u = &st.ubuf[r->x[0]][r->x[1] + i];
+                memcpy(u, (uint8_t *)x + i * 16, 16);
+                gcopy_ahead(u->addr);
+            }
             break;
         case CMD_BIND_STORAGE_BUFFERS:
             for (uint64_t i = 0; i < r->x[2] && r->x[1] + i < 16 && r->x[0] < 6; i++)

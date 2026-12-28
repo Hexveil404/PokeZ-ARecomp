@@ -7273,6 +7273,18 @@ static void shadow_slot_check(int stage, const ShaderTexture *st_, int i, uint64
     *view = vk_dummy_depth_view(st_->type);
 }
 
+// Is this draw only laid over the lit scene - blended into it, tested against its depth but not in it? Glows, sparks, the
+// green walls round Pokémon Z-A's wild zones. The upscaler knows no motion or depth of such a thing, so it can't settle what
+// is finer than its pixels there: with the mip bias the rest of the scene gets (device.c), the walls' thin lines jumped
+// from frame to frame. These draws' textures are read without it. LARECOMP_OVERLAY_BIAS=1: with it, as before
+static bool drawn_over(void) {
+    static int keep = -1;
+    if (keep < 0) keep = ENV("LARECOMP_OVERLAY_BIAS") && atoi(ENV("LARECOMP_OVERLAY_BIAS"));
+    if (keep || (st.color_state[0] & 0xFF) != 1 || !st.rt.color[0] || !st.rt.depth || !st.ds[0] || st.ds[1]) return false;
+    int f = st.rt.color[0]->format;
+    return f == 0x3F || f == 0x29;  // (the lit scene's: R11G11B10F, RGBA16F; not a decal in the G-buffer)
+}
+
 // F1 > Shadow sharpness for a shadow map drawn bigger: how many times narrower than the game's its blur is (1 to the
 // map's own scale)
 static float shadow_narrow(const TexBackend *b) {
@@ -7360,7 +7372,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (h && st.spool && tsc < (uint32_t)st.spool->count) {
         NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
-        smp = st_->stencil || st_->sint ? vk_sampler_nearest(sd) : vk_sampler(sd);  // (integer texels: unfiltered)
+        smp = st_->stencil || st_->sint ? vk_sampler_nearest(sd) : stage == 1 && drawn_over() ? vk_sampler_plain(sd) : vk_sampler(sd);  // (integer texels: unfiltered)
     }
     {   // (debug) LARECOMP_CS_DUMMY_TEX=<compute code hex>: that compute shader samples 1x1 black textures
         static uint64_t dummy_cs = ~0ull;

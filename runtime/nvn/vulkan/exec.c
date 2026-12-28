@@ -3172,7 +3172,8 @@ static bool draw_writes_depth(void) {
 static bool depth_can_stay(void) {
     static int on = -1;
     if (on < 0) on = g_vkc.api >= VK_API_VERSION_1_3 && !g_vk.dozen && !(ENV("LARECOMP_VK_DEPTH_IN_PLACE") && !atoi(ENV("LARECOMP_VK_DEPTH_IN_PLACE")));
-    return on && !draw_writes_depth();
+    const TexBackend *b = st.rt.depth->backend;  // (one layer: of several, one may be cleared before the pass that draws it)
+    return on && b && b->layers == 1 && !draw_writes_depth();
 }
 
 static int rt_kind(uint32_t f) {

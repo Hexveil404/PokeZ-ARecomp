@@ -13,18 +13,6 @@ static const VideoPc k_deck = {.game = 1,  // (2.0.2: the longer distances)
                                .w = 1280, .h = 800, .hz = 90};
 
 int main(int argc, char **argv) {
-    if (argc == 3 && !strcmp(argv[1], "people")) {  // how many people and Pokémon are shown at once
-        settings_load();
-        assert(g_settings.people_limit == atoi(argv[2]));
-        settings_deck_enter();  // (the Steam Deck preset on any PC: 20)
-        assert(g_settings.people_limit == 20 && settings_deck_matches());
-        g_settings.people_limit = 25;
-        assert(!settings_deck_matches());
-        g_settings.people_limit = atoi(argv[2]);
-        settings_deck_leave();
-        settings_save();
-        return 0;
-    }
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
         settings_load();
         assert(g_settings.upscaler_auto);
@@ -46,6 +34,18 @@ int main(int argc, char **argv) {
         return 0;
     }
     // A Steam Deck's recommended settings, as the GPU's setup asks for them (<case>: what the file says before)
+    if (argc == 3 && !strcmp(argv[1], "people")) {  // how many people and Pokémon are shown at once
+        settings_load();
+        assert(g_settings.people_limit == atoi(argv[2]));
+        settings_deck_enter();  // (the Steam Deck preset on any PC: 20)
+        assert(g_settings.people_limit == 20 && settings_deck_matches());
+        g_settings.people_limit = 25;
+        assert(!settings_deck_matches());
+        g_settings.people_limit = atoi(argv[2]);
+        settings_deck_leave();
+        settings_save();
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "deck")) {
         const bool lcd = !strcmp(argv[2], "lcd");
         settings_load();

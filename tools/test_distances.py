@@ -1,4 +1,4 @@
-"""F1 > City detail distance on the city's blocks (runtime/hle/distances.c) with made-up groups (tools/test_distances.c)."""
+"""F1 > Loading distance on the city's blocks (runtime/hle/distances.c) with made-up groups (tools/test_distances.c)."""
 import os
 from pathlib import Path
 import shlex

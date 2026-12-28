@@ -790,7 +790,8 @@ void settings_load(void) {
     bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
-    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false, people_key = false;
+    bool people_key = false;  // (people_limit)
+    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];

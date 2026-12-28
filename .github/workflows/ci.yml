@@ -104,7 +104,7 @@ jobs:
         run: python3 tools/test_first_step.py
       - name: Appear and loading distance, draw distance (made-up scene files)
         run: python3 tools/test_pop_in.py
-      - name: City detail distance on the city's blocks (made-up groups)
+      - name: Loading distance on the city's blocks (made-up groups)
         run: python3 tools/test_distances.py
       - name: Frame generation (rates, pacing, camera cuts)
         run: python3 tools/test_framegen.py

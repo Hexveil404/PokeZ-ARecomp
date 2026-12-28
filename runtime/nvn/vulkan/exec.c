@@ -9501,8 +9501,8 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_size[0], (unsigned long long)xfb_addr[1], (unsigned long long)xfb_size[1],
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
+    for (; xfb_on && xw_more; xw_more &= xw_more - 1) draw_(r, indexed), xw_draw = __builtin_ctz(xw_more);  // (once for each of its memory pieces)
     draw_(r, indexed);
-    for (; xfb_on && xw_more; xw_more &= xw_more - 1) xw_draw = __builtin_ctz(xw_more), draw_(r, indexed);
     // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
     // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
     if ((g_vk.hdr || vk_fg_n() > 1) && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&

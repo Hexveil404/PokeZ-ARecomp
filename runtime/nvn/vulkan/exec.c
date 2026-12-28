@@ -505,6 +505,7 @@ static void begin_cb(VkCommandBuffer *cb, bool *begun) {
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...);
 static void ia_refresh(VkCommandBuffer cb);  // (the GPU-filled indirect parameters' private records, below)
 static bool ia_fresh(void);
+static void ia_cpu_wrote(uint64_t a, uint64_t n);  // (for every write of the render thread's to guest memory)
 VkCommandBuffer vk_cmd(void) {
     Sub *s = sub();
     if (!s->main_begun) {

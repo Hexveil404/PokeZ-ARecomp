@@ -134,6 +134,24 @@ with tempfile.TemporaryDirectory() as directory:
             assert whole == ('1.5x' if profile == 'Ultra' else '1x'), case
     count = len(PCS)
 
+    # before 2.0.2, and while the version isn't known: v0.1.34's cards alone get 60 (RTX 30xx xx60+ 8 GB, RX 6600+)
+    for game in ('-1', '0'):
+        out = subprocess.run([str(exe), 'pick'], input=lines, env=dict(env, TEST_GAME=game), check=True,
+                             capture_output=True, text=True).stdout.splitlines()
+        for (card, _, _, want), line in zip(PCS, out):
+            vendor, name, vram = card[0], card[1], card[3]
+            model = next((int(w) for w in name.split() if w.isdigit()), 0)
+            slow = (vendor == NV and ('GTX ' in name or 'RTX ' in name and (model < 3000 or model % 100 < 60 or vram < 8 * GB))
+                    or vendor == AMD and 'RX ' in name and (model < 6000 or model % 1000 < 600 or vram < 8 * GB))
+            expect = 'Medium' if slow and want[0] in ('High', 'Ultra') else want[0]
+            assert line.split('|')[0] == expect, (game, name, line, expect)
+        count += len(out)
+    for build, is_202 in [('b1f12fd919eae86a', '1'), ('7222e13ecf6adb32', '0'), ('8a1c86c437394b69', '0'),
+                          ('0123456789abcdef', '0'), ('0', '0')]:
+        out = subprocess.run([str(exe), 'build', build], env=env, check=True, capture_output=True, text=True).stdout
+        assert out.strip() == is_202, (build, out)
+        count += 1
+
     # the frame limit on game versions that know 30 and 60 only
     out = subprocess.run([str(exe), 'fps'], env=env, check=True, capture_output=True, text=True).stdout.splitlines()
     assert out == ['30 30 30', '40 30 30', '45 30 30', '50 30 30', '60 60 60', '72 60 60', '120 60 60'], out
@@ -174,6 +192,18 @@ with tempfile.TemporaryDirectory() as directory:
                                  ('auto', (1440, 2560, 60), (1440, 810)), ('original', (1440, 2560, 60), (1440, 810))]:
         rec, same, got, real = start(old + f'video_recommended = done\naspect = {aspect}\n', display=display)
         assert real == box, (aspect, display, real)
+    # a first start before the game is there: v0.1.34's 30 FPS for an RTX 2060, and 60 once it turns out to be 2.0.2
+    slow = dict(display=(1920, 1080, 60), TEST_GPU='NVIDIA GeForce RTX 2060')
+    for any_rate, fps60, waits in [(-1, '0', True), (0, '0', False), (1, '1', False)]:
+        rec, same, got, _ = start(release, any_rate, **slow)
+        assert rec == 2 and got['fps60'] == fps60 and ('video_recommended_wait' in got) == waits, (any_rate, got)
+    # ... at the next start too, but never over what the player changed meanwhile
+    start(release, -1, **slow)
+    rec, same, got, _ = start(ini.read_text(), 1, **slow)
+    assert got['fps60'] == '1' and 'video_recommended_wait' not in got, got
+    rec, same, got, _ = start(release, 1, TEST_MINE='1', **slow)
+    assert got['fps60'] == '0' and got['resolution'] == '75%', got
+
     # a player who answered: nothing changes, not a byte
     for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
         rec, same, *_ = start(answered)

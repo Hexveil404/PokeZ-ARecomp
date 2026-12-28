@@ -365,6 +365,56 @@ with tempfile.TemporaryDirectory() as directory:
                  had.replace('video_recommended_for = 2560x1600 1920x1200', 'video_recommended_for = 2560x1600')):
         start(text, display=tv, **radeon)
         assert ini.read_text() == text
+    # What the player changed is theirs from then on, also where another display's recommendation has that very value: on all later
+    # displays, back and forth, until they take a recommendation again. The rest goes on following the display
+    size, up = ['resolution', 'render'], ['upscaler', 'dlss_render', 'temporal_aa', 'temporal_aa_render', 'antialias']
+    by = lambda **profile: lambda display: dict(LARECOMP_VIDEO_PROFILE=profile['tv' if display == tv else 'other'])
+    ultra, amd, high = (lambda display: dict()), (lambda display: radeon), (lambda display: dict(LARECOMP_VIDEO_PROFILE='high'))
+    for pc, here, there, changes, kept in [
+            (ultra, laptop, tv, {'fps_target': '0'}, ['fps60', 'fps_target']), (amd, laptop, tv, {'fps_target': '0'}, ['fps60', 'fps_target']),
+            (ultra, tv, laptop, {'fps_target': '165'}, ['fps60', 'fps_target']),
+            (amd, tv, fhd, {'render': 'native 100 match', 'resolution': 'match'}, size + up),
+            (high, laptop, tv, {'dlss_render': '50'}, size + up),
+            (by(tv='light', other='medium'), fhd, tv, {'aniso16': '0'}, ['aniso16']), (by(tv='light', other='medium'), tv, fhd, {'aniso16': '1'}, ['aniso16']),
+            (by(tv='medium', other='high'), fhd, tv, {'antialias': 'smaa'}, ['antialias']), (by(tv='high', other='medium'), fhd, tv, {'antialias': 'off'}, ['antialias'])]:
+        fresh = {d: pictures(start(release, display=d, **pc(d))[2]) for d in (fhd, laptop, qhd, tv, deck)}
+        def left(got, d, but=()):  # (without what isn't in use: DLSS's quality without DLSS)
+            unused = [k for k, on in [('dlss_render', fresh[d]['upscaler'] == 'dlss'), ('temporal_aa_render', fresh[d]['temporal_aa'] == 'fsr3')] if not on]
+            return {k: v for k, v in pictures(got).items() if k not in [*but, *unused] and not (k == 'output_resolution' and 'render' in but)}
+        for late in (1, -1):
+            for way in ([there, here], [there, here, there, here], [there, qhd, here, deck, there, laptop, tv, fhd, here]):
+                start(release, display=here, **pc(here))
+                text = ini.read_text()
+                for key, value in changes.items():
+                    assert fresh[here][key] != value, (here, key)
+                    text = re.sub(f'(?m)^{key} = .*$', f'{key} = {value}', text)
+                mine = {k: values(ini)[k] for k in kept} | {k: v for k, v in changes.items() if k in kept}
+                assert all(fresh[there][k] == v for k, v in changes.items()), (there, changes)
+                for d in way:
+                    got = start(text, late, display=d, **pc(d))[2]
+                    assert {k: got[k] for k in kept} == mine and left(got, d, kept) == left(fresh[d], d, kept), (here, way, d, late, changes, got)
+                    text = ini.read_text()
+                # (taken again: all of it follows the display again. SMAA switched off stays off where nothing is upscaled: no word
+                # about it in what was taken)
+                off = ['antialias'] if changes == {'antialias': 'off'} else []
+                got = start(text, late, display=here, TEST_SCREEN='u', **pc(here))[2]
+                for d in (here, there, qhd, here):
+                    got = start(ini.read_text(), late, display=d, **pc(d))[2]
+                    assert left(got, d, off) == left(fresh[d], d, off) and (len(got['video_recommended_for'].split()) == 6 or off), (here, way, d, late, changes, got)
+    # (a new shape is no new size: F1 > Aspect ratio makes 1440x1080 of the 1920x1080 taken at 4K. It still follows the display)
+    in_shape = {d: pictures(start(release.replace('aspect = unlocked', 'aspect = 4:3'), display=d, **radeon)[2]) for d in (tv, fhd)}
+    start(release, display=tv, **radeon)
+    assert values(ini)['render'].startswith('1920x1080 '), values(ini)
+    assert start(ini.read_text(), display=tv, TEST_SCREEN='2', **radeon)[2]['render'].startswith('1440x1080 ')
+    for d in (fhd, tv, fhd):
+        assert pictures(start(ini.read_text(), display=d, **radeon)[2]) == in_shape[d], (d, values(ini), in_shape[d])
+    # (... but a size of their own stays one)
+    start(release, display=tv, **radeon)
+    text = ini.read_text().replace('render = 1920x1080 100 50%', 'render = 1280x720 100 25%').replace('resolution = 50%', 'resolution = 25%')
+    start(text, display=tv, TEST_SCREEN='2', **radeon)
+    for d in (fhd, tv, fhd, tv):
+        assert start(ini.read_text(), display=d, **radeon)[2]['render'].startswith('960x720 '), (d, values(ini))
+
     # ... on game versions before 2.0.2, also when the start learns the version late
     for late in (0, -1):
         start(release, 0, display=fhd, TEST_GPU='NVIDIA GeForce RTX 2060')
@@ -409,6 +459,23 @@ with tempfile.TemporaryDirectory() as directory:
                     assert (got['render'].split()[:2], got['antialias']) == (had['render'].split()[:2], had['antialias']), (pc, here, there, got)
                     if display == there:
                         assert (got['fps_target'], got['aniso16']) == (fresh['fps_target'], fresh['aniso16']), (pc, here, there, got)
+    # ... also where the other display's recommendation is the very one that was taken: back and forth, until they say yes again
+    for pc, here, there in [(dict(), laptop, (2560, 1440, 165)), (dict(dlss=0), laptop, (2560, 1440, 165)),
+                            (dict(LARECOMP_VIDEO_PROFILE='high'), fhd, (1366, 768, 60)), (dict(LARECOMP_VIDEO_PROFILE='medium'), fhd, deck)]:
+        there_too, taken = [start(release, display=d, **pc)[2]['video_recommended_for'].split()[1:] for d in (there, here)]
+        assert there_too == taken and len(taken) == 5, (pc, there_too, taken)
+        taken_here, edges = ini.read_text(), values(ini)['antialias']
+        for quality, dynamic in [(100, 0), (77, 0), (50, 0), (59, 1)]:
+            for late in (1, -1):
+                text = with_xess(taken_here, quality, dynamic)
+                for d in (there, here, there, here):
+                    rec, same, got, _ = start(text, late, display=d, **pc)
+                    text = ini.read_text()
+                    assert rec == 2 and same == 0 and got['xess_render'] == str(quality) and got['resolution_dynamic'] == str(dynamic), (pc, d, late, got)
+                    assert (got['temporal_aa'], got['upscaler'], got['antialias']) == ('xess', 'fsr1', edges), (pc, d, late, got)
+                    assert got['video_recommended_for'] == '%dx%d ' % d[:2] + ' '.join(taken) + ' 1', (pc, d, late, got)  # (1: the picture is theirs)
+                got = start(text, late, display=here, TEST_SCREEN='u', **pc)[2]
+                assert got['temporal_aa'] != 'xess' and got['xess_render'] == str(quality) and len(got['video_recommended_for'].split()) == 6, (pc, late, got)
 
     # F1 > Aspect ratio: Output resolution keeps its lines in the new shape, or Native would be drawn - and F1's row goes by that
     shapes = {'auto': 0, 'original': 1, '4:3': 2, '16:10': 3, '21:9': 4}

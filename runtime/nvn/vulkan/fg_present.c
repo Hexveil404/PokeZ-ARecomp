@@ -38,6 +38,7 @@
 #include "vk_dlaa.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
+#include "vrr.h"
 
 extern volatile uint32_t g_display_any_mhz;  // (device.c ui_run: the display's rate, waited for or not)
 extern volatile uint32_t g_display_mhz;      // (framepace.c: ... 0 when the frames don't wait for it)
@@ -93,8 +94,7 @@ bool vk_fg_stale(void) { return vk_fg_want() != vk_fg_n(); }
 uint64_t vk_fg_period(void) {
     int n = vk_fg_n();
     if (n < 2 || g_display_any_mhz < 1000) return 0;
-    double p = shown_time(n);  // (as it is, not a whole number of frames a second: 59 for 59.94 would repeat a frame every second)
-    return !g_display_mhz && p > 33333334 ? 33333334 : (uint64_t)ceil(p);
+    return vrr_period(g_display_any_mhz / 1000.0, n, g_display_mhz != 0, vrr_state());
 }
 
 // (F1's start screen, on a display of hz) The game's frames a second that vk_fg_period will come to; 0: no limit

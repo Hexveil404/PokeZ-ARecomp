@@ -1,6 +1,6 @@
 """Frame generation: which counts a display has room for and the frame rate they leave the game (fg_present.c vk_fg_most,
-vk_fg_period), when its frames are shown (batch_start) for games at the cap, below it, uneven and after a load, and the
-camera's jumps (exec.c vk_camera_cut). No GPU, no game data.
+vk_fg_period), also with a variable, a fixed and an unknown refresh rate (vrr.h), when its frames are shown (batch_start) for
+games at the cap, below it, uneven and after a load, and the camera's jumps (exec.c vk_camera_cut). No GPU, no game data.
 
 Then the wait for a window image (device.c acquire_image, framepace.c za_pace_wait): one that isn't free, and the lock.
 And what the built-in engine carries to a made frame (framegen_glsl.h fg_carry and fg_near, run as C++): the nearest is kept,
@@ -21,6 +21,7 @@ device = (ROOT / 'runtime/nvn/vulkan/device.c').read_text(encoding='utf-8')
 execc = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
 engine = (ROOT / 'runtime/nvn/vulkan/framegen.c').read_text(encoding='utf-8')
 glsl = (ROOT / 'runtime/nvn/vulkan/framegen_glsl.h').read_text(encoding='utf-8')
+vrr = (ROOT / 'runtime/nvn/vulkan/vrr.h').read_text(encoding='utf-8').replace('#pragma once', '')
 
 
 def cut(s, start, end):
@@ -48,8 +49,10 @@ harness = r'''
 #include <stdlib.h>
 #include <string.h>
 enum { FG_MAX = 4 };
+''' + vrr + r'''
 static uint32_t g_display_any_mhz, g_display_mhz;
-static int fg_n = 1, fixed;
+static int fg_n = 1, fixed, vrr_is;
+int vrr_state(void) { return vrr_is; }
 static uint64_t cap;
 static int vk_fg_n(void) { return fg_n; }
 static int za_fps_fixed(void) { return fixed; }
@@ -88,6 +91,112 @@ static void play(const char *what, double cap_ms, double ms, double jitter, doub
     printf("%s: shown every %.2f ms, off by %.2f at most, %.2f on average; waits %.2f ms\n", what, ms / n, worst, sum / k, delay / 200);
     assert(worst <= worst_ok && sum / k <= mean_ok);
     assert(delay / 200 < jitter * 2 + 1);  // (nothing kept back for good)
+}
+// V-Sync Fast, On and Off on a display with a variable rate, a fixed one and one that isn't known: which mode runs, how many
+// are shown for each of the game's frames when `want` are asked for, and the frames shown a second
+enum { FAST, ON, OFF };
+static bool waits;
+static double shown(int vsync, int vrr, uint32_t mhz, int want) {
+    int n = 1;
+    for (int again = 0; again < 3; again++) {  // (a new swapchain when the mode or the count changed: no more than two)
+        bool w = vsync == ON || vrr_fast_waits(vsync == FAST, want, vrr);
+        int m = most(mhz, w, 0);
+        m = m < want ? m : want;
+        assert(again < 2 || (w == waits && m == n));
+        waits = w, n = m;
+    }
+    vrr_is = vrr;
+    double r = rate(mhz, waits, n) * n;
+    vrr_is = VRR_UNKNOWN;
+    return r;
+}
+static int hear(VrrHeard *v, int said, int times) { int is = v->is; while (times--) is = vrr_hear(v, said, true, false); return is; }
+static void display_kinds(void) {
+    static const int hz[] = {60, 90, 120, 144, 165, 240};
+    static const double under[] = {59, 87.75, 116, 138.24, 157.4375, 224};
+    for (int i = 0; i < 6; i++)
+        for (int want = 2; want <= 4; want++) {
+            const uint32_t mhz = hz[i] * 1000;
+            const int fast = most(mhz, false, 0) < want ? most(mhz, false, 0) : want, on = most(mhz, true, 0) < want ? most(mhz, true, 0) : want;
+            const double low = fast * 30 > under[i] ? hz[i] : under[i];  // (60 Hz: the game's 30 go before the margin)
+            assert(fabs(shown(FAST, VRR_ON, mhz, want) - low) < .01 && !waits);
+            assert(fabs(shown(FAST, VRR_FIXED, mhz, want) - hz[i]) < .01 && waits);
+            assert(fabs(shown(FAST, VRR_UNKNOWN, mhz, want) - low) < .01 && !waits);
+            assert(fabs(shown(ON, VRR_ON, mhz, want) - (on * 30 > under[i] ? hz[i] : under[i])) < .01 && waits);
+            assert(fabs(shown(ON, VRR_FIXED, mhz, want) - hz[i]) < .01 && waits && fabs(shown(ON, VRR_UNKNOWN, mhz, want) - hz[i]) < .01);
+            for (int v = VRR_UNKNOWN; v <= VRR_ON; v++) assert(fabs(shown(OFF, v, mhz, want) - low) < .01 && !waits);
+            printf("%d Hz, %dx: Fast %.1f with a variable rate (%dx), %.1f with a fixed one (%dx)\n", hz[i], want,
+                   shown(FAST, VRR_ON, mhz, want), fast, shown(FAST, VRR_FIXED, mhz, want), on);
+        }
+    for (uint32_t mhz = 59500; mhz < 500000; mhz += 10)  // waited for: never more than the display shows, nor the game under 30 for the margin
+        for (int n = most(mhz, true, 0); n > 1; n--) {
+            vrr_is = VRR_ON;
+            double r = rate(mhz, true, n), h = mhz / 1000.;
+            assert(r * n < h + 1e-3 && (r > 29.9999 || r * n > h - 1e-3));
+            vrr_is = VRR_UNKNOWN;
+        }
+    assert(!vrr_fast_waits(true, 1, VRR_FIXED));  // (frame generation off)
+
+    // AMD's FreeSync flags (supported, by the card, by the display), what it is switched on for, and the game over all of the display
+    for (int caps = 0; caps < 256; caps++)
+        for (int on = 0; on < 16; on++) {
+            const int c = caps & 7, whole = on >> 3, use = on & 7;
+            assert(vrr_freesync(caps, use, whole) == (c == 2 || (c == 7 && !use) ? VRR_FIXED : c == 7 && whole ? VRR_ON : VRR_UNKNOWN));
+        }
+    assert(vrr_freesync(-1, 7, true) == VRR_UNKNOWN && vrr_freesync(7, -1, true) == VRR_UNKNOWN);
+
+    VrrHeard v = {0};
+    assert(hear(&v, VRR_UNKNOWN, 1) == VRR_UNKNOWN && hear(&v, VRR_FIXED, 1) == VRR_UNKNOWN);
+    for (int i = 0; i < 9; i++) assert(vrr_hear(&v, VRR_FIXED, false, false) == VRR_UNKNOWN);  // (in the background)
+    assert(hear(&v, VRR_FIXED, 2) == VRR_UNKNOWN && hear(&v, VRR_FIXED, 1) == VRR_FIXED);
+    assert(hear(&v, VRR_UNKNOWN, 2) == VRR_FIXED && hear(&v, VRR_FIXED, 1) == VRR_FIXED);  // (one question failed)
+    assert(vrr_hear(&v, VRR_ON, false, false) == VRR_ON && hear(&v, VRR_FIXED, 2) == VRR_ON && hear(&v, VRR_ON, 1) == VRR_ON);
+    for (int was = VRR_FIXED; was <= VRR_ON; was++) {  // no answer any more: not known soon, and at once on another display
+        memset(&v, 0, sizeof v);
+        assert(hear(&v, was, 5) == was && hear(&v, VRR_UNKNOWN, 2) == was && hear(&v, VRR_UNKNOWN, 1) == VRR_UNKNOWN);
+        assert(hear(&v, was, 5) == was && vrr_hear(&v, VRR_UNKNOWN, true, true) == VRR_UNKNOWN);
+        memset(&v, 0, sizeof v);
+        assert(hear(&v, was, 5) == was && vrr_hear(&v, VRR_FIXED, true, true) == VRR_UNKNOWN && hear(&v, VRR_FIXED, 2) == VRR_FIXED);
+        assert(vrr_hear(&v, VRR_ON, true, true) == VRR_ON);
+    }
+    for (int kind = 0; kind < 12; kind++) {  // displays that go back and forth, for an hour: mostly not known then
+        int changes = 0, unknown = 0;  // (changes to and from fixed: each a new swapchain)
+        memset(&v, 0, sizeof v), srand(kind);
+        for (int t = 0, is = VRR_UNKNOWN, said = VRR_FIXED; t < 3600; t++) {
+            // (one that says fixed whenever the frames wait for it and variable when they don't, then by chance, then with three
+            // changes every five minutes or a little less or more)
+            said = !kind ? is == VRR_FIXED ? VRR_ON : VRR_FIXED : kind < 8 ? rand() % (1 + kind) ? said : rand() % 3
+                         : t / (290 + 10 * (kind - 8)) % 2 ? t % (290 + 10 * (kind - 8)) / 5 == 1 ? VRR_FIXED : VRR_ON
+                         : t % (290 + 10 * (kind - 8)) / 5 == 1 ? VRR_ON : VRR_FIXED;
+            int now = vrr_hear(&v, said, true, false);
+            changes += now != is && (now == VRR_FIXED || is == VRR_FIXED), unknown += now == VRR_UNKNOWN, is = now;
+        }
+        printf("a display that goes back and forth: %d changes in an hour, not known %d s of it\n", changes, unknown);
+        assert(changes > 3 && changes <= 16 && unknown > 2000);
+    }
+    memset(&v, 0, sizeof v);
+    for (int t = 0; t < 36000; t++)  // (a change every six minutes isn't back and forth)
+        assert(vrr_hear(&v, t / 360 % 2 ? VRR_ON : VRR_FIXED, true, false) == (t / 360 % 2 ? VRR_ON : VRR_FIXED) || t % 360 < 2);
+    memset(&v, 0, sizeof v);
+    for (int t = 0; t < 3600; t++)  // (nor is FreeSync, which is known in full screen only, for a player who switches to and fro)
+        assert(vrr_hear(&v, t / 20 % 2 ? VRR_UNKNOWN : VRR_ON, t / 20 % 2 == 0, false) == (t / 20 % 2 ? VRR_UNKNOWN : VRR_ON) || t % 20 < 2);
+
+    // Fast run as On on 165 Hz: the frames a second that were shown, how long the display held each, ms; given up after s seconds
+    static const struct { double fps, held; int s; } slow[] = {
+        {165, 5.9, 0},   // the display takes every frame, and the next one always waits for it
+        {165, 0, 0}, {100, .3, 0}, {60, .5, 0}, {8, 1, 0},  // the graphics card or the game's own limit is what is slow
+        {130, 7.5, 0},   // a little slower than its name
+        {82.5, 12, 3}, {21, 47, 3}, {4, 249, 4}, {.7, 1420, 4},  // a compositor that takes few
+    };
+    for (int i = 0; i < (int)(sizeof slow / sizeof *slow); i++) {
+        VrrHeld h = {0};
+        double t = 1e9, end = t + 60e9, step = 1e9 / slow[i].fps;
+        while (t < end && !vrr_held_up(&h, (uint64_t)t, (uint64_t)(slow[i].held * 1e6), 165)) t += step;
+        assert(slow[i].s ? fabs((t - 1e9) / 1e9 - slow[i].s) <= 1 : t >= end);
+    }
+    VrrHeld h = {0};  // two bad seconds (a window opens, Windows is busy for a moment) are none
+    for (double t = 1e9; t < 120e9; t += (uint64_t)(t / 1e9) % 4 < 2 ? 1e9 / 20 : 1e9 / 165)
+        assert(!vrr_held_up(&h, (uint64_t)t, (uint64_t)((uint64_t)(t / 1e9) % 4 < 2 ? 48e6 : 1e6), 165));
 }
 static void camera(float m[16], const float at[3], float turn) {  // a camera at `at`, turned around the vertical
     float s = sinf(turn), c = cosf(turn), r[3] = {c, 0, -s}, u[3] = {0, 1, 0}, f[3] = {s, 0, c};
@@ -143,6 +252,7 @@ int main(void) {
             }
     fg_n = 1;
     assert(!vk_fg_period());
+    display_kinds();
 
     play("60 fps at the cap, 2x", 16.666667, 16.666667, .5, 0, 2, 1.1, .3);
     play("60 fps at the cap, 4x", 16.666667, 16.666667, .5, 0, 4, 1.1, .2);
@@ -174,8 +284,8 @@ images = r'''
 #define WAITING_AT(i, x) x
 #define VK_NULL_HANDLE 0
 typedef int VkResult;
-enum { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_ERROR_DEVICE_LOST };
-static struct { int dev, swapchain; } g_vk;
+enum { VK_SUCCESS, VK_NOT_READY, VK_TIMEOUT, VK_ERROR_DEVICE_LOST, VK_SUBOPTIMAL_KHR };
+static struct { int dev, swapchain, sc_count; } g_vk = {0, 0, 8};
 static struct { uint32_t image; } cur_frame;
 static int acquire_sem[1], slot;
 uint64_t g_blocked_ns, g_vk_frame_waits[4];
@@ -187,6 +297,10 @@ static uint64_t za_frame_period(void) { return 16666667; }
 static int vk_fg_n(void) { return 3; }
 static bool vk_fg_lost(void) { return false; }
 static bool rq_stopping(void) { return false; }
+static void vrr_look(uint64_t now) {}
+static uint64_t no_image, images_got;
+static void vrr_no_image(uint64_t ns, int images) { assert(images == 8), no_image += ns; }
+static void vrr_image(void) { images_got++; }
 static void rq_watch(const char *w, uint32_t i) {}
 static void SDL_DelayNS(uint64_t ns) { now_ns += ns; }
 static void vk_rfx_lock(void) { if (now_ns < locked_until) now_ns = locked_until; }
@@ -205,9 +319,11 @@ static double frame(double lock, double image) {
 }
 static void waits(const char *what, double lock, double image, double takes, double then) {
     for (int i = 0; i < 5; i++) frame(0, 0);
+    no_image = images_got = 0;
     double a = frame(lock, image), b = frame(0, 0), c = frame(0, 0);
     printf("%s: frames of %.1f, %.1f and %.1f ms\n", what, a, b, c);
     assert(a > takes - .3 && a < takes + .3 && b > then - .1 && b < then + .1 && c > 16.6 && c < 16.7);
+    assert(images_got == 3 && no_image >= image * 1e6 && no_image < image * 1e6 + 300000);  // (vrr.c: is the display too slow)
 }
 int main(void) {
     setvbuf(stdout, NULL, _IONBF, 0);

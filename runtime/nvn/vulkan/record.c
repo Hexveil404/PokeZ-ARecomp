@@ -43,6 +43,7 @@
 //                       written by the build worker before the state's release store
 #include "record.h"
 #include "vk_reflex.h"
+#include "vrr.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -628,6 +629,7 @@ VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     else vk_rfx_present_end(a->frame_id);
     vk_fg_shown(a, t0);
     __atomic_fetch_add(&g_vk_frame_waits[2], dt, __ATOMIC_RELAXED);
+    if (vk_fg_n() > 1) vrr_shown(t0 + dt, dt);
     if (dt > 250000000) {  // (FIFO waits for the display, a few ms; this long is a stall in the driver or the compositor)
         static int n;
         if (n++ < 20) LOG("[vk] vkQueuePresentKHR took %llu ms\n", (unsigned long long)(dt / 1000000));

@@ -22,6 +22,7 @@
 #include "vk_dlaa.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
+#include "vrr.h"
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -1444,6 +1445,8 @@ void vk_pipeline_cache_save(void) {
 // ================================================================== swapchain
 static bool swapchain_synced;    // (the swapchain shows a frame a refresh at most: FIFO, chosen or all there is)
 static int present_made;         // (the V-Sync setting the swapchain was made with: vk_frame_begin)
+static bool fast_waits_made;     // (... and whether Fast ran as On: vrr.h)
+bool vk_fast_waits(void) { return !vrr_slow() && vrr_fast_waits(g_settings.vsync == VSYNC_FAST, vk_fg_want(), vrr_state()); }
 static int present_running = -1;  // (... and the mode it got)
 static unsigned present_offered;  // (the present modes of the window's surface, a bit each: present_rules.h; 0: not asked yet)
 // MAILBOX (V-Sync Fast) by default: the game paces itself (vi.c's emulated 60 Hz vsync), and with FIFO every submission
@@ -1454,7 +1457,7 @@ static unsigned present_offered;  // (the present modes of the window's surface,
 // shows every frame on its own refresh. Off: IMMEDIATE, nothing waits for the display.
 // LARECOMP_VK_PRESENT=fifo|immediate|mailbox to choose.
 static VkPresentModeKHR present_mode(void) {
-    present_made = g_settings.vsync;
+    present_made = g_settings.vsync, fast_waits_made = vk_fast_waits();
     uint32_t n = 0;
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.phys, g_vk.surface, &n, NULL);
     VkPresentModeKHR m[16];
@@ -1464,7 +1467,7 @@ static VkPresentModeKHR present_mode(void) {
     for (uint32_t i = 0; i < n; i++) if ((int)m[i] <= PM_FIFO) present_offered |= 1u << m[i];
     if (g_present_fifo) return VK_PRESENT_MODE_FIFO_KHR;  // (present_watch: the display stopped taking the frames twice)
     const char *e = ENV("LARECOMP_VK_PRESENT");
-    const int want = !e ? present_want(g_settings.vsync) : !strcmp(e, "mailbox") ? PM_MAILBOX : !strcmp(e, "immediate") ? PM_IMMEDIATE : PM_FIFO;
+    const int want = !e ? (fast_waits_made ? PM_FIFO : present_want(g_settings.vsync)) : !strcmp(e, "mailbox") ? PM_MAILBOX : !strcmp(e, "immediate") ? PM_IMMEDIATE : PM_FIFO;
     return (VkPresentModeKHR)present_pick(present_offered, want);
 }
 // (F1 > Display > V-Sync) What it can offer. On the start screen with another card or Graphics API chosen for the next
@@ -1484,7 +1487,7 @@ unsigned vk_present_modes(bool in_game) {
 int vk_present_runs(bool in_game) {
     const unsigned offered = vk_present_modes(in_game);
     if (present_running >= 0 && present_made == g_settings.vsync && offered == present_offered) return present_running;
-    return present_pick(offered, present_want(g_settings.vsync));
+    return present_pick(offered, vk_fast_waits() ? PM_FIFO : present_want(g_settings.vsync));
 }
 
 static void create_swapchain(void) {
@@ -1572,6 +1575,7 @@ static void create_swapchain(void) {
         if (sr != VK_SUCCESS) FATAL("vkCreateSwapchainKHR(g_vk.dev, &ci, NULL, &g_vk.swapchain) failed: %d (%s:%d)\n", sr, __FILE__, __LINE__);
     }
     present_running = (int)ci.presentMode;
+    vrr_swapchain(fast_waits_made && present_running == PM_FIFO);
     swapchain_synced = ci.presentMode == VK_PRESENT_MODE_FIFO_KHR || ci.presentMode == VK_PRESENT_MODE_FIFO_RELAXED_KHR;
     static const char *const modes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
     LOG("[vk] swapchain %ux%u, %u images, %s%s\n", ext.width, ext.height, count,
@@ -1693,17 +1697,21 @@ static VkResult acquire_image(void) {
     // (frame generation: another thread presents, under the same lock, and a present is what sets an image free. So the
     // lock is never held for a wait)
     uint64_t t0 = plat_now_ns(), none = 0;
+    vrr_look(t0);
     for (;;) {
         vk_rfx_lock();
         r = vkAcquireNextImageKHR(g_vk.dev, g_vk.swapchain, 0, acquire_sem[slot], VK_NULL_HANDLE, &cur_frame.image);
         vk_rfx_unlock();
         if ((r != VK_NOT_READY && r != VK_TIMEOUT) || rq_stopping()) break;
         if (vk_fg_lost()) { r = VK_ERROR_DEVICE_LOST; break; }
-        if (!none) none = plat_now_ns();
+        const uint64_t w = plat_now_ns();
+        if (!none) none = w;
         rq_watch("a window image to come free", 0);
         SDL_DelayNS(250000);
         rq_watch(NULL, 0);
+        vrr_no_image(plat_now_ns() - w, (int)g_vk.sc_count);
     }
+    if (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) vrr_image();
     // No image was free: all of them still wait to be shown. The game's next frame starts later by the wait, and what it was
     // late by isn't caught up: else it fills the queue again and waits again. Vsync at 3x went around like that for good,
     // with 25 ms of delay. (Waited for, a present sleeps with the lock until the display takes one: that is the same wait.
@@ -1732,6 +1740,7 @@ bool vk_frame_begin(const float clear[4]) {
     if (!g_vk.swapchain || (uint32_t)w != g_vk.sc_extent.width || (uint32_t)h != g_vk.sc_extent.height) recreate_swapchain();
     else if (g_vk.hdr != (g_vk.hdr_capable && g_settings.hdr && !ENV("LARECOMP_NO_HDR"))) recreate_swapchain();  // (HDR switched)
     else if (present_made != g_settings.vsync) recreate_swapchain();  // (V-Sync switched)
+    else if (fast_waits_made != vk_fast_waits()) recreate_swapchain();  // (the display's refresh rate turned out fixed, or variable)
     else if (vk_rfx_stale() || vk_fg_stale()) recreate_swapchain();  // (NVIDIA Reflex, frame generation switched on or off)
     if (!g_vk.swapchain) return false;
     static int trace = -1;
@@ -1953,6 +1962,11 @@ static void present_recover(const char *why) {
     static uint64_t last_fix_ns;
     static int fifo_tries;
     uint64_t now = SDL_GetTicksNS();
+    if (fast_waits_made && !g_present_fifo) {  // (Fast run as On: first back to the mode the player chose)
+        vrr_give_up("the window showed nothing new for 3 s");
+        recreate_swapchain();
+        return;
+    }
     if (g_present_fifo && fifo_tries++ >= 3) {  // (with FIFO too: nothing more to try - no new swapchain every 3 s)
         if (fifo_tries == 4) LOG("[vk] the window still shows nothing new (%s): left as is\n", why);
         return;

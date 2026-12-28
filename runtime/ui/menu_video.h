@@ -481,11 +481,9 @@ static void preset_set(const VideoPreset *p) {
 }
 static void row_preset(bool in_game, bool la) {
     (void)in_game, (void)la;
-    enum { NP = sizeof k_presets / sizeof *k_presets, DECK = 1, N = NP + 1 };  // (DECK: its place in the row)
-    const char *all[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra"};
-    // One more, after Original: the Steam Deck's (settings.c deck_values), all of them, the resolution and the frame limit
-    // too. On every PC, for other handhelds; only a Deck starts with it by itself.
-    const char *names[N + 1];
+    enum { N = sizeof k_presets / sizeof *k_presets };
+    const char *names[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra",
+                           TR("Custom", "Personalizado")};
     const VideoPreset now = preset_now();
     int cur = N;
     for (int i = 0; i < N; i++) if (!memcmp(&now, &k_presets[i], sizeof now)) cur = i;

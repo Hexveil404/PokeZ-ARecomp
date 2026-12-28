@@ -16,52 +16,61 @@ static int bad;
 // ---- which edges a shade goes on to (ui_panes.h): rectangles in pixels of the game's 1920x1080 screens, from the middle, y up
 static void panels(void) {
     enum { L = UI_LEFT, R = UI_RIGHT, B = UI_BOTTOM, T = UI_TOP };
-    static const struct { const char *name; float x0, y0, x1, y1; int wide, tall; } c[] = {
-        {"the main menu's left shade", -960, -540, -168, 540, L, B | T},
-        {"the rank-up's panel", -969, -540, 172, 540, L, B | T},
-        {"Mable's research", -960, -539, 10, 541, L, B | T},
-        {"the results' corner shade", -962, 27, -120, 542, L, T},
-        {"a link battle's backdrop", -594, -58, 962, 542, R, T},
-        {"the other corner", -962, -542, 594, 58, L, B},
-        {"a full-height light in the middle", -192, -540, 108, 540, 0, B | T},
-        {"a menu's title", -960, 380, -420, 540, 0, 0},          // (letters that end at two edges)
-        {"a portrait", 380, -540, 960, -100, 0, 0},              // (at two edges, but smaller)
-        {"a message's backing", -960, -540, 960, -160, 0, 0},    // (exec.c's own rule: a narrow image)
-        {"a panel that ends short of the edges", -900, -500, -100, 500, 0, 0},
-        {"a narrow strip at the side", -960, -540, -860, 540, 0, 0},
+    static const struct { const char *name; float x0, y0, x1, y1; int wide, tall; float scale; } c[] = {
+        {"the main menu's left shade", -960, -540, -168, 540, L, B | T, 1},
+        {"the rank-up's panel", -969, -540, 172, 540, L, B | T, 1},
+        {"Mable's research", -960, -539, 10, 541, L, B | T, 1},
+        {"the results' corner shade", -962, 27, -120, 542, L, T, 1},
+        {"a link battle's backdrop", -594, -58, 962, 542, R, T, 1},
+        {"the other corner", -962, -542, 594, 58, L, B, 1},
+        {"a full-height light in the middle", -192, -540, 108, 540, 0, B | T, 1},
+        {"a menu's title", -960, 380, -420, 540, 0, 0, 1},          // (letters that end at two edges)
+        {"a portrait", 380, -540, 960, -100, 0, 0, 1},              // (at two edges, but smaller)
+        {"a message's backing", -960, -540, 960, -160, 0, 0, 1},    // (exec.c's own rule: a narrow image)
+        {"a panel that ends short of the edges", -900, -500, -100, 500, 0, 0, 1},
+        {"a narrow strip at the side", -960, -540, -860, 540, 0, 0, 1},
+        {"the rank-up's, mirrored", -969, -540, 172, 540, L, B | T, -1},
+        {"the corner shade, drawn smaller", -962, 27, -120, 542, L, T, 0.8f},
+        {"a logo as it grows", -542, -542, 542, 542, 0, 0, 1.354f},
+        {"a map's zone as it grows", -539, -539, 539, 539, 0, 0, 1.797f},
+        // (the donut shop's layers, one image and two over it: none of them is a shade, so none keeps its image)
+        {"a donut", -1565, -904, 1603, 944, 0, 0, 1},
+        {"its shading", -1569, -862, 1455, 902, 0, 0, 1},
+        {"the map's grid", -1664, -1664, 1664, 1664, 0, 0, 1},
     };
     for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
         float lo[2] = {c[i].x0 / 960, c[i].y0 / 540}, hi[2] = {c[i].x1 / 960, c[i].y1 / 540};
-        int wide = ui_panel(lo, hi, false), tall = ui_panel(lo, hi, true);
+        int wide = ui_panel(lo, hi, c[i].scale, false), tall = ui_panel(lo, hi, c[i].scale, true);
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
-// An image that a stretched pane holds at its own size: the same part of it at the same place in the window
+// An image that a stretched shade holds at its own size: the same part of it at the same place in the window
 static void images(void) {
-    // (the matrices of the main menu's shade, of its backdrop's dots with two glows over them, and of an image that fits its pane)
-    static const struct { int n; float m[24]; unsigned stay; } pane[] = {
-        {1, {1, 0, 0, 0, 0, -4, 0, 1}, 1},
-        {3, {46, 0, 0, -22.5f, 0, -26, 0, 14, 2, 0, 0, -0.588f, 0, -1, 0, 1, 0, -2, 0, 1.28f, -0.5f, 0, 0, 1.206f}, 1},
-        {1, {1, 0, 0, 0, 0, -1, 0, 1}, 0}, {0, {0}, 0}};
-    static const float was[2] = {120, 720}, now[][2] = {{0, 960}, {0, 840}, {120, 840}, {120, 720}};
-    for (size_t p = 0; p < sizeof pane / sizeof *pane; p++)
-        for (size_t w = 0; w < sizeof now / sizeof *now; w++)
-            for (int axis = 0; axis < 2; axis++) {
-                float u[140] = {[16] = 1, [21] = 1}, old[140];
-                memcpy(u + 28, pane[p].m, sizeof pane[p].m), memcpy(old, u, sizeof u);
-                unsigned stay = pane[p].n == 1 && !axis ? 0 : pane[p].stay;  // (the shade's image fits its pane across)
-                if (ui_image_stays(u, pane[p].n, axis, was, now[w]) != (stay != 0)) printf("image %zu, axis %d: not told\n", p, axis), bad++;
-                for (int i = 0; i < 3; i++)
-                    for (float at = now[w][0]; at <= now[w][0] + now[w][1]; at += 60) {
-                        float a[2] = {0.3f, 0.3f}, b[2] = {0.3f, 0.3f}, *f = stay >> i & 1 ? (float *)was : (float *)now[w];
-                        a[axis] = (at - f[0]) / f[1], b[axis] = (at - now[w][0]) / now[w][1];
-                        for (int r = 28 + 8 * i; r < 36 + 8 * i; r += 4)
-                            if (fabsf(old[r] * a[0] + old[r + 1] * a[1] + old[r + 3] - u[r] * b[0] - u[r + 1] * b[1] - u[r + 3]) > 0.001f)
-                                printf("image %d of pane %zu, axis %d, window %zu: moved\n", i, p, axis, w), bad++;
-                    }
+    // (laid: how often the image lies on the picture's coordinates, which run from 0 to range. The main menu's shade, and the map's
+    // grid, whose place moves as the map does)
+    static const struct { const char *name; float x, y, range, at, length; bool stays; } c[] = {
+        {"the main menu's shade", 1, -4, 1, 180, 1080, true},      {"the map's grid", 17.06f, 17.06f, 2, -944, 3328, true},
+        {"the same, moved", 17.06f, 17.06f, 2, -744, 3328, true},  {"the same, further", 17.06f, 17.06f, 2, -544, 3328, true},
+        {"an image that fits its pane", 1, -1, 1, 180, 1080, false}, {"a mirrored one", 1, -1, 2, 180, 1080, false}};
+    for (size_t i = 0; i < sizeof c / sizeof *c; i++)
+        for (int axis = 0; axis < 2; axis++) {
+            float m = axis ? c[i].y : c[i].x, R = c[i].range, was[2] = {c[i].at, c[i].length};
+            float now[2] = {720 + (was[0] - 720) * 4 / 3, was[1] * 4 / 3};  // (a 4:3 window, 1920x1440)
+            float u[140] = {[16] = 1, [21] = 1, [28] = c[i].x, [33] = c[i].y, [35] = 1, [60] = R, [65] = R, [68] = R, [69] = R}, old[140];
+            memcpy(old, u, sizeof u);
+            bool stays = ui_image_stays(u, axis, was, now), want = c[i].stays && fabsf(m) > 1.01f;
+            if (stays != want || (!want && memcmp(old, u, sizeof u))) printf("%s, axis %d: %d\n", c[i].name, axis, stays), bad++;
+            for (int y = 100; want && y < 1440; y += 200) {
+                float p = (y - now[0]) / now[1], q = (y - was[0]) / was[1];
+                for (int side = 0; side < 2; side++) {  // (along both sides of the pane)
+                    int a = 56 + (axis ? 4 : 8) * side + axis, b = a + (axis ? 8 : 4);
+                    float got = m * (u[a] + (u[b] - u[a]) * p), right = m * R * q;
+                    if (fabsf(got - right) > 0.002f) printf("%s, axis %d, at %d: %g instead of %g\n", c[i].name, axis, y, got, right), bad++;
+                }
             }
-    float turned[140] = {[16] = 0.7f, [17] = 0.7f, [20] = -0.7f, [21] = 0.7f, [28] = 9, [33] = 9};
-    if (ui_image_stays(turned, 1, 0, was, now[0])) printf("a turned pane's image\n"), bad++;
+        }
+    float turned[140] = {[16] = -1, [21] = -1, [28] = 1, [33] = 10, [60] = 1, [65] = 1, [68] = 1, [69] = 1}, a[2] = {0, 1080}, b[2] = {-180, 1440};
+    if (ui_image_stays(turned, 1, a, b)) printf("a turned shade's image\n"), bad++;
 }
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;

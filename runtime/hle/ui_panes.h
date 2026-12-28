@@ -9,31 +9,36 @@ enum { UI_LEFT = 1, UI_RIGHT = 2, UI_BOTTOM = 4, UI_TOP = 8 };
 
 // The edges that a shade has to go on to, whatever its image: a panel of the screen's full height at one side (the main menu's,
 // the rank-up's, Mable's research), or a corner of a backdrop (the results after a Battle Zone's night), at least 3/4 of a
-// half-screen each way. Titles and portraits that end at an edge are smaller. taller: the window is taller than 16:9, there is
-// more of it above and below instead of at the sides.
-static int ui_panel(const float lo[2], const float hi[2], bool taller) {
+// half-screen each way. Titles and portraits that end at an edge are smaller. scale: the pane's, up and down; a panel has the
+// screen's height by itself, a logo or a map's zone only for a moment while it grows. taller: the window is taller than 16:9,
+// there is more of it above and below instead of at the sides.
+static int ui_panel(const float lo[2], const float hi[2], float scale, bool taller) {
     int at = (fabsf(lo[0] + 1) < 0.01f ? UI_LEFT : 0) | (fabsf(hi[0] - 1) < 0.01f ? UI_RIGHT : 0);
     int up = (fabsf(lo[1] + 1) < 0.01f ? UI_BOTTOM : 0) | (fabsf(hi[1] - 1) < 0.01f ? UI_TOP : 0);
     bool one_side = at == UI_LEFT || at == UI_RIGHT, corner = one_side && (up == UI_BOTTOM || up == UI_TOP);
-    if (up == (UI_BOTTOM | UI_TOP) ? hi[0] - lo[0] < 0.3f : !corner || hi[0] - lo[0] < 0.75f || hi[1] - lo[1] < 0.75f) return 0;
+    if (up == (UI_BOTTOM | UI_TOP)) {
+        if (hi[0] - lo[0] < 0.3f || fabsf(fabsf(scale) - 1) > 0.01f) return 0;
+    } else if (!corner || hi[0] - lo[0] < 0.75f || hi[1] - lo[1] < 0.75f) return 0;
     return taller ? up : one_side ? at : 0;
 }
 
-// A pane stretched out to the window's edge whose image doesn't fill it once: laid at its own size, with its last row going on
-// from there (the main menu's shade, whose notch belongs beside a line of text), or repeated as a pattern. That image stays
-// where it was, at its size, and only goes on further. axis 0: across, 1: down; was, now: where the pane begins on it (its left
-// or upper end) and how long it is, in pixels. Of several images only the patterns: the others lie over each other as they are.
-// u[28..]: two rows of four for each image, from the place on the pane (0..1, from its upper left) to the place on the image.
-static bool ui_image_stays(float *u, int images, int axis, const float was[2], const float now[2]) {
+// A shade stretched out to the window's edge whose one image is laid at its own size, with its last row going on from there
+// (the main menu's, whose notch belongs beside a line of text): the image stays where it was, at its size, and only goes on
+// further. Not for other stretched panes: their layers, one image here and two there, would part.
+// axis 0: across, 1: down; was, now: where the pane begins on it (its left or upper end) and how long it is, in pixels.
+// u[28..35]: two rows, from the picture's coordinates to the place on it; u[56..71]: those at the pane's corners (upper left,
+// upper right, lower left, lower right), 0 to 1 or any other range.
+static bool ui_image_stays(float *u, int axis, const float was[2], const float now[2]) {
     if (!(u[16] > 0 && u[21] > 0) || fabsf(u[17]) + fabsf(u[20]) > 0.001f || !(was[1] > 0)) return false;  // (turned or mirrored)
-    float longer = now[1] / was[1], from = (now[0] - was[0]) / was[1], least = images == 1 ? 1.01f : 4;
-    bool any = false;
-    for (int i = 0; i < images && i < 3; i++) {
-        float *m = u + 28 + 8 * i, laid = hypotf(m[axis], m[4 + axis]);
-        if (!(laid > least)) continue;
-        for (int row = 0; row < 8; row += 4) m[row + 3] += m[row + axis] * from, m[row + axis] *= longer;
-        any = true;
+    if (!(hypotf(u[28 + axis], u[32 + axis]) > 1.01f)) return false;  // (it fills the pane: stretched with it)
+    float from = (now[0] - was[0]) / was[1], to = from + now[1] / was[1];
+    for (int i = 0; i < 2; i++) {
+        float *a = u + 56 + (axis ? 4 : 8) * i, *b = a + (axis ? 8 : 4);
+        for (int k = 0; k < 2; k++) {
+            float start = a[k], length = b[k] - a[k];
+            a[k] = start + length * from, b[k] = start + length * to;
+        }
     }
-    return any;
+    return true;
 }
 #endif

@@ -5065,7 +5065,7 @@ static VkSpan drv_dedupe(int stage, uint64_t size) {
     return s;
 }
 
-// A layout pane that is stretched while its image stays where it was: its own vertex uniforms (draw_), else NULL.
+// A shade that is stretched while its image stays where it was: its own vertex uniforms (draw_), else NULL.
 static const float *ui_uniforms;
 
 // Constant buffer k of a stage (renderer.m bind_cbufs), copied into transient memory.
@@ -9572,7 +9572,7 @@ static void draw_(CmdRec *r, bool indexed) {
     float *vp = st.viewport[0];
     float zn = st.depth_range[0][0], zf = st.depth_range[0][1];
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
-    int stretched = -1;  // (a layout pane that is stretched across, 0, or down, 1: where it began and how long it was, and is now)
+    int stretched = -1;  // (a shade that is stretched across, 0, or down, 1: where it began and how long it was, and is now)
     float pane_was[2] = {0}, pane_now[2] = {0};
     // The hooks below look for known textures (texpatch ids, TexBackend.tp > 0) among the fragment textures: one pass
     // finds the texture objects and whether any is known; the loops only run when one is (most draws have none).
@@ -9758,11 +9758,12 @@ static void draw_(CmdRec *r, bool indexed) {
             if (taller) at_l = at_r = false;
             bool all_wide = big || (at_l && at_r), all_high = tall || (at_t && at_b);  // (a screen laid out whole)
             // (and a shade with a wide image. Not a picture that the GPU drew, a character's)
-            int edges = za_pane && pr->fi->ntex <= 1 && !scaled0 ? ui_panel(b_lo, b_hi, taller) : 0;
+            int edges = za_pane && pr->fi->ntex <= 1 && !scaled0 ? ui_panel(b_lo, b_hi, ((const float *)(uintptr_t)st.ubuf[0][0].addr)[21], taller) : 0;
             if (edges && pr->fi->ntex) {
                 NvnTexture *image = hook_pass ? ftex[0] : shader_texture_object(1, &pr->fi->tex[0]);
                 if (image && image->backend && renderer_is_gpu_owned(image)) edges = 0;
             }
+            bool shade = edges && pr->fi->ntex && !(at_l || at_r || at_b || at_t);  // (one that only this rule takes)
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;
             // F1 > HUD width: over the world (not a frame laid out whole)
             bool hud = !g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
@@ -9785,7 +9786,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 float L = at_l ? 0 : vx + (a + 1) * 0.5f * vw, R = at_r ? pw : vx + (b + 1) * 0.5f * vw;
                 float nw = 2 * (R - L) / (b - a), nx = L - (a + 1) * 0.5f * nw;
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
-                if (za_pane) stretched = 0;
+                if (shade) stretched = 0;
                 pane_was[0] = vx + (b_lo[0] + 1) * 0.5f * vw, pane_was[1] = wide * 0.5f * vw;
                 pane_now[0] = nx + (b_lo[0] + 1) * 0.5f * nw, pane_now[1] = wide * 0.5f * nw;
             } else if ((at_t || at_b) && t > s + 0.01f && vp[3] > 0) {  // (a taller window: up and down)
@@ -9795,7 +9796,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 float T = at_t ? 0 : vy + (1 - t) * 0.5f * vh, B = at_b ? ph : vy + (1 - s) * 0.5f * vh;
                 float nh = 2 * (B - T) / (t - s), ny = T - (1 - t) * 0.5f * nh;
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
-                if (za_pane) stretched = 1;
+                if (shade) stretched = 1;
                 pane_was[0] = vy + (1 - b_hi[1]) * 0.5f * vh, pane_was[1] = high * 0.5f * vh;
                 pane_now[0] = ny + (1 - b_hi[1]) * 0.5f * nh, pane_now[1] = high * 0.5f * nh;
             } else {
@@ -9820,7 +9821,7 @@ static void draw_(CmdRec *r, bool indexed) {
         const Range ui = st.ubuf[0][0];
         float u[140];
         if (stretched >= 0 && ui.addr && ui.size == 560) memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
-        if (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, pr->fi->ntex, stretched, pane_was, pane_now)) {
+        if (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, stretched, pane_was, pane_now)) {
             ui_uniforms = u, ndyn = 0;
             vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);
             ui_uniforms = NULL, nv_dyn = ndyn;

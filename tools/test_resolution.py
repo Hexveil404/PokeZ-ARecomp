@@ -258,6 +258,12 @@ with tempfile.TemporaryDirectory() as directory:
         assert saved()['render'] == render and saved()['resolution_dynamic'] == '0', (keys, got, saved())
         assert ('1x' in render) or got[0] == got[1], (keys, got)
     count += 4
+    # ... but DLSS chosen that doesn't run here (DirectX 12, another card) is no upscaling: the size is recommended
+    for running, same, render in [(['norun'], '0', 'native 1x 1x'), ([], None, None)]:
+        got = run('resolution = 3x\n' + dlss, display(tv), *running, 'known', 'same', 'recommend', 'same', 'save')
+        assert got[1] == '1' and (same is None or (got[0], saved()['render']) == (same, render)), (running, got, saved())
+        assert running or ' 1x' not in saved()['render'], (got, saved())
+        count += 1
     # ... and is compared by what it comes to here: in full screen 50% of 4K is its 1x, in a window it is less
     for full, scale, same in [(1, 50, '1'), (1, 75, '0'), (0, 50, '0')]:
         got = run(f'fullscreen = {full}\n', display(tv), 'recommend', f'scale {scale}', 'same')

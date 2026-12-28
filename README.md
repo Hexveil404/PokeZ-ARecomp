@@ -439,8 +439,8 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: turn on **Upscaling** (F1 > Display), lower the Render scale or turn on Dynamic resolution, and turn
-  off the optional graphics features.
+- **Low frame rate**: lower the **Render scale** (F1 > Display), or set it to 100% and turn on **Upscaling**. Dynamic
+  resolution and turning off the optional graphics features help too.
 - **Mystery Gift says "We aren't able to retrieve that gift right now"** or lists nothing: check
   **F1 > Online > Mystery Gift** is on and look at the `[mystery-gift]` lines in `logs/play.log` (the gifts listed, or
   why a download failed; curl's own messages are in `cache/mystery_gift/curl.log`). Offline, the gifts downloaded

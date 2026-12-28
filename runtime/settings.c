@@ -324,7 +324,9 @@ static void old_pick(bool up, bool dynamic) {
     g_settings.up_dynamic = dynamic || (up ? g_old.dyn_key > 0 : g_old.res_mode == RES_DYNAMIC);
     if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
 }
+static bool s_dlss_no;  // DLSS was chosen and its file is there, but it doesn't run on this device (DirectX 12, another card)
 void settings_dlss_known(bool runs) {
+    s_dlss_no = !runs && g_settings.upscaler == UPSCALE_DLSS;
     if (g_old.pending && old_untouched()) old_pick(runs || old_temporal(), false);  // (FSR behind DLSS runs in its place)
     g_old.pending = false;
 }
@@ -448,7 +450,7 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
 
 // (upscaling, chosen by the player: its size stays theirs, what is recommended is one without it)
 bool settings_video_sets_size(void) {
-    return !settings_temporal_upscaling() && !(g_settings.upscaler == UPSCALE_DLSS && vk_dlss_there && vk_dlss_there());
+    return !settings_temporal_upscaling() && !(g_settings.upscaler == UPSCALE_DLSS && !s_dlss_no && vk_dlss_there && vk_dlss_there());
 }
 
 void settings_video_apply_recommended(void) {

@@ -422,6 +422,11 @@ static std::string game_version(const std::string &root) {
     return v ? v : "?";
 }
 
+extern "C" bool launcher_game_la(void) {  // (menu.mm. Its main program reads as a "1.0.0" too)
+    uint8_t id[8];
+    return !g_root.empty() && read_build_id(g_root + "/exefs/main", id) && !memcmp(id, BUILD_ID, 8);
+}
+
 // (runtime/codemods.c: the code mods turned on whose libraries aren't built yet, and building them)
 extern "C" int codemods_unbuilt(const char *game_dir);
 extern "C" bool codemods_build(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size);

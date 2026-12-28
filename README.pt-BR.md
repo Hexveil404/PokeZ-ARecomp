@@ -251,8 +251,8 @@ problemas conhecidos: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x8
 Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, escala de renderização,
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
-Na primeira vez que abre, o ZA Recomp escolhe a resolução de saída e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
-vem de uma versão anterior recebe uma pergunta única na tela inicial. Na versão 2.0.2 do jogo o limite é a taxa de
+Na primeira vez que abre, o ZA Recomp usa a resolução da sua tela e escolhe um limite de quadros para o seu PC (pela placa de
+vídeo, CPU, RAM e tela); quem vem de uma versão anterior recebe uma pergunta única na tela inicial. Na versão 2.0.2 do jogo o limite é a taxa de
 atualização da sua tela no Ultra, até 120 FPS no Alto, 60 no Médio e 30 no Leve (acima de 60 só com 12 threads de CPU
 ou mais); 1.0.0 e 2.0.0 recebem 60 no Alto e no Ultra, 30 nos outros. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).

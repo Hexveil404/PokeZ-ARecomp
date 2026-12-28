@@ -23,10 +23,13 @@ static int ui_panel(const float lo[2], const float hi[2], float scale, bool tall
     return taller ? up : one_side ? at : 0;
 }
 
-// Wide enough for a backdrop (1.95 to 3.6: about one to two screens), but a picture or letters: it doesn't cover the screen's
-// height, and its image is a good deal wider than high. A backdrop's glows and shades have square images or small ones.
-static bool ui_picture(const float lo[2], const float hi[2], unsigned image_w, unsigned image_h) {
-    return hi[0] - lo[0] >= 1.95f && hi[0] - lo[0] <= 3.6f && !(lo[1] <= -0.99f && hi[1] >= 0.99f) && image_w > 192 && image_w * 2 >= image_h * 3;
+// Letters, lines and logos as wide as a backdrop, told by their image alone: a pane's own size changes while it grows, and the
+// layers of one logo have different sizes, but all of them need one answer. Such an image is a good deal wider than high, and not
+// of the screen's shape (within 2 %), as a backdrop's is; glows and shades have square images or small ones. laid: the rows at
+// u[28..35], how often the image lies on the pane (the results' backdrop: 1890x108, ten times one over the other).
+static bool ui_picture(unsigned image_w, unsigned image_h, const float laid[8]) {
+    float w = (float)image_w * fmaxf(hypotf(laid[0], laid[4]), 1), h = (float)image_h * fmaxf(hypotf(laid[1], laid[5]), 1);
+    return image_w > 192 && image_w * 2 >= image_h * 3 && fabsf(w * 9 / (h * 16) - 1) > 0.02f;
 }
 
 // The same pane drawn with the whole window as its viewport instead of the box it lies in: the first two rows of the projection

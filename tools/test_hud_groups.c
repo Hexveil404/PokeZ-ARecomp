@@ -44,23 +44,27 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
-// ---- letters and pictures as wide as a backdrop (ui_panes.h), with the size of their image
+// ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
-    static const struct { const char *name; float x0, y0, x1, y1; unsigned w, h; bool picture; } c[] = {
-        {"a Rogue Mega Pokémon's name, green", -956, -623, 964, -143, 1920, 480, true},
-        {"the same, blue", -946, -622, 954, -142, 1920, 480, true},
-        {"a link battle's start", -1000, -326, 1000, 274, 500, 150, true},
-        {"a line behind a battle's VS", -2088, -493, 497, 748, 980, 444, true},  // (turned: 2.3 high)
-        {"a logo", -1061, -519, 1061, 519, 2600, 1300, true},
-        {"the title's glow", -171, -1411, 1989, 309, 256, 256, false},
-        {"the map's shade", -512, -1560, 1536, 488, 512, 512, false},
-        {"a backdrop", -962, -542, 962, 542, 1924, 1084, false},
-        {"a message's backing", -960, -540, 960, -160, 6, 380, false},
-        {"an icon", 300, 300, 400, 400, 200, 100, false},
+    static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
+        {"a Rogue Mega Pokémon's name", 1920, 480, 1, 1, true},
+        {"a link battle's start", 500, 150, 1, 1, true},
+        {"a line behind a battle's VS", 980, 444, 1, 1, true},
+        // (the opening's logo: its colours are 2.12 high, the red, green and blue layers over them 1.92, and its glow grows from
+        // 1.93 to 1.99 of the screen's 2)
+        {"a logo's colours", 2860, 1430, 1, 1, true},
+        {"its layers and its glow", 2600, 1300, 1, 1, true},
+        {"the title's glow", 256, 256, 1, 1, false},
+        {"the map's haze", 512, 512, 1, 1, false},
+        {"a backdrop", 1920, 1080, 1, 1, false},
+        {"another", 962, 542, 1, 1, false},
+        {"a battle's wipe", 1522, 864, 1, 1, false},
+        {"the results' backdrop, ten times one over the other", 1890, 108, 1, -10, false},
+        {"a message's backing", 6, 380, 1, 1, false},
     };
     for (size_t i = 0; i < sizeof c / sizeof *c; i++) {
-        float lo[2] = {c[i].x0 / 960, c[i].y0 / 540}, hi[2] = {c[i].x1 / 960, c[i].y1 / 540};
-        if (ui_picture(lo, hi, c[i].w, c[i].h) != c[i].picture) printf("%s: taken for %s\n", c[i].name, c[i].picture ? "a backdrop" : "a picture"), bad++;
+        float laid[8] = {[0] = c[i].across, [5] = c[i].down};
+        if (ui_picture(c[i].w, c[i].h, laid) != c[i].picture) printf("%s: taken for %s\n", c[i].name, c[i].picture ? "a backdrop" : "a picture"), bad++;
     }
 }
 // ---- a pane drawn with the whole window as its viewport must land on the same pixels as in its box

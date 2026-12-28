@@ -9752,7 +9752,7 @@ static void draw_(CmdRec *r, bool indexed) {
             // (nor a ring that lies on the floor of the Pokédex's start page)
             extern bool widescreen_ui_tilted(const float *u, uint64_t size);
             bool tilted = za_pane && widescreen_ui_tilted((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
-            bool picture = tilted || (za_pane && pr->fi->ntex && ui_picture(b_lo, b_hi, tex_wh[1][0][0], tex_wh[1][0][1]));
+            bool picture = tilted || (za_pane && pr->fi->ntex && ui_picture(tex_wh[1][0][0], tex_wh[1][0][1], (const float *)(uintptr_t)st.ubuf[0][0].addr + 28));
             bool big = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
             bool plain = za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
@@ -9828,7 +9828,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 bool world = !play ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
-                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || picture) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || (picture && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
             }
         }
     }

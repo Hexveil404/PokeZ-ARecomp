@@ -3,10 +3,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "game_addresses.h"
 #include "settings.h"
 
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
+uint8_t g_main_build_id[8];
 
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
@@ -45,8 +47,15 @@ int main(int argc, char **argv) {
         assert(g_settings.upscaler == UPSCALE_SHARP);
         return 0;
     }
-    if (argc == 3 && !strcmp(argv[1], "hud-width")) {  // the saved HUD width (-1: Auto)
+    if (argc == 3 && !strcmp(argv[1], "build")) {  // build <the main module's build id, 16 hex digits>
+        unsigned long long id = strtoull(argv[2], NULL, 16);
+        for (int i = 0; i < 8; i++) g_main_build_id[i] = (uint8_t)(id >> (56 - 8 * i));
+        printf("%d\n", game_is_202());
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "hud-width")) {  // the saved HUD width (-1: Auto); <1: the game is 2.0.2>
         settings_load();
+        settings_hud_game(atoi(argv[3]) != 0);
         assert(g_settings.hud_width == atoi(argv[2]));
         settings_save();
         return 0;

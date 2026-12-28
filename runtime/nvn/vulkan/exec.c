@@ -9824,7 +9824,8 @@ static void draw_(CmdRec *r, bool indexed) {
                      : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
             float side = (float)to * (float)hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
-            bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
+            // (and the dark band behind a loading screen's name: when it came, the icon in the corner jumped inwards)
+            bool backing = za_pane && pr->fi->ntex <= 1 && ui_band(b_lo, b_hi, pr->fi->ntex) && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
             // (a drawing that fills the screen says so too)
             if (screens && sheet && !wipe && (b_lo[0] <= -0.99f || b_hi[0] >= 0.99f) && b > a + 0.01f && t > s + 0.01f)
                 whole_frame = fr, side = 0;

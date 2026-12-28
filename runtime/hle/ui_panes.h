@@ -38,6 +38,13 @@ static bool ui_backdrop(const float lo[2], const float hi[2]) {
     return hi[1] - lo[1] >= 1.95f || fminf(hi[0], 1) - fmaxf(lo[0], -1) >= 1.9f;
 }
 
+// A band that lies over the picture and doesn't say that the screen is laid out whole: in the lower half and down to the edge
+// (behind a battle's messages), or in the middle, away from the upper and the lower edge, with a pattern on it (behind a loading
+// screen's name; the plain ones in the middle belong to messages that are laid out whole).
+static bool ui_band(const float lo[2], const float hi[2], int images) {
+    return lo[1] <= -0.99f ? hi[1] <= 0 : images && hi[1] < 0.99f && hi[1] - lo[1] < 1;
+}
+
 // Where a pane's viewport (its first pixel and its size, along one axis) goes so that the pane reaches the window's edge at the
 // low end, the high end or both: from..to is the part of the pane on the 16:9 screen, -1..1. A backdrop, as large as the screen,
 // is stretched as a whole, wherever it lies: by its own edges, two layers of a picture that shakes were stretched differently,

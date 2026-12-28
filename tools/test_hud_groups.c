@@ -66,6 +66,16 @@ static void fills(void) {
     if (ui_fill(2, 16, 16) || ui_fill(3, 16, 16) || ui_fill(2, 48, 48)) printf("a masked shape is taken for a plain fill\n"), bad++;
     if (ui_fill(1, 65, 16) || ui_fill(1, 288, 48)) printf("a picture is taken for a plain fill\n"), bad++;
 }
+// ---- bands that don't make the screen one that is laid out whole (ui_panes.h)
+static void bands(void) {
+    static const struct { const char *what; float low, high; int images; bool is; } of[] = {
+        {"a loading screen's name", -0.25f, 0.25f, 1, true}, {"a battle's messages", -1, -0.3f, 1, true}, {"a menu's header", 0.7f, 1, 1, false},
+        {"a new task's message", -0.42f, 0.32f, 0, false}, {"a battle zone's card", -0.11f, 0.11f, 0, false},
+        {"a backdrop", -1, 1, 1, false}, {"a backdrop that isn't quite as high", -0.8f, 0.8f, 1, false}, {"the lower part of a menu", -1, 0.4f, 1, false},
+    };
+    for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
+        if (ui_band((float[2]){-1, of[i].low}, (float[2]){1, of[i].high}, of[i].images) != of[i].is) printf("%s: %sa band over the picture\n", of[i].what, of[i].is ? "not " : ""), bad++;
+}
 // ---- where a stretched pane goes (ui_panes.h), in a window of 2520 by 1080: the 16:9 screen is 1920 of it, from 300 on
 static void stretched_to(const char *what, bool backdrop, bool at_low, bool at_high, float lo, float hi, float low, float high) {
     float first = 300, size = 1920;
@@ -389,6 +399,7 @@ int main(void) {
     panels();
     characters();
     fills();
+    bands();
     screen_pictures();
     drawings();
     stretches();

@@ -34,6 +34,13 @@ typedef struct GameVersion {
 bool game_files_are_la(const char *game_dir);  // (game_addresses.c)
 // The version whose main build ID is the first 20 bytes of id (exefs/main 0x40), or NULL.
 extern uint8_t g_main_build_id[8];  // the main module's, set at start
+// Is it 2.0.2 (main B1F12FD919EAE86A), the only version new defaults were checked on? Not known yet: no
+static inline bool game_is_202(void) {
+    static const uint8_t b202[8] = {0xb1, 0xf1, 0x2f, 0xd9, 0x19, 0xea, 0xe8, 0x6a};
+    for (int i = 0; i < 8; i++)
+        if (g_main_build_id[i] != b202[i]) return false;
+    return true;
+}
 const GameVersion *game_version_by_build_id(const uint8_t id[20]);
 // The version of a main program file (exefs/main), or NULL (missing, unreadable or unknown).
 const GameVersion *game_version_of_main(const char *main_path);

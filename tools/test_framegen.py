@@ -32,6 +32,7 @@ code = '\n'.join((
     cut(present, 'static double shown_time(int n) {', '\n}\n'),
     cut(present, 'int vk_fg_most(void) {', '\n}\n'),
     cut(present, 'uint64_t vk_fg_period(void) {', '\n}\n'),
+    cut(present, 'double vk_fg_game_rate(double hz, bool waits) {', '\n}\n'),
     cut(present, 'static struct {\n    uint64_t at, ready, period;', '} pace;\n'),
     cut(present, 'static uint64_t frame_time(uint64_t ready) {', '\n}\n'),
     cut(present, 'static uint64_t batch_start(uint64_t ready) {', '\n}\n'),
@@ -57,9 +58,12 @@ enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS };
 static struct { int fg_engine; } g_settings;
 static int dlss;
 static int vk_dlssg_card(void) { return dlss; }  // (also after DLSS stopped)
+static int wanted;  // (F1 > Frame generation)
+int vk_fg_want(void);
 static uint64_t mv_frame[2];
 static float mv_vp[2][16];
 ''' + code + r'''
+int vk_fg_want(void) { int n = vk_fg_most(); return wanted < n ? wanted : n; }
 static int most(uint32_t mhz, bool synced, int f) { return g_display_any_mhz = mhz, g_display_mhz = synced ? mhz : 0, fixed = f, vk_fg_most(); }
 static double rate(uint32_t mhz, bool synced, int n) {
     g_display_any_mhz = mhz, g_display_mhz = synced ? mhz : 0, fg_n = n;
@@ -126,6 +130,17 @@ int main(void) {
     assert(fabs(rate(165000, false, 2) - 78.72) < .01 && fabs(rate(165000, false, 3) - 52.48) < .01);
     assert(fabs(rate(59940, true, 2) - 29.97) < .001 && fabs(rate(59940, false, 2) - 30) < .001 && fabs(rate(119880, true, 3) - 39.96) < .001);
     assert(fabs(rate(60000, false, 2) - 30) < .001 && fabs(rate(90000, false, 2) - 43.875) < .001 && fabs(rate(120000, false, 3) - 38.667) < .001);
+    // F1's start screen (no window loop yet, so no rate of its own) says the rate the game will run at
+    for (uint32_t mhz = 60000; mhz <= 240000; mhz += 1000)
+        for (int s = 0; s < 2; s++)
+            for (wanted = 2; wanted <= 4; wanted++) {
+                const int room = most(mhz, s, 0), n = wanted < room ? wanted : room;
+                const double game = n > 1 ? rate(mhz, s, n) : 0;
+                g_display_any_mhz = g_display_mhz = 0;
+                const double said = vk_fg_game_rate(mhz / 1000., s);
+                if (fabs(said - game) >= .01) printf("%u mHz waits %d, %dx: start screen %.2f, game %.2f\n", mhz, s, wanted, said, game);
+                assert(fabs(said - game) < .01);
+            }
     fg_n = 1;
     assert(!vk_fg_period());
 
@@ -261,7 +276,8 @@ struct Motion { ivec2 size; } motion;     // (fg_motion's)
 struct Picture { ivec2 size; } fb;        // (the shown picture: its size is all that is read)
 struct Cells { ivec2 size; uint *v; } cells_, *carry_ = &cells_;
 struct Near { ivec2 size; vec4 *v; } near_;
-static struct { vec4 a; } pc;
+struct Part { union { struct { float x, y, z, w; }; vec2 xy; }; };
+static struct { vec4 a; Part part; } pc;
 static struct { ivec2 xy; } gl_GlobalInvocationID;
 static vec4 (*at_texel)(ivec2 q);
 static long writes;
@@ -291,12 +307,16 @@ static int wide_of(uint32_t w, uint32_t h) {
     """ + cut(engine, 'uint32_t wide = 1;', 'wide *= 2;') + r"""
     return (int)wide;
 }
+static ivec2 images;                      // (Dynamic resolution: the images' size, if the picture fills only a part of them)
 static void begin(int w, int h, float t) {
+    const int pw = w, ph = h;
+    if (images.x) w = images.x, h = images.y;
     const int e = wide_of((uint32_t)w, (uint32_t)h);
-    motion.size = fb.size = ivec2(w, h), cells_.size = (ivec2(w, h) + (8 * e - 1)) / (8 * e), near_.size = (ivec2(w, h) + 7) / 8;
+    motion.size = ivec2(w, h), fb.size = ivec2(pw, ph), cells_.size = (ivec2(w, h) + (8 * e - 1)) / (8 * e), near_.size = (ivec2(w, h) + 7) / 8;
     free(cells_.v), cells_.v = (uint *)calloc((size_t)cells_.size.x * (size_t)cells_.size.y, 4);
     free(near_.v), near_.v = (vec4 *)calloc((size_t)near_.size.x * (size_t)near_.size.y, sizeof(vec4));
     pc.a = vec4(t, (float)e, 0, 0);
+    pc.part.x = pc.part.z = (float)pw, pc.part.y = pc.part.w = (float)ph;
 }
 static void carry_cell(int x, int y) { gl_GlobalInvocationID.xy = ivec2(x, y), fg_carry_glsl(); }
 static vec4 near_cell(int x, int y) { gl_GlobalInvocationID.xy = ivec2(x, y), fg_near_glsl(); return near_.v[y * near_.size.x + x]; }
@@ -312,7 +332,7 @@ static vec4 two_things(ivec2 q) {
 // a small picture: ground, sky, and rectangles before it that move in all directions, some cut by the picture's edge
 enum { W = 333, H = 190 };
 static vec4 scene[H][W];
-static vec4 in_scene(ivec2 q) { return scene[q.y][q.x]; }
+static vec4 in_scene(ivec2 q) { assert(q.x < W && q.y < H); return scene[q.y][q.x]; }  // (nothing read past the picture's part)
 static void rectangle(int x0, int y0, int x1, int y1, vec4 v) {
     for (int y = most_of(y0, 0); y < y1 && y < H; y++) for (int x = most_of(x0, 0); x < x1 && x < W; x++) if (v.z > scene[y][x].z) scene[y][x] = v;
 }
@@ -339,8 +359,9 @@ int main() {
     at_texel = in_scene;
     static const float ts[] = {.5f, 1 / 3.f, 2 / 3.f, .25f, .75f};
     long checked = 0;
-    for (int n = 0; n < 60; n++) {
+    for (int n = 0; n < 120; n++) {
         const float t = ts[n % 5];
+        images = n < 60 ? ivec2(0) : ivec2(W + R(300), H + R(200));
         for (auto &row : scene) for (auto &v : row) v = vec4(3, 1, &row - scene < 30 ? 0 : 1e-3f, 0);
         for (int i = 0; i < 12; i++) {
             const int x = R(W + 40) - 40, y = R(H + 40) - 40;
@@ -358,8 +379,9 @@ int main() {
         }
         assert(!memcmp(first, cells_.v, (size_t)cells * 4));
         // the same worked out from the other side: for every place, the nearest of what comes to the cells around it
-        for (int cy = 0; cy < near_.size.y; cy++) for (int cx = 0; cx < near_.size.x; cx++) {
+        for (int cy = 0; cy * 8 < H; cy++) for (int cx = 0; cx * 8 < W; cx++) {
             float z = 0;
+            const ivec2 last = (ivec2(W, H) + 7) / 8 - 1;
             for (int by = 0; by * 4 < H; by++) for (int bx = 0; bx * 4 < W; bx++) {
                 int qx = -1, qy = 0;
                 for (int i = 0; i < 16; i++) {
@@ -370,9 +392,9 @@ int main() {
                 const vec4 v = scene[qy][qx];
                 const int x = (int)floorf(((float)qx + .5f - (1 - t) * v.x) / 8), y = (int)floorf(((float)qy + .5f - (1 - t) * v.y) / 8);
                 const bool left = bx == 0, right = bx * 4 + 4 >= W, up = by == 0, down = by * 4 + 4 >= H;
-                const int x0 = left ? 0 : x, x1 = right ? cells_.size.x - 1 : x, y0 = up ? 0 : y, y1 = down ? cells_.size.y - 1 : y;
-                if (most_of(x0, 0) <= cx + 1 && least(x1, cells_.size.x - 1) >= cx - 1 && most_of(y0, 0) <= cy + 1 && least(y1, cells_.size.y - 1) >= cy - 1 &&
-                    x0 < cells_.size.x && x1 >= 0 && y0 < cells_.size.y && y1 >= 0) z = fmaxf(z, v.z);
+                const int x0 = left ? 0 : x, x1 = right ? last.x : x, y0 = up ? 0 : y, y1 = down ? last.y : y;
+                if (most_of(x0, 0) <= cx + 1 && least(x1, last.x) >= cx - 1 && most_of(y0, 0) <= cy + 1 && least(y1, last.y) >= cy - 1 &&
+                    x0 <= last.x && x1 >= 0 && y0 <= last.y && y1 >= 0) z = fmaxf(z, v.z);
             }
             const vec4 got = near_cell(cx, cy);
             assert(got.z <= z && got.z * 1.0055f >= z);  // (a step of the key: 1/128 of a doubling)
@@ -382,7 +404,7 @@ int main() {
     printf("carried in any order the cells are the same, and %ld places have the nearest around them, from the picture's edge on too\n", checked);
 
     // the camera turned so fast that the corner's block goes to the other end: what it fills has a limit, and is next to where it goes to
-    begin(3840, 2160, .25f), two[0] = vec4(-4900, -2700, .5f, 0), two[1] = vec4(0.f), at_texel = two_things, writes = 0;
+    images = ivec2(0), begin(3840, 2160, .25f), two[0] = vec4(-4900, -2700, .5f, 0), two[1] = vec4(0.f), at_texel = two_things, writes = 0;
     carry_cell(0, 0);
     assert(writes == (FAR + 1) * (FAR + 1));
     const ivec2 to = ivec2((int)(.75f * 4900 / 8), (int)(.75f * 2700 / 8));

@@ -97,6 +97,19 @@ uint64_t vk_fg_period(void) {
     return !g_display_mhz && p > 33333334 ? 33333334 : (uint64_t)ceil(p);
 }
 
+// (F1's start screen, on a display of hz) The game's frames a second that vk_fg_period will come to; 0: no limit
+double vk_fg_game_rate(double hz, bool waits) {
+    int n = vk_fg_want();  // (no rate of its own yet: the setting, or DLSS's most)
+    if (n < 2 || hz < 1) return 0;
+    const int whole = (int)(hz + .5);
+    if (!waits) hz -= hz * hz / 3600;          // (shown_time)
+    while (n > 2 && 1e9 * n / hz > 33333400) n--;  // (vk_fg_most)
+    if (n == 2 && 2 * 30 > whole) return 0;
+    double p = 1e9 * n / hz;
+    if (!waits && p > 33333334) p = 33333334;
+    return 1e9 / ceil(p);
+}
+
 // One batch of window images waits to be shown, one is on the GPU, one is being recorded, and the display has one or two.
 // With fewer the game sometimes waits for one, after it has read the controller: a frame of delay that Reflex can't take away.
 // (NVIDIA's driver gives 8 at most: enough for 2x; 3x and 4x lower the game's own rate, so its frames seldom need more)

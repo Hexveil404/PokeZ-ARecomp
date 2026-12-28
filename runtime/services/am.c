@@ -58,6 +58,8 @@ bool am_handheld(void) {   // (also the render scale's: runtime/nvn/output_scale
     if (g_handheld < 0) g_handheld = wanted_handheld(), say_mode();
     return g_handheld;
 }
+// (the mode the next start will use: the start screen's sizes, runtime/ui/launcher.mm)
+bool am_wants_handheld(void) { return wanted_handheld(); }
 // Each frame (runtime/hle/widescreen.c, the present): F1 > Console mode changed in play - the messages the console sends
 // when it is put into its dock or taken out, as far as the game asked for them; it asks for the mode again then
 void am_mode_frame(void) {

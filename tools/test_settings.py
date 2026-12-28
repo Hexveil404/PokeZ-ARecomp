@@ -72,6 +72,27 @@ with tempfile.TemporaryDirectory() as directory:
             subprocess.run([str(exe), 'resave'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
             assert f'operation_mode = {value}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
+    # the recommended video settings: a file without a word about the picture is a first start (auto), one with it is asked
+    # (none); the note in the game stays shown
+    for lines, rec, saved in [([], 0, 'auto'), (['fullscreen = 0'], 0, 'auto'), (['fullscreen = 1'], 0, 'auto'),
+                              (['fullscreen = 0', 'resolution = 1x'], 1, 'none'),
+                              (['fps60 = 1'], 1, 'none'), (['video_recommended = none'], 1, 'none'),
+                              (['resolution = 1x', 'video_recommended = auto'], 0, 'auto'), (['video_recommended = done'], 2, 'done')]:
+        for note in (0, 1):
+            ini = directory / 'test.ini'
+            ini.write_text('\n'.join(lines + ['video_recommended_note = 1'] * note) + '\n')
+            subprocess.run([str(exe), 'video', str(rec), str(note)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                           capture_output=True)
+            text = ini.read_text()
+            assert f'video_recommended = {saved}\n' in text and text.count('video_recommended_note = 1\n') == note, (lines, note)
+            count += 1
+    # ... and what was taken for which display (video_recommended_for) comes back as it was, a damaged line doesn't
+    for line, kept in [('1920x1080 0x0 0 100 60 High', True), ('3840x2160 1920x1080 4 67 165 Ultra 5', True), ('1920x1080', False), ('?', False)]:
+        ini.write_text(f'fullscreen = 1\nfullscreen_from_play = 1\nvideo_recommended = done\nvideo_recommended_for = {line}\n')
+        subprocess.run([str(exe), 'video', '2', '0'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+        text = ini.read_text()
+        assert (f'video_recommended_for = {line}\n' in text) == kept == ('video_recommended_for' in text) and 'fullscreen = 1\nfullscreen_from_play = 1\n' in text, line
+        count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'
     ini.write_text('tunic = Yellow\nhearts = Pink\nhair = #12ab34\nshield = Sparkly\nskin = Random\n')

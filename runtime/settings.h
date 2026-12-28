@@ -59,6 +59,7 @@ typedef struct {
     int aspect;          // ASPECT_*: auto = the window's own (wider/taller views), original = the game's 16:9, others; bars around it
     int hud_width;       // Pokémon Z-A not at 16:9: % of the extra space the HUD's sides move out by (0: the 16:9 box), or
                          // HUD_WIDTH_AUTO (ini: auto)
+    bool hud_zero_old;   // the 0 is from before Auto existed, and no 2.0.2 game has been seen yet (settings_hud_game)
     bool fullscreen;
     int res_mode;        // RES_MATCH, 1..4 (N x the Switch's 1080p), RES_DYNAMIC, RES_Q75/50/25 (share of the display)
     int out_mode;        // RES_MATCH, 1..4, RES_X15: the size DLSS / FSR rebuild the picture at, in place of res_mode while one
@@ -228,6 +229,7 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 // display. A player's own choice is kept. Anti-aliasing is off by default everywhere. LARECOMP_INTEGRATED=0/1 (test):
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
+void settings_hud_game(bool is_202);  // the game's version, as far as known: an old HUD width 0 becomes Auto on 2.0.2
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
 // from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and

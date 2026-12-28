@@ -18,7 +18,12 @@ static float g_wide = 1.0f;  // output aspect divided by 16:9 (1 = normal)
 void widescreen_set_factor(float f) { g_wide = f; }
 float widescreen_factor(void) { return g_wide; }
 // F1 > HUD width as it applies now (Auto follows the picture's shape)
-int widescreen_hud_width(void) { return hud_width_for(g_settings.hud_width, g_wide); }
+// (Auto is none before 2.0.2: the HUD parts' grouping was never checked there. A width set by hand counts everywhere)
+int widescreen_hud_width(void) {
+    const bool v202 = game_is_202();
+    settings_hud_game(v202);
+    return hud_width_for(g_settings.hud_width, v202 ? g_wide : 1);
+}
 // F1 > HUD width has something to move (layouts.c)
 bool widescreen_hud_moves(void) { return widescreen_hud_width() > 0 && fabsf(g_wide - 1) > 0.01f; }
 

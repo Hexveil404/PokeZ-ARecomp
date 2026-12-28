@@ -24,6 +24,7 @@ extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
 extern "C" float widescreen_factor(void);  // the same
 extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
+extern "C" int launcher_game_202(void);    // the start screen's chosen game is 2.0.2: 1, another: 0, none yet: -1
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
@@ -55,6 +56,7 @@ extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulk
 
 extern "C" {
 #include "../hle.h"
+#include "../game_addresses.h"
 #include "../settings.h"
 #include "../bugrec.h"
 extern int g_game_is_la;  // runtime/kernel.c: Link's Awakening (its own tabs: randomizer, warp, cheats...)
@@ -921,7 +923,7 @@ static void row_gpu(bool in_game, bool la) {
 }
 
 static void row_aspect(bool in_game, bool la) {
-    (void)in_game, (void)la;
+    (void)la;
     {
         const char *aspects[] = {TR("Auto", "Auto"), "4:3", "16:10", "16:9", "21:9"};
         static const int order[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
@@ -941,19 +943,21 @@ static void row_aspect(bool in_game, bool la) {
     if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
     if (!la) {  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
         // (Auto is one step below 0, and says what it comes to for the picture as it is)
+        const int v202 = in_game ? game_is_202() : launcher_game_202();  // (Auto: none before 2.0.2; -1: no game yet)
+        settings_hud_game(v202 == 1);
         int hud = g_settings.hud_width == HUD_WIDTH_AUTO ? -10 : g_settings.hud_width;
-        const char *hud_auto = hud_width_for(HUD_WIDTH_AUTO, widescreen_factor()) ? "Auto (100%)" : "Auto (0%)";
+        const char *hud_auto = v202 < 0 ? "Auto" : v202 && hud_width_for(HUD_WIDTH_AUTO, widescreen_factor()) ? "Auto (100%)" : "Auto (0%)";
         if (opt_int(TR("HUD width", "Largura do HUD"), &hud, -10, 100, 10, -10, "%d%%",
                 TR("How far the minimap, your party and the other corners of the HUD move out to the edges when the "
                    "picture isn't 16:9. 0% leaves them where the original game has them, 100% moves them all the way "
-                   "out. Auto: 100% when the picture is taller than 16:9, else 0%. Menus always stay in the middle.\n"
+                   "out. Auto: 100% when the picture is taller than 16:9 on game version 2.0.2, else 0%. Menus always stay in the middle.\n"
                    "CPU: none. GPU: none.",
                    "O quanto o minimapa, a equipe e os outros cantos do HUD vão até as bordas quando a imagem não é "
                    "16:9. 0% deixa tudo onde o jogo original coloca, 100% leva até a borda. Auto: 100% quando a "
-                   "imagem é mais alta que 16:9, senão 0%. Os menus ficam sempre no meio.\n"
+                   "imagem é mais alta que 16:9 na versão 2.0.2 do jogo, senão 0%. Os menus ficam sempre no meio.\n"
                    "CPU: nenhum. GPU: nenhum."),
                     hud_auto))
-            g_settings.hud_width = hud < 0 ? HUD_WIDTH_AUTO : hud;
+            g_settings.hud_width = hud < 0 ? HUD_WIDTH_AUTO : hud, g_settings.hud_zero_old = false;
     }
     if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
         ImGui::BeginDisabled(widescreen_no_camera());

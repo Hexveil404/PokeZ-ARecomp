@@ -9753,7 +9753,16 @@ static void draw_(CmdRec *r, bool indexed) {
             extern bool widescreen_ui_tilted(const float *u, uint64_t size);
             bool tilted = za_pane && widescreen_ui_tilted((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
             bool picture = tilted || (za_pane && pr->fi->ntex && ui_picture(tex_wh[1][0][0], tex_wh[1][0][1], (const float *)(uintptr_t)st.ubuf[0][0].addr + 28));
-            bool big = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
+            // (nor a drawing, larger than the screen: a dungeon's map a third too wide at 21:9 with its marks beside their places, the
+            // donut shop's two characters; nor the grid over the map, zoomed all the way out)
+            static uint64_t map_frame = ~0ull;  // (the last frame with a map: a square picture, larger than the screen both ways)
+            bool drawing = false;
+            for (int i = 0; za_pane && i < pr->fi->ntex && i < 3; i++) drawing |= ui_drawing(tex_wh[1][i][0], tex_wh[1][i][1]);
+            // (its first image: a minimap's map lies under a mask, which comes first there, and stays in its circle)
+            bool sheet = drawing && ui_drawing(tex_wh[1][0][0], tex_wh[1][0][1]);
+            bool screens = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
+            bool grid = screens && map_frame == fr && wide > 2.05f && ui_pattern((const float *)(uintptr_t)st.ubuf[0][0].addr + 28);
+            bool big = screens && !drawing && !grid;
             bool fill = za_pane && ui_fill(pr->fi->ntex, tex_wh[1][0][0], tex_wh[1][0][1]);
             bool plain = fill && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
@@ -9798,6 +9807,9 @@ static void draw_(CmdRec *r, bool indexed) {
             float side = (float)to * (float)hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)
             bool backing = za_pane && pr->fi->ntex <= 1 && b_lo[1] <= -0.99f && b_hi[1] <= 0 && (pr->fi->ntex == 0 || tex_wh[1][0][0] <= 192);
+            // (a drawing that fills the screen says so too)
+            if (screens && sheet && !wipe && (b_lo[0] <= -0.99f || b_hi[0] >= 0.99f) && b > a + 0.01f && t > s + 0.01f)
+                whole_frame = fr, side = 0;
             if ((at_l || at_r) && (whole || b > a + 0.01f) && vp[2] > 0) {
                 // (a screen-wide one - not a panel at one edge, which play can show too - means a screen laid out whole)
                 if (all_wide && !backing) whole_frame = !big || filling ? fr : whole_frame, side = 0;
@@ -9829,13 +9841,12 @@ static void draw_(CmdRec *r, bool indexed) {
                 // screen, and in its frame all that lies on it: beyond its own art the backdrop shows), nor what stands at a place
                 // in the world, a speech bubble, nor letters wider than the screen. They go on to the window's edge; other panes wait
                 // outside the box for their turn.
-                static uint64_t map_frame = ~0ull;
                 if (za_pane && !wipe && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
                 extern bool widescreen_ui_own_world(const float *u, uint64_t size);
                 bool world = !play ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
-                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || (picture && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || ((picture || sheet) && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
             }
         }
     }

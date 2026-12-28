@@ -81,6 +81,19 @@ static void stretches(void) {
     }
     stretched_to("a backdrop still outside", true, true, true, 1.2f, 3.2f, 2772, 5292);
 }
+// ---- drawings larger than the screen (ui_panes.h)
+static void drawings(void) {
+    static const struct { const char *what; unsigned w, h; bool is; } of[] = {
+        {"a dungeon's map", 2160, 2160, true}, {"a character of the donut shop", 1200, 1500, true}, {"the shop's stamp", 600, 600, true},
+        {"a backdrop", 1920, 1080, false}, {"a small backdrop", 962, 542, false}, {"a pattern", 240, 240, false},
+        {"a glow", 256, 256, false}, {"a gradient", 512, 512, false}, {"a strip", 512, 16, false}, {"a white fill", 16, 16, false},
+    };
+    for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
+        if (ui_drawing(of[i].w, of[i].h) != of[i].is) printf("%s: %staken for a drawing\n", of[i].what, of[i].is ? "not " : ""), bad++;
+    // (the grid over the city's map, 17 tiles each way; the lights and the noise in the map's background, a menu's shade)
+    if (!ui_pattern((float[8]){17.06f, 0, 0, 0, 0, -17.06f, 0, 1})) printf("the map's grid is no pattern\n"), bad++;
+    if (ui_pattern((float[8]){1, 0, 0, 0, 0, -1, 0, 1}) || ui_pattern((float[8]){1, 0, 0, 0, 0, -4, 0, 1})) printf("a light or a shade is a pattern\n"), bad++;
+}
 // ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
     static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
@@ -333,6 +346,7 @@ static void run(const char *name, const Case *c, int n) {
 int main(void) {
     panels();
     fills();
+    drawings();
     stretches();
     pictures();
     windows();

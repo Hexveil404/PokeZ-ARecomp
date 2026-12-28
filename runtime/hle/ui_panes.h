@@ -45,6 +45,16 @@ static void ui_stretch(bool backdrop, bool at_low, bool at_high, float from, flo
     *size = 2 * (high - low) / (to - from), *first = low - (from + 1) * 0.5f * *size;
 }
 
+// A drawing: its image is large both ways and isn't of the screen's shape (a dungeon's map 2160x2160, a character of the donut
+// shop 1200x1500). A backdrop has the screen's shape, or a small image: a gradient, a glow, a pattern.
+static bool ui_drawing(unsigned image_w, unsigned image_h) {
+    return image_w > 512 && image_h > 512 && fabsf((float)image_w * 9 / ((float)image_h * 16) - 1) > 0.02f;
+}
+
+// An image that lies on the pane more than once both ways: a pattern (the map's grid), whose tiles keep their shape. laid: the
+// rows at u[28..35].
+static bool ui_pattern(const float laid[8]) { return hypotf(laid[0], laid[4]) > 1.01f && hypotf(laid[1], laid[5]) > 1.01f; }
+
 // Letters, lines and logos as wide as a backdrop, told by their image alone: a pane's own size changes while it grows, and the
 // layers of one logo have different sizes, but all of them need one answer. Such an image is a good deal wider than high, and not
 // of the screen's shape (within 2 %), as a backdrop's is; glows and shades have square images or small ones. laid: the rows at

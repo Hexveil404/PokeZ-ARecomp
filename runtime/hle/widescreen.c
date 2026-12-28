@@ -66,7 +66,7 @@ bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float
 }
 #define PLACE_MARK 0.09375f  // (za_place)
 static bool place_mark(float v) { return fabsf(v * 4 - floorf(v * 4) - PLACE_MARK * 4) < 0.004f; }
-// F1 > HUD width (vulkan/exec.c): -1 / 1 for a piece on the left / right side of the 16:9 screen (axis 0; the lower /
+// F1 > HUD position (vulkan/exec.c): -1 / 1 for a piece on the left / right side of the 16:9 screen (axis 0; the lower /
 // upper side: axis 1), 0 in the middle. A pane by its edges (past 40% of the half-screen, not 10% into the other half:
 // the battle's eye meter, +-35%, stays whole); one bigger than the screen (the minimap's map) and text (a 128-byte
 // transform, anchored at its text box: the battle panel's "Lv. 42", -0.71) by their origin, past 40% from the middle
@@ -191,7 +191,7 @@ static void za_view_update(Cpu *c) {
 // Where a place in the world is on the screen, for everything drawn over it (quest markers, name tags, prompts, the
 // target): 2.0.2 f_70001ec8e0(world position) -> x8: its pixel of 1920x1080, +0x10: the same from the middle, +0x20: on
 // screen. Worked out with the camera above, so 1920 x 1080 is the whole window, while the HUD is laid out in a 16:9 box
-// in its middle: places are moved out by as much as the window is bigger than the box. With F1 > HUD width moving the
+// in its middle: places are moved out by as much as the window is bigger than the box. With F1 > HUD position moving the
 // HUD's corners out, what is drawn at a place must not go with them: it is told by the place's fraction of a unit, which
 // the layout's pieces keep (they sit whole and quarter units from it).
 static GuestFn za_place_body;

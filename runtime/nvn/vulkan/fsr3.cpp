@@ -132,8 +132,8 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     const uint32_t rd = FFX_API_RESOURCE_STATE_GENERIC_READ;
     d.color = res(f->color, f->color_format, f->cw, f->ch, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
     d.depth = res(f->depth, f->depth_format, f->cw, f->ch, rd, 0);
-    d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
-    d.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->w, f->h, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
+    d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->iw, f->ih, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
+    d.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->iw, f->ih, rd, FFX_API_RESOURCE_USAGE_RENDERTARGET);
     d.output = res(f->out, f->out_format, f->ow, f->oh, FFX_API_RESOURCE_STATE_UNORDERED_ACCESS, FFX_API_RESOURCE_USAGE_UAV);
     d.jitterOffset = {f->jx, f->jy};
     d.motionVectorScale = {1, 1};  // (pixels)
@@ -283,8 +283,8 @@ bool vk_fsr3_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     d.commandList = ffxGetCommandListVK(cmd);
     d.color = res(f->color, f->color_format, f->cw, f->ch, L"FSR3_InputColor");
     d.depth = res(f->depth, f->depth_format, f->cw, f->ch, L"FSR3_InputDepth");
-    d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->w, f->h, L"FSR3_InputMotionVectors");
-    d.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->w, f->h, L"FSR3_InputReactiveMap");
+    d.motionVectors = res(f->mv, VK_FORMAT_R16G16_SFLOAT, f->iw, f->ih, L"FSR3_InputMotionVectors");
+    d.reactive = res(f->reactive, VK_FORMAT_R8_UNORM, f->iw, f->ih, L"FSR3_InputReactiveMap");
     d.output = res(f->out, f->out_format, f->ow, f->oh, L"FSR3_Output", true);
     d.dilatedDepth = be.fpGetResource(&be, shared[0]);
     d.dilatedMotionVectors = be.fpGetResource(&be, shared[1]);

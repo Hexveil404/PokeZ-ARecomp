@@ -59,7 +59,11 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
-- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native, scaled to the window with AMD FSR 1
+- Output resolution: your display's own or a smaller size it reports, and Render scale from 50% to 200% of it (with
+  upscaling: what the upscaler puts out)
+- Dynamic resolution lowers the size only as far as your graphics card needs to hold the FPS limit, down to a minimum you
+  choose. It works on its own and with DLSS and FSR, also with frame generation
+- V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - Upscaling with AMD FSR 2 or 3.1 (any card) or NVIDIA DLSS (RTX cards), from Native AA to Ultra Performance. DLSS needs
   NVIDIA's `nvngx_dlss.dll` (not included) next to `lasrecomp.exe` (Linux: see
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux)). Optional AMD FSR 4.1.2 on Linux with a user-supplied FidelityFX provider (RDNA4; see
@@ -68,7 +72,6 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
   card, Vulkan). On NVIDIA RTX 40 cards and newer, DLSS can make them: put NVIDIA's `nvngx_dlssg.dll` (not included) next
   to `lasrecomp.exe` (Linux: see [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
-- Frame pacing option (Smooth / Standard) for displays where the frame rate looks uneven
 - Graphics API (Windows): Vulkan, or DirectX 12 for AMD cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 
@@ -174,6 +177,12 @@ the logs are theirs. A problem that only happens through a launcher goes to that
 releases and updates; nothing else of it is ours. Before reporting a bug here, check that it also happens when
 `lasrecomp.exe` is opened directly, and attach that run's logs (`logs/`).
 
+A launcher that goes straight into the game skips our start screen. The video settings recommended for your PC are then
+used only if you have chosen none yet; **F1 > Display > Recommended settings** shows them next to yours and switches to them.
+They include Fullscreen (F11 leaves it) and always keep Render scale at 100%: what a slower card can't draw is saved by
+Upscaling or a smaller Output resolution.
+On a display of another size later, a TV for example, whatever you left as recommended changes to what suits that one.
+
 ### Mega Dimension DLC
 
 The DLC is supported through the **dump** route (the extracted `exefs` / `romfs` folders don't include it); a `.nup` can be used too:
@@ -255,16 +264,18 @@ GAME=1 JOBS=3 tools/za/build-linux.sh         # compiles the game code: about 20
 build/linux/x86_64/za/lasrecomp extracted --play
 ```
 
-On an integrated GPU, lower **Resolution** in the F1 menu for a smoother frame rate. More details, other options and
+On an integrated GPU, lower **Render scale** in the F1 menu for a smoother frame rate. More details, other options and
 known problems: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 
 ## Controls
 
-Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, resolution,
+Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, render scale,
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
-On its first start, ZA Recomp picks the resolution and frame rate for your PC (from your GPU, CPU and RAM); an
-install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
+On its first start, ZA Recomp picks the render scale, upscaling and frame limit for your PC (from your GPU, CPU, RAM and display); an
+install from an earlier version is asked once on the start screen whether to use them. On game version 2.0.2 the limit
+is your display's own refresh rate with Ultra, up to 120 FPS with High, 60 with Medium and 30 with Light (above 60 only
+with 12 CPU threads or more); 1.0.0 and 2.0.0 get 60 with High and Ultra, 30 otherwise. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
 | Keyboard (default) | Switch |
@@ -459,8 +470,8 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: turn on **Upscaling** (F1 > Display) or lower the Resolution, and set **Graphics preset** (F1 >
-  Graphics) to Original or Medium.
+- **Low frame rate**: lower the **Render scale** (F1 > Display), or set it to 100% and turn on **Upscaling**. Dynamic
+  resolution and turning off the optional graphics features help too.
 - **DLSS or its frame generation doesn't run**: the F1 menu says which file is missing or why the card can't do it.
   Put the file next to `lasrecomp.exe` and start the game again.
 - **Mystery Gift says "We aren't able to retrieve that gift right now"** or lists nothing: check

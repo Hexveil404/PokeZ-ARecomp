@@ -84,6 +84,12 @@ jobs:
           build/test-shader-slots
       - name: Settings regression tests
         run: DEPS="$HOME/sdl3" python3 tools/test_settings.py
+      - name: Recommended video settings tests
+        run: DEPS="$HOME/sdl3" python3 tools/test_video_recommend.py
+      - name: Resolution and Render scale
+        run: DEPS="$HOME/sdl3" python3 tools/test_resolution.py
+      - name: V-Sync present modes
+        run: python3 tools/test_present.py
       - name: Game-files delete guard (links, outside the data folder)
         run: DEPS="$HOME/sdl3" python3 tools/test_delete_guard.py
       - name: Data folder move (cut off at every step)

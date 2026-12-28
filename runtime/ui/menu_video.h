@@ -325,7 +325,7 @@ static void rows_upscaling(bool in_game, bool la) {
             const bool less = now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA) || (now == U_XESS && g_settings.xess_render < 100);
             if (fsr && now != k && less && g_settings.taa_render == 100 && !g_up_mode_chosen[0])
                 g_settings.taa_render = start;  // (turned on for FPS: not Native AA)
-            if (k == U_XESS && now != k && (g_settings.xess_render == 59 || (now == U_OFF && g_settings.xess_render == 100)) && !g_up_mode_chosen[2])
+            if (k == U_XESS && now != k && g_settings.xess_render == 59 && !g_up_mode_chosen[2])
                 g_settings.xess_render = start == 50 ? 43 : 59;  // (Intel's Performance and Quality)
             g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : k == U_XESS ? TAA_XESS : TAA_GAME;
         }

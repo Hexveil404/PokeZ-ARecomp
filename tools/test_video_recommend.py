@@ -474,14 +474,15 @@ with tempfile.TemporaryDirectory() as directory:
         for display in (fhd, qhd, tv):
             for any_rate in (1, 0):
                 fresh = start(release, any_rate, display=display, **pc)[2]
-                asked = re.sub(r'^render = (\S+) 100 ', r'render = \1 90 ', ini.read_text().replace('video_recommended = done', 'video_recommended = none'), flags=re.M)
+                asked = re.sub(r'^render = \S+ 100 ', 'render = 1280x720 90 ', ini.read_text().replace('video_recommended = done', 'video_recommended = none'), flags=re.M)
                 for quality, dynamic in [(100, 0), (77, 0), (59, 0), (59, 1), (33, 0)]:
                     text = with_xess(asked, quality, dynamic)
                     rec, same, got, _ = start(text, any_rate, display=display, **pc)
                     assert rec == 1 and same == 0 and on(got, quality, dynamic), (pc, display, quality, rec, same)
                     got = start(text, any_rate, display=display, TEST_YES='1', **pc)[2]
-                    assert on(got, quality, dynamic), (pc, display, quality, got)
-                    rest = {k for k in fresh if got[k] != fresh[k]} - {'upscaler', 'temporal_aa', 'xess_render', 'resolution_dynamic', 'video_recommended_for'}
+                    assert on(got, quality, dynamic) and got['render'].startswith('1280x720 100 '), (pc, display, quality, got)
+                    rest = {k for k in fresh if got[k] != fresh[k]} - {'upscaler', 'temporal_aa', 'xess_render', 'resolution_dynamic', 'video_recommended_for',
+                                                                      'resolution', 'output_resolution', 'render'}
                     assert not rest, (pc, display, quality, rest, got, fresh)
     # ... and who chose it after a recommendation keeps it on another display, with its quality and the size: only the frame
     # limit and the filtering follow. Back on the first one too

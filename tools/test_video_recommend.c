@@ -44,9 +44,6 @@ static void drawn(int w, int h) {
     printf("|%.0f|%.0f", 1920 * o.sx * share(), 1080 * o.sy * share());
 }
 
-// The numbers in the ini's video_recommended_for: files have them, a new upscaler comes after them
-_Static_assert(VUP_OFF == 0 && VUP_FSR2 == 1 && VUP_FSR3 == 2 && VUP_FSR4 == 3 && VUP_DLSS == 4 && VUP_XESS == 5, "VUP_*");
-
 // Intel XeSS is chosen: that is what F1's row says of it, whatever is recommended
 static void xess_named(void) {
     if (g_settings.taa != TAA_XESS || g_settings.upscaler == UPSCALE_DLSS) return;

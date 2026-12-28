@@ -102,6 +102,8 @@ static void pictures(void) {
         {"a line behind a battle's VS", 980, 444, 1, 1, true},
         // (the opening's logo: its colours are 2.12 high, the red, green and blue layers over them 1.92, and its glow grows from
         // 1.93 to 1.99 of the screen's 2)
+        {"the blur behind a battle's VS", 510, 346, 1, 1, true},
+        {"the Royale menu's soft light", 404, 286, 1, 1, false},
         {"a logo's colours", 2860, 1430, 1, 1, true},
         {"its layers and its glow", 2600, 1300, 1, 1, true},
         {"the title's glow", 256, 256, 1, 1, false},

@@ -46,6 +46,23 @@ bool rec_set_recycle(void);        // a slot's sets are handed out again instead
 // n writes, each of one descriptor (buffer or image info), to sets from rec_alloc_set or real ones
 void rec_UpdateDescriptorSets(uint32_t n, const VkWriteDescriptorSet *w);
 
+// ---- barriers (record.c)
+// A place that wants what was recorded so far done before what comes: a barrier for all memory. if_needed: recorded only
+// just before the first command that needs it, so nothing but the rec_* commands may count on it. What must hold: a new
+// rec_Cmd* says what it touches (bar_*), and a vkCmd* of a caller's own into a main command buffer comes after a rec_drain.
+void rec_barrier(VkCommandBuffer cb, bool if_needed);
+void rec_main_begun(VkCommandBuffer cb, bool uploads);  // a main command buffer began; uploads: its submission's upload buffer has too
+bool rec_main_covers_uploads(VkCommandBuffer cb);       // it starts with a barrier: the upload buffer needs none at its end
+void rec_view_made(VkImageView v, VkImage image);       // (any thread) every view that is created
+// What the next draw samples: n views (NULLs left out), which stay valid until that draw is called. Only for a draw that
+// writes nothing but the pass's attachments; one that nobody said it for counts as writing and reading everything
+enum { REC_READS_UNSAID = -1,
+       REC_READS_ANY = -2,       // any image
+       REC_COUNTS_READS = -3 };  // as unsaid, but no buffer is written except its count of reads outside the heap
+void rec_draw_reads(int n, const VkImageView *v);
+bool rec_draws_watched(void);         // false: no use saying the views for the next draw of this pass (REC_READS_ANY)
+bool rec_buffer_writes(uint64_t *n);  // the commands so far that may have written a buffer (false: not counted)
+
 // ---- waits (any thread)
 uint64_t rec_submitted(void);          // the latest submission handed to the driver (the timeline value it signals)
 void rec_wait_submitted(uint64_t seq); // until the driver has submission seq (seq must have been passed to rec_QueueSubmit2)

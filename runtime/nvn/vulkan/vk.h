@@ -147,6 +147,7 @@ typedef struct {
     // Mesa's Dozen: Vulkan on Direct3D 12 (the driver's VK_DRIVER_ID_MESA_DOZEN). Its Direct3D rules where they differ
     // from what other drivers take (exec.c begin_pass)
     bool dozen;
+    bool nvidia;  // an NVIDIA card with NVIDIA's own driver, through Dozen too (not Mesa's NVK): record.c "barriers"
     bool radv;  // Mesa's RADV (VK_DRIVER_ID_MESA_RADV): AMD GPUs on Linux, the Steam Deck (exec.c overlap_on)
     // VK_EXT_vertex_input_dynamic_state (exec.c): the vertex layout is set per draw (vkCmdSetVertexInputEXT), not
     // baked into each pipeline - fewer pipelines. Off: no extension / feature, or LARECOMP_VK_DYN_VERTEX=0.
@@ -198,6 +199,7 @@ uint64_t vk_pending_seq(void);        // number the pending submission will get
 uint64_t vk_completed_seq(void);
 void vk_wait_seq(uint64_t seq);
 void vk_full_barrier(VkCommandBuffer cb);
+void vk_barrier_if_needed(VkCommandBuffer cb);  // (exec.c)
 void vk_end_pass(void);
 void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra);  // submit + one more cb (present)
 void vk_tex_unpack_finish(void);  // (textures.c) the queued texture data unpacked into the upload ring: before a submission

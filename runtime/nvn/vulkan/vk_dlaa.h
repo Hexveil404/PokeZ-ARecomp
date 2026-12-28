@@ -17,6 +17,8 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 // NGX is up and DLSS can run on this GPU
 bool vk_dlaa_available(void);
+// Dynamic resolution: the least share of the output's width and height DLSS takes when the size changes from frame to frame
+double vk_dlaa_least_share(void);
 // Off after three errors in a row, until the upscaling settings change (F1's note says so)
 bool vk_dlaa_stopped(void);
 // Why it isn't running (F1 says so under the option). *code: DLAA_WHY_DRIVER_DLL, Windows' error loading the driver's
@@ -63,6 +65,8 @@ typedef struct {
     VkNgxPic out[3];          // the frames between the last call's picture and this one, in order, RGBA8 storage images
     int count;
     uint32_t w, h, rw, rh;    // the pictures' size, the depth's and motion's
+    uint32_t iw, ih;          // ... the images' those two are the top-left part of
+    bool dynamic;             // rw, rh change from frame to frame
     const float *vp;          // the camera, view x projection: [i * 4 + c] is what the position's i adds to clip c
     const float *to_prev, *to_cur;  // this frame's clip space to the last one's and back, laid out the same
     float jx, jy;             // the jitter the scene was drawn with, its pixels

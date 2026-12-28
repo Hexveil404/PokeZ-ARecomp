@@ -461,7 +461,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(location = 0) out vec2 mv;\n"
                "float ramp(float x, float a, float b) { return clamp((x - a) / (b - a), 0.0, 1.0); }\n"
                "void main() {\n"
-               "  ivec2 p = ivec2(gl_FragCoord.xy), hi = textureSize(own, 0) - 1;\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), hi = ivec2(1.0 / u.jit.zw + 0.5) - 1;\n"
                "  vec2 o = texelFetch(own, p, 0).xy, sum = vec2(0.0);\n"
                "  if (o == vec2(0.0)) discard;\n"
                "  float d = max(texelFetch(dep, p, 0).r, 1e-7), n = 0.0, apart = 0.0;\n"
@@ -1537,7 +1537,7 @@ static const char *builtin_src(const char *name, int *stage) {
     }
     // ssgi_blur.frag and ssgi_hist.frag in one (view_common): t0 the raw light, t1 the last frames', t2 the half-size depth.
     // x, y, z: the camera's axes in the last picture's clip space (x, y, w), m.xyz: its place there; m.w: how much of this
-    // frame's own light goes in; n.x: the flip
+    // frame's own light goes in; n.x: the flip, n.yz: the last picture's size (another one with Dynamic resolution)
     if (!strcmp(name, "ssgi_fin.frag")) {
         *stage = STAGE_FRAGMENT;
         static char *src;
@@ -1565,9 +1565,10 @@ static const char *builtin_src(const char *name, int *stage) {
             // (where this point was, and the four texels around it that saw the same spot)
             "  vec3 c = (ray.x * pc.x.xyz + ray.y * pc.y.xyz + pc.z.xyz) * w + pc.m.xyz;\n"
             "  if (c.z <= 0.0) return;\n"
-            "  vec2 h = (c.xy / c.z * vec2(1.0, pc.n.x) * 0.5 + 0.5) * pc.sz.xy;\n"
-            "  if (any(lessThan(h, vec2(0.0))) || any(greaterThanEqual(h, pc.sz.xy))) return;\n"
+            "  vec2 h = (c.xy / c.z * vec2(1.0, pc.n.x) * 0.5 + 0.5) * pc.n.yz;\n"
+            "  if (any(lessThan(h, vec2(0.0))) || any(greaterThanEqual(h, pc.n.yz))) return;\n"
             "  h = (h - 0.5) * 0.5;\n"
+            "  last = (ivec2(pc.n.yz) + 1) / 2 - 1;\n"
             "  vec2 b = floor(h), f = h - b;\n"
             "  vec3 old = vec3(0.0);\n"
             "  n = 0.0;\n"
@@ -1615,7 +1616,7 @@ static const char *builtin_src(const char *name, int *stage) {
                 "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
                 "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
                 "void main() {\n"
-                "  ivec2 hp = ivec2(gl_FragCoord.xy), ip = min(hp * 2, ivec2(pc.sz.xy) - 1), last = ivec2(pc.sz.zw) - 1;\n"
+                "  ivec2 hp = ivec2(gl_FragCoord.xy), ip = min(hp * 2, ivec2(pc.sz.xy) - 1), last = (ivec2(pc.prm.yz) + 1) / 2 - 1;\n"
                 "  float d = texelFetch(t2, ip, 0).r, w = view_w(d);\n"
                 "  vec3 now = texelFetch(t0, hp, 0).rgb;\n"
                 "  if (!all(lessThan(abs(now), vec3(6e4)))) now = vec3(0.0);\n"  // (NaN, infinity: it would stay in the history and spread)
@@ -1624,8 +1625,8 @@ static const char *builtin_src(const char *name, int *stage) {
                 "  vec3 P = view_ray(to_ndc(vec2(ip) + 0.5)) * w;\n"
                 "  vec3 c = P.x * pc.r0.xyz + P.y * pc.r1.xyz + P.z * pc.r2.xyz + vec3(pc.r0.w, pc.r1.w, pc.r2.w);\n"
                 "  if (c.z <= 0.0) return;\n"
-                "  vec2 q = (c.xy / c.z * vec2(1.0, pc.prm.x) * 0.5 + 0.5) * pc.sz.xy;\n"  // (full-size pixels there)
-                "  if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.sz.xy))) return;\n"
+                "  vec2 q = (c.xy / c.z * vec2(1.0, pc.prm.x) * 0.5 + 0.5) * pc.prm.yz;\n"  // (full-size pixels there, of the last size)
+                "  if (any(lessThan(q, vec2(0.0))) || any(greaterThanEqual(q, pc.prm.yz))) return;\n"
                 "  vec2 h = (q - 0.5) * 0.5, b = floor(h), f = h - b;\n"  // (a half-size texel stands at its first pixel's centre)
                 "  vec3 old = vec3(0.0);\n"
                 "  float n = 0.0;\n"
@@ -1988,7 +1989,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(set = 0, binding = 0) uniform sampler2D t;\n"
                "layout(set = 0, binding = 1, r32ui) uniform coherent uimage2D h;\n"
                "void main() {\n"
-               "  ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = ivec2(pc.sz.xy), hs = imageSize(h);\n"
+               "  ivec2 p = ivec2(gl_GlobalInvocationID.xy), s = ivec2(pc.sz.xy), hs = s / 2;\n"
                "  if (p.x >= s.x || p.y >= s.y) return;\n"
                "  float d = texelFetch(t, p, 0).r;\n"
                "  if (d <= 0.0) return;\n"  // (the sky: reversed depth)
@@ -2014,7 +2015,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
                "layout(location = 0) out vec4 o;\n"
                "void main() {\n"
-               "  ivec2 p = ivec2(gl_FragCoord.xy), s = textureSize(t0, 0);\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy), s = ivec2(pc.sz.zw) / 2;\n"
                "  uint v = texelFetch(t0, p, 0).r;\n"
                "  if (v == 0u) {\n"  // (a crack: from the neighbours)
                "    const ivec2 a[4] = ivec2[](ivec2(0, 1), ivec2(0, -1), ivec2(1, 0), ivec2(-1, 0));\n"

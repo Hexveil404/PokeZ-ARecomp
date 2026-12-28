@@ -3555,14 +3555,20 @@ static void set_vertex_input(VkCommandBuffer cb, const VtxLayout *l) {
 // ================================================================== feedback snapshots (renderer.m resolve_feedback)
 static NvnTexture *feedback_tex[4];
 static VkImageView feedback_view[4];
+// The copy's stencil, for a slot in NVN's stencil mode. Pokémon Z-A's decals (the soft shadow blobs under things) read the
+// depth image they are drawn against twice, as depth and as stencil: the kind of surface, which some of them leave out.
+// Both reads got the copy's depth, and the kind was the last bits of a depth value (AMD; Vulkan leaves open what an integer
+// read of depth gives): other pixels left out at every step of the camera, a fine hatching on the ground and on what
+// stands on it.
+static VkImageView feedback_sten[4];
 static int nfeedback;
 static uint64_t g_cur_fs_hash;
 static NvnTexture *snap_tex[8];
-static bool snap_ok[8];
+static bool snap_ok[8], snap_sten[8];  // (the copy is as the texture is now; its stencil is)
 static const char *snap_why[8];
 static const char *snap_reason = "?";
 static void snapshots_invalidate(NvnTexture *t) {
-    for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = false; snap_why[i] = snap_reason; }
+    for (int i = 0; i < 8; i++) if ((!t || snap_tex[i] == t) && snap_ok[i]) { snap_ok[i] = snap_sten[i] = false; snap_why[i] = snap_reason; }
 }
 
 // (reg: the area copied so far, SNAP_REGION; part: how far the last copy may reach at most, snapshot_part)
@@ -4232,6 +4238,26 @@ static void alias_draw_check(void) {
     if (writes || is_dst) alias_before_write(d, 0, writes ? "depth write" : "dst bound");
 }
 
+// Does a stage of pr read t's stencil? (Only then does a draw that changed the stencil alone make the copy an old one.)
+static bool samples_stencil(Prog *pr, const NvnTexture *t) {
+    ShaderInfo *infos[2] = {pr->vi, pr->fi};
+    for (int sg = 0; sg < 2; sg++)
+        for (int i = 0; i < infos[sg]->ntex; i++) if (infos[sg]->tex[i].stencil && shader_texture_object(sg, &infos[sg]->tex[i]) == t) return true;
+    return false;
+}
+static VkImageView stencil_of(TexBackend *copy) {  // (none: no stencil in this format)
+    static const VkComponentMapping id = {0};
+    if (!(copy->aspect & VK_IMAGE_ASPECT_STENCIL_BIT)) return VK_NULL_HANDLE;
+    return vk_image_view(copy, VK_IMAGE_VIEW_TYPE_2D, copy->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT);
+}
+// Can the draw change the stencil?
+static bool stencil_writes(void) {
+    if (!st.ds[3] || !((st.stencil_mask[0] | st.stencil_mask[1]) & 0xFF)) return false;
+    const uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16;  // (fixed_state: front and back, three of 4 bits each)
+    for (int k = 0; k < 6; k++) if (stencil_op((ops >> (k * 4)) & 0xF) != VK_STENCIL_OP_KEEP) return true;
+    return false;
+}
+
 static void resolve_feedback(Prog *pr) {
     nfeedback = 0;
     static int off = -1;
@@ -4273,8 +4299,11 @@ static void resolve_feedback(Prog *pr) {
             // (a copy of a smaller part than this draw reads - the scale grew, another shader -, or of another size: made again)
             if (existing && (existing->part_w < pw || existing->part_h < ph || existing->copy.width != src->width ||
                              existing->copy.height != src->height)) existing = NULL;
-            if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && existing) {
+            const bool sten = samples_stencil(pr, t);
+            // (self_write: a draw can't count on depth it writes itself. The stencil it reads must be the present one all the same)
+            if (!nosnap && si >= 0 && (snap_ok[si] || self_write) && (snap_sten[si] || !sten) && existing) {
                 feedback_tex[nfeedback] = t;
+                feedback_sten[nfeedback] = sten ? stencil_of(&existing->copy) : VK_NULL_HANDLE;
                 feedback_view[nfeedback++] = vk_image_view(&existing->copy, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
                 continue;
             }
@@ -4339,9 +4368,10 @@ static void resolve_feedback(Prog *pr) {
                 cb = vk_cmd();
             }
             feedback_tex[nfeedback] = t;
+            feedback_sten[nfeedback] = sten ? stencil_of(dst) : VK_NULL_HANDLE;
             feedback_view[nfeedback++] = vk_image_view(dst, VK_IMAGE_VIEW_TYPE_2D, src->format, 0, 1, 0, 1, id, sa);
             if (si < 0) { static int rr; si = rr++ & 7; snap_tex[si] = t; }
-            snap_ok[si] = true;
+            snap_ok[si] = snap_sten[si] = true;
             st.rt_dirty = true;
         }
 }
@@ -7341,7 +7371,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
             bool whole = false;  // (the view is a snapshot of the first level)
             for (int k = 0; k < nfeedback; k++)
                 if (e->tex == feedback_tex[k] && (st_->type == TEXTYPE_2D || st_->type == TEXTYPE_2D_ARRAY)) {
-                    view = feedback_view[k];
+                    view = st_->stencil && feedback_sten[k] ? feedback_sten[k] : feedback_view[k];
                     if (st_->type == TEXTYPE_2D_ARRAY) view = vk_dummy_view(TEXTYPE_2D_ARRAY);  // (2D snapshot as array: rare)
                     whole = true;
                 }
@@ -9384,6 +9414,7 @@ static void draw_(CmdRec *r, bool indexed) {
     resolve_feedback(pr);
     snap_reason = "draw-depthwrite";
     if (st.rt.depth && st.ds[0] && st.ds[1]) snapshots_invalidate(st.rt.depth);
+    if (st.rt.depth && stencil_writes()) for (int i = 0; i < 8; i++) if (snap_tex[i] == st.rt.depth) snap_sten[i] = false;
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);

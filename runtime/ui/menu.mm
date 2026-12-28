@@ -215,18 +215,18 @@ static void row_recommended(void) {
     // (a Steam Deck's sets the graphics options too: settings.c deck_values)
     if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Not in use", "Fora de uso"),
                    settings_deck_model() ?
-                   TR("Fullscreen, Output resolution, Render scale, Upscaling, Frame limit, Texture filtering and the Steam Deck "
+                   TR("Fullscreen, Aspect ratio, Output resolution, Render scale, Frame limit, Texture filtering and the Steam Deck "
                       "graphics preset, measured on one. A window shows them next to yours before anything changes. You can still "
                       "change each of them afterwards.",
-                      "Tela cheia, Resolução de saída, Escala de renderização, Upscaling, Limite de quadros, Filtragem de texturas e a "
+                      "Tela cheia, Proporção, Resolução de saída, Escala de renderização, Limite de quadros, Filtragem de texturas e a "
                       "predefinição gráfica Steam Deck, medida em um. Uma janela mostra tudo ao lado do que você usa antes de mudar algo. "
                       "Depois ainda dá para mudar cada opção.") :
-                   TR("Fullscreen, Output resolution, Render scale, Upscaling, Frame limit and Texture filtering, chosen for this PC's "
-                      "graphics card, processor and display. A window shows them next to yours before anything changes. You can still "
-                      "change each of them afterwards.",
-                      "Tela cheia, Resolução de saída, Escala de renderização, Upscaling, Limite de quadros e Filtragem de texturas, "
-                      "escolhidos para a placa de vídeo, o processador e a tela deste PC. Uma janela mostra tudo ao lado do que você usa antes de "
-                      "mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
+                   TR("Fullscreen, Aspect ratio, Output resolution, Render scale, Frame limit and Texture filtering, chosen for this PC's "
+                      "graphics card, processor and display. With upscaling on, your Output resolution stays. A window shows them next to yours "
+                      "before anything changes. You can still change each of them afterwards.",
+                      "Tela cheia, Proporção, Resolução de saída, Escala de renderização, Limite de quadros e Filtragem de texturas, "
+                      "escolhidos para a placa de vídeo, o processador e a tela deste PC. Com upscaling ligado, a sua Resolução de saída fica. Uma janela "
+                      "mostra tudo ao lado do que você usa antes de mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
         g_video_ask = true;
 #endif
 }

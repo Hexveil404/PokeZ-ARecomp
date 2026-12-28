@@ -12,6 +12,9 @@ static const VideoPc k_deck = {.game = 1,  // (2.0.2: the longer distances)
                                .vendor = 0x1002, .gpu = "AMD Custom GPU 0932 (RADV VANGOGH)", .integrated = true, .vram = 6ull << 30,
                                .w = 1280, .h = 800, .hz = 90};
 
+// The Deck's display changes while the game runs (device.c, in that order)
+static void dock(int w, int h) { settings_display(w, h, NULL, 0), settings_video_display(w, h); }
+
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
         settings_load();
@@ -95,24 +98,24 @@ int main(int argc, char **argv) {
         assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && settings_deck_matches());
         settings_video_display(0, 0);  // (not known)
         assert(!g_settings.res_w && g_video_rec.w == 1280);
-        settings_video_display(3840, 2160);
+        dock(3840, 2160);
         assert(g_settings.res_mode == RES_MATCH && g_settings.res_w == 1280 && g_settings.res_h == 720 && g_default_res_mode == RES_MATCH);
         assert(settings_deck_matches() && settings_video_matches_recommended(true));
         assert(g_video_rec.known && g_video_rec.out_w == 1280 && g_video_rec.w == 3840 && g_video_rec.h == 2160);  // (what the start screen's question shows)
         settings_aspect_set(ASPECT_4_3);  // (F1's row, on the TV: that shape's size there, not the one of its own screen)
         assert(g_settings.res_w == 960 && g_settings.res_h == 720 && settings_deck_matches());
-        settings_video_display(1920, 800);  // (a box in the display counts, not all of it: 1067x800 of 1920x800)
-        assert(!g_settings.res_w && g_video_rec.w == 1067 && settings_deck_matches());
+        dock(1920, 800);  // (a box in the display counts, not all of it: 1067x800 of 1920x800)
+        assert(!g_settings.res_w && g_video_rec.w == 1920 && settings_deck_matches());
         g_settings.aspect = ASPECT_AUTO;
-        settings_video_display(1280, 800);
-        settings_deck_enter(), settings_video_display(3840, 2160), settings_deck_leave();  // (the preset's row left on the TV)
+        dock(1280, 800);
+        settings_deck_enter(), dock(3840, 2160), settings_deck_leave();  // (the preset's row left on the TV)
         assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_settings.res_w == 1280);
         settings_video_game(false), settings_video_game(true);  // (the game version is known then: the display it has now stays)
         assert(g_video_rec.w == 3840 && g_settings.res_w == 1280 && settings_deck_matches());
-        settings_video_display(1280, 800);
+        dock(1280, 800);
         assert(!g_settings.res_w && settings_deck_matches());
         settings_render_set(100), g_settings.res_w = 1920, g_settings.res_h = 1080;  // (picked in F1)
-        settings_video_display(3840, 2160);
+        dock(3840, 2160);
         assert(g_settings.res_w == 1920 && !settings_deck_matches());
         settings_deck_enter();  // (the preset's row, on the TV)
         assert(g_settings.res_w == 1280 && settings_deck_matches());

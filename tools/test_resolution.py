@@ -248,7 +248,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert [drawn(x)[1] for x in got] == [2160, 2160], got
     count += 2
 
-    # the recommendation sets its own Output resolution, a usual size (here 1600x900, for a slow PC), at Render scale 100%
+    # the recommendation sets its own Output resolution, a usual size (here 1600x900, for a slow card), at Render scale 100%
     start = 'resolution = 50%\nrender = 1920x1080 125 50%\n'
     got = run(start, display(tv), 'draw', 'recommend', 'draw', 'save')
     assert drawn(got[0]) == (2400, 1350) and drawn(got[1]) == (1600, 900) and saved()['render'] == '1600x900 100 50%', (got, saved())

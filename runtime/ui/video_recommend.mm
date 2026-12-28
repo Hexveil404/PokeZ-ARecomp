@@ -40,13 +40,8 @@ static std::string dims_text(double w, double h) {
     return b;
 }
 bool video_drawn_whole(int up, int share) { return up == VUP_OFF || share == 100; }
-// F1 > Display's Render scale and Upscaling mode for that picture: "150% (2880 x 1620)", "Quality, 67% (1930 x 1085)"
-static void video_sizes(const VideoSize &z, int up, int share, std::string &scale, std::string &mode) {
-    scale = std::to_string(z.pct) + "% (" + dims_text(z.w, z.h) + ")";
-    if (up == VUP_OFF) { mode = "-"; return; }
-    const double part = share / 100.0;
-    mode = std::string(mode_name(up, share)) + ", " + std::to_string(share) + "% (" + dims_text(z.w * part, z.h * part) + ")";
-}
+// F1 > Display's Render scale for that picture: "150% (2880 x 1620)"
+static std::string scale_text(const VideoSize &z) { return std::to_string(z.pct) + "% (" + dims_text(z.w, z.h) + ")"; }
 // Output resolution: "Native (3840 x 2160)", or a smaller one
 static std::string out_text(const VideoSize &z) {
     const std::string d = dims_text(z.out_w, z.out_h);
@@ -78,7 +73,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (in_game) fsr = vk_taa_upscaling(), stopped = vk_taa_up_stopped();
 #endif
     // (what the player chose, and what is drawn: an upscaler that doesn't run leaves the picture whole)
-    const int chosen = settings_video_now(settings_video_any_rate()).up;
+    const bool keeps = settings_video_keeps();
     const VideoChoice now = settings_video_drawn(settings_video_any_rate(), dlss, fsr);
     const bool used = !asked && settings_video_in_use();
     ImGui::PushTextWrapPos(0);
@@ -93,50 +88,29 @@ int video_window(float s, float font, bool asked, bool in_game) {
             ImGui::TableNextColumn(), ImGui::TextDisabled("%s", mine.c_str());
         };
         row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
-        // (as F1 > Display has them. Upscaling mode: the saved one, also while Dynamic moves it)
-        std::string scale, mode, my_scale, my_mode, my_up = video_up_text(now.up, now.share, true);
-        const VideoSize best = settings_video_rec_size(), mine = settings_video_size(now.size, !video_drawn_whole(now.up, now.share), stopped);
-        video_sizes(best, r->up, r->share, scale, mode);
-        video_sizes(mine, now.up, now.share, my_scale, my_mode);
-        if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
-        if (now.up == VUP_OFF && chosen != VUP_OFF) my_up = video_up_text(chosen, 100, true) + TR(" (not running)", " (não está rodando)");
+        // (as F1 > Display has them. Whoever uses an upscaler keeps it and Output resolution: settings.c apply_to)
+        const VideoSize mine = settings_video_size(now.size, !video_drawn_whole(now.up, now.share), stopped), best = settings_video_rec_size();
+        const std::string dynamic = g_settings.up_dynamic ? TR(", Dynamic", ", Dinâmica") : "";
+        static const char *const ratio[] = {"Auto", "16:9", "4:3", "16:10", "21:9"};  // (ASPECT_*)
         const char *const off_on[] = {TR("Off", "Desligado"), TR("On", "Ligado")};
         row(TR("Fullscreen", "Tela cheia"), off_on[1], off_on[settings_video_full()]);
+        row(TR("Aspect ratio", "Proporção"), ratio[ASPECT_AUTO], ratio[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
         row(TR("Output resolution", "Resolução de saída"), out_text(best), out_text(mine));
-        row(TR("Render scale", "Escala de renderização"), scale, my_scale);
-        row("Upscaling", video_up_text(r->up, r->share, true), my_up);
-        row(TR("Upscaling mode", "Modo do upscaling"), mode, my_mode);
+        row(TR("Render scale", "Escala de renderização"), scale_text(best) + (keeps ? dynamic : ""), scale_text(mine) + dynamic);
         row(TR("Frame limit", "Limite de quadros"), video_fps_text(r->fps), video_fps_text(now.fps));
         const char *const tf[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
         row(TR("Texture filtering", "Filtragem de texturas"), tf[r->aniso16], tf[g_settings.aniso16]);
-        // (DLSS and FSR smooth the edges themselves: only said where it changes)
-        if (r->up != VUP_OFF && g_settings.antialias != AA_OFF)
-            row("Anti-aliasing", TR("Off", "Desligado"), "SMAA");
         ImGui::EndTable();
     }
     ImGui::Spacing();
-    if (r->share < 100)
-        ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it.",
-                                  "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele."));
     if (r->profile == VPROF_DECK)
         ImGui::TextUnformatted(TR("It also sets the graphics options: the Steam Deck preset, measured on one.",
                                   "Também ajusta as opções gráficas: a predefinição Steam Deck, medida em um."));
-#ifndef __APPLE__
-    // (started without NGX: device.c recommend_video took DLSS by the card, its driver and the file)
-    if (r->up == VUP_DLSS && !vk_dlaa_available())
-        ImGui::TextUnformatted(r->share < 100 ? TR("DLSS needs a game restart. Until then the 3D world is drawn whole, which is slower.",
-                                                   "O DLSS precisa reiniciar o jogo. Até lá o mundo 3D é desenhado inteiro, o que é mais lento.")
-                                              : TR("DLSS needs a game restart.", "O DLSS precisa reiniciar o jogo."));
-#endif
-    if (r->dlss_missing) {  // (said once, here: which file and where. dlaa.c looks for it there)
-#ifdef _WIN32
-        ImGui::TextUnformatted(TR("Your card can also use NVIDIA DLSS: put NVIDIA's nvngx_dlss.dll next to lasrecomp.exe.",
-                                  "Sua placa também pode usar o NVIDIA DLSS: coloque o nvngx_dlss.dll da NVIDIA ao lado do lasrecomp.exe."));
-#else
-        ImGui::TextUnformatted(TR("Your card can also use NVIDIA DLSS: put NVIDIA's libnvidia-ngx-dlss.so.<version> in the data folder.",
-                                  "Sua placa também pode usar o NVIDIA DLSS: coloque o libnvidia-ngx-dlss.so.<versão> da NVIDIA na pasta de dados."));
-#endif
-    }
+    if (r->profile == VPROF_DECK && now.up != VUP_OFF)
+        ImGui::TextUnformatted(TR("Upscaling is turned off in it.", "Nela o upscaling fica desligado."));
+    if (keeps)
+        ImGui::TextUnformatted(TR("You use upscaling: it stays as you set it, and so does Output resolution.",
+                                  "Você usa upscaling: ele fica como você o configurou, e a Resolução de saída também."));
     if (used)
         ImGui::TextUnformatted(TR("You already use these settings.", "Você já usa essas configurações."));
     else

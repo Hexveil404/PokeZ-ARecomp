@@ -120,7 +120,7 @@ static void run(void) {
                    settings_res_name(g_settings.res_mode), g_settings.res_w, g_settings.res_h);
         else if (!strcmp(cmd, "save")) settings_save();
         else if (!strcmp(cmd, "recommend")) {
-            const VideoPc pc = {.vendor = 0x10de, .gpu = "NVIDIA GeForce GTX 1660", .vram = 6ull << 30, .w = dw, .h = dh, .hz = 60};
+            const VideoPc pc = {.vendor = 0x10de, .gpu = "NVIDIA GeForce GTX 750 Ti", .vram = 2ull << 30, .w = dw, .h = dh, .hz = 60};
             settings_video_pick(&pc, &g_video_rec);
             settings_video_apply_recommended();
             assert(settings_video_matches_recommended(true));

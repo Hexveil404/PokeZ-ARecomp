@@ -235,14 +235,40 @@
       }
     },
     {
+      "id": "video_recommended",
+      "label": "Recommended video settings",
+      "help": "Render scale, upscaling, frame limit and texture filtering, chosen for this PC's graphics card, processor and display.",
+      "group": "Display",
+      "choices": [
+        {
+          "label": "Use them at the next start",
+          "set": {
+            "video_recommended": "auto"
+          }
+        },
+        {
+          "label": "Keep the current ones",
+          "set": {
+            "video_recommended": "done"
+          }
+        }
+      ],
+      "defaults": {
+        "video_recommended": "auto"
+      }
+    },
+    {
       "id": "resolution",
-      "label": "Resolution",
+      "label": "Render scale",
+      "help": "How large the 3D world is drawn, or the picture upscaling makes of it. Without upscaling it ends at twice the display, and integrated graphics draw 720p for 1080p.",
       "group": "Display",
       "choices": [
         {
           "label": "Match display",
           "set": {
             "resolution": "match",
+            "render": "native 100 match",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
@@ -250,6 +276,8 @@
           "label": "25%",
           "set": {
             "resolution": "25%",
+            "render": "native 25 25%",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
@@ -257,6 +285,8 @@
           "label": "50%",
           "set": {
             "resolution": "50%",
+            "render": "native 50 50%",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
@@ -264,13 +294,17 @@
           "label": "75%",
           "set": {
             "resolution": "75%",
+            "render": "native 75 75%",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
         {
           "label": "1080p",
           "set": {
-            "resolution": "1",
+            "resolution": "1x",
+            "render": "native 1x 1x",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
@@ -278,27 +312,35 @@
           "label": "1620p",
           "set": {
             "resolution": "1.5x",
+            "render": "native 1.5x 1.5x",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
         {
           "label": "2160p",
           "set": {
-            "resolution": "2",
+            "resolution": "2x",
+            "render": "native 2x 2x",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
         {
           "label": "3240p",
           "set": {
-            "resolution": "3",
+            "resolution": "3x",
+            "render": "native 3x 3x",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
         {
           "label": "4320p",
           "set": {
-            "resolution": "4",
+            "resolution": "4x",
+            "render": "native 4x 4x",
+            "resolution_dynamic": "0",
             "video_recommended": "done"
           }
         },
@@ -306,12 +348,17 @@
           "label": "Dynamic",
           "set": {
             "resolution": "dynamic",
+            "render": "native 100 dynamic",
+            "resolution_dynamic": "1",
             "video_recommended": "done"
           }
         }
       ],
       "defaults": {
-        "resolution": "1.5x"
+        "resolution": "1.5x",
+        "render": "native 1.5x 1.5x",
+        "resolution_dynamic": "0",
+        "video_recommended": "done"
       }
     },
     {

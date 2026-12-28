@@ -27,6 +27,7 @@
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "video_recommend.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -2708,118 +2709,9 @@ static bool aspect_prompt(float s) {
     }
     return done;
 }
-// ---- first PLAY with a settings file from before the recommendation: offer this PC's video settings (settings.c
-// settings_video_recommend). Either answer is kept (video_recommended = done): asked once.
+// ---- first PLAY with a settings file from before the recommendation: offer this PC's video settings (video_recommend.mm).
+// Either answer is kept (video_recommended = done): asked once.
 static bool game_any_rate(void) { return game_version(g_root) == "2.0.2"; }  // (older ones have 30 and 60 FPS)
-// The 3D picture's height that a fixed Resolution stands for (output_scale.c); 0: it goes by the display's
-static int size_lines(int size, bool whole) {
-    return size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, !whole, am_wants_handheld()) : 0;
-}
-// "Quality"
-static const char *mode_name(int up, int share) {
-    return !share ? TR("Dynamic", "Dinâmico") : share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
-         : share >= 54 ? TR("Balanced", "Equilibrado") : share >= 42 ? TR("Performance", "Desempenho")
-                                                       : TR("Ultra Performance", "Ultra desempenho");
-}
-// "DLSS Performance"; full: "NVIDIA DLSS", as F1 > Upscaling has it
-static std::string up_text(int up, int share, bool full = false) {
-    static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS"};
-    if (up == VUP_OFF) return TR("Off", "Desligado");
-    if (full) return std::string(up == VUP_DLSS ? "NVIDIA " : "AMD ") + names[up];
-    return std::string(names[up]) + " " + mode_name(up, share);
-}
-static std::string dims_text(double w, double h) {
-    char b[48];
-    snprintf(b, sizeof b, "%.0f x %.0f", w, h);
-    return b;
-}
-// Nothing is drawn smaller to be rebuilt: the whole size, where an older file's 3x and 4x end at 200% (Native AA too)
-static bool drawn_whole(int up, int share) { return up == VUP_OFF || share == 100; }
-// F1 > Display's Render scale and Upscaling mode on this display, for a size (RES_*) and an upscaler's quality: "150% (2880 x
-// 1620)", "Quality, 67% (1929 x 1085)". mine: the player's own, with their Output resolution
-static void video_sizes(int size, int up, int share, bool mine, std::string &scale, std::string &mode, std::string *out = nullptr) {
-    int w = 0, h = 0, bw, bh;
-    if (!settings_native(&w, &h)) w = g_video_rec.w, h = g_video_rec.h;
-    const int lines = size_lines(size, drawn_whole(up, share));
-    const int pct = lines ? (int)lround(lines * 100.0 / h) : settings_render_pct(size);
-    const bool small = mine && settings_res_box(w, h, &bw, &bh) && bh < h;
-    if (small) w = bw, h = bh;
-    if (small && out) *out = dims_text(w, h);
-    const double sw = w * pct / 100.0, sh = h * pct / 100.0;
-    scale = std::to_string(pct) + "% (" + dims_text(sw, sh) + ")";
-    if (up == VUP_OFF) { mode = "-"; return; }
-    const double part = share / 100.0;
-    mode = std::string(mode_name(up, share)) + ", " + std::to_string(share) + "% (" + dims_text(sw * part, sh * part) + ")";
-}
-static std::string fps_text(int fps) {
-    return fps >= 1000 ? TR("Uncapped", "Sem limite") : std::to_string(fps) + " FPS";
-}
-static bool video_prompt(float s) {
-    bool done = false;
-    if (begin_question("##videorec", s)) {
-        const VideoRec *r = &g_video_rec;
-        const VideoChoice now = settings_video_now(game_any_rate());
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, g_pt));
-        ImGui::Spacing();
-        if (ImGui::BeginTable("##rec", 3, ImGuiTableFlags_SizingStretchProp)) {
-            auto row = [](const char *what, const std::string &rec, const std::string &mine) {
-                ImGui::TableNextColumn(), ImGui::TextDisabled("%s", what);
-                ImGui::TableNextColumn(), ImGui::TextUnformatted(rec.c_str());
-                ImGui::TableNextColumn(), ImGui::TextDisabled("%s", mine.c_str());
-            };
-            row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
-            // (as F1 > Display has them. Upscaling mode: the saved one, also while Dynamic moves it)
-            const int share = now.up == VUP_DLSS
-                            ? (g_settings.upscaler == UPSCALE_DLSS ? g_settings.dlss_render : 100) : g_settings.taa_render;
-            std::string scale, mode, my_scale, my_mode, my_out;
-            video_sizes(r->size, r->up, r->share, false, scale, mode);
-            video_sizes(g_settings.res_mode, now.up, share, true, my_scale, my_mode, &my_out);
-            if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
-            if (!my_out.empty()) row(TR("Output resolution", "Resolução de saída"), TR("Native", "Nativa"), my_out);
-            row(TR("Render scale", "Escala de renderização"), scale, my_scale);
-            row("Upscaling", up_text(r->up, r->share, true), up_text(now.up, share, true));
-            row(TR("Upscaling mode", "Modo do upscaling"), mode, my_mode);
-            row(TR("Frame limit", "Limite de quadros"), fps_text(r->fps), fps_text(now.fps));
-            ImGui::EndTable();
-        }
-        ImGui::Spacing();
-        if (r->share < 100)
-            ImGui::TextUnformatted(TR("Upscaling draws the 3D world smaller and rebuilds a sharp picture from it.",
-                                      "O Upscaling desenha o mundo 3D menor e reconstrói uma imagem nítida a partir dele."));
-        if (r->dlss_missing) {  // (said once, here: which file and where. dlaa.c looks for it there)
-#ifdef _WIN32
-            ImGui::TextUnformatted(TR("Your card can also use NVIDIA DLSS: put NVIDIA's nvngx_dlss.dll next to lasrecomp.exe.",
-                                      "Sua placa também pode usar o NVIDIA DLSS: coloque o nvngx_dlss.dll da NVIDIA ao lado do lasrecomp.exe."));
-#else
-            ImGui::TextUnformatted(TR("Your card can also use NVIDIA DLSS: put NVIDIA's libnvidia-ngx-dlss.so.<version> in the data folder.",
-                                      "Sua placa também pode usar o NVIDIA DLSS: coloque o libnvidia-ngx-dlss.so.<versão> da NVIDIA na pasta de dados."));
-#endif
-        }
-        ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 14 * s));
-        float bw = 300 * s, gap = 20 * s;
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
-        int pick = -1;
-        if (ImGui::Button(TR("Use the recommended", "Usar as recomendadas"), ImVec2(bw, 44 * s))) pick = 1;
-        ImGui::SetItemDefaultFocus();  // (after the button: else the first Right only got to it, and Enter took it)
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
-        if (pick >= 0) {
-            if (pick) settings_video_apply_recommended();
-            rt_launcher_log("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
-            g_settings.video_rec = VREC_DONE;
-            settings_save();
-            ImGui::CloseCurrentPopup();
-            done = true;
-        }
-        ImGui::EndPopup();
-    }
-    return done;
-}
 static bool menu_tip(float s) {
     bool go = false;
     if (begin_question("##menutip", s)) {
@@ -3083,7 +2975,7 @@ static bool chip_button(const char *id, float x, float y, float right, int ic, c
 static std::string video_summary(bool any_rate) {
     const VideoChoice c = settings_video_now(any_rate);
     const int mode = g_settings.res_mode;  // (c.size says Dynamic in its place)
-    int lines = size_lines(mode, drawn_whole(c.up, c.share));
+    int lines = video_size_lines(mode, video_drawn_whole(c.up, c.share));
     // (Output resolution x Render scale, in lines where the size is known: in a window Native is the window's)
     int w = g_video_rec.w, h = g_video_rec.h, bw, bh;
     const bool known = settings_native(&w, &h) || g_video_rec.known;
@@ -3092,8 +2984,8 @@ static std::string video_summary(bool any_rate) {
     std::string size = lines ? lines == 2160 ? "4K" : lines == 4320 ? "8K" : std::to_string(lines) + "p"
                      : mode == RES_MATCH ? TR("Native", "Nativa") : settings_res_name(mode);
     if (g_settings.up_dynamic && c.share) size += TR(", Dynamic", ", Dinâmica");
-    return size + (c.up ? ", " + up_text(c.up, c.share) : "") + ", " +
-           (c.fps >= 1000 ? TR("no FPS limit", "sem limite de FPS") : fps_text(c.fps));
+    return size + (c.up ? ", " + video_up_text(c.up, c.share) : "") + ", " +
+           (c.fps >= 1000 ? TR("no FPS limit", "sem limite de FPS") : video_fps_text(c.fps));
 }
 
 // The Settings page opened on one of its tabs (menu.mm tabs_body's ids; -1: Files), the cursor on that tab. The tab is
@@ -4136,7 +4028,7 @@ extern "C" void launcher_run(const char *root) {
                     // (no aspect ratio question: "Auto", the default, fills an ultrawide screen and F1 > Aspect ratio
                     // changes it; LARECOMP_TIP_TEST=aspect still shows it)
                     if (pressed) {  // first PLAY ever: this PC's video settings, how to reach our menu
-                        if (offer_video) ImGui::OpenPopup("##videorec");
+                        if (offer_video) ImGui::OpenPopup(VIDEO_WINDOW);
                         else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }
@@ -4157,8 +4049,8 @@ extern "C" void launcher_run(const char *root) {
                     damaged_prompt(s);  // (the game files' check found damaged packs: launcher_verify_kick)
                     program_prompt(s);  // (ZA Recomp's own files changed since the download: program_check_kick)
                     if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
-                    if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
-                    if (video_prompt(s)) {
+                    if (g_video_test && g_video_rec.known) ImGui::OpenPopup(VIDEO_WINDOW), g_video_test = false;
+                    if (video_window(s, 1.25f, true) != VIDEO_OPEN) {
                         if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }

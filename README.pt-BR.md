@@ -160,6 +160,9 @@ O `recomplauncher.json` existe só para o [RecompLauncher](https://github.com/el
 nossos lançamentos e atualizações; nada além disso é nosso. Antes de relatar um bug aqui, veja se ele também acontece
 abrindo o `lasrecomp.exe` direto, e anexe os logs dessa execução (`logs/`).
 
+Um launcher que entra direto no jogo pula a nossa tela inicial. As configurações de vídeo recomendadas para o seu PC só são
+usadas então se você ainda não escolheu nenhuma; **F1 > Tela > Configurações recomendadas** mostra as duas lado a lado e troca.
+
 ### DLC Mega Dimension
 
 A DLC é suportada pelo caminho do **dump** (as pastas extraídas `exefs` / `romfs` não incluem ela); um `.nup` também pode ser usado:

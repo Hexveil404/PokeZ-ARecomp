@@ -62,6 +62,19 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
+    # the recommended video settings: a file without a word about the picture is a first start (auto), one with it is asked
+    # (none); the note in the game stays shown
+    for lines, rec, saved in [([], 0, 'auto'), (['fullscreen = 0'], 0, 'auto'), (['fullscreen = 0', 'resolution = 1x'], 1, 'none'),
+                              (['fps60 = 1'], 1, 'none'), (['video_recommended = none'], 1, 'none'),
+                              (['resolution = 1x', 'video_recommended = auto'], 0, 'auto'), (['video_recommended = done'], 2, 'done')]:
+        for note in (0, 1):
+            ini = directory / 'test.ini'
+            ini.write_text('\n'.join(lines + ['video_recommended_note = 1'] * note) + '\n')
+            subprocess.run([str(exe), 'video', str(rec), str(note)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                           capture_output=True)
+            text = ini.read_text()
+            assert f'video_recommended = {saved}\n' in text and text.count('video_recommended_note = 1\n') == note, (lines, note)
+            count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'
     ini.write_text('tunic = Yellow\nhearts = Pink\nhair = #12ab34\nshield = Sparkly\nskin = Random\n')

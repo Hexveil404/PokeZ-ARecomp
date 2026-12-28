@@ -161,6 +161,9 @@ the logs are theirs. A problem that only happens through a launcher goes to that
 releases and updates; nothing else of it is ours. Before reporting a bug here, check that it also happens when
 `lasrecomp.exe` is opened directly, and attach that run's logs (`logs/`).
 
+A launcher that goes straight into the game skips our start screen. The video settings recommended for your PC are then
+used only if you have chosen none yet; **F1 > Display > Recommended settings** shows them next to yours and switches to them.
+
 ### Mega Dimension DLC
 
 The DLC is supported through the **dump** route (the extracted `exefs` / `romfs` folders don't include it); a `.nup` can be used too:

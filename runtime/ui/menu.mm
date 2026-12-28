@@ -19,6 +19,7 @@
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "pad_nav.h"
+#include "video_recommend.h"
 extern "C" void launcher_maxlod_kick(void);  // runtime/ui/launcher.mm: F1 > Full-detail models (#190)
 extern "C" int launcher_maxlod_state(void);
 extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
@@ -84,6 +85,7 @@ extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Tempo
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
 extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
+extern "C" float vk_camera_moved(void);   // (exec.c: video_note)
 extern "C" bool vk_fsr3_available(void);
 extern "C" bool vk_fsr4_provider(void);
 extern "C" bool vk_fsr4_available(void);
@@ -190,6 +192,62 @@ static void rs_apply(void) {
                    "Salvo. Reinicie o jogo para usar essas mudanças."), 6);
 }
 static void rs_discard(void) { rs_put(&g_rs); settings_save(); }
+
+// ---- the video settings recommended for this PC: F1 > Display's first row and its window (video_recommend.mm)
+static bool g_video_ask;  // (the row was pressed: the window opens next frame)
+static double video_native(double *w, double *h);  // (menu_video.h)
+static void row_recommended(void) {
+#ifndef __APPLE__
+    if (!g_video_rec.known) opt_disable_next();
+    const bool used = settings_video_in_use();
+    if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Not in use", "Fora de uso"),
+                   TR("Render scale, Upscaling, Frame limit and Texture filtering, chosen for this PC's graphics card, "
+                      "processor and display. A window shows them next to yours before anything changes. You can still "
+                      "change each of them afterwards.",
+                      "Escala de renderização, Upscaling, Limite de quadros e Filtragem de texturas, escolhidos para a placa "
+                      "de vídeo, o processador e a tela deste PC. Uma janela mostra tudo ao lado do que você usa antes de "
+                      "mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
+        g_video_ask = true;
+#endif
+}
+static void recommended_window(float scale, bool in_game) {
+#ifndef __APPLE__
+    if (g_video_ask) g_video_ask = false, ImGui::OpenPopup(VIDEO_WINDOW);
+    double w = 0, h = 0;
+    if (in_game) video_native(&w, &h);
+    // (its layout is the start screen's, at 720 lines and with bigger text)
+    const int did = video_window(scale * 1.2f, 1, false, (int)lround(w), (int)lround(h));
+    if ((did == VIDEO_USED || did == VIDEO_KEPT) && g_rs_taken)  // (the answer needs no restart. Another graphics card's does)
+        g_rs.video_rec = strcmp(g_rs.gpu_name, g_settings.gpu_name) ? VREC_DONE : g_settings.video_rec;
+#else
+    (void)scale, (void)in_game;
+#endif
+}
+// Started without the start screen (RecompLauncher, a shortcut: --play), nobody asked about them. One note in the game says
+// where they are, once and never again. Not over a loading screen, a scene's text or a dialog: the player has been
+// walking for two seconds, the left stick held and the scene's camera going along
+static void video_note(bool busy) {
+#ifndef __APPLE__
+    extern int32_t g_stick_lx, g_stick_ly;  // (runtime/hle/input.c)
+    static uint64_t since;
+    static float way;
+    if (g_settings.video_rec != VREC_ASK || g_settings.video_note || g_game_is_la) return;
+    const float step = vk_camera_moved();  // (metres; more in one frame: a cut)
+    if (busy || step < 0 || step > 1.5f || hypotf((float)g_stick_lx, (float)g_stick_ly) < 16000) { since = 0; return; }
+    const uint64_t now = SDL_GetTicks();
+    if (!since) since = now, way = 0;
+    way += step;
+    if (now - since < 2000 || way < 2) return;
+    since = 0;
+    if (!settings_video_unanswered()) return;
+    g_settings.video_note = true;
+    settings_save();
+    LOG("[menu] the recommended video settings' note shown\n");
+    menu_notice(TR("Settings recommended for this PC: F1 > Display", "Configurações recomendadas para este PC: F1 > Tela"), 8);
+#else
+    (void)busy;
+#endif
+}
 extern "C" void menu_test_open(void) {
     set_open(true);
     if (getenv("LARECOMP_MENU_TAB")) { extern int g_tab_request_ext; g_tab_request_ext = atoi(getenv("LARECOMP_MENU_TAB")); }
@@ -1821,6 +1879,7 @@ static void rows_la(bool in_game, bool la) {
 // The video settings in three pages, as a PC game has them: the screen and how fast it is filled, what the picture
 // looks like, and what is only for tuning or a driver's trouble. (Link's Awakening: all of it on one.)
 static void page_display(bool in_game, bool la) {
+    if (!la) row_recommended();
     opt_section(TR("Screen", "Tela"));
     row_gpu(in_game, la);
     row_fullscreen(in_game, la);
@@ -2558,6 +2617,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     ImGuiWindow *root = ImGui::GetCurrentWindow()->RootWindow;
     static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
     if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
+    recommended_window(scale, in_game);
     if (in_game) {  // options for the next start (RestartSnap): the question on closing (the bar: below the page)
         if (g_rs_ask) { g_rs_ask = false; ImGui::OpenPopup("###restart_ask"); }
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
@@ -2745,6 +2805,7 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     bool notice = SDL_GetTicks() < g_notice_until.load();  // (menu_notice: a line at the bottom for a few seconds)
     if (devtools_frame) devtools_frame();  // (every presented frame: its time)
     bool dt = dt_open();
+    video_note(open || kbd || notice || dt);
     bool race = race_overlay_wanted();  // (run timer, race seed hash: race_overlay.mm)
     bool flyin = pickup_flyin_wanted() && !open;  // (a silent pickup's card)
     if (!render_needed(open, kbd, inv, trk, trkd, chaos, race, flyin) && !notice && !dt) {

@@ -2865,13 +2865,9 @@ static void display_sizes(void) {
 
 void vk_display_sizes(void) { display_sizes(); }  // (the start screen: the window loop doesn't run yet)
 
-// This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files. After
-// vk_dlaa_init: only then it is known whether DLSS runs
+// This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files, and
+// always in F1 > Display. After vk_dlaa_init: only then it is known whether DLSS runs
 static void recommend_video(void) {
-    extern int g_start_screen;  // (hle/warp.c)
-    // (--play asks nothing, so NGX wasn't started for the answer - vk_dlaa_wanted. Nor does its start screen later on, back
-    // from the game: the next start's does)
-    if (g_settings.video_rec == VREC_ASK && !g_start_screen) return;
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
     VideoPc pc = {.vendor = g_vk.props.vendorID, .gpu = g_vk.props.deviceName,
@@ -2884,6 +2880,9 @@ static void recommend_video(void) {
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
     pc.nvidia = d0.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
     pc.dlss = vk_dlaa_available(), pc.dlss_file = vk_dlss_there();
+    // (NGX not started: it takes over a second, too long just for a row in F1 - vk_dlaa_wanted. Then the card, its driver
+    // and the file say it, and DLSS starts with the next start. Its GTX cards have none)
+    if (!vk_dlaa_wanted()) pc.dlss = pc.dlss_file && pc.nvidia && strstr(pc.gpu, "RTX");
     pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
     settings_video_recommend(&pc);
 }

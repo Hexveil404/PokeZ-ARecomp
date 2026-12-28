@@ -146,6 +146,7 @@ typedef struct {
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     int video_rec;       // VREC_*: the recommended video settings (settings_video_recommend) - applied, to apply, to offer
     bool video_wait;     // ... applied before the game version was known (settings_video_game)
+    bool video_note;     // ... the note in the game that they are there was shown (menu.mm video_note)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
@@ -238,8 +239,9 @@ void settings_resolve_defaults(bool integrated);
 // Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
 // from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size and what upscaling
 // runs here it sets the resolution, upscaling, the frame limit and texture filtering. larecomp.ini "video_recommended":
-// auto (the release's file: applied at the first start), done (applied or declined: never touched again), none / the key
-// missing (a settings file from before: the start screen offers it once).
+// auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
+// screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
+// of what it sets in the file (one from before the recommendation), else auto.
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
 enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
@@ -251,7 +253,7 @@ typedef struct {         // the PC, as the rules see it
     int threads, ram_gb;
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
     bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
-    bool dlss;           // DLSS runs here right now
+    bool dlss;           // DLSS runs here right now, or will after a restart (device.c recommend_video)
     bool dlss_file;      // NVIDIA's file for it is there
     int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
 } VideoPc;
@@ -276,6 +278,10 @@ void settings_video_game(bool any_rate);      // the game's version is known: 2.
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 bool settings_video_matches_recommended(bool any_rate);
+bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
+bool settings_video_in_use(void);             // matches, texture filtering and anti-aliasing too: F1's row
+void settings_video_answered(void);           // the player used them or kept their own (not saved)
+bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
 const char *settings_res_name(int res_mode);
 // The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at
 #define MAX_DISPLAY_MODES 256

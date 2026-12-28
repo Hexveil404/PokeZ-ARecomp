@@ -105,11 +105,20 @@ int main(int argc, char **argv) {
     // (changed by the player before the version was known)
     if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
-    printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec, settings_video_matches_recommended(atoi(argv[2]) != 0));
+    printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec,
+           settings_video_in_use() ? 2 : settings_video_matches_recommended(atoi(argv[2]) != 0));  // (2: F1's row says In use)
     if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")
+        assert(settings_video_unanswered() == !settings_video_matches_recommended(settings_video_any_rate()));
         settings_video_apply_recommended();
-        assert(settings_video_matches_recommended(atoi(argv[2]) != 0));
+        assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && settings_video_in_use());
         printf("applied %d\n", g_settings.antialias);
+        settings_video_answered();
+        assert(g_settings.video_rec == VREC_DONE);
+        // (another graphics card chosen for the next start: that one's are offered then)
+        snprintf(g_settings.gpu_name, sizeof g_settings.gpu_name, "Another one");
+        g_settings.res_w = 1280, g_settings.res_h = 720;
+        settings_video_answered();
+        assert(g_settings.video_rec == VREC_ASK && !settings_video_unanswered());
     }
     return 0;
 }

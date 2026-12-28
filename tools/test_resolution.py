@@ -3,6 +3,7 @@ reports, how the two are saved (and what v0.1.34 reads), and that every value of
 3x and 4x on small displays. No game files or player settings are used."""
 from concurrent.futures import ThreadPoolExecutor
 import itertools
+import json
 import os
 from pathlib import Path
 import shlex
@@ -311,8 +312,8 @@ with tempfile.TemporaryDirectory() as directory:
     # a fixed size's lines, for F1 and the start screen alike: 3x and 4x without upscaling end at 200% of the display
     got = run('', display(((1920, 1080), [])), 'lines 4 0 0', 'lines 4 1 0', 'lines 3 0 0', 'lines 2 0 0', 'lines 13 0 0', 'lines 3 0 1')
     assert got == ['2160', '4320', '2160', '2160', '1620', '2160'], got
-    launcher = (ROOT / 'runtime/ui/launcher.mm').read_text(encoding='utf-8')
-    body = launcher[launcher.index('static int size_lines('):]
+    window = (ROOT / 'runtime/ui/video_recommend.mm').read_text(encoding='utf-8')
+    body = window[window.index('int video_size_lines('):]
     assert 'settings_fixed_lines' in body[:body.index('\n}')]
     # an upscaler that stopped is tried again after another Output resolution
     exec_c = (ROOT / 'runtime/nvn/vulkan/exec.c').read_text(encoding='utf-8')
@@ -349,6 +350,21 @@ with tempfile.TemporaryDirectory() as directory:
                 got = drawn(run('', display(modes), f'aspect {aspect}', f'res {w} {h}', 'draw')[0])
                 assert abs(got[1] - h) <= 1 and abs(got[0] - w) <= .02 * w + 2, (native, aspect, size, got)
                 count += 1
+    # RecompLauncher's sizes (recomplauncher.json) put into a file the game saved: each is the picture its name says, with an
+    # upscaler and without, and what the game saves afterwards still is that choice there (all of its lines are compared)
+    sizes = next(s for s in json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings'] if s['id'] == 'resolution')
+    assert set(sizes['defaults']) == set(sizes['choices'][0]['set'])
+    for before, up in itertools.product(['resolution = 2x\n', 'resolution = dynamic\n', 'resolution = 75%\n'], ['off', 'fsr', 'dlss']):
+        for choice in sizes['choices']:
+            run(before + 'video_recommended = done\n' + ups[up][0], display(tv), 'known', 'save')
+            text = ''.join(f'{k} = {v}\n' for k, v in {**saved(), **choice['set']}.items())
+            got = run(text, display(tv), 'known', 'draw', 'dyn', 'save')
+            name = choice['label']
+            lines = int(name[:-1]) if name.endswith('p') else 2160 * int(name[:-1]) // 100 if name.endswith('%') else 2160
+            assert drawn(got[0])[1] == lines and got[1] == str(int(name == 'Dynamic')), (before, up, name, got)
+            if name != 'Dynamic' or up != 'fsr':  # (FSR with Dynamic is saved in v0.1.34's words for it)
+                assert choice['set'].items() <= saved().items(), (before, up, name, saved())
+            count += 1
     # a display that isn't known: saving leaves the resolution lines as they are
     for text in ['resolution = 50%\nrender = 1920x1080 100 50%\n', 'resolution = 3x\nrender = 1920x1080 3x 3x\n',
                  'resolution = match\nrender = native 110 match\n', 'resolution = dynamic\nresolution_dynamic = 1\nrender = 1280x720 90 dynamic\n']:

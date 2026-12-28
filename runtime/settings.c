@@ -513,7 +513,7 @@ static const char *up_name(int up) {
 }
 
 static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
-static char g_pc_gpu[sizeof g_video_rec.gpu];
+static char g_pc_gpu[sizeof g_video_rec.gpu], g_pc_chosen[sizeof g_settings.gpu_name];  // (its name; F1's Graphics card then)
 
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
@@ -526,12 +526,13 @@ void settings_video_recommend(const VideoPc *gpu) {
     settings_video_pick(&pc, r);
     g_pc = pc, g_pc.gpu = g_pc_gpu;
     snprintf(g_pc_gpu, sizeof g_pc_gpu, "%s", r->gpu);
+    memcpy(g_pc_chosen, g_settings.gpu_name, sizeof g_pc_chosen);
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
         "%s, upscaling %s %d%%, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
         pc.ram_gb, pc.w, pc.h, pc.hz, res_name(r->size), up_name(r->up), r->share, r->fps,
         g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
-        g_settings.video_rec == VREC_ASK ? " - offered on the start screen" : "");
+        g_settings.video_rec == VREC_ASK ? " - offered" : "");
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
         settings_video_apply_recommended();
         g_settings.video_rec = VREC_DONE;
@@ -561,6 +562,15 @@ void settings_video_game(bool any_rate) {
         g_settings.video_wait = false;
         settings_save();
     }
+}
+
+bool settings_video_any_rate(void) { return g_pc.game != -1; }
+
+// Another graphics card was chosen since the start: the question is the next start's, about that one
+static bool other_card(void) { return strcmp(g_settings.gpu_name, g_pc_chosen) != 0; }
+void settings_video_answered(void) { g_settings.video_rec = other_card() ? VREC_ASK : VREC_DONE; }
+bool settings_video_unanswered(void) {
+    return g_settings.video_rec == VREC_ASK && !other_card() && g_video_rec.known && !settings_video_matches_recommended(settings_video_any_rate());
 }
 
 void settings_video_apply_recommended(void) {
@@ -614,6 +624,11 @@ bool settings_video_matches_recommended(bool any_rate) {
     const bool size = c.size == r->size || (lines && c.size != RES_DYNAMIC && choice_lines(c.size, c.share != 100, r->h) == choice_lines(r->size, r->share != 100, r->h));
     return r->known && size && !g_settings.res_w && c.up == r->up && c.share == r->share && c.fps == r->fps;
 }
+bool settings_video_in_use(void) {
+    const VideoRec *r = &g_video_rec;
+    return settings_video_matches_recommended(settings_video_any_rate()) && g_settings.aniso16 == r->aniso16 &&
+           (r->up == VUP_OFF || g_settings.antialias == AA_OFF);
+}
 
 // LARECOMP_FRAME_DT=0 / 1: a test override of the frame_dt setting. Applied to g_settings at load, so F1 shows (and can
 // change) the value it set; not read again after that.
@@ -640,7 +655,7 @@ void settings_load(void) {
     bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
-    bool tip_key = false, aspect_key = false, video_key = false, out_seen = false;
+    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -660,6 +675,10 @@ void settings_load(void) {
             continue;
         }
         if (fields != 2) continue;
+        // (what the recommendation sets, settings_video_apply_recommended: with one of these lines somebody chose already)
+        static const char *const video_keys[] = {"resolution", "output_resolution", "render", "resolution_dynamic", "upscaling_dynamic",
+            "upscaler", "dlss_render", "temporal_aa", "temporal_aa_render", "antialias", "aniso16", "fps60", "fps60_lock", "fps_target"};
+        for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
         if (!strcmp(key, "aspect")) {  // ("unlocked": Auto's name before)
             g_settings.aspect = ASPECT_AUTO;
             for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
@@ -800,6 +819,7 @@ void settings_load(void) {
         else if (!strcmp(key, "video_recommended_wait")) g_settings.video_wait = atoi(val) != 0;
         else if (!strcmp(key, "video_recommended"))
             g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
+        else if (!strcmp(key, "video_recommended_note")) g_settings.video_note = atoi(val) != 0;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -837,7 +857,9 @@ void settings_load(void) {
     fclose(f);
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
-    if (!video_key) g_settings.video_rec = VREC_ASK;  // (a file from before the recommendation: offered once, not imposed)
+    // (a file from before the recommendation: offered once, not imposed. One that says nothing about the picture - a
+    // launcher's or a script's with only fullscreen = 0, say - is a first start like no file at all)
+    if (!video_key) g_settings.video_rec = video_set ? VREC_ASK : VREC_AUTO;
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.mouse_sens >= 0.1f && g_settings.mouse_sens <= 5)) g_settings.mouse_sens = 1.0f;
@@ -1022,6 +1044,7 @@ void settings_save(void) {
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     if (g_settings.video_wait) fprintf(f, "video_recommended_wait = 1\n");
+    if (g_settings.video_note) fprintf(f, "video_recommended_note = 1\n");
     fprintf(f, "video_recommended = %s\n",
             g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);

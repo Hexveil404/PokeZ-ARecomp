@@ -200,7 +200,7 @@ with tempfile.TemporaryDirectory() as directory:
                            env=dict(env, LARECOMP_SETTINGS=str(ini), **more), check=True, capture_output=True, text=True)
         out, _, smaa = r.stdout.strip().partition('applied ')
         w, h, rec, same = map(int, out.split()[-4:])
-        return rec, bool(same), values(ini), (w, h) if rec != 1 else int(smaa)
+        return rec, same, values(ini), (w, h) if rec != 1 else int(smaa)
 
     # a first start (the release's own file): applied and answered. Written for older versions too: fps60 for a game
     # version without fps_target, and a resolution for a version that doesn't know output_resolution
@@ -254,6 +254,26 @@ with tempfile.TemporaryDirectory() as directory:
     for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
         rec, same, *_ = start(answered)
         assert rec == 2 and not same and ini.read_text() == answered
+    # a file that says nothing about the picture (a launcher's, which starts the game with --play): a first start too
+    said = ['resolution = 1.5x', 'resolution = auto', 'output_resolution = match', 'render = native 100 match', 'resolution_dynamic = 0',
+            'upscaling_dynamic = 0', 'upscaler = fsr1', 'upscaler = auto', 'temporal_aa = game', 'temporal_aa_render = 100',
+            'dlss_render = 67', 'antialias = off', 'aniso16 = 1', 'fps60 = 0', 'fps60_lock = 0', 'fps_target = 0']
+    for text in ['', 'fullscreen = 0\n', 'volume = 0.5\nfullscreen = 1\ndraw_distance = 150\nshadow_resolution = 2\n']:
+        rec, same, got, _ = start(text)
+        assert rec == 2 and same and got['video_recommended'] == 'done', (text, got)
+        assert [got[k] for k in picture] == ['2x', '2x', 'dlss', '67', 'game', '100', 'off', '1', '165', '1'], (text, got)
+        # ... but with a single line of what it sets, or the question left open, nothing changes without a yes
+        for line in said + ['video_recommended = none']:
+            rec, same, *_ = start(text + line + '\n')
+            assert rec == 1 and ini.read_text() == text + line + '\n', (text, line, rec)
+    assert start('resolution = 1x\nfps60 = 0\nvideo_recommended = auto\n')[2]['resolution'] == '2x'  # (asked for: RecompLauncher)
+    # F1's row: In use only with the texture filtering, and without SMAA after DLSS. The question before PLAY doesn't ask
+    # for those alone
+    start(release)
+    done = ini.read_text()
+    for change, use in [(('', ''), 2), (('aniso16 = 1', 'aniso16 = 0'), 1), (('antialias = off', 'antialias = smaa'), 1),
+                        (('fps_target = 165', 'fps_target = 120'), 0), (('dlss_render = 67', 'dlss_render = 50'), 0)]:
+        assert change[0] in done and start(done.replace(*change))[1] == use, change
     # a file from before the question: asked (nothing written meanwhile), unless it already has the same picture
     rec, same, *_ = start(old)
     assert rec == 1 and not same and ini.read_text() == old
@@ -264,10 +284,29 @@ with tempfile.TemporaryDirectory() as directory:
     # sizes are compared by what they come to on this display: in full screen 50% of 4K is 1x, in a window it is less
     for word, full, equal in [('50%', 1, True), ('75%', 1, False), ('1x', 1, True), ('50%', 0, False), ('1x', 0, True)]:
         rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\nfps60 = 0\n', display=(3840, 2160, 60), LARECOMP_VIDEO_PROFILE='light')
-        assert same == equal, (word, full, rec, same)
+        assert bool(same) == equal, (word, full, rec, same)
     mine = 'resolution = 1x\noutput_resolution = {}\nupscaler = dlss\ndlss_render = 67\nfps60 = 1\nfps_target = {}\n'
     for size, fps, any_rate, equal in [('2x', 165, 1, True), ('match', 165, 1, True), ('1x', 165, 1, False), ('2x', 0, 1, False),
                                        ('2x', 0, 0, True), ('2x', 165, 0, True)]:  # (any_rate 0: a game version with 30 and 60)
         rec, same, *_ = start(mine.format(size, fps), any_rate)
-        assert rec == 1 and same == equal, (size, fps, any_rate, same)
+        assert rec == 1 and bool(same) == equal, (size, fps, any_rate, same)
+
+    # NVIDIA's library, over a second of the start (dlaa.c vk_dlaa_wanted): for a first start and for the question before PLAY,
+    # not for --play with the question open - F1's row goes without it
+    source = (ROOT / 'runtime/nvn/vulkan/dlaa.c').read_text(encoding='utf-8')
+    wanted = source[source.index('bool vk_dlaa_wanted(void) {'):]
+    probe = directory / 'wanted.c'
+    probe.write_text('#include <stdio.h>\n#include <stdlib.h>\n#include "settings.h"\n#define DLSS_THERE atoi(v[4])\nSettings g_settings;\n'
+                     'int g_start_screen;\nstatic char **v;\n' + wanted[:wanted.index('\n}\n') + 3] +
+                     'int main(int n, char **a) { v = a; g_settings.video_rec = atoi(a[1]), g_start_screen = atoi(a[2]);\n'
+                     '    if (atoi(a[3])) g_settings.upscaler = UPSCALE_DLSS; else g_settings.upscaler = UPSCALE_SHARP;\n'
+                     '    printf("%d", vk_dlaa_wanted()); return n - 5; }\n', encoding='utf-8')
+    wants = directory / ('wanted.exe' if os.name == 'nt' else 'wanted')
+    subprocess.run(shlex.split(os.environ.get('CC', 'clang')) + ['-std=gnu11', '-Iruntime', str(probe), '-o', str(wants)], cwd=ROOT, check=True)
+    AUTO, ASK, DONE = 0, 1, 2
+    for rec, screen, dlss, file, want in [(ASK, 0, 0, 1, 0), (ASK, 1, 0, 1, 1), (ASK, 1, 0, 0, 0), (AUTO, 0, 0, 1, 1), (AUTO, 0, 0, 0, 0),
+                                          (DONE, 0, 0, 1, 0), (DONE, 1, 0, 1, 0), (ASK, 0, 1, 1, 1), (DONE, 0, 1, 0, 1)]:
+        out = subprocess.run([str(wants), *map(str, (rec, screen, dlss, file))], env=env, check=True, capture_output=True, text=True).stdout
+        assert out == str(want), (rec, screen, dlss, file, out)
+        count += 1
     print(f'{count} recommended video settings cases passed')

@@ -26,9 +26,10 @@ static _Thread_local int g_cap;
 // And what is drawn over a place in the world: a prompt, or the pointer to a quest. For a place out of sight the game moves the
 // pointer along an ellipse just inside the 16:9 screen, where it has no mark of a place left: taken for a piece of the HUD, it
 // jumped out and back as it went around. All of it stays where the game puts it.
+// And the story's paintings, which are shown whole (ui_panes.h).
 static uint32_t layout_kind(const Cpu *c) {
     static const struct { const char *name; uint32_t kind; } k[] = {
-        {"transition_dim_", LAYOUT_WIPE}, {"transition_prebattle_", LAYOUT_WIPE}, {"transition_switch_", LAYOUT_WIPE}, {"field_action_help_", LAYOUT_WORLD}};
+        {"transition_dim_", LAYOUT_WIPE}, {"transition_prebattle_", LAYOUT_WIPE}, {"transition_switch_", LAYOUT_WIPE}, {"field_action_help_", LAYOUT_WORLD}, {"onepicture_", LAYOUT_PAINTING}};
     if (!widescreen_names() || !c->x[0]) return 0;
     const char *name = *(const char *const *)(uintptr_t)(c->x[0] + 0x30);
     for (size_t i = 0; name && i < sizeof k / sizeof *k; i++)

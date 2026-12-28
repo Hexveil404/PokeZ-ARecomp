@@ -9572,6 +9572,10 @@ static void draw_(CmdRec *r, bool indexed) {
     float *vp = st.viewport[0];
     float zn = st.depth_range[0][0], zf = st.depth_range[0][1];
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
+    bool goes_on = false;  // (a picture that keeps its place and size on a pane stretched to the window)
+    bool painting = false;  // (one of a story, cut to a wider shape by black bars of its own)
+    bool covers = false;  // (a picture that is enlarged evenly until it covers the window: of the image's shown part, below)
+    float covers_w = 0, covers_h = 0;
     bool past_box = false;  // (a layout pane that the 16:9 box doesn't cut)
     float window[2] = {0, 0};
     int stretched = -1;  // (a shade that is stretched across, 0, or down, 1: where it began and how long it was, and is now)
@@ -9727,8 +9731,19 @@ static void draw_(CmdRec *r, bool indexed) {
         }
         if (reads_scene) scene_frame = fr;
         extern bool widescreen_effect_fills(uint64_t fs_hash);  // (the red edge when the player is hurt)
+        // (a picture as large as the screen keeps its shape: ui_picture_fit. Of those that the GPU draws only the Royale menu's town,
+        // seen by a camera of the screen's shape under a mask as large; the world behind a menu has the window's shape)
+        int fit = UI_STRETCHED;
+        for (int i = 0; za_pane && b_hi[0] - b_lo[0] >= 1.95f && i < pr->fi->ntex && i < 3 && fit == UI_STRETCHED; i++) {
+            NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
+            if (!t || !t->backend) continue;
+            if (!renderer_is_gpu_owned(t)) fit = ui_picture_fit((int)t->format, tex_wh[1][i][0], tex_wh[1][i][1]);
+            else if (i == 0 && pr->fi->ntex == 2 && ui_screen_sized(tex_wh[1][1][0], tex_wh[1][1][1])) fit = UI_COVERS;
+        }
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr) || widescreen_effect_fills(g_cur_fs_hash);
         if (!composite) wide_frame = ~0ull;
+        goes_on = fit == UI_GOES_ON;
+        if (fit == UI_COVERS) covers = true, covers_w = shown_w, covers_h = shown_h;
         if (!composite) {
             uint32_t piece;
             memcpy(&piece, &r->f[2], 4);
@@ -9736,6 +9751,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // lower end lie outside - circles stay round, and all its parts move together)
             bool of_layout = (piece & ~LAYOUT_BITS) == LAYOUT_PIECE, wipe = of_layout && (piece & LAYOUT_WIPE);
             float pw = shown_w * pass_sx, ph = shown_h * pass_sy;  // (the window's, in pixels)
+            if (wipe) fit = UI_STRETCHED, covers = false;
+            painting = covers && of_layout && (piece & LAYOUT_PAINTING);
+            if (painting && pass_sx < pass_sy) painting = covers = false, goes_on = true, fit = UI_GOES_ON;
             float u = wipe ? fmaxf(pass_sx, pass_sy) : fminf(pass_sx, pass_sy);
             vp_sx = vp_sy = u;
             vp_ox = (pw - shown_w * u) * 0.5f;
@@ -9819,7 +9837,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 float nx = vx, nw = vw;
                 ui_stretch(whole, at_l, at_r, a, b, pw, &nx, &nw);
                 vp_sx = nw / vp[2], vp_ox = nx - vp[0] * vp_sx;
-                if (shade) stretched = 0;
+                if (shade || fit == UI_GOES_ON) stretched = 0;
                 pane_was[0] = vx + (b_lo[0] + 1) * 0.5f * vw, pane_was[1] = wide * 0.5f * vw;
                 pane_now[0] = nx + (b_lo[0] + 1) * 0.5f * nw, pane_now[1] = wide * 0.5f * nw;
             } else if ((at_t || at_b) && (tall || t > s + 0.01f) && vp[3] > 0) {  // (a taller window: up and down)
@@ -9829,7 +9847,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 float ny = vy, nh = vh;
                 ui_stretch(tall, at_t, at_b, -t, -s, ph, &ny, &nh);
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
-                if (shade) stretched = 1;
+                if (shade || fit == UI_GOES_ON) stretched = 1;
                 pane_was[0] = vy + (1 - b_hi[1]) * 0.5f * vh, pane_was[1] = high * 0.5f * vh;
                 pane_now[0] = ny + (1 - b_hi[1]) * 0.5f * nh, pane_now[1] = high * 0.5f * nh;
             } else {
@@ -9850,6 +9868,19 @@ static void draw_(CmdRec *r, bool indexed) {
             }
         }
     }
+    if (covers) {
+        float u = ui_cover(painting, pass_sx, pass_sy);
+        // (black beside a painting: before the first one of a frame, as one fades into the next, and only if it is seen)
+        extern uint64_t renderer_exec_frame(void);
+        static uint64_t black = ~0ull;
+        const float *c = st.ubuf[1][0].size >= 16 ? (const float *)(uintptr_t)st.ubuf[1][0].addr : NULL;
+        if (u < pass_sx && black != renderer_exec_frame() && c && c[3] > 0) {
+            black = renderer_exec_frame();
+            clear(0, 0, (const float[4]){0, 0, 0, 1}, 0xF, false, 0, false, 0, 0);
+        }
+        vp_sx = vp_sy = u;
+        vp_ox = (covers_w * pass_sx - covers_w * vp_sx) * 0.5f, vp_oy = (covers_h * pass_sy - covers_h * vp_sy) * 0.5f;
+    }
     {   // camera-attached effects sized for 16:9 are widened with the view (runtime/hle/widescreen.c)
         extern float widescreen_effect_stretch(uint64_t fs_hash);
         float k = widescreen_effect_stretch(g_cur_fs_hash);
@@ -9865,7 +9896,7 @@ static void draw_(CmdRec *r, bool indexed) {
         past_box = past_box && ui.addr && (ui.size == 560 || ui.size == 128);
         float u[140];
         if (past_box || (stretched >= 0 && ui.addr && ui.size == 560)) memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
-        if (past_box || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, stretched, pane_was, pane_now))) {
+        if (past_box || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, goes_on ? (pr->fi->ntex < 3 ? pr->fi->ntex : 3) : 0, stretched, pane_was, pane_now))) {
             float box[4] = {vx, vy, vw, vp[3] * vp_sy};
             if (past_box) ui_in_window(u, box, window);  // (the same place, with the whole window as the viewport)
             ui_uniforms = u, ndyn = 0;

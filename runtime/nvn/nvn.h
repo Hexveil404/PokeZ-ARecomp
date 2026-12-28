@@ -136,7 +136,8 @@ typedef struct {
 #define LAYOUT_PIECE 0x4c790000u
 #define LAYOUT_WORLD 16u  // (with it: it stands at a place in the world)
 #define LAYOUT_WIPE 32u   // (or it is part of a wipe, which covers the window)
-#define LAYOUT_BITS 63u
+#define LAYOUT_PAINTING 64u  // (or it is a story's painting, shown whole)
+#define LAYOUT_BITS 127u
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,

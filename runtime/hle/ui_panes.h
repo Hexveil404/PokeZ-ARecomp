@@ -58,6 +58,27 @@ static bool ui_drawing(unsigned image_w, unsigned image_h) {
 // rows at u[28..35].
 static bool ui_pattern(const float laid[8]) { return hypotf(laid[0], laid[4]) > 1.01f && hypotf(laid[1], laid[5]) > 1.01f; }
 
+// A picture as large as the screen: a room, the town, a story's painting. The image is 1280 wide or more and 16:9 (within 2 %);
+// lights and patterns have small ones.
+static bool ui_screen_sized(unsigned image_w, unsigned image_h) {
+    return image_w >= 1280 && fabsf((float)image_w * 9 / ((float)image_h * 16) - 1) < 0.02f;
+}
+// How it fills a window of another shape, by its format (NVN's). Opaque colours (BC1): enlarged evenly until it covers the window,
+// and cut off at two sides. Drawn out by its last rows instead, a room or a town got stripes. Colours with alpha (BC3, BC7): cut out,
+// over a backdrop and beside other things (Mable's portrait beside her level): place and size stay, and only its empty edge goes on.
+// Masks and lights (one or two channels) are stretched like the backdrops.
+enum { UI_STRETCHED, UI_GOES_ON, UI_COVERS };
+static int ui_picture_fit(int format, unsigned image_w, unsigned image_h) {
+    if (!ui_screen_sized(image_w, image_h)) return UI_STRETCHED;
+    if (format == 0x41 || format == 0x42 || format == 0x45 || format == 0x46) return UI_COVERS;
+    return format == 0x44 || format == 0x48 || format == 0x4D || format == 0x4E ? UI_GOES_ON : UI_STRETCHED;
+}
+
+// By how much a picture that covers the window is enlarged. sx, sy: the window's size by the 16:9 screen's. A story's painting is
+// 2.05 times as wide as high, with black bars above and below it in the image (70 of 1080 rows each): it is shown whole. In a wider
+// window it grows until the bars are outside, and the window is black beside it; in a taller one it goes on by its bars.
+static float ui_cover(bool painting, float sx, float sy) { return painting ? fminf(fmaxf(sx, sy), sy * 1.155f) : fmaxf(sx, sy); }
+
 // Letters, lines and logos as wide as a backdrop, told by their image alone: a pane's own size changes while it grows, and the
 // layers of one logo have different sizes, but all of them need one answer. Such an image is a good deal wider than high (the
 // least of them is the blur behind a battle's VS, 510x346), and not of the screen's shape (within 2 %), as a backdrop's is; glows
@@ -81,15 +102,16 @@ static void ui_in_window(float *u, const float box[4], const float window[2]) {
 // A shade stretched out to the window's edge whose one image is laid at its own size, with its last row going on from there
 // (the main menu's, whose notch belongs beside a line of text): the image stays where it was, at its size, and only goes on
 // further. Not for other stretched panes: their layers, one image here and two there, would part.
+// pictures: 0 for such a shade; for a picture that goes on (ui_picture_fit) up to how many images move with it.
 // axis 0: across, 1: down; was, now: where the pane begins on it (its left or upper end) and how long it is, in pixels.
 // u[28..35]: two rows, from the picture's coordinates to the place on it; u[56..71]: those at the pane's corners (upper left,
-// upper right, lower left, lower right), 0 to 1 or any other range.
-static bool ui_image_stays(float *u, int axis, const float was[2], const float now[2]) {
+// upper right, lower left, lower right), 0 to 1 or any other range; the second and third image's follow, 16 each.
+static bool ui_image_stays(float *u, int pictures, int axis, const float was[2], const float now[2]) {
     if (!(u[16] > 0 && u[21] > 0) || fabsf(u[17]) + fabsf(u[20]) > 0.001f || !(was[1] > 0)) return false;  // (turned or mirrored)
-    if (!(hypotf(u[28 + axis], u[32 + axis]) > 1.01f)) return false;  // (it fills the pane: stretched with it)
+    if (!pictures && !(hypotf(u[28 + axis], u[32 + axis]) > 1.01f)) return false;  // (it fills the pane: stretched with it)
     float from = (now[0] - was[0]) / was[1], to = from + now[1] / was[1];
-    for (int i = 0; i < 2; i++) {
-        float *a = u + 56 + (axis ? 4 : 8) * i, *b = a + (axis ? 8 : 4);
+    for (int i = 0; i < 2 * (pictures ? pictures : 1); i++) {
+        float *a = u + 56 + 16 * (i / 2) + (axis ? 4 : 8) * (i % 2), *b = a + (axis ? 8 : 4);
         for (int k = 0; k < 2; k++) {
             float start = a[k], length = b[k] - a[k];
             a[k] = start + length * from, b[k] = start + length * to;

@@ -103,6 +103,37 @@ static void drawings(void) {
     if (!ui_pattern((float[8]){17.06f, 0, 0, 0, 0, -17.06f, 0, 1})) printf("the map's grid is no pattern\n"), bad++;
     if (ui_pattern((float[8]){1, 0, 0, 0, 0, -1, 0, 1}) || ui_pattern((float[8]){1, 0, 0, 0, 0, -4, 0, 1})) printf("a light or a shade is a pattern\n"), bad++;
 }
+// ---- pictures as large as the screen (ui_panes.h)
+static void screen_pictures(void) {
+    static const struct { const char *what; int format; unsigned w, h; int fit; } of[] = {
+        {"a room behind a shop's menu", 0x42, 1920, 1080, UI_COVERS}, {"the donut shop's kitchen", 0x46, 1920, 1080, UI_COVERS},
+        {"Mable's portrait", 0x4E, 1920, 1080, UI_GOES_ON}, {"a mask", 0x49, 1920, 1080, UI_STRETCHED},
+        {"a mask of two channels", 0x4B, 1920, 1080, UI_STRETCHED}, {"a vignette", 0x49, 960, 540, UI_STRETCHED},
+        {"a white fill", 0x25, 16, 16, UI_STRETCHED}, {"a dungeon's map", 0x42, 2160, 2160, UI_STRETCHED},
+        {"a logo's glow", 0x44, 2860, 1430, UI_STRETCHED}, {"a light", 0x42, 512, 512, UI_STRETCHED},
+    };
+    for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
+        if (ui_picture_fit(of[i].format, of[i].w, of[i].h) != of[i].fit) printf("%s: %d\n", of[i].what, ui_picture_fit(of[i].format, of[i].w, of[i].h)), bad++;
+    // (a painting's rows 70 to 1007 of 1080 stay in the window, at 2:1, 21:9 and 32:9; a room covers all of them)
+    static const float wide[] = {2, 21 / 9.f, 32 / 9.f};
+    for (int i = 0; i < 3; i++) {
+        float sx = wide[i] * 9 / 16, u = ui_cover(true, sx, 1);
+        if ((540 - 73) * u > 540.5f || u > sx || (i && (540 - 67) * u < 540)) printf("a painting at %.2f:1: %.3f\n", wide[i], u), bad++;
+        if (ui_cover(false, sx, 1) != sx || ui_cover(false, 1, sx) != sx) printf("a room doesn't cover %.2f:1\n", wide[i]), bad++;
+    }
+    // (Mable at 4:3: 1440 by 1080, the 16:9 box 810 high from 135 on. Her pane fills the window, her picture stays in the box)
+    float u[140] = {0}, was[2] = {135, 810}, now[2] = {0, 1080};
+    u[16] = u[21] = 1, u[28] = 1, u[33] = -1;
+    for (int n = 0; n < 2; n++)
+        for (int i = 0; i < 4; i++) u[56 + 16 * n + 4 * i] = (float)(i & 1), u[57 + 16 * n + 4 * i] = (float)(i >> 1);
+    if (ui_image_stays(u, 0, 1, was, now)) printf("a picture that fills its pane is taken for a shade's\n"), bad++;
+    if (!ui_image_stays(u, 2, 1, was, now)) printf("a picture doesn't go on\n"), bad++;
+    for (int n = 0; n < 2; n++)
+        for (int i = 0; i < 4; i++) {
+            float y = i >> 1 ? 1 + 1 / 6.f : -1 / 6.f;
+            if (u[56 + 16 * n + 4 * i] != (float)(i & 1) || fabsf(u[57 + 16 * n + 4 * i] - y) > 0.001f) printf("image %d, corner %d: %.3f\n", n, i, u[57 + 16 * n + 4 * i]), bad++;
+        }
+}
 // ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
     static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
@@ -163,7 +194,7 @@ static void images(void) {
             float now[2] = {720 + (was[0] - 720) * 4 / 3, was[1] * 4 / 3};  // (a 4:3 window, 1920x1440)
             float u[140] = {[16] = 1, [21] = 1, [28] = c[i].x, [33] = c[i].y, [35] = 1, [60] = R, [65] = R, [68] = R, [69] = R}, old[140];
             memcpy(old, u, sizeof u);
-            bool stays = ui_image_stays(u, axis, was, now), want = c[i].stays && fabsf(m) > 1.01f;
+            bool stays = ui_image_stays(u, 0, axis, was, now), want = c[i].stays && fabsf(m) > 1.01f;
             if (stays != want || (!want && memcmp(old, u, sizeof u))) printf("%s, axis %d: %d\n", c[i].name, axis, stays), bad++;
             for (int y = 100; want && y < 1440; y += 200) {
                 float p = (y - now[0]) / now[1], q = (y - was[0]) / was[1];
@@ -175,7 +206,7 @@ static void images(void) {
             }
         }
     float turned[140] = {[16] = -1, [21] = -1, [28] = 1, [33] = 10, [60] = 1, [65] = 1, [68] = 1, [69] = 1}, a[2] = {0, 1080}, b[2] = {-180, 1440};
-    if (ui_image_stays(turned, 1, a, b)) printf("a turned shade's image\n"), bad++;
+    if (ui_image_stays(turned, 0, 1, a, b)) printf("a turned shade's image\n"), bad++;
 }
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;
@@ -358,6 +389,7 @@ int main(void) {
     panels();
     characters();
     fills();
+    screen_pictures();
     drawings();
     stretches();
     pictures();

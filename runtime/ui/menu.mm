@@ -106,13 +106,12 @@ extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files w
 // ------------------------------------------------------------------ state shared with the main thread
 static std::atomic<bool> g_open{false};
 static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen keyboard has the keys (render thread: ui_text_busy)
-static std::atomic<bool> g_want_fullscreen_apply{false}, g_fullscreen_waits{false};
-void menu_fullscreen_apply(void) { g_fullscreen_waits.store(false), g_want_fullscreen_apply.store(true); }
+static std::atomic<bool> g_want_fullscreen_apply{false};
+void menu_fullscreen_apply(void) { g_settings.fullscreen_wait = false, g_want_fullscreen_apply.store(true); }
 static bool test_window(void) { return getenv("LARECOMP_WINDOW") || getenv("LARECOMP_HIDDEN"); }  // (they stay windows, unless asked)
-void menu_fullscreen_wait(bool wait) {
-    if (wait) { g_fullscreen_waits.store(true); return; }
-    if (!g_fullscreen_waits.exchange(false) || !g_settings.fullscreen) return;
-    LOG("[menu] first start: full screen from PLAY on%s\n", test_window() ? " (not a test's window)" : "");
+void menu_fullscreen_play(void) {
+    if (!settings_fullscreen_play()) return;
+    LOG("[menu] first PLAY: full screen from here on%s\n", test_window() ? " (not a test's window)" : "");
     if (!test_window()) g_want_fullscreen_apply.store(true);
 }
 
@@ -484,7 +483,7 @@ void menu_apply_window_requests(void *win) {
     }
     static bool first = true;
     if (first ? !test_window() : g_want_fullscreen_apply.exchange(false)) {
-        const bool full = g_settings.fullscreen && !g_fullscreen_waits.load();
+        const bool full = g_settings.fullscreen && !g_settings.fullscreen_wait;
         if (!first) LOG("[menu] full screen %s\n", full ? "on" : "off");
         SDL_SetWindowFullscreen(w, full);
     }

@@ -2883,6 +2883,8 @@ static void recommend_video(void) {
     pc.driver = g_vk.props.driverVersion;
     pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
     settings_video_recommend(&pc);
+    extern int g_start_screen;  // (hle/warp.c)
+    if (!g_start_screen) settings_fullscreen_play();  // (--play)
 }
 
 void ui_window_init(void) {
@@ -2949,11 +2951,12 @@ void ui_window_init(void) {
         sscanf(ENV("LARECOMP_WINDOW_POS"), "%d,%d", &x, &y);
         SDL_SetWindowPosition(window, x, y);
     }
-    // the Fullscreen setting applies from the start screen on (not only once the game runs), but at a first start from PLAY
-    // on: a file dialog could end up behind it (menu.mm menu_fullscreen_wait). Test windows stay windows
+    // the Fullscreen setting applies from the start screen on (not only once the game runs), a first start's from the first
+    // PLAY on (menu.mm menu_fullscreen_play). Test windows stay windows
     extern int g_start_screen;  // (hle/warp.c)
-    if (g_settings.fullscreen && !(g_start_screen && g_settings.video_rec == VREC_AUTO) && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN"))
-        SDL_SetWindowFullscreen(window, true);
+    const bool full = settings_fullscreen_start(g_start_screen);
+    if (g_settings.fullscreen && !full) LOG("[vk] Fullscreen waits for PLAY\n");
+    if (full && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     // A chosen Graphics card that fails to start (a FATAL, a driver crash) would fail every start, the start screen's

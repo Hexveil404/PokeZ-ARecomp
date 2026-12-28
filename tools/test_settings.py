@@ -78,10 +78,10 @@ with tempfile.TemporaryDirectory() as directory:
             count += 1
     # ... and what was taken for which display (video_recommended_for) comes back as it was, a damaged line doesn't
     for line, kept in [('1920x1080 0x0 0 100 60 High', True), ('3840x2160 1920x1080 4 67 165 Ultra', True), ('1920x1080', False), ('?', False)]:
-        ini.write_text(f'fullscreen = 1\nvideo_recommended = done\nvideo_recommended_for = {line}\n')
+        ini.write_text(f'fullscreen = 1\nfullscreen_from_play = 1\nvideo_recommended = done\nvideo_recommended_for = {line}\n')
         subprocess.run([str(exe), 'video', '2', '0'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
         text = ini.read_text()
-        assert (f'video_recommended_for = {line}\n' in text) == kept == ('video_recommended_for' in text) and 'fullscreen = 1\n' in text, line
+        assert (f'video_recommended_for = {line}\n' in text) == kept == ('video_recommended_for' in text) and 'fullscreen = 1\nfullscreen_from_play = 1\n' in text, line
         count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'

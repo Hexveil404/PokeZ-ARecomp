@@ -592,8 +592,17 @@ static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game ve
 static char g_pc_gpu[sizeof g_video_rec.gpu], g_pc_chosen[sizeof g_settings.gpu_name];  // (its name; F1's Graphics card then)
 
 static void put_back(void);
-static bool g_first_start;
-bool settings_video_first_start(void) { return g_first_start; }
+// A first start's full screen comes with PLAY, also when that is some starts later: a file dialog of the start screen could end
+// up behind it. Not for whoever has Fullscreen on already. (At a first start itself this is asked before it is known)
+bool settings_fullscreen_start(bool start_screen) {
+    return g_settings.fullscreen && !(start_screen && (g_settings.fullscreen_wait || g_settings.video_rec == VREC_AUTO));
+}
+bool settings_fullscreen_play(void) {
+    if (!g_settings.fullscreen_wait) return false;
+    g_settings.fullscreen_wait = false;
+    settings_save();
+    return true;
+}
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
@@ -635,7 +644,7 @@ void settings_video_recommend(const VideoPc *gpu) {
         const bool window = g_windowed && !g_settings.fullscreen;
         settings_video_apply_recommended();
         if (window) g_settings.fullscreen = false;
-        g_first_start = true;
+        g_settings.fullscreen_wait = g_settings.fullscreen;
         g_settings.video_rec = VREC_DONE;
         g_settings.video_wait = !pc.game;
         settings_save();
@@ -816,7 +825,7 @@ void settings_load(void) {
     bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
-    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false;
+    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -847,6 +856,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0, g_windowed = !g_settings.fullscreen;
+        else if (!strcmp(key, "fullscreen_from_play")) play_key = atoi(val) != 0;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
@@ -1033,6 +1043,7 @@ void settings_load(void) {
     // (a file from before the recommendation: offered once, not imposed. One that says nothing about the picture - a
     // launcher's or a script's with only fullscreen = 0, say - is a first start like no file at all, in a window then)
     if (!video_key) g_settings.video_rec = video_set ? VREC_ASK : VREC_AUTO;
+    g_settings.fullscreen_wait = play_key && g_settings.fullscreen;  // (fullscreen = 0: a window was chosen on a launcher's page since)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.mouse_sens >= 0.1f && g_settings.mouse_sens <= 5)) g_settings.mouse_sens = 1.0f;
@@ -1104,6 +1115,7 @@ void settings_save(void) {
     fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
     fprintf(f, "hud_width = %d\n", g_settings.hud_width);
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
+    if (g_settings.fullscreen && g_settings.fullscreen_wait) fprintf(f, "fullscreen_from_play = 1\n");  // (older versions: full screen at once)
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);

@@ -2444,7 +2444,7 @@ extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (n
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
-extern "C" void menu_apply_window_requests(void *sdl_window), menu_fullscreen_wait(bool wait);
+extern "C" void menu_apply_window_requests(void *sdl_window), menu_fullscreen_play(void);
 // The Randomizer tab's Play / Play Now on the start screen (rando_tab.mm, Link's Awakening): start with that seed
 static bool g_play_pending;
 extern "C" void launcher_play_seed(const char *seed) {
@@ -3569,9 +3569,7 @@ extern "C" void launcher_run(const char *root) {
         status = check_game_files(g_root);
         rt_launcher_log("[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
     }
-    static bool typed_before, back;  // (back: here again from the game, in its window)
-    if (!back && settings_video_first_start()) menu_fullscreen_wait(true);
-    back = true;
+    static bool typed_before;
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
@@ -4607,7 +4605,7 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: hand the window to the game
-    menu_fullscreen_wait(false);
+    menu_fullscreen_play();
     hdp_stop_wait();  // (the HD texture pack being made: the game needs the graphics card; it goes on next time)
     hdp_frame();
     settings_save();

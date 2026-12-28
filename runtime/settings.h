@@ -56,6 +56,7 @@ typedef struct {
     int aspect;          // ASPECT_*: auto = the window's own (wider/taller views), original = the game's 16:9, others; bars around it
     int hud_width;       // Pokémon Z-A wider than 16:9: % of the extra width the HUD's sides move out by (0: the 16:9 box)
     bool fullscreen;
+    bool fullscreen_wait;  // ... from the next PLAY on, the first since a first start switched it on (settings_fullscreen_start)
     // F1 > Output resolution and Render scale: the size drawn is the one times the other
     int res_w, res_h;    // Output resolution: a smaller size the display reports, or a usual one (settings_res_sizes), 0 x 0:
                          // Native. Kept while this display or shape doesn't have it (Native then: settings_res_box)
@@ -280,7 +281,8 @@ extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
-bool settings_video_first_start(void);        // they were applied by this start: it goes full screen at PLAY, not before
+bool settings_fullscreen_start(bool start_screen);  // the window is made full screen (false: Fullscreen is off, or waits for PLAY)
+bool settings_fullscreen_play(void);          // PLAY, or a start without the start screen: it waits no longer (saved). true: it did
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 // F1 > Aspect ratio changed: Output resolution keeps its lines in the new shape, where there is such a size

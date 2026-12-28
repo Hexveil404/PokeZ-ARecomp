@@ -235,6 +235,8 @@ with tempfile.TemporaryDirectory() as directory:
         out, _, smaa = r.stdout.strip().partition('applied ')
         global world
         world = tuple(map(int, re.search(r'^drawn\|(\d+)\|(\d+)$', out, re.M).groups()))  # (the 3D world's size in full screen)
+        global filled
+        filled = re.search(r'^full (\d \d \d)$', out, re.M)[1]  # (full screen: the window as it is made, then, and at the end)
         w, h, rec, same = map(int, out.split()[-4:])
         return rec, same, values(ini), (w, h) if rec != 1 else int(smaa)
 
@@ -435,6 +437,40 @@ with tempfile.TemporaryDirectory() as directory:
             for display in ((3840, 2160, 165), (1920, 1080, 60)):
                 rec, same, got, _ = start(window, later, **dict(pc, display=display))
                 assert rec == 2 and same == 1 and got['fullscreen'] == '0', (pc, first, later, display, same, got)
+    # A first start's full screen comes with PLAY (or a start with --play), however often the start screen is closed before:
+    # (filled: the window as it is made, once the recommendation is there, and at the end)
+    def screen(text, does='', **more):
+        got = start(text, TEST_SCREEN=does, **more)[2]
+        assert 'fullscreen_from_play' not in got or filled[4] == '0', (text, does, filled, got)
+        return filled, 'fullscreen_from_play' in got, got['fullscreen'], ini.read_text()
+    for first in (release, '', 'fullscreen = 1\n'):
+        for closed in range(4):
+            *seen, waiting = screen(first)
+            assert seen == ['0 0 0', True, '1'], (first, seen)
+            for _ in range(closed):
+                *seen, again = screen(waiting)
+                assert seen == ['0 0 0', True, '1'] and again == waiting, (first, closed, seen)
+            *seen, played = screen(waiting, 'p')
+            assert seen == ['0 0 1', False, '1'], (first, closed, seen)
+            assert screen(played)[:3] == ('1 1 1', False, '1')
+            start(waiting)
+            assert filled == '1 1 1' and ini.read_text() == played, (first, closed, filled)  # (--play)
+    start('')
+    assert filled == '0 1 1' and 'fullscreen_from_play' not in values(ini)
+    # ... on another display, with other settings and with a yes in Settings meanwhile too
+    assert screen(waiting, display=(1920, 1080, 60))[:3] == screen(waiting, 'u')[:3] == screen(waiting, '2')[:3] == ('0 0 0', True, '1')
+    # ... unless the player sets the row Fullscreen, or picks a window on RecompLauncher's page
+    for does, seen in [('r', ('0 0 0', False, '0')), ('rp', ('0 0 0', False, '0')), ('rr', ('0 0 1', False, '1'))]:
+        *got, text = screen(waiting, does)
+        assert tuple(got) == seen and screen(text, 'p')[0] == ('1 1 1' if seen[2] == '1' else '0 0 0'), (does, got)
+    page = picked(waiting, 'fullscreen', 'Windowed')
+    assert screen(page)[0] == screen(page, 'p')[0] == '0 0 0' and screen(page, '0')[1:3] == (False, '0')
+    assert screen(picked(release, 'fullscreen', 'Windowed'), 'p')[:3] == ('0 0 0', False, '0')
+    # ... and it isn't for those who had full screen on already, or say yes later: at once, as before
+    for text in ('fullscreen = 1\n' + old, 'fullscreen = 1\n' + old + 'video_recommended = done\n'):
+        assert screen(text) == ('1 1 1', False, '1', text)
+    assert screen('fullscreen = 0\n' + old, 'u')[:3] == ('0 0 1', False, '1')
+
     # F1's row: In use only in full screen, with the texture filtering, and without SMAA after DLSS. The question before PLAY
     # doesn't ask for those alone
     start(release)

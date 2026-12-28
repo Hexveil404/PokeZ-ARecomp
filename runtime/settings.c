@@ -525,19 +525,20 @@ static int card_step(int profile, unsigned vendor, const char *name) {
     if (vendor == 0x10DE && (m = model_after(name, "RTX "))) {
         const int gen = m / 100, tier = m % 100;
         const bool laptop = strstr(name, "Laptop") != NULL;
-        if (profile == VPROF_ULTRA && laptop) return gen >= 40 && tier >= 80;
-        if (profile == VPROF_ULTRA) return (gen >= 40 && tier >= 80) || (gen >= 50 && tier >= 70 && ti) ? 2 : 1;
+        if (profile == VPROF_ULTRA) return (gen >= 40 && tier >= 80) || (gen >= 50 && tier >= 70 && ti) ? laptop ? 1 : 2 : !laptop;
         return tier >= 70 || (gen >= 40 && tier >= 60) || (gen == 30 && tier == 60 && ti) ? 2 : tier >= 60 || (gen >= 40 && tier >= 50);
     }
     if (vendor == 0x10DE && (m = model_after(name, "GTX "))) return m == 1080 ? ti ? 2 : 1 : 0;
     if (vendor == 0x1002 && (m = model_after(name, "RX "))) {
         const char *p = strstr(name, "RX ") + 3;
-        const bool laptop = p[strspn(p, " 0123456789")] == 'M' || strstr(name, "XT M") || strstr(name, "XTM");  // (RX 6700M, 7600M XT)
-        if (profile == VPROF_ULTRA) return laptop ? m == 7900 : (m == 7900 && !strstr(name, "GRE")) || m == 9070 ? 2 : 1;
+        const char after = p[strspn(p, " 0123456789")];
+        const bool laptop = after == 'M' || after == 'S' || strstr(name, "XT M") || strstr(name, "XTM");  // (RX 6700M, 7600S, 7600M XT)
+        if (profile == VPROF_ULTRA) return laptop ? m == 7900 : (m == 7900 || m == 9070) && !strstr(name, "GRE") ? 2 : 1;
         return !laptop && (m >= 7000 || m == 6650 || (m >= 6000 && m % 1000 >= 700)) ? 2 : 1;
     }
-    // (Intel Arc: not the smaller laptop ones. Unknown names get the smaller size)
-    return profile == VPROF_ULTRA || (vendor == 0x8086 && (strstr(name, " A7") || strstr(name, " B5")));
+    // (Intel Arc: not the smaller laptop and workstation ones. Unknown names get the smaller size)
+    return profile == VPROF_ULTRA ||
+           (vendor == 0x8086 && !strstr(name, " Pro ") && (strstr(name, " A7") || strstr(name, " A58") || strstr(name, " B5")));
 }
 
 // Above 60 FPS only where there is room for it: the 12 threads the logs' 60 FPS had
@@ -828,10 +829,12 @@ void settings_aspect_set(int aspect) {
         g_settings.res_w = bw, g_settings.res_h = bh;
     } else if (small && settings_native(&w, &h)) {
         // Output resolution's sizes have the picture's shape: 1280x720 becomes 960x720 at 4:3, or Native would be drawn. None
-        // with as many lines: kept for the next shape
+        // with as many lines: kept for the next shape, or the recommended one if it was that
         g_settings.res_w = width_of(rh, w, h);
         left_w = left_h = 0;
-        if (!settings_res_box(w, h, &bw, &bh)) g_settings.res_w = left_w = rw, left_h = rh;
+        const bool fits = settings_res_box(w, h, &bw, &bh);
+        if (!fits && ours) rec_in_shape(&g_settings.res_w, &g_settings.res_h);
+        else if (!fits) g_settings.res_w = left_w = rw, left_h = rh;
     }
     if (ours) g_taken.rec.out_w = g_settings.res_w, g_taken.rec.out_h = g_settings.res_h;  // (the shape was changed, not the size)
     deck_follow();

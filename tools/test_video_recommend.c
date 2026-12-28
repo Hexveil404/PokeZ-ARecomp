@@ -38,7 +38,8 @@ bool vk_taa_upscaling(void) { return share() < 1; }
 // The world's size as g_settings has it drawn in a window of w x h
 static void drawn(int w, int h) {
     OutScale o;
-    output_scale(w, h, w >= h || g_settings.aspect != ASPECT_AUTO, 1, -1, -1, &o);
+    // (device.c widescreen_allowed_for)
+    output_scale(w, h, g_settings.aspect != ASPECT_ORIGINAL && (w >= h || g_settings.aspect != ASPECT_AUTO), 1, -1, -1, &o);
     printf("|%.0f|%.0f", 1920 * o.sx * share(), 1080 * o.sy * share());
 }
 
@@ -80,7 +81,8 @@ int main(int argc, char **argv) {
             OutScale o;
             output_scale(r->w, r->h, true, 1, -1, -1, &o);
             const VideoSize z = settings_video_rec_size();
-            assert(z.pct == 100 && fabs(1920 * o.sx - z.w) <= 1 && fabs(1080 * o.sy - z.h) <= 1);
+            // (a reported size may be up to 2% off the display's shape, settings.c res_sizes: drawn in the display's)
+            assert(z.pct == 100 && fabs(1920 * o.sx - z.w) <= 1 + z.w * .02 && fabs(1080 * o.sy - z.h) <= 1);
             printf("%d|%d|%d", r->fps, g_settings.fps60, g_settings.fps_target);
             drawn(1280, 720), drawn(r->w, r->h);
             printf("\n");

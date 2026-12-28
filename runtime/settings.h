@@ -263,6 +263,7 @@ typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
     int out_w, out_h;    // Output resolution (0: Native). Render scale is always 100%
+    double budget;       // the pixels a frame may have, for Output resolution in another Aspect ratio
     int fps;             // the frame limit
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;

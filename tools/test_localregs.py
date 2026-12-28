@@ -167,6 +167,9 @@ bodies = [random_body(rnd, k) for k in range(int(os.environ.get('RANDOM_FNS', 40
 q, w = 'extern void rt_q(void);', 'extern void rt_w(Cpu *);'
 odd = {'a goto in a block over several lines': ['f_a1(c);', 'if (c->x[8] & 1) {', 'goto L_40;', '}', 'c->x[0] = 5;', 'goto L_50;', 'L_40:;', 'c->x[3] = 1;', 'L_50:;'],
        'a goto on the line after its if': ['f_a1(c);', 'if (c->x[8] & 1)', 'goto L_40;', 'c->x[0] = 5;', 'goto L_50;', 'L_40:;', 'c->x[3] = 1;', 'L_50:;'],
+       'the same with a note after the if': ['f_a1(c);', 'if (c->x[8] & 1)  /* note */', 'goto L_40;', 'c->x[0] = 5;', 'goto L_50;', 'L_40:;', 'c->x[3] = 1;', 'L_50:;'],
+       'a call on the line after its if and a note': ['c->x[1] = 3; c->x[3] = 4;', 'if (c->x[8] & 1)  /* note */ /* and one more */', 'f_a1(c);'],
+       'a copy of one register': ['f_a1(c);', '{ uint64_t t[2] = {5, 6}; memcpy(&c->x[0], t, 8); memcpy(&c->v[1], t, 16); }'],
        'an assignment over two lines': ['f_a1(c);', 'c->x[0]', '= 5;'],
        'a kept pointer to a register': ['uint64_t *p = &c->x[0];', 'f_a1(c);', '*p = 5 + *p;'],
        'a kept pointer to a vector register': ['u128 *p = &c->v[1];', 'f_a1(c);', '*p += 5;'],
@@ -174,7 +177,9 @@ odd = {'a goto in a block over several lines': ['f_a1(c);', 'if (c->x[8] & 1) {'
        'one in a loop': ['c->x[1] = 3; c->x[20] = 4;', 'f_a1(c);', f'{{ {q} for (int i = 0; i < 2; i++) rt_q(); }}'],
        'one before a call with them': ['c->x[1] = 3; c->x[20] = 4;', 'f_a1(c);', f'{{ {q} {w} rt_q(); rt_w(c); }}']}
 bodies += [b + ['f_a1(c);', 'c->x[2] = c->x[0] + c->x[1] + c->x[3] + c->x[20]; c->v[2] = c->v[1];', 'return;'] for b in odd.values()]
-for ln in ('++c->x[0];', '--c->sp;', '(c->x[0]) = 5;', '{ int i = 3; c->x[i] = 5; }'):  # (not even among the registers a function writes)
+for ln in ('++c->x[0];', '--c->sp;', '(c->x[0]) = 5;', '{ int i = 3; c->x[i] = 5; }',  # (not even among the registers a function writes)
+           '{ uint64_t t[2] = {5, 6}; memcpy(&c->x[0], t, 16); }', '{ uint64_t t[2]; __builtin_memcpy(t, &c->x[0], sizeof t); }',
+           '{ uint64_t t[4] = {5}; memcpy(&c->v[1], t, 32); }', 'memset(&c->x[0] + 1, 0, 8);'):
     assert localregs.promote(fn('f_f0', ['c->x[0] = 1;'] * 4 + ['f_a1(c);', ln, 'return;']), 'f_f0') is None, ln
 # (rnd_bit reads no register: a plain expression, so localregs takes it for one)
 src.insert(5, """static unsigned long long rs, trace, steps; static int cut;

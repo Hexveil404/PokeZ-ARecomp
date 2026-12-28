@@ -55,6 +55,8 @@ _INLINE = re.compile(r'(?:COND|FLAG)_\w+|(?:ld|st)xp?\d+|(?:adds|subs|logic|adcs
 _BARE = re.compile(r'(?<!\w\()\bc\b(?!->)|\bc->[xv]\b(?!\[)')
 # a register written in a way _XW doesn't see: `++c->x[0]`, `(c->x[0]) = 1`, `c->x[i] = 1`
 _UNSEEN = re.compile(r'(?:\+\+|--)[\s(]*c->|\(\s*c->(?:sp|[xv]\[\d+\])\s*\)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|c->[xv]\[(?!\d+\])')
+# a copy to or from a register's address. Longer than the register it takes the next ones along, which no pattern counts
+_COPY = re.compile(r'mem(?:cpy|move|set)\(')
 _RET = re.compile(r'\breturn;')
 _END = '    __attribute__((musttail)) return rt_dispatch(c);'
 
@@ -100,11 +102,24 @@ def _runtime(s):
     return out + s[i:]
 
 
+def _long_copy(s):
+    """Whether a memcpy, memmove or memset on a register's address may reach past that register."""
+    for m in _COPY.finditer(s):
+        args = s[m.end():_close(s, m.end())]
+        if '&c->' in args:
+            size = args.rpartition(',')[2].strip()
+            if not size.isdecimal() or int(size) > (16 if '&c->x' not in args and '&c->sp' not in args else 8) or \
+                    re.search(r'&c->(?:sp|[xv]\[\d+\])(?!\s*,)', args):
+                return True
+    return False
+
+
 _GOTO = re.compile(r'\bgoto (\w+);')
 _LINE_LABEL = re.compile(r'(\w+):;')
 _SPW = re.compile(rf'\bc->sp{_ASSIGN}|&c->sp\b')
 _OUT = re.compile(r'\bOUT_(?:CALL|JUMP|RET)\b')
-_WHOLE = re.compile(r'^\s*(?:OUT_RET)?$|\*/$')  # (a line that ends in none of ; { and } and is one all the same)
+_WHOLE = re.compile(r'\s*(?:OUT_RET)?')  # (a line that ends in none of ; { and } and is one all the same)
+_NOTE = re.compile(r'(?:\s*/\*(?:(?!\*/).)*\*/)+\s*$')
 _MAYBE = re.compile(r'\b(?:if|else|while|for|do|switch|case|goto)\b|[?]|&&|\|\|')
 _LEAVES = re.compile(r'\s*(?:goto \w+;|return;|\{ OUT_JUMP __attribute__\(\(musttail\)\) return [^;]*; \})$')
 _LOOP = re.compile(r'\b(?:for|while|do|goto)\b')
@@ -150,7 +165,8 @@ def _stores(out, defs, vec, shared):
     runs, label, sites = [[0, False, None, ()]], {}, []
     run, depth, open_ = runs[0], 0, False
     for i, ln in enumerate(out):
-        if (ln[-1:] not in ';{}' and not _WHOLE.search(ln)) or ln.count('(') != ln.count(')') or \
+        code = _NOTE.sub('', ln) if ln.endswith('*/') else ln
+        if (code[-1:] not in ';{}' and not _WHOLE.fullmatch(code)) or ln.count('(') != ln.count(')') or \
                 '&' in ln and 'c->' in ln and len(_KEPT.findall(ln)) > len(_ARG.findall(ln)):
             return out
         if not open_ and i or ':;' in ln and (m := _LINE_LABEL.match(ln)):
@@ -230,7 +246,7 @@ def promote(lines, name):
     if any(not _INLINE.fullmatch(n) and not n.startswith(('f_', 'rt_', 'hle_')) for n in set(_TAKES.findall(text))):
         return None
     # (the struct reached some other way than by its fields or as a call's first argument: a patch's memset, a copy of c)
-    if _BARE.search(text) or _UNSEEN.search(text):
+    if _BARE.search(text) or _UNSEEN.search(text) or '&c->' in text and _long_copy(text):
         return None
     vec = any(k in text for k in ('c->v[', 'V', 'FP_', 'fp_', 'sl_', 'sv_'))  # (most functions: none, nothing to look for)
     if vec and any(not _KNOWN.fullmatch(m) for m in _VMACRO.findall(text)):

@@ -69,10 +69,10 @@ int main(int argc, char **argv) {
             VideoRec *r = &g_video_rec;
             settings_video_pick(&pc, r);
             assert(r->known);
-            printf("%s|%dx%d|%d|%d|", video_profile_name(r->profile, false), r->out_w, r->out_h, r->fps_any, r->aniso16);
+            printf("%s|%d|%d|", video_profile_name(r->profile, false), r->fps_any, r->aniso16);
             g_gpu_integrated = pc.integrated;
             settings_video_apply_recommended();
-            assert(g_settings.res_mode == RES_MATCH && !g_settings.up_dynamic);  // (Render scale 100%, always)
+            assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && !g_settings.res_h && !g_settings.up_dynamic);  // (Native at 100%, always)
             // (neither upscaling nor frame generation)
             assert(g_settings.upscaler != UPSCALE_DLSS && g_settings.taa == TAA_GAME && !g_settings.frame_generation && g_settings.aspect == ASPECT_AUTO);
             settings_window(r->w, r->h);
@@ -81,9 +81,9 @@ int main(int argc, char **argv) {
             OutScale o;
             output_scale(r->w, r->h, true, 1, -1, -1, &o);
             const VideoSize z = settings_video_rec_size();
-            // (a reported size may be up to 2% off the display's shape, settings.c res_sizes: drawn in the display's)
-            // (display not known: no size but Native can be drawn yet)
-            assert(z.pct == 100 && (!pc.w || (fabs(1920 * o.sx - z.w) <= 1 + z.w * .02 && fabs(1080 * o.sy - z.h) <= 1)));
+            // (display not known: nothing to compare the drawn size with)
+            assert(z.pct == 100 && z.out == OUT_NATIVE && z.w == r->w && z.h == r->h &&
+                   (!pc.w || (fabs(1920 * o.sx - z.w) <= 1 + z.w * .02 && fabs(1080 * o.sy - z.h) <= 1)));
             printf("%d|%d|%d", r->fps, g_settings.fps60, g_settings.fps_target);
             drawn(1280, 720), drawn(r->w, r->h);
             printf("\n");
@@ -148,9 +148,7 @@ int main(int argc, char **argv) {
     const bool upright = pc.h > pc.w;
     if (!upright) assert(g_video_rec.w == pc.w && g_video_rec.h == pc.h);
     const VideoSize own = settings_video_size(RES_MATCH, false, false), best = settings_video_rec_size();
-    if (settings_video_keeps()) assert(best.pct == 100 && best.h <= g_video_rec.h);  // (their Output resolution)
-    else if (g_video_rec.out_h == 0) assert(best.w == pc.w && fabs(best.h - (upright ? pc.w * 9 / 16 : pc.h)) <= 1 && best.out == OUT_NATIVE);
-    else assert(best.out == OUT_SET && best.w == g_video_rec.out_w && best.h == g_video_rec.out_h);
+    assert(best.pct == 100 && best.out == OUT_NATIVE && best.w == pc.w && fabs(best.h - (upright ? pc.w * 9 / 16 : pc.h)) <= 1);
     if (!g_settings.res_h) assert(g_settings.fullscreen || getenv("TEST_GAME_MODE") ? fabs(own.h - bh) <= 1 : own.h <= 720);
     // (changed by the player before the version was known)
     const char *mine = getenv("TEST_MINE") ? getenv("TEST_MINE") : "";
@@ -166,6 +164,7 @@ int main(int argc, char **argv) {
         assert(settings_video_unanswered() == !settings_video_matches_recommended(settings_video_any_rate()));
         settings_video_apply_recommended();
         assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && settings_video_in_use() && g_settings.fullscreen);
+        assert(!g_settings.res_h && g_settings.res_mode == RES_MATCH && g_settings.aspect == ASPECT_AUTO);
         // (left with F11 or Alt+Enter: "Not in use", and no question)
         g_settings.fullscreen = false;
         assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && !settings_video_in_use() && !settings_video_unanswered());

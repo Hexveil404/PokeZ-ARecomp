@@ -3074,11 +3074,6 @@ int ui_run(void) {
                 g_display_mhz = swapchain_synced ? mhz : 0;
                 g_display_any_mhz = mhz;
                 display_sizes();
-                if (settings_deck_model()) {  // (docked or undocked meanwhile)
-                    int dw = 0, dh = 0, dhz = 0;
-                    display_size(&dw, &dh, &dhz);
-                    settings_video_display(dw, dh);
-                }
             }
         }
         SDL_Event e;

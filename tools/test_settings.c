@@ -12,9 +12,6 @@ static const VideoPc k_deck = {.game = 1,  // (2.0.2: the longer distances)
                                .vendor = 0x1002, .gpu = "AMD Custom GPU 0932 (RADV VANGOGH)", .integrated = true, .vram = 6ull << 30,
                                .w = 1280, .h = 800, .hz = 90};
 
-// The Deck's display changes while the game runs (device.c, in that order)
-static void dock(int w, int h) { settings_display(w, h, NULL, 0), settings_video_display(w, h); }
-
 int main(int argc, char **argv) {
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
         settings_load();
@@ -45,7 +42,7 @@ int main(int argc, char **argv) {
         assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == (lcd ? 40 : 45));
         if (!strcmp(argv[2], "first") || lcd) {  // the first start: its own settings, saved
             assert(g_settings.video_rec == VREC_DONE && settings_deck_matches() && settings_video_matches_recommended(true));
-            assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && g_settings.res_auto && g_settings.vsync == VSYNC_FAST && !g_settings.fps60);
+            assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && !g_settings.res_auto && g_settings.vsync == VSYNC_FAST && !g_settings.fps60);
             assert(g_settings.fullscreen && g_settings.fullscreen_wait);  // (from the first PLAY on)
             assert(g_settings.fps_target == (lcd ? 40 : 45));
             assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
@@ -68,71 +65,23 @@ int main(int argc, char **argv) {
         assert(g_video_rec.fps == 30 && settings_video_now(false).fps == 30);
         return 0;
     }
-    // The Steam Deck preset from one start to the next, on its own screen or on a TV (LARECOMP_VIDEO_DISPLAY): deck-screen
-    // <Output resolution it must have, or an older file's fixed size> <1: all of the preset is set> [the Output resolution the
-    // player then picks in F1 | "preset": F1's row]
-    if ((argc == 4 || argc == 5) && !strcmp(argv[1], "deck-screen")) {
+    if (argc == 2 && !strcmp(argv[1], "deck-dock")) {  // a Deck on a TV and back while running: Native on both
         settings_load();
         settings_resolve_defaults(true);
+        settings_display(1280, 800, NULL, 0);
         settings_video_recommend(&k_deck);
-        char size[32] = "native";
-        if (g_settings.res_w) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
-        assert(!strcmp(g_settings.res_mode == RES_MATCH ? size : settings_res_name(g_settings.res_mode), argv[2]));
-        assert(settings_deck_matches() == (atoi(argv[3]) == 1) && settings_video_matches_recommended(true) == (atoi(argv[3]) == 1));
-        if (argc == 5 && !strcmp(argv[4], "preset")) {
-            settings_deck_enter();
-            assert(settings_deck_matches() && g_settings.res_mode == RES_MATCH && g_settings.res_w == g_video_rec.out_w);
-        } else if (argc == 5) {
-            settings_render_set(100);  // (menu_video.h row_resolution)
-            g_settings.res_w = g_settings.res_h = 0;
-            if (strcmp(argv[4], "native")) assert(sscanf(argv[4], "%dx%d", &g_settings.res_w, &g_settings.res_h) == 2);
+        for (int i = 0; i < 3; i++) {
+            const int w = i == 1 ? 3840 : 1280, h = i == 1 ? 2160 : 800;
+            settings_display(w, h, NULL, 0);
+            const VideoSize z = settings_video_rec_size();  // (what the window with the question says)
+            assert(z.out == OUT_NATIVE && z.w == w && z.h == h && !g_settings.res_w && settings_deck_matches() && settings_video_matches_recommended(true));
         }
-        settings_save();
-        return 0;
-    }
-    if (argc == 2 && !strcmp(argv[1], "deck-dock")) {  // docked and undocked while running
-        settings_load();
-        settings_resolve_defaults(true);
-        settings_video_recommend(&k_deck);
-        // (Render scale stays 100%: g_settings.res_mode)
-        assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && settings_deck_matches());
-        settings_video_display(0, 0);  // (not known)
-        assert(!g_settings.res_w && g_video_rec.w == 1280);
-        dock(3840, 2160);
-        assert(g_settings.res_mode == RES_MATCH && g_settings.res_w == 1280 && g_settings.res_h == 720 && g_default_res_mode == RES_MATCH);
-        assert(settings_deck_matches() && settings_video_matches_recommended(true));
-        assert(g_video_rec.known && g_video_rec.out_w == 1280 && g_video_rec.w == 3840 && g_video_rec.h == 2160);  // (what the start screen's question shows)
-        settings_aspect_set(ASPECT_4_3);  // (F1's row, on the TV: that shape's size there, not the one of its own screen)
-        assert(g_settings.res_w == 960 && g_settings.res_h == 720 && settings_deck_matches());
-        dock(1920, 800);  // (a box in the display counts, not all of it: 1067x800 of 1920x800)
-        assert(!g_settings.res_w && g_video_rec.w == 1920 && settings_deck_matches());
-        g_settings.aspect = ASPECT_AUTO;
-        dock(1280, 800);
-        settings_deck_enter(), dock(3840, 2160), settings_deck_leave();  // (the preset's row left on the TV)
-        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_settings.res_w == 1280);
-        settings_video_game(false), settings_video_game(true);  // (the game version is known then: the display it has now stays)
-        assert(g_video_rec.w == 3840 && g_settings.res_w == 1280 && settings_deck_matches());
-        dock(1280, 800);
-        assert(!g_settings.res_w && settings_deck_matches());
         settings_render_set(100), g_settings.res_w = 1920, g_settings.res_h = 1080;  // (picked in F1)
-        dock(3840, 2160);
-        assert(g_settings.res_w == 1920 && !settings_deck_matches());
-        settings_deck_enter();  // (the preset's row, on the TV)
-        assert(g_settings.res_w == 1280 && settings_deck_matches());
-        return 0;
-    }
-    if (argc == 4 && !strcmp(argv[1], "deck-dynamic")) {  // a start on a display of <width> x <height>, Dynamic resolution switched on
-        settings_load();
-        settings_resolve_defaults(true);
-        VideoPc pc = k_deck;
-        pc.w = atoi(argv[2]), pc.h = atoi(argv[3]);
-        settings_video_recommend(&pc);
-        const int w = pc.w > 1280 ? 1280 : 0;  // (its own size still goes with the display, in this start and the next)
-        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_settings.res_w == w);
-        g_settings.up_dynamic = true;
-        settings_save();
-        settings_video_display(1280, 800);
-        assert(g_settings.res_auto && !g_settings.res_w && g_settings.up_dynamic);
+        assert(!settings_deck_matches());
+        settings_deck_enter();  // (the preset's row)
+        assert(!g_settings.res_w && settings_deck_matches());
+        settings_deck_leave();
+        assert(g_settings.res_w == 1920);
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "other-4k")) {  // another PC with "resolution = auto": Native, whatever its display
@@ -141,7 +90,6 @@ int main(int argc, char **argv) {
         VideoPc pc = k_deck;
         pc.w = 3840, pc.h = 2160;
         settings_video_recommend(&pc);
-        settings_video_display(1280, 800), settings_video_display(3840, 2160);
         assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && !g_settings.res_w && g_default_res_mode == RES_MATCH);
         const bool full = g_settings.fullscreen;
         settings_deck_enter();

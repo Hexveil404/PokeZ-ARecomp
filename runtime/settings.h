@@ -64,8 +64,7 @@ typedef struct {
                          // RES_PCT (render_pct). From an older file 1..4 and RES_X15 too, N x the Switch's 1080p whatever
                          // Output resolution is, until a row is changed (RES_DYNAMIC: a word of the ini's only)
     int render_pct;      // RES_PCT: percent of Output resolution's width and height
-    bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto". On a Steam
-                         // Deck Output resolution goes with the display then
+    bool res_auto;       // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int upscaler;        // UPSCALE_*: how a lower internal resolution reaches the window (MetalFX: macOS, FSR 1: Windows)
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
@@ -239,14 +238,14 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 void settings_resolve_defaults(bool integrated);
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size it sets Fullscreen, Aspect
-// ratio (Auto), the resolution, the frame limit and texture filtering. It turns on neither upscaling nor frame generation; a
-// player who uses an upscaler keeps it and their Output resolution. larecomp.ini "video_recommended":
+// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's rate it sets the frame limit and
+// texture filtering. For everyone Fullscreen, Aspect ratio Auto, Output resolution Native and Render scale 100%. It turns on
+// neither upscaling nor frame generation; a player who uses an upscaler keeps it. larecomp.ini "video_recommended":
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
 // of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
 // for which display. On another one that one's take the place of whatever of it is still set. A Steam Deck gets its own
-// preset (VPROF_DECK), and nothing is noted for that: its Output resolution goes with the display by itself (res_auto).
+// preset (VPROF_DECK), the same on every display: nothing is noted for that.
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_DECK, VPROF_N };
 enum { DECK_NO = 0, DECK_LCD, DECK_OLED };
@@ -266,8 +265,6 @@ typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (R
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
-    int out_w, out_h;    // Output resolution (0: Native). Render scale is always 100%
-    double budget;       // the pixels a frame may have, for Output resolution in another Aspect ratio
     int fps;             // the frame limit
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;
@@ -278,7 +275,6 @@ extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
-void settings_video_display(int w, int h);    // the display's size now, in pixels: a Deck was docked or undocked while running
 bool settings_fullscreen_start(bool start_screen);  // the window is made full screen (false: Fullscreen is off, or waits for PLAY)
 bool settings_fullscreen_play(void);          // PLAY, or a start without the start screen: it waits no longer (saved). true: it did
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
@@ -292,8 +288,7 @@ VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
 bool settings_video_full(void);               // Fullscreen is on, or on a Steam Deck the window has the whole screen anyway
-void settings_video_res(int *w, int *h);     // the recommended Output resolution in the Aspect ratio in use (0 x 0: Native)
-bool settings_video_keeps(void);              // the player's upscaling and Output resolution stay as they are
+bool settings_video_keeps(void);              // the player's upscaling stays as it is
 bool settings_video_in_use(void);             // matches, Fullscreen, Aspect ratio and texture filtering too: F1's row
 void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
 bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
@@ -317,7 +312,7 @@ typedef struct { double w, h; int pct, out; double out_w, out_h; } VideoSize;  /
 VideoSize settings_video_size(int size, bool up, bool stopped);
 VideoSize settings_video_rec_size(void);
 // Resolution's sizes below Native for a picture of w x h (Native) on that display, largest first: of its shape, inside it,
-// not under about half the display's height. Also the size set and the one recommended for this PC, where they are usual ones
+// not under about half the display's height. Also the size set, where it is a usual one
 int settings_res_sizes(int w, int h, int (*out)[2], int most);
 // The chosen Resolution, if this display and shape have it, in a picture whose Native is w x h; else false (Native)
 bool settings_res_box(double w, double h, int *bw, int *bh);

@@ -63,31 +63,6 @@ with tempfile.TemporaryDirectory() as directory:
         for more in [{}, {'LARECOMP_VIDEO_PROFILE': 'steam deck'}] if mode == ['other-4k'] else [{}]:  # (also with the Deck's profile)
             subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck, **more), check=True, capture_output=True)
         count += 1
-    # ... with Dynamic resolution as well, saved on a TV and on its own screen
-    ini.write_text(shipped)
-    for w, h in [(3840, 2160), (1280, 800), (3840, 2160), (1920, 1080)]:
-        subprocess.run([str(exe), 'deck-dynamic', str(w), str(h)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK='1'),
-                       check=True, capture_output=True)
-        assert 'render = native auto dynamic\n' in ini.read_text() and 'resolution_dynamic = 1\n' in ini.read_text(), (w, h, ini.read_text())
-        count += 1
-    # its Output resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays.
-    # (render: the size as it is saved. "resolution" is for older versions, the nearest word they have)
-    own, tv = '1280x800@90', '3840x2160@60'
-    auto, small, whole = ('auto', 'native auto auto'), ('75%', '1280x720 100 75%'), ('match', 'native 100 match')
-    for display, args, saved, before in [
-            (tv, ['1280x720', '1'], auto, shipped), (own, ['native', '1'], auto, None), ('1920x1080@60', ['1280x720', '1', '1280x720'], small, None),
-            (own, ['1280x720', '0'], small, None), (tv, ['1280x720', '1', 'native'], whole, None), (tv, ['native', '0', 'preset'], auto, None),
-            (own, ['native', '1'], auto, None),
-            (tv, ['1280x720', '1'], auto, 'volume = 1\n'), (own, ['native', '1'], auto, None),  # (nothing about the picture: a first start)
-            (tv, ['1280x720', '0'], auto, 'resolution = auto\n'), (own, ['native', '0'], auto, None),  # (a file from before, unanswered)
-            (tv, ['1x', '0', '1280x720'], small, 'resolution = 1x\nvideo_recommended = done\n'), (tv, ['1280x720', '0'], small, None),
-            (tv, ['2x', '0'], ('2x', 'native 2x 2x'), 'resolution = 2x\nvideo_recommended = done\n')]:
-        if before:
-            ini.write_text(before)
-        subprocess.run([str(exe), 'deck-screen', *args], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK='1',
-                                                                  LARECOMP_VIDEO_DISPLAY=display), check=True, capture_output=True)
-        assert f'\nresolution = {saved[0]}\nrender = {saved[1]}\n' in ini.read_text(), (display, args, ini.read_text())
-        count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),
@@ -114,7 +89,7 @@ with tempfile.TemporaryDirectory() as directory:
             assert f'video_recommended = {saved}\n' in text and text.count('video_recommended_note = 1\n') == note, (lines, note)
             count += 1
     # ... and what was taken for which display (video_recommended_for) comes back as it was, a damaged line doesn't
-    for line, kept in [('1920x1080 0x0 60 High', True), ('3840x2160 1920x1080 165 Ultra 5', True), ('1920x1080', False), ('1920x1080 0x0 0 100 60 High', False), ('?', False)]:
+    for line, kept in [('1920x1080 60 High', True), ('3840x2160 165 Ultra 3', True), ('1920x1080', False), ('1920x1080 0x0 60 High', False), ('?', False)]:
         ini.write_text(f'fullscreen = 1\nfullscreen_from_play = 1\nvideo_recommended = done\nvideo_recommended_for = {line}\n')
         subprocess.run([str(exe), 'video', '2', '0'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
         text = ini.read_text()

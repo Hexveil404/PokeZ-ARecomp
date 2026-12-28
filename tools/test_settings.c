@@ -8,7 +8,8 @@
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
 
-static const VideoPc k_deck = {.vendor = 0x1002, .gpu = "AMD Custom GPU 0932 (RADV VANGOGH)", .integrated = true, .vram = 6ull << 30,
+static const VideoPc k_deck = {.game = 1,  // (2.0.2: the longer distances)
+                               .vendor = 0x1002, .gpu = "AMD Custom GPU 0932 (RADV VANGOGH)", .integrated = true, .vram = 6ull << 30,
                                .w = 1280, .h = 800, .hz = 90};
 
 int main(int argc, char **argv) {

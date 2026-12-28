@@ -249,9 +249,10 @@ static void layouts(void) {
     boxed = false;
     layout("a 16:9 window", 0, 3, (const int[]){9, 9, 9});
     if (g_rec_note) printf("records are noted at 16:9\n"), bad++;
-    // the wipes, by the layout's name: whole, in a window that isn't 16:9
-    static const struct { const char *name; bool wipe; } n[] = {{"transition_dim_00", true}, {"transition_dim_simple_01", true}, {"transition_prebattle_00", true},
-        {"transition_switch_00", true}, {"transition_title_00", false}, {"transition_rankup_00", false}, {"hud_minimap_top_00", false}, {"transition", false}, {"", false}, {NULL, false}};
+    // the wipes and what is drawn over a place in the world, by the layout's name: whole, in a window that isn't 16:9
+    static const struct { const char *name; uint32_t kind; } n[] = {{"transition_dim_00", LAYOUT_WIPE}, {"transition_dim_simple_01", LAYOUT_WIPE}, {"transition_prebattle_00", LAYOUT_WIPE},
+        {"transition_switch_00", LAYOUT_WIPE}, {"field_action_help_00", LAYOUT_WORLD}, {"transition_title_00", 0}, {"transition_rankup_00", 0},
+        {"hud_minimap_top_00", 0}, {"transition", 0}, {"", 0}, {NULL, 0}};
     static Cpu cpu;
     static const char *object[8];
     cpu.x[0] = (uint64_t)(uintptr_t)object, the_layout = &cpu;
@@ -259,11 +260,11 @@ static void layouts(void) {
         for (int k = 0; k < 2; k++)
             for (size_t i = 0; i < sizeof n / sizeof *n; i++) {
                 names = known, boxed = k, object[6] = n[i].name;
-                bool wipe = known && k && n[i].wipe;
-                layout(n[i].name ? n[i].name : "no name", 0, 3, wipe ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
+                uint32_t kind = known && k ? n[i].kind : 0;
+                layout(n[i].name ? n[i].name : "no name", 0, 3, kind ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
                 uint32_t tag;
                 memcpy(&tag, &draws[1]->f[2], 4);
-                if (((tag & ~LAYOUT_BITS) == LAYOUT_PIECE && (tag & LAYOUT_WIPE)) != wipe) printf("%s: wipe %d\n", n[i].name, !wipe), bad++;
+                if (k && (tag & (LAYOUT_WIPE | LAYOUT_WORLD)) != kind) printf("%s: %x, not %x\n", n[i].name, tag, kind), bad++;
             }
     names = boxed = false, the_layout = NULL;
     hooked_by_mod = true;

@@ -23,16 +23,20 @@ static _Thread_local int g_cap;
 
 // A wipe, by its layout's name: a layout of its own that hides the whole screen on the way to a menu, a battle or another
 // place. (Not the title card's nor the rank-up's: they have letters near the screen's sides)
-static bool layout_wipe(const Cpu *c) {
-    static const char *const names[] = {"transition_dim_", "transition_prebattle_", "transition_switch_"};
-    if (!widescreen_names() || !c->x[0]) return false;
+// And what is drawn over a place in the world: a prompt, or the pointer to a quest. For a place out of sight the game moves the
+// pointer along an ellipse just inside the 16:9 screen, where it has no mark of a place left: taken for a piece of the HUD, it
+// jumped out and back as it went around. All of it stays where the game puts it.
+static uint32_t layout_kind(const Cpu *c) {
+    static const struct { const char *name; uint32_t kind; } k[] = {
+        {"transition_dim_", LAYOUT_WIPE}, {"transition_prebattle_", LAYOUT_WIPE}, {"transition_switch_", LAYOUT_WIPE}, {"field_action_help_", LAYOUT_WORLD}};
+    if (!widescreen_names() || !c->x[0]) return 0;
     const char *name = *(const char *const *)(uintptr_t)(c->x[0] + 0x30);
-    for (size_t i = 0; name && i < sizeof names / sizeof *names; i++)
-        if (!strncmp(name, names[i], strlen(names[i]))) return true;
-    return false;
+    for (size_t i = 0; name && i < sizeof k / sizeof *k; i++)
+        if (!strncmp(name, k[i].name, strlen(k[i].name))) return k[i].kind;
+    return 0;
 }
 
-static void layout_pieces(CmdRec *r, const CmdRec *last, bool wipe) {
+static void layout_pieces(CmdRec *r, const CmdRec *last, uint32_t kind) {
     const float *u = NULL;
     uint64_t size = 0, shader = 0;
     int images = 0, n = 0;
@@ -70,9 +74,9 @@ static void layout_pieces(CmdRec *r, const CmdRec *last, bool wipe) {
         if (r == last) break;
         r = (CmdRec *)((uint8_t *)r + r->size);
     }
-    if (!wipe) hud_layout(g_piece, n);
+    if (!kind) hud_layout(g_piece, n);  // (else its pieces aren't the HUD's: none goes to a side)
     for (int i = 0; i < n; i++) {
-        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2 | (g_piece[i].world ? LAYOUT_WORLD : 0) | (wipe ? LAYOUT_WIPE : 0);
+        uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2 | (g_piece[i].world ? LAYOUT_WORLD : 0) | kind;
         memcpy(&g_draw[i]->f[2], &tag, 4);
     }
 }
@@ -88,13 +92,13 @@ static void layout_draw(Cpu *c) {
     bool boxed = widescreen_boxed();
     if (g_rec_note != boxed) g_rec_note = boxed;
     if (!boxed) { layout_draw_body(c); return; }
-    bool wipe = layout_wipe(c);
+    uint32_t kind = layout_kind(c);
     // (this thread's own: layouts are recorded by several at once. The list is still being recorded, so nothing reads it yet)
     CmdRec **first = rec_first(), *outer = *first;
     *first = NULL;
     layout_draw_body(c);
     if (rec_first() != first) return;  // (a job that went on in another thread: its pieces go by their own edges)
-    if (*first) layout_pieces(*first, g_rec_last, wipe);
+    if (*first) layout_pieces(*first, g_rec_last, kind);
     if (outer) *first = outer;  // (a layout within a layout)
 }
 

@@ -24,13 +24,13 @@ extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
 extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
 extern "C" int launcher_game_202(void);    // the start screen's chosen game is 2.0.2: 1, another: 0, none yet: -1
-extern "C" bool launcher_game_la(void);    // ... it is Link's Awakening
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
 extern "C" bool detail_live(void);  // runtime/hle/detail.c: Full-detail models acts at once
 extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
+extern "C" bool launcher_game_la(void);   // runtime/ui/launcher.mm: the start screen's chosen game is Link's Awakening
 extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;

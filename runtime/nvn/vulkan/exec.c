@@ -9583,6 +9583,8 @@ static void draw_(CmdRec *r, bool indexed) {
     bool covers = false;  // (a picture that is enlarged evenly until it covers the window: of the image's shown part, below)
     float covers_w = 0, covers_h = 0;
     bool past_box = false;  // (a layout pane that the 16:9 box doesn't cut)
+    bool ground = false;  // (the map's, or the grid on it)
+    float ground_lo[2], ground_hi[2];
     float window[2] = {0, 0};
     int stretched = -1;  // (a shade that is stretched across, 0, or down, 1: where it began and how long it was, and is now)
     float pane_was[2] = {0}, pane_now[2] = {0};
@@ -9874,6 +9876,10 @@ static void draw_(CmdRec *r, bool indexed) {
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
                 past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || ((picture || sheet) && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                // (an image that doesn't fill its pane, on the map: the ground, which goes on)
+                ground = past_box && za_pane && !tilted && map_frame == fr && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f &&
+                         ui_pattern((const float *)(uintptr_t)st.ubuf[0][0].addr + 28);
+                memcpy(ground_lo, b_lo, sizeof b_lo), memcpy(ground_hi, b_hi, sizeof b_hi);
             }
         }
     }
@@ -9904,6 +9910,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (beside) ui_black_bar(u);
         if (past_box || beside || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, goes_on ? (pr->fi->ntex < 3 ? pr->fi->ntex : 3) : 0, stretched, pane_was, pane_now))) {
             float box[4] = {vx, vy, vw, vp[3] * vp_sy};
+            if (ground && ui.size == 560) ui_ground(u, ground_lo, ground_hi, box, window);
             if (past_box) ui_in_window(u, box, window);  // (the same place, with the whole window as the viewport)
             ui_uniforms = u, ndyn = 0;
             vset = stage_set(pr, pr->set_layout[0], 0, 0, pr->vi, NULL, NULL, 0, 0, 0, NULL, dyn, &ndyn);

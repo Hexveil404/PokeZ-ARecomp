@@ -143,4 +143,20 @@ static bool ui_image_stays(float *u, int pictures, int axis, const float was[2],
     }
     return true;
 }
+
+// The map's ground and the grid on it go on to the window's edges. The map is a square of a finite size: zoomed out, with the cursor
+// at its edge, it reaches 1.19 times the screen's height from the middle, and the world showed beside it in a window wider than
+// 2.37:1. The image covers less than half of the pane, and the game lets it go on from there by its last pixels, one plain colour
+// (the grid: by its tiles). So the pane grows on the sides where it falls short, and what lies on it stays where it is.
+// lo, hi: the pane's bounds on the 16:9 screen (-1..1, y up), box: that screen in the window: x, y, width, height, y down.
+static void ui_ground(float *u, const float lo[2], const float hi[2], const float box[4], const float window[2]) {
+    for (int axis = 0; axis < 2; axis++) {
+        float was[2] = {box[axis] + (axis ? 1 - hi[1] : lo[0] + 1) * 0.5f * box[2 + axis], (hi[axis] - lo[axis]) * 0.5f * box[2 + axis]};
+        float end = was[0] + was[1], first = was[0] > 0 ? -1 : was[0], last = end < window[axis] ? window[axis] + 1 : end;  // (a pixel over)
+        float now[2] = {first, last - first}, *size = u + 132 + axis, *at = u + 134 + axis;
+        if ((first == was[0] && last == end) || !ui_image_stays(u, 1, axis, was, now)) continue;
+        *at += (axis ? was[0] - first : first - was[0]) / was[1] * *size;
+        *size *= now[1] / was[1];
+    }
+}
 #endif

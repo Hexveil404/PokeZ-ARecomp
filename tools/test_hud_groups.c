@@ -215,6 +215,49 @@ static void windows(void) {
             }
         }
 }
+// The map's ground (ui_ground), zoomed out, with the cursor at each edge and corner of the map: it reaches every edge of the window,
+// each part of the image stays where it was, and where it reaches the edge anyway nothing changes
+static void upright(const float *u, float lo[2], float hi[2]) {  // (the bounds of a pane that isn't turned: widescreen_ui_pane_bounds)
+    for (int k = 0; k < 2; k++) {
+        float from = u[134 + k] - (k ? u[133] : 0), scale = u[5 * k] * u[16 + 5 * k], move = u[5 * k] * u[19 + 4 * k] + u[3 + 4 * k];
+        lo[k] = from * scale + move, hi[k] = (from + u[132 + k]) * scale + move;
+    }
+}
+static void ground(void) {
+    static const float size[][2] = {{3440, 1440}, {5120, 1440}, {2560, 1080}, {1440, 1080}, {1280, 800}, {960, 1440}};
+    static const struct { const char *name; float side, laid, range; } pane[] = {{"the ground", 10240, 2.5f, 1}, {"its grid", 8192, 17.06f, 2}};
+    int grown = 0;
+    for (size_t w = 0; w < sizeof size / sizeof *size; w++)
+        for (int n = 0; n < 2; n++)
+            for (int at = 0; at < 9; at++) {
+                float z = 0.40625f, u[140] = {[0] = 1 / 960.f, [5] = 1 / 540.f, [10] = 1, [15] = 1, [16] = z, [21] = z, [26] = 1}, old[140], lo[2], hi[2];
+                u[19] = (at % 3 - 1) * 800.f, u[23] = (at / 3 - 1) * 800.f;  // (the edge of the map in the middle of the screen)
+                u[132] = u[133] = pane[n].side, u[134] = -pane[n].side / 2, u[135] = pane[n].side / 2;
+                u[28] = pane[n].laid, u[33] = -pane[n].laid, u[60] = u[65] = u[68] = u[69] = pane[n].range;
+                memcpy(old, u, sizeof u);
+                upright(u, lo, hi);
+                float s = fminf(size[w][0] / 1920, size[w][1] / 1080), box[4] = {(size[w][0] - 1920 * s) / 2, (size[w][1] - 1080 * s) / 2, 1920 * s, 1080 * s};
+                bool enough = box[0] + (lo[0] + 1) / 2 * box[2] <= 0 && box[0] + (hi[0] + 1) / 2 * box[2] >= size[w][0] &&
+                              box[1] + (1 - hi[1]) / 2 * box[3] <= 0 && box[1] + (1 - lo[1]) / 2 * box[3] >= size[w][1];
+                ui_ground(u, lo, hi, box, size[w]);
+                if (enough != !memcmp(old, u, sizeof u)) printf("%s, %gx%g, cursor %d: %s\n", pane[n].name, size[w][0], size[w][1], at, enough ? "changed" : "not changed"), bad++;
+                grown += !n && !enough;
+                // (the image's coordinates at a place of the pane, by the corners)
+                for (int i = 0; i < 4; i++) {
+                    float p[2] = {(i & 1 ? 3000.f : -1000.f), (i & 2 ? 2500.f : -2000.f)}, uv[2][2];
+                    for (int k = 0; k < 2; k++) {
+                        const float *q = k ? u : old;
+                        uv[k][0] = q[56] + (q[60] - q[56]) * (p[0] - q[134]) / q[132], uv[k][1] = q[57] + (q[65] - q[57]) * (q[135] - p[1]) / q[133];
+                    }
+                    if (fabsf(uv[0][0] - uv[1][0]) + fabsf(uv[0][1] - uv[1][1]) > 0.0005f) printf("%s, %gx%g, cursor %d: the image moved\n", pane[n].name, size[w][0], size[w][1], at), bad++;
+                }
+                ui_in_window(u, box, size[w]);
+                upright(u, lo, hi);
+                if (lo[0] > -1 || lo[1] > -1 || hi[0] < 1 || hi[1] < 1)
+                    printf("%s, %gx%g, cursor %d: %g %g to %g %g\n", pane[n].name, size[w][0], size[w][1], at, lo[0], lo[1], hi[0], hi[1]), bad++;
+            }
+    if (grown < 12) printf("the ground is large enough by itself: %d\n", grown), bad++;  // (3440x1440 and 32:9: six cursors each)
+}
 // An image that a stretched shade holds at its own size: the same part of it at the same place in the window
 static void images(void) {
     // (laid: how often the image lies on the picture's coordinates, which run from 0 to range. The main menu's shade, and the map's
@@ -430,6 +473,7 @@ int main(void) {
     stretches();
     pictures();
     windows();
+    ground();
     images();
     // a battle's log, one to three rows: out in a wider window, in the middle of a taller one, wherever a new one pushes them
     for (float y = 0.2f; y <= 0.275f; y += 0.01f) {

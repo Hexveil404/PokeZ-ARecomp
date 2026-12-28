@@ -27,9 +27,12 @@ static _Thread_local int g_cap;
 // pointer along an ellipse just inside the 16:9 screen, where it has no mark of a place left: taken for a piece of the HUD, it
 // jumped out and back as it went around. All of it stays where the game puts it.
 // And the story's paintings, which are shown whole (ui_panes.h).
+// And the results after a Battle Zone's night: as the player gets a Challenger's Ticket, three see-through plates of one colour
+// grow from its middle to past the screen's edges, half a second in all. Cut at the 16:9 box, they left a strip above and below.
 static uint32_t layout_kind(const Cpu *c) {
     static const struct { const char *name; uint32_t kind; } k[] = {
-        {"transition_dim_", LAYOUT_WIPE}, {"transition_prebattle_", LAYOUT_WIPE}, {"transition_switch_", LAYOUT_WIPE}, {"field_action_help_", LAYOUT_WORLD}, {"onepicture_", LAYOUT_PAINTING}};
+        {"transition_dim_", LAYOUT_WIPE}, {"transition_prebattle_", LAYOUT_WIPE}, {"transition_switch_", LAYOUT_WIPE}, {"field_action_help_", LAYOUT_WORLD}, {"onepicture_", LAYOUT_PAINTING},
+        {"hud_ryl_result_", LAYOUT_PAST}};
     if (!widescreen_names() || !c->x[0]) return 0;
     const char *name = *(const char *const *)(uintptr_t)(c->x[0] + 0x30);
     for (size_t i = 0; name && i < sizeof k / sizeof *k; i++)
@@ -75,7 +78,7 @@ static void layout_pieces(CmdRec *r, const CmdRec *last, uint32_t kind) {
         if (r == last) break;
         r = (CmdRec *)((uint8_t *)r + r->size);
     }
-    if (!kind) hud_layout(g_piece, n);  // (else its pieces aren't the HUD's: none goes to a side)
+    if (!(kind & ~LAYOUT_PAST)) hud_layout(g_piece, n);  // (else its pieces aren't the HUD's: none goes to a side)
     for (int i = 0; i < n; i++) {
         uint32_t tag = LAYOUT_PIECE | (uint32_t)(g_piece[i].side[0] + 1) | (uint32_t)(g_piece[i].side[1] + 1) << 2 | (g_piece[i].world ? LAYOUT_WORLD : 0) | kind;
         memcpy(&g_draw[i]->f[2], &tag, 4);

@@ -422,6 +422,7 @@ static void layouts(void) {
     // the wipes and what is drawn over a place in the world, by the layout's name: whole, in a window that isn't 16:9
     static const struct { const char *name; uint32_t kind; } n[] = {{"transition_dim_00", LAYOUT_WIPE}, {"transition_dim_simple_01", LAYOUT_WIPE}, {"transition_prebattle_00", LAYOUT_WIPE},
         {"transition_switch_00", LAYOUT_WIPE}, {"field_action_help_00", LAYOUT_WORLD}, {"transition_title_00", 0}, {"transition_rankup_00", 0},
+        {"hud_ryl_result_00", LAYOUT_PAST}, {"hud_ryl_info_00", 0},
         {"hud_minimap_top_00", 0}, {"transition", 0}, {"", 0}, {NULL, 0}};
     static Cpu cpu;
     static const char *object[8];
@@ -431,10 +432,10 @@ static void layouts(void) {
             for (size_t i = 0; i < sizeof n / sizeof *n; i++) {
                 names = known, boxed = k, object[6] = n[i].name;
                 uint32_t kind = known && k ? n[i].kind : 0;
-                layout(n[i].name ? n[i].name : "no name", 0, 3, kind ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
+                layout(n[i].name ? n[i].name : "no name", 0, 3, kind & ~LAYOUT_PAST ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
                 uint32_t tag;
                 memcpy(&tag, &draws[1]->f[2], 4);
-                if (k && (tag & (LAYOUT_WIPE | LAYOUT_WORLD)) != kind) printf("%s: %x, not %x\n", n[i].name, tag, kind), bad++;
+                if (k && (tag & (LAYOUT_WIPE | LAYOUT_WORLD | LAYOUT_PAST)) != kind) printf("%s: %x, not %x\n", n[i].name, tag, kind), bad++;
             }
     names = boxed = false, the_layout = NULL;
     hooked_by_mod = true;

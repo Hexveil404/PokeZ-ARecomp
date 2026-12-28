@@ -9822,7 +9822,8 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             bool shade = edges && pr->fi->ntex && !(at_l || at_r || at_b || at_t);  // (one that only this rule takes)
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;
-            if (tilted || wipe) at_l = at_r = at_b = at_t = false;
+            bool past = fill && of_layout && (piece & LAYOUT_PAST);  // (goes on as it is: no edge of it is pulled anywhere)
+            if (tilted || wipe || past) at_l = at_r = at_b = at_t = false;
             // F1 > HUD width: over the world (not a frame laid out whole)
             extern int widescreen_hud_width(void);  // widescreen.c
             int hud_width = widescreen_hud_width();
@@ -9875,7 +9876,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 bool world = !play ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
-                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || ((picture || sheet) && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
+                past_box = !g_game_is_la && !wipe && (map_frame == fr || world || tilted || past || ((picture || sheet) && wide >= 1.95f)) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;
                 // (an image that doesn't fill its pane, on the map: the ground, which goes on)
                 ground = past_box && za_pane && !tilted && map_frame == fr && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f &&
                          ui_pattern((const float *)(uintptr_t)st.ubuf[0][0].addr + 28);

@@ -3135,6 +3135,8 @@ static void party_load(void) {
 // shipped). The model numbers are the National Dex ones up to Gen 5 and the game's own after that: Kalos in X / Y's
 // development order, the later ones in theirs (matched by eye to the game's icons).
 #define PARTY_ICONS "cache/party_icons"
+// (by the save's own species numbers, the National Dex ones but for 917 and up: Glimmora, 970, is 967 there - as if they
+// were the National Dex ones its card showed 967's icon, Cyclizar, and many of the DLC's a ball)
 static int party_model(int species) {
     static const short kalos[72] = {  // 650 Chespin ... 721 Volcanion
         720, 721, 722, 717, 718, 719, 723, 724, 725, 711, 712, 753, 754, 755, 706, 707, 708, 704, 705, 713, 714, 715, 728, 729,
@@ -3143,11 +3145,11 @@ static int party_model(int species) {
     static const short later[][2] = {
         {739, 859}, {740, 860}, {767, 866}, {768, 867}, {769, 822}, {770, 823}, {778, 819}, {780, 856}, {801, 882},
         {802, 883}, {807, 888}, {808, 891}, {809, 892}, {821, 918}, {822, 919}, {823, 920}, {827, 901}, {828, 902},
-        {848, 921}, {849, 922}, {850, 923}, {851, 923}, {852, 964}, {853, 965}, {876, 942}, {877, 941}, {920, 1002},
-        {926, 1074}, {927, 1075}, {931, 1064}, {932, 1067}, {933, 1068}, {934, 1069}, {935, 1107}, {936, 1108},
-        {937, 1109}, {942, 1076}, {943, 1077}, {951, 1042}, {952, 1043}, {957, 1104}, {958, 1105}, {959, 1106},
-        {965, 1072}, {966, 1073}, {967, 1057}, {969, 1070}, {970, 1071}, {971, 1028}, {972, 1029}, {973, 1065},
-        {977, 1035}, {978, 1056}, {979, 1114}, {996, 1053}, {997, 1054}, {998, 1055}, {999, 1080}, {1000, 1081}};
+        {848, 921}, {849, 922}, {852, 964}, {853, 965}, {870, 923}, {876, 942}, {877, 941}, {900, 1002}, {924, 1028},
+        {925, 1029}, {931, 1035}, {938, 1042}, {939, 1043}, {949, 1053}, {950, 1054}, {951, 1055}, {952, 1056},
+        {953, 1057}, {960, 1064}, {961, 1065}, {963, 1067}, {964, 1068}, {965, 1069}, {966, 1070}, {967, 1071},
+        {968, 1072}, {969, 1073}, {970, 1074}, {971, 1075}, {972, 1076}, {973, 1077}, {976, 1080}, {977, 1081},
+        {1000, 1104}, {1001, 1105}, {1002, 1106}, {1003, 1107}, {1004, 1108}, {1005, 1109}, {1010, 1114}};
     if (species < 650) return species;
     if (species <= 721) return kalos[species - 650];
     for (auto &l : later)
@@ -3308,10 +3310,14 @@ static uint64_t party_icon(const PartyMon &m) {  // 0: none (yet)
         if (l.first == key) return l.second;
     // the form's own icon (a form number, or 11 + it for species whose base form is 11: Vivillon, Furfrou...), else
     // the base form's; the shiny one, else the normal one. An all-grey icon is the game's own placeholder ball (no art
-    // for that shiny form: Zygarde's 14 / 15, a grey ball on a shiny Zygarde's card): the next one is used instead
+    // for that shiny form: only Zygarde's 14 / 15, which no form asks for any more): the next one is used instead
+    // Zygarde's icons aren't in its forms' order: 50 %, 10 %, 10 % and 50 % with Power Construct, Complete, Mega (its icons
+    // 14 / 15 are the Core and the Cell). 11 + the form comes first: Vivillon's form 11 is icon 22, its icon 11 is form 0
+    static const uint8_t zygarde[6] = {12, 11, 11, 12, 13, 51};
+    const int own = m.egg ? 0 : m.species == 718 && m.form < 6 ? zygarde[m.form] : m.form;
     uint64_t tex = 0;
     for (int sh = m.shiny && !m.egg ? 1 : 0; sh >= 0 && !tex; sh--)
-        for (int form : {m.egg ? 0 : m.form, m.egg ? 0 : 11 + m.form, 0, 11}) {
+        for (int form : {m.egg ? 0 : 11 + own, own, 0, 11}) {
             snprintf(name, sizeof name, PARTY_ICONS "/pm%04d_%02d_00_00_%d.png", model, form, sh);
             SDL_Surface *s0 = file_exists(name) ? SDL_LoadPNG(name) : NULL;
             if (!s0) continue;

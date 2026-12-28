@@ -61,13 +61,11 @@ static bool scaled_size(bool in_game, double *w, double *h) {
 }
 
 // Render scale's percent, or with upscaling the mode's share: where Dynamic resolution starts from
-static int dynamic_top(bool up) {
+// (w, h: Render scale's size, 0 where it isn't known)
+static int dynamic_top(bool up, double w, double h) {
     if (!up) return 100;
     if (g_settings.upscaler == UPSCALE_DLSS) return g_settings.dlss_render;
-    if (g_settings.taa != TAA_XESS) return g_settings.taa_render;
-    double w = 0, h = 0;
-    output_scale_size(&w, &h);
-    return (int)lround(100 * xess_share(g_settings.xess_render, (uint32_t)lround(w), (uint32_t)lround(h), 0));
+    return g_settings.taa == TAA_XESS ? xess_share_pct(g_settings.xess_render, w, h) : g_settings.taa_render;
 }
 
 // Dynamic resolution, on or off, and the least it may go down to (nvn/output_scale.c)
@@ -78,7 +76,7 @@ static void rows_dynamic(bool in_game, bool la) {
     double w = 0, h = 0;
     // (in percent of Render scale's size, as the controller takes Minimum resolution)
     if (!scaled_size(in_game, &w, &h)) w = h = 0;
-    const int top = dynamic_top(up);
+    const int top = dynamic_top(up, w, h);
     const double full = h > 0 ? h : 1080;
     // the switch's own word: the frame rate it aims for, as the controller takes it (nvn/objects.c) from Frame limit as set
     // now. No room: Minimum resolution as it works out isn't below where Dynamic starts from

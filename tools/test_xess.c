@@ -48,6 +48,29 @@ static void rules(void) {
     }
     // another size than the chosen mode's: one that takes it, the chosen one where it can
     CHECK(xess_mode(50, 1920, 1080, 1920, 1080) == xess_mode_of(50), "a whole frame while upscaling keeps the mode");
+    // Dynamic resolution: its mode takes the lowest size, and never keeps the picture above the chosen mode's own
+    static const int chosen[] = {77, 67, 59, 50, 43, 33}, lines[] = {540, 720, 800, 1080, 1440, 1620, 2160};
+    for (int c = 0; c < 6; c++)
+        for (int l = 0; l < 7; l++)
+            for (int low = 0; low <= 100; low = low ? low == 33 ? 35 : low + 5 : 33) {
+                const uint32_t H = (uint32_t)lines[l], W = (H * 16 + 8) / 9;
+                // (output_scale.c output_scale_lowest: 0 is Auto, half, but at least 540 lines)
+                const double lowest = low == 33 ? 1.0 / 3 : low ? low / 100.0 : fmin(1, fmax(.5, 540.0 / H));
+                const double top = xess_share(chosen[c], W, H, 0), end = fmin(top, lowest);
+                const int pct = xess_dynamic_pct(chosen[c], top, lowest), m = xess_mode_of(pct);
+                // (as exec.c taa_share_wanted has it: never under what the mode takes. That may be a line more than asked for)
+                const double least = fmax(end, xess_share(pct, W, H, 0));
+                CHECK(least <= end + 1.0 / H, "mode %d%%, lowest %.3f of %u lines: %.3f drawn, not %.3f", chosen[c], lowest, H, least, end);
+                CHECK(xess_takes(m, (uint32_t)lround(W * least), (uint32_t)lround(H * least), W, H), "mode %d%%, lowest %.3f of %u lines: %.3f isn't taken", chosen[c], lowest, H, least);
+                CHECK(lowest < top || pct == chosen[c], "no room, but another mode");
+            }
+    // F1 on the start screen: the size isn't known, or known before the game has started
+    for (int c = 0; c < 6; c++) {
+        CHECK(xess_share_pct(chosen[c], 0, 0) == chosen[c], "%d%% without a size: %d", chosen[c], xess_share_pct(chosen[c], 0, 0));
+        const int k = xess_share_pct(chosen[c], 3840, 2160);
+        CHECK(abs(k - chosen[c]) <= 1, "%d%% of 4K: %d", chosen[c], k);
+    }
+    CHECK(xess_share_pct(100, 0, 0) == 100 && xess_share_pct(100, 1920, 1080) == 100, "Native Anti-Aliasing");
     CHECK(xess_mode(100, 1920, 1080, 1920, 1080) == 0, "Native Anti-Aliasing");
     CHECK(xess_mode(100, 1919, 1080, 1920, 1080) > 0, "not the whole: another mode");
     CHECK(xess_mode(59, 400, 225, 1920, 1080) == -1 && xess_mode(59, 1921, 1080, 1920, 1080) == -1, "too small, too large");
@@ -259,11 +282,13 @@ static int why_now(int *code) {
     return vk_xess_why(code);
 }
 
+static bool dynamic;  // (the motion image has the output's size then)
 static bool frame(uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, float jx, float jy, int pct) {
     const uint32_t more = w < ow && h < oh;
-    const VkFsr2Frame f = {.w = w, .h = h, .ow = ow, .oh = oh, .cw = ow, .ch = oh, .mw = w + more, .mh = h + more, .jx = jx, .jy = jy, .reset = cut,
+    const VkFsr2Frame f = {.w = w, .h = h, .ow = ow, .oh = oh, .cw = ow, .ch = oh, .mw = w + more, .mh = h + more, .iw = dynamic ? ow : w + more, .ih = dynamic ? oh : h + more, .dynamic = dynamic, .jx = jx, .jy = jy, .reset = cut,
                           .depth_format = stencil ? VK_FORMAT_D24_UNORM_S8_UINT : VK_FORMAT_D32_SFLOAT};
     const bool ok = vk_xess_record(VK_NULL_HANDLE, &f, pct);
+    if (ok) CHECK(lib.e.velocity.w == f.iw && lib.e.velocity.h == f.ih, "the motion image is %ux%u, not %ux%u", f.iw, f.ih, lib.e.velocity.w, lib.e.velocity.h);
     for (int i = 0; i < 3; i++) CHECK(layouts[i] == VK_IMAGE_LAYOUT_GENERAL, "image %d isn't back in its layout", i);
     return ok;
 }
@@ -491,6 +516,13 @@ static void library(void) {
     CHECK(frame(1920, 1080, 1920, 1080, 0, 0, 59) && lib.inits == 1, "a whole frame in the same mode");
     CHECK(frame(1920, 1080, 1920, 1080, 0, 0, 100) && lib.inits == 2 && lib.in.quality == 106 && lib.e.reset, "Native Anti-Aliasing");
     CHECK(frame(1280, 720, 2560, 1440, 0.5f, 0.5f, 50) && lib.inits == 3 && lib.in.out.x == 2560 && lib.e.reset, "another size");
+    // Dynamic resolution: several sizes in the lowest one's mode, without another start, in motion images of the output's size
+    dynamic = true;
+    const int before = lib.inits;
+    CHECK(frame(854, 480, 2560, 1440, 0.7f, 0.2f, 33) && lib.inits == before + 1 && lib.in.quality == 100, "Dynamic, down to a third");
+    CHECK(frame(1280, 720, 2560, 1440, 0.7f, 0.7f, 33) && frame(1696, 954, 2560, 1440, 0.2f, 0.7f, 33) && lib.inits == before + 1, "Dynamic, larger sizes");
+    dynamic = false;
+    CHECK(frame(1280, 720, 2560, 1440, 0.5f, 0.5f, 50) && lib.inits == before + 2, "Dynamic off again");
     CHECK(!frame(1920, 1080, 1920, 1080, 0.7f, 0, 100) && vk_xess_state() == XESS_READY, "no room for that jitter");
     CHECK(lib.contexts == 1 && !lib.destroys, "one context for all of them");
 

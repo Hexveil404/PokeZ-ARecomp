@@ -40,6 +40,15 @@ static inline float xess_share(int pct, uint32_t ow, uint32_t oh, uint32_t spare
     const float s = xess_modes[i].pct == pct || pct / 100.0f < least ? least : pct / 100.0f;
     return s < 1 ? s : 1;
 }
+// ... in percent, for F1's rows; the output's size not known (yet): the mode's own number
+static inline int xess_share_pct(int pct, double ow, double oh) {
+    return ow >= 1 && oh >= 1 ? (int)(100 * xess_share(pct, (uint32_t)(ow + .5), (uint32_t)(oh + .5), 0) + .5f) : pct;
+}
+// Dynamic resolution: the percentage whose mode serves all its sizes, from the chosen mode's share (top) down to the lowest.
+// The lowest isn't below top (Minimum resolution, or its Auto on a small picture): no room, the chosen mode as it is
+static inline int xess_dynamic_pct(int pct, double top, double lowest) {
+    return lowest < top ? (int)(lowest * 100 + 1e-6) : pct;
+}
 // The library takes a jitter of -0.5 to 0.5 pixel; ours is 0 to 1 (exec.c fsr2_frame_jitter says why). Past half a pixel the
 // same samples are the next pixel's with one less: the picture is then read from one pixel further in (*from), which needs a
 // column and a row more than it has.

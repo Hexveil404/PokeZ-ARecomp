@@ -4013,7 +4013,7 @@ static int xess_pct(void) {  // its quality mode (xess_rules.h)
     double ow, oh;
     output_scale_size(&ow, &oh);
     // (Dynamic: the mode whose range goes down to the lowest share. Another one for each size would stop the GPU each time)
-    const int p = vk_taa_dynamic() ? (int)(output_scale_lowest(oh, true, g_settings.dyn_lowest) * 100 + 1e-6)
+    const int p = vk_taa_dynamic() ? xess_dynamic_pct(g_settings.xess_render, vk_taa_top_share(), output_scale_lowest(oh, true, g_settings.dyn_lowest))
                 : ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : g_settings.xess_render;
     return p < 33 ? 33 : p > 100 ? 100 : p;
 }

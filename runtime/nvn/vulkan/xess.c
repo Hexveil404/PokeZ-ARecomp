@@ -653,9 +653,10 @@ bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f, int pct) {
         return false;
     }
     to_layout(cmd, f, false);
-    // (the picture and its depth: images of the shown size, drawn in their top-left w x h)
+    // (the picture and its depth: images of the shown size, drawn in their top-left w x h. The motion's holds mw x mh, and is
+    // larger than that with Dynamic)
     const XExec e = {.color = view(f->color_view, f->color, VK_IMAGE_ASPECT_COLOR_BIT, f->color_format, f->cw, f->ch),
-                     .velocity = view(f->mv_view, f->mv, VK_IMAGE_ASPECT_COLOR_BIT, VK_FORMAT_R16G16_SFLOAT, f->mw, f->mh),
+                     .velocity = view(f->mv_view, f->mv, VK_IMAGE_ASPECT_COLOR_BIT, VK_FORMAT_R16G16_SFLOAT, f->iw, f->ih),
                      .depth = view(f->depth_view, f->depth, VK_IMAGE_ASPECT_DEPTH_BIT, f->depth_format, f->cw, f->ch),
                      .out = view(f->out_view, f->out, VK_IMAGE_ASPECT_COLOR_BIT, f->out_format, f->ow, f->oh),
                      .jx = jx, .jy = jy, .exposure = 1, .reset = f->reset || X.restart, .w = f->w, .h = f->h,

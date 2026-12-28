@@ -1465,7 +1465,8 @@ static void deck_values(Settings *s) {
     s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
     s->fps60 = s->fps60_lock = false, s->fps_target = 60;
-    s->vsync = VSYNC_ON, s->frame_generation = 0;
+    // (Fast, the default everywhere: at the OLED's 90 Hz On is no more even with 60 fps, and it slows the game with the desktop)
+    s->vsync = VSYNC_FAST, s->frame_generation = 0;
     s->aniso16 = true, s->full_detail = false;
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = false, s->contact_shadows = true;
     s->gtao = 2, s->ssgi = 0;

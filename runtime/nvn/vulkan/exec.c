@@ -9830,6 +9830,7 @@ static void draw_(CmdRec *r, bool indexed) {
         memcpy(cam, (const void *)(uintptr_t)cam0.addr, n);
         for (int r = 0; r < 4; r++) cam[15 * 4 + r] -= 2 * ju * cam[12 * 4 + r] - 2 * jv * cam[13 * 4 + r];
         st.ubuf[1][2].addr = (uint64_t)(uintptr_t)cam, st.ubuf[1][2].size = n;
+        gcopy[gcopy_slot(st.ubuf[1][2].addr)].seq = 0;  // (written anew for each draw: no copy of the one before)
     }
     VkDescriptorSet fset = stage_set(pr, pr->set_layout[1], 1, 1, pr->fi, rs0, tint, 0, 0, 0, fii, dyn, &ndyn);
     st.ubuf[1][2] = cam0;

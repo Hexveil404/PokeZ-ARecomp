@@ -2949,8 +2949,11 @@ void ui_window_init(void) {
         sscanf(ENV("LARECOMP_WINDOW_POS"), "%d,%d", &x, &y);
         SDL_SetWindowPosition(window, x, y);
     }
-    // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows
-    if (g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
+    // the Fullscreen setting applies from the start screen on (not only once the game runs), but at a first start from PLAY
+    // on: a file dialog could end up behind it (menu.mm menu_fullscreen_wait). Test windows stay windows
+    extern int g_start_screen;  // (hle/warp.c)
+    if (g_settings.fullscreen && !(g_start_screen && g_settings.video_rec == VREC_AUTO) && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN"))
+        SDL_SetWindowFullscreen(window, true);
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     // A chosen Graphics card that fails to start (a FATAL, a driver crash) would fail every start, the start screen's

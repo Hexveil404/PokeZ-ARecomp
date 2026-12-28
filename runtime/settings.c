@@ -26,6 +26,7 @@ static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameb
 unsigned g_gpu_vendor;
 bool g_gpu_dozen;
 bool g_gpu_radv;
+static bool g_windowed;  // (the file says fullscreen = 0)
 bool g_settings_fresh;  // (settings_load found no settings file: a first start)
 signed char g_gpu_compat_auto[GPU_COMPAT_N] = {-1, -1, -1, -1, -1, -1, -1, -1};
 void gpu_compat_note(int feature, bool on) {
@@ -331,10 +332,12 @@ static VideoSize size_in(double w, double h, int size, bool up, int rw, int rh, 
     return s;
 }
 VideoSize settings_video_size(int size, bool up, bool stopped) {
-    return size_in(g_window_w, g_window_h, size, up, g_settings.res_w, g_settings.res_h, stopped);
+    // (with Fullscreen on the display, also while the window isn't there yet: a first start's waits for PLAY)
+    const bool full = g_settings.fullscreen && g_display_w > 0;
+    return size_in(full ? 0 : g_window_w, full ? 0 : g_window_h, size, up, g_settings.res_w, g_settings.res_h, stopped);
 }
 VideoSize settings_video_rec_size(void) {
-    return size_in(g_window_w, g_window_h, RES_MATCH, false, g_video_rec.out_w, g_video_rec.out_h, false);
+    return size_in(0, 0, RES_MATCH, false, g_video_rec.out_w, g_video_rec.out_h, false);
 }
 void settings_render_set(int pct) {
     g_settings.res_mode = pct == 100 ? RES_MATCH : pct == 75 ? RES_Q75 : pct == 50 ? RES_Q50 : pct == 25 ? RES_Q25 : RES_PCT;
@@ -432,6 +435,7 @@ void settings_resolve_defaults(bool integrated) {
 //   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
 //   Ultra   2880x1620, the display's own rate, 60 at the least
 // (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
+// All of them in full screen: a new player's 1280x720 window has little to draw, and less with an upscaler.
 // Render scale is always 100%. With DLSS or FSR 3.1 the picture has the display's size and Upscaling mode draws the world
 // smaller until it fits the budget; without one Output resolution does (rec_picture). The limit is a ceiling: below it the
 // game keeps its pace down to 30 FPS, a PC that can't hold it only loses some evenness. High starts at the slowest cards that
@@ -588,6 +592,8 @@ static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game ve
 static char g_pc_gpu[sizeof g_video_rec.gpu], g_pc_chosen[sizeof g_settings.gpu_name];  // (its name; F1's Graphics card then)
 
 static void put_back(void);
+static bool g_first_start;
+bool settings_video_first_start(void) { return g_first_start; }
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
@@ -625,7 +631,11 @@ void settings_video_recommend(const VideoPc *gpu) {
         settings_save();
     }
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
+        // (a window stays one where the file has that line. The release's own says 1: it was chosen on a launcher's page)
+        const bool window = g_windowed && !g_settings.fullscreen;
         settings_video_apply_recommended();
+        if (window) g_settings.fullscreen = false;
+        g_first_start = true;
         g_settings.video_rec = VREC_DONE;
         g_settings.video_wait = !pc.game;
         settings_save();
@@ -644,7 +654,7 @@ static void apply_to(Settings *s, const VideoRec *r);
 
 // The settings g_video_rec has now in the place of those taken earlier: an older game version's after a first start that
 // didn't know the version and took 2.0.2's, those without DLSS where it turned out not to run, another display's. Only where
-// nothing was changed since: the picture (size, upscaling, edges), the frame limit, the texture filtering
+// nothing was changed since: the picture (size, upscaling, edges), the frame limit, the texture filtering. Fullscreen stays
 static void put_back(void) {
     Settings *s = &g_settings, had = *s, old = *s;
     if (!g_taken.rec.known) return;
@@ -690,6 +700,7 @@ bool settings_video_unanswered(void) {
 static void apply_to(Settings *s, const VideoRec *r) {
     if (!r->known) return;
     const bool had_up = choice_of(s, true).up != VUP_OFF;
+    s->fullscreen = true;
     s->up_dynamic = false;
     s->res_mode = RES_MATCH, s->res_auto = false;
     s->res_w = r->out_w, s->res_h = r->out_h;
@@ -767,19 +778,16 @@ VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr) {
 bool settings_video_matches_recommended(bool any_rate) {
     const VideoRec *r = &g_video_rec;
     const VideoChoice c = settings_video_now(any_rate);
-    // (by what is drawn, in this window and in full screen: an older file's 2x is Native there at 4K, but not in the 1280x720
-    // window a new player starts with, and 1080p on a 4K display is Native only in such a window)
+    // (by what is drawn in full screen, where they belong: an older file's 2x is Native there at 4K. Nobody is asked for
+    // Fullscreen alone, nor again after leaving it: only F1's row has it, settings_video_in_use)
     bool size = c.size == RES_MATCH && g_settings.res_w == r->out_w && g_settings.res_h == r->out_h;
-    if (!size && c.size != RES_DYNAMIC) {
-        const int rw = g_settings.res_w, rh = g_settings.res_h;
-        size = lround(settings_video_size(c.size, c.share != 100, false).h) == lround(settings_video_rec_size().h) &&
-               lround(size_in(0, 0, c.size, c.share != 100, rw, rh, false).h) == lround(size_in(0, 0, RES_MATCH, false, r->out_w, r->out_h, false).h);
-    }
+    if (!size && c.size != RES_DYNAMIC)
+        size = lround(size_in(0, 0, c.size, c.share != 100, g_settings.res_w, g_settings.res_h, false).h) == lround(settings_video_rec_size().h);
     return r->known && size && c.up == r->up && c.share == r->share && c.fps == r->fps;
 }
 bool settings_video_in_use(void) {
     const VideoRec *r = &g_video_rec;
-    return settings_video_matches_recommended(settings_video_any_rate()) && g_settings.aniso16 == r->aniso16 &&
+    return settings_video_matches_recommended(settings_video_any_rate()) && g_settings.fullscreen && g_settings.aniso16 == r->aniso16 &&
            (r->up == VUP_OFF || g_settings.antialias == AA_OFF);
 }
 
@@ -838,7 +846,7 @@ void settings_load(void) {
             if (!strcmp(val, "16:9")) g_settings.aspect = ASPECT_ORIGINAL;  // (as the menu names it)
         }
         else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
-        else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0, g_windowed = !g_settings.fullscreen;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
@@ -1023,7 +1031,7 @@ void settings_load(void) {
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     // (a file from before the recommendation: offered once, not imposed. One that says nothing about the picture - a
-    // launcher's or a script's with only fullscreen = 0, say - is a first start like no file at all)
+    // launcher's or a script's with only fullscreen = 0, say - is a first start like no file at all, in a window then)
     if (!video_key) g_settings.video_rec = video_set ? VREC_ASK : VREC_AUTO;
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;

@@ -240,7 +240,7 @@ void settings_resolve_defaults(bool integrated);
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
 // from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size and what upscaling
-// runs here it sets the resolution, upscaling, the frame limit and texture filtering. larecomp.ini "video_recommended":
+// runs here it sets Fullscreen, the resolution, upscaling, the frame limit and texture filtering. larecomp.ini "video_recommended":
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
 // of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
@@ -280,6 +280,7 @@ extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
 void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
+bool settings_video_first_start(void);        // they were applied by this start: it goes full screen at PLAY, not before
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
 // F1 > Aspect ratio changed: Output resolution keeps its lines in the new shape, where there is such a size
@@ -288,9 +289,9 @@ VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 // ... and what comes of it, with the saved size and quality where Dynamic moves them. dlss: DLSS runs, or starts with the
 // game (else FSR behind it does, if there is one); fsr: FSR isn't off after errors
 VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
-bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in this window, not the words)
+bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
-bool settings_video_in_use(void);             // matches, texture filtering and anti-aliasing too: F1's row
+bool settings_video_in_use(void);             // matches, Fullscreen, texture filtering and anti-aliasing too: F1's row
 void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
 bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
 const char *settings_res_name(int res_mode);
@@ -301,7 +302,7 @@ void settings_display(int w, int h, const int (*modes)[2], int n);
 // In full screen it is the display's size (0 x 0: not known, taken as that)
 void settings_window(double w, double h);
 // The picture in that window, as output_scale.c draws it: with upscaling (up) what the upscaler puts out. A Render scale
-// (RES_*) with the player's Output resolution (stopped: vk_taa_up_stopped), and the recommended one
+// (RES_*) with the player's Output resolution (stopped: vk_taa_up_stopped), and the recommended one, in full screen
 enum { OUT_NATIVE, OUT_SET, OUT_FULLSCREEN };  // (Output resolution; the last: only there, this window is no larger)
 typedef struct { double w, h; int pct, out; double out_w, out_h; } VideoSize;  // (pct: as F1 > Render scale says it)
 VideoSize settings_video_size(int size, bool up, bool stopped);

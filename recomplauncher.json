@@ -231,19 +231,20 @@
         }
       ],
       "defaults": {
-        "fullscreen": "0"
+        "fullscreen": "1"
       }
     },
     {
       "id": "video_recommended",
       "label": "Recommended video settings",
-      "help": "Output resolution, upscaling, frame limit and texture filtering, chosen for this PC's graphics card, processor and display. The game uses them by itself only at its very first start, and otherwise offers them.",
+      "help": "Fullscreen, output resolution, upscaling, frame limit and texture filtering, chosen for this PC's graphics card, processor and display. The game uses them by itself only at its very first start, and otherwise offers them.",
       "group": "Display",
       "choices": [
         {
           "label": "Use them at the next start",
           "set": {
-            "video_recommended": "auto"
+            "video_recommended": "auto",
+            "fullscreen": "1"
           }
         },
         {

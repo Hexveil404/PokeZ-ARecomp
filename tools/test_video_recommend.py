@@ -242,7 +242,7 @@ with tempfile.TemporaryDirectory() as directory:
     # version without fps_target, and a resolution for a version that doesn't know output_resolution
     release = (ROOT / 'tools/za/za-default.ini').read_text(encoding='utf-8')
     rec, same, got, _ = start(release)
-    assert rec == 2 and same and got['video_recommended'] == 'done'
+    assert rec == 2 and same == 2 and got['video_recommended'] == 'done' and got['fullscreen'] == '1'
     assert [got[k] for k in picture] == ['match', 'match', 'dlss', '67', 'game', '100', 'off', '1', '165', '1'], got
     assert got['render'] == 'native 100 match' and got['resolution_dynamic'] == '0', got
     rec, same, got, _ = start(release, dlss=0, display=(2560, 1440, 144))
@@ -397,6 +397,9 @@ with tempfile.TemporaryDirectory() as directory:
     for text in ['', 'fullscreen = 0\n', 'volume = 0.5\nfullscreen = 1\ndraw_distance = 150\nshadow_resolution = 2\n']:
         rec, same, got, _ = start(text)
         assert rec == 2 and same and got['video_recommended'] == 'done', (text, got)
+        # (in full screen. The line fullscreen = 0 was chosen: the release's own file, and RecompLauncher's default, say 1)
+        window = 'fullscreen = 0' in text
+        assert got['fullscreen'] == str(int(not window)) and same == (1 if window else 2), (text, got, same)
         assert [got[k] for k in picture] == ['match', 'match', 'dlss', '67', 'game', '100', 'off', '1', '165', '1'], (text, got)
         # ... but with a single line of what it sets, or the question left open, nothing changes without a yes
         for line in said + ['video_recommended = none']:
@@ -414,11 +417,29 @@ with tempfile.TemporaryDirectory() as directory:
             text = picked(release, id, choice['label'])
             assert start(text)[0] == 2 and ini.read_text() == text, (id, choice)
             assert start(picked(text, 'video_recommended', 'Use them at the next start'))[2]['render'] == 'native 100 match', (id, choice)
-    # F1's row: In use only with the texture filtering, and without SMAA after DLSS. The question before PLAY doesn't ask
-    # for those alone
+    # ... and its Display mode: a window stays one, with all the rest applied. Asked for later it goes full screen with the rest
+    assert entries['fullscreen']['defaults'] == {'fullscreen': values(ROOT / 'tools/za/za-default.ini')['fullscreen']} == {'fullscreen': '1'}
+    for label, full in [('Windowed', '0'), ('Fullscreen', '1')]:
+        for env_more in (dict(), dict(LARECOMP_VIDEO_PROFILE='light', TEST_GAME='-1')):
+            got = start(picked(release, 'fullscreen', label), **env_more)[2]
+            assert (got['fullscreen'], got['render'], got['video_recommended']) == (full, pictures(start(release, **env_more)[2])['render'], 'done'), (label, got)
+    start(picked(release, 'fullscreen', 'Windowed'))
+    assert start(picked(ini.read_text(), 'video_recommended', 'Use them at the next start'))[2]['fullscreen'] == '1'
+    # (RecompLauncher in Steam's Big Picture: always full screen, runtime/settings.c settings_env_overrides)
+    assert start(picked(release, 'fullscreen', 'Windowed'), RECOMPLAUNCHER_MODE='bigpicture')[2]['fullscreen'] == '1'
+    # left with F11 or in F1: it stays off, at the next starts, on another display and with an older game version, and nobody asks
+    for pc in (dict(), radeon, slow):
+        for first, later in [(1, 1), (-1, 0), (-1, 1)]:
+            start(release, first, **pc)
+            window = ini.read_text().replace('fullscreen = 1', 'fullscreen = 0')
+            for display in ((3840, 2160, 165), (1920, 1080, 60)):
+                rec, same, got, _ = start(window, later, **dict(pc, display=display))
+                assert rec == 2 and same == 1 and got['fullscreen'] == '0', (pc, first, later, display, same, got)
+    # F1's row: In use only in full screen, with the texture filtering, and without SMAA after DLSS. The question before PLAY
+    # doesn't ask for those alone
     start(release)
     done = ini.read_text()
-    for change, use in [(('', ''), 2), (('aniso16 = 1', 'aniso16 = 0'), 1), (('antialias = off', 'antialias = smaa'), 1),
+    for change, use in [(('', ''), 2), (('fullscreen = 1', 'fullscreen = 0'), 1), (('aniso16 = 1', 'aniso16 = 0'), 1), (('antialias = off', 'antialias = smaa'), 1),
                         (('fps_target = 165', 'fps_target = 120'), 0), (('dlss_render = 67', 'dlss_render = 50'), 0)]:
         assert change[0] in done and start(done.replace(*change))[1] == use, change
     # a file from before the question: asked (nothing written meanwhile), unless it already has the same picture
@@ -455,19 +476,18 @@ with tempfile.TemporaryDirectory() as directory:
     # a card without the file, or one that isn't an RTX: never guessed
     assert start(ask, dlss=0, TEST_NGX_OFF='1', TEST_YES='1')[2]['temporal_aa'] == 'fsr3'
     assert start(ask, dlss=0, TEST_NGX_OFF='1', TEST_YES='1', TEST_GPU='NVIDIA GeForce GTX 1080 Ti', **file)[2]['upscaler'] != 'dlss'
-    # compared by what is drawn, in the window and in full screen. An RX 6600 at 1080p gets Native: an older file's 1x is that
-    # in full screen, but not in the 1280x720 window a new player starts with
+    # compared by what is drawn in full screen, also in a window: nobody is asked for Fullscreen alone. An RX 6600 at 1080p gets
+    # Native, and an older file's 1x is that
     base = 'fps60 = 1\nfps60_lock = 1\naniso16 = 1\n'
-    for word, full, equal in [('match', 0, True), ('match', 1, True), ('1x', 1, True), ('1x', 0, False), ('75%', 1, False)]:
+    for word, full, equal in [('match', 0, 1), ('match', 1, 2), ('1x', 1, 2), ('1x', 0, 1), ('75%', 1, 0), ('75%', 0, 0), ('2x', 0, 0)]:
         rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\n' + base, dlss=0, display=(1920, 1080, 60), TEST_GPU='AMD Radeon RX 6600')
-        assert rec == 1 and bool(same) == equal, (word, full, same)
-    # ... at 4K 1920x1080: 50% of it is that in full screen. Native draws the same in the small window, and four times that
-    # in full screen: asked
-    for word, full, equal in [('match', 0, False), ('match', 1, False), ('50%', 1, True), ('50%', 0, False), ('1x', 1, True), ('1x', 0, False),
-                              ('50%\nrender = 1920x1080 100 50%', 0, True), ('50%\nrender = 1920x1080 100 50%', 1, True),
-                              ('50%\nrender = 1920x1080 125 50%', 1, False), ('75%', 1, False)]:
+        assert rec == 1 and same == equal, (word, full, same)
+    # ... at 4K 1920x1080: 50% of it is that. Native draws the same in the small window, and four times that in full screen: asked
+    for word, full, equal in [('match', 0, 0), ('match', 1, 0), ('50%', 1, 2), ('50%', 0, 1), ('1x', 1, 2), ('1x', 0, 1),
+                              ('50%\nrender = 1920x1080 100 50%', 0, 1), ('50%\nrender = 1920x1080 100 50%', 1, 2),
+                              ('50%\nrender = 1920x1080 125 50%', 1, 0), ('75%', 1, 0)]:
         rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\n' + base, dlss=0, display=(3840, 2160, 60), TEST_GPU='AMD Radeon RX 6600')
-        assert rec == 1 and bool(same) == equal, (word, full, same)
+        assert rec == 1 and same == equal, (word, full, same)
     mine = 'fullscreen = 1\nresolution = 1x\noutput_resolution = {}\nupscaler = dlss\ndlss_render = 67\nfps60 = 1\nfps_target = {}\n'
     for size, fps, any_rate, equal in [('2x', 165, 1, True), ('match', 165, 1, True), ('1x', 165, 1, False), ('2x', 0, 1, False),
                                        ('2x', 0, 0, True), ('2x', 165, 0, True)]:  # (any_rate 0: a game version with 30 and 60)

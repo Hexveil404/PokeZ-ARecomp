@@ -121,6 +121,13 @@ int main(int argc, char **argv) {
     if (g_settings.fullscreen) settings_window(pc.w, pc.h); else settings_window(1280, 720);
     settings_dlss_known(pc.dlss);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);
+    // (what the window says of both: the player's own as it is drawn now, the recommended in full screen)
+    int bw = pc.w, bh = pc.h;
+    settings_native(&bw, &bh);
+    const VideoSize own = settings_video_size(RES_MATCH, false, false), best = settings_video_rec_size();
+    if (g_video_rec.out_h == 0) assert(fabs(best.w - bw) <= 1 && fabs(best.h - bh) <= 1 && best.out == OUT_NATIVE);
+    else assert(best.out == OUT_SET && best.w == g_video_rec.out_w && best.h == g_video_rec.out_h);
+    if (!g_settings.res_h) assert(g_settings.fullscreen ? fabs(own.h - bh) <= 1 : own.h <= 720);
     // (changed by the player before the version was known)
     const char *mine = getenv("TEST_MINE") ? getenv("TEST_MINE") : "";
     if (!strcmp(mine, "size")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
@@ -135,7 +142,11 @@ int main(int argc, char **argv) {
     if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")
         assert(settings_video_unanswered() == !settings_video_matches_recommended(settings_video_any_rate()));
         settings_video_apply_recommended();
-        assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && settings_video_in_use());
+        assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && settings_video_in_use() && g_settings.fullscreen);
+        // (left with F11 or Alt+Enter: "Not in use", and no question)
+        g_settings.fullscreen = false;
+        assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && !settings_video_in_use() && !settings_video_unanswered());
+        g_settings.fullscreen = true;
         printf("applied %d\n", g_settings.antialias);
         settings_video_answered(!getenv("TEST_NO"));
         assert(g_settings.video_rec == VREC_DONE);

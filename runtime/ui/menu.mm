@@ -106,7 +106,15 @@ extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files w
 // ------------------------------------------------------------------ state shared with the main thread
 static std::atomic<bool> g_open{false};
 static std::atomic<bool> g_text_busy{false};  // a text field / the on-screen keyboard has the keys (render thread: ui_text_busy)
-static std::atomic<bool> g_want_fullscreen_apply{false};
+static std::atomic<bool> g_want_fullscreen_apply{false}, g_fullscreen_waits{false};
+void menu_fullscreen_apply(void) { g_fullscreen_waits.store(false), g_want_fullscreen_apply.store(true); }
+static bool test_window(void) { return getenv("LARECOMP_WINDOW") || getenv("LARECOMP_HIDDEN"); }  // (they stay windows, unless asked)
+void menu_fullscreen_wait(bool wait) {
+    if (wait) { g_fullscreen_waits.store(true); return; }
+    if (!g_fullscreen_waits.exchange(false) || !g_settings.fullscreen) return;
+    LOG("[menu] first start: full screen from PLAY on%s\n", test_window() ? " (not a test's window)" : "");
+    if (!test_window()) g_want_fullscreen_apply.store(true);
+}
 
 struct QEvent {
     enum { KEY, ANALOG, MOUSE_POS, MOUSE_BUTTON, WHEEL, TEXT, RELEASE } kind;
@@ -201,10 +209,10 @@ static void row_recommended(void) {
     if (!g_video_rec.known) opt_disable_next();
     const bool used = settings_video_in_use();
     if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Not in use", "Fora de uso"),
-                   TR("Output resolution, Render scale, Upscaling, Frame limit and Texture filtering, chosen for this PC's "
+                   TR("Fullscreen, Output resolution, Render scale, Upscaling, Frame limit and Texture filtering, chosen for this PC's "
                       "graphics card, processor and display. A window shows them next to yours before anything changes. You can still "
                       "change each of them afterwards.",
-                      "Resolução de saída, Escala de renderização, Upscaling, Limite de quadros e Filtragem de texturas, "
+                      "Tela cheia, Resolução de saída, Escala de renderização, Upscaling, Limite de quadros e Filtragem de texturas, "
                       "escolhidos para a placa de vídeo, o processador e a tela deste PC. Uma janela mostra tudo ao lado do que você usa antes de "
                       "mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
         g_video_ask = true;
@@ -375,7 +383,7 @@ bool menu_handle_event(const SDL_Event *e) {
                                (!keyboard_open && e->key.scancode == SDL_SCANCODE_RETURN && (e->key.mod & (SDL_KMOD_ALT | SDL_KMOD_GUI))) ||
                                (e->key.scancode == SDL_SCANCODE_F && (e->key.mod & SDL_KMOD_GUI) && (e->key.mod & SDL_KMOD_CTRL)))) {
             g_settings.fullscreen = !g_settings.fullscreen;
-            g_want_fullscreen_apply.store(true);
+            menu_fullscreen_apply();
             settings_save();
             return true;
         }
@@ -475,10 +483,12 @@ void menu_apply_window_requests(void *win) {
         else if (!dt_was && dt_maxed) { SDL_RestoreWindow(w); dt_maxed = false; }
     }
     static bool first = true;
-    if (first || g_want_fullscreen_apply.exchange(false)) {
-        first = false;
-        SDL_SetWindowFullscreen(w, g_settings.fullscreen);
+    if (first ? !test_window() : g_want_fullscreen_apply.exchange(false)) {
+        const bool full = g_settings.fullscreen && !g_fullscreen_waits.load();
+        if (!first) LOG("[menu] full screen %s\n", full ? "on" : "off");
+        SDL_SetWindowFullscreen(w, full);
     }
+    first = false;
     if (uint32_t r = __atomic_exchange_n(&g_window_resize_request, 0u, __ATOMIC_RELAXED))
         SDL_SetWindowSize(w, (int)(r >> 16), (int)(r & 0xffff));
 }
@@ -1101,7 +1111,7 @@ static void row_fullscreen(bool in_game, bool la) {
                    TR("Fills the whole display. You can also press F11, Alt+Enter or, on a Mac, Cmd+Ctrl+F.",
                       "Ocupa a tela toda. Você também pode apertar F11, Alt+Enter ou, no Mac, Cmd+Ctrl+F."))) {
         g_settings.fullscreen = fs;
-        g_want_fullscreen_apply.store(true);
+        menu_fullscreen_apply();
     }
 }
 

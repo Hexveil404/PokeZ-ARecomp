@@ -6,6 +6,7 @@
 #include "video_recommend.h"
 
 #define TR UI_TR
+extern "C" void menu_fullscreen_apply(void);  // menu.mm
 extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" void rt_launcher_log(const char *fmt, ...);  // runtime/launcher_log.c
 #ifndef __APPLE__
@@ -98,6 +99,8 @@ int video_window(float s, float font, bool asked, bool in_game) {
         video_sizes(mine, now.up, now.share, my_scale, my_mode);
         if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
         if (now.up == VUP_OFF && chosen != VUP_OFF) my_up = video_up_text(chosen, 100, true) + TR(" (not running)", " (não está rodando)");
+        const char *const off_on[] = {TR("Off", "Desligado"), TR("On", "Ligado")};
+        row(TR("Fullscreen", "Tela cheia"), off_on[1], off_on[g_settings.fullscreen]);
         row(TR("Output resolution", "Resolução de saída"), out_text(best), out_text(mine));
         row(TR("Render scale", "Escala de renderização"), scale, my_scale);
         row("Upscaling", video_up_text(r->up, r->share, true), my_up);
@@ -152,7 +155,9 @@ int video_window(float s, float font, bool asked, bool in_game) {
         (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false)))
         pick = VIDEO_CLOSED;
     if (pick == VIDEO_USED || pick == VIDEO_KEPT) {
+        const bool full = g_settings.fullscreen;
         if (pick == VIDEO_USED) settings_video_apply_recommended();
+        if (g_settings.fullscreen != full) menu_fullscreen_apply();
         rt_launcher_log("[%s] recommended video settings %s\n", asked ? "launcher" : "menu", pick == VIDEO_USED ? "applied" : "declined");
         settings_video_answered(pick == VIDEO_USED);
         settings_save();

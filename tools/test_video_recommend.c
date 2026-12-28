@@ -87,7 +87,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "fps")) {  // each profile: on 2.0.2, then on an older version
-        static const int rates[VPROF_N] = {30, 60, 120, 170, 60};
+        static const int rates[VPROF_N] = {30, 60, 120, 170, 45};
         for (int i = 0; i < VPROF_N; i++) {
             g_video_rec.known = true, g_video_rec.profile = i, g_video_rec.fps_any = rates[i];
             settings_video_game(true);

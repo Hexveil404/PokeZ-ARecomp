@@ -57,8 +57,11 @@ static void ui_stretch(bool backdrop, bool at_low, bool at_high, float from, flo
 
 // A drawing: its image is large both ways and isn't of the screen's shape (a dungeon's map 2160x2160, a character of the donut
 // shop 1200x1500). A backdrop has the screen's shape, or a small image: a gradient, a glow, a pattern.
-static bool ui_drawing(unsigned image_w, unsigned image_h) {
-    return image_w > 512 && image_h > 512 && fabsf((float)image_w * 9 / ((float)image_h * 16) - 1) > 0.02f;
+// at: which of the pane's images. After the first only a map counts, a minimap's under its mask: a light has its colours there, in
+// a table of 900x900.
+static bool ui_drawing(unsigned image_w, unsigned image_h, int at) {
+    unsigned least = at ? 1024 : 513;
+    return image_w >= least && image_h >= least && fabsf((float)image_w * 9 / ((float)image_h * 16) - 1) > 0.02f;
 }
 
 // An image that lies on the pane more than once both ways: a pattern (the map's grid), whose tiles keep their shape. laid: the

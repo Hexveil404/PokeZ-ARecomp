@@ -102,13 +102,14 @@ static void stretches(void) {
 }
 // ---- drawings larger than the screen (ui_panes.h)
 static void drawings(void) {
-    static const struct { const char *what; unsigned w, h; bool is; } of[] = {
-        {"a dungeon's map", 2160, 2160, true}, {"a character of the donut shop", 1200, 1500, true}, {"the shop's stamp", 600, 600, true},
-        {"a backdrop", 1920, 1080, false}, {"a small backdrop", 962, 542, false}, {"a pattern", 240, 240, false},
-        {"a glow", 256, 256, false}, {"a gradient", 512, 512, false}, {"a strip", 512, 16, false}, {"a white fill", 16, 16, false},
+    static const struct { const char *what; unsigned w, h; bool is; int at; } of[] = {
+        {"a dungeon's map", 2160, 2160, true, 0}, {"a character of the donut shop", 1200, 1500, true, 0}, {"the shop's stamp", 600, 600, true, 0},
+        {"a dungeon's map under the minimap's mask", 2160, 2160, true, 1}, {"the colours of a light in the Pokédex", 900, 900, false, 1},
+        {"a backdrop", 1920, 1080, false, 0}, {"a small backdrop", 962, 542, false, 0}, {"a pattern", 240, 240, false, 0},
+        {"a glow", 256, 256, false, 0}, {"a gradient", 512, 512, false, 0}, {"a strip", 512, 16, false, 0}, {"a white fill", 16, 16, false, 0},
     };
     for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
-        if (ui_drawing(of[i].w, of[i].h) != of[i].is) printf("%s: %staken for a drawing\n", of[i].what, of[i].is ? "not " : ""), bad++;
+        if (ui_drawing(of[i].w, of[i].h, of[i].at) != of[i].is) printf("%s: %staken for a drawing\n", of[i].what, of[i].is ? "not " : ""), bad++;
     // (the grid over the city's map, 17 tiles each way; the lights and the noise in the map's background, a menu's shade)
     if (!ui_pattern((float[8]){17.06f, 0, 0, 0, 0, -17.06f, 0, 1})) printf("the map's grid is no pattern\n"), bad++;
     if (ui_pattern((float[8]){1, 0, 0, 0, 0, -1, 0, 1}) || ui_pattern((float[8]){1, 0, 0, 0, 0, -4, 0, 1})) printf("a light or a shade is a pattern\n"), bad++;

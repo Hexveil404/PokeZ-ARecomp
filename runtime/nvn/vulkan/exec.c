@@ -9775,9 +9775,9 @@ static void draw_(CmdRec *r, bool indexed) {
             // donut shop's two characters; nor the grid over the map, zoomed all the way out)
             static uint64_t map_frame = ~0ull;  // (the last frame with a map: a square picture, larger than the screen both ways)
             bool drawing = false;
-            for (int i = 0; za_pane && i < pr->fi->ntex && i < 3; i++) drawing |= ui_drawing(tex_wh[1][i][0], tex_wh[1][i][1]);
+            for (int i = 0; za_pane && i < pr->fi->ntex && i < 3; i++) drawing |= ui_drawing(tex_wh[1][i][0], tex_wh[1][i][1], i);
             // (its first image: a minimap's map lies under a mask, which comes first there, and stays in its circle)
-            bool sheet = drawing && ui_drawing(tex_wh[1][0][0], tex_wh[1][0][1]);
+            bool sheet = drawing && ui_drawing(tex_wh[1][0][0], tex_wh[1][0][1], 0);
             bool screens = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
             bool grid = screens && map_frame == fr && wide > 2.05f && ui_pattern((const float *)(uintptr_t)st.ubuf[0][0].addr + 28);
             bool big = screens && !drawing && !grid;

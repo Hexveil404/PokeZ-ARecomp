@@ -571,6 +571,7 @@ static void rec_in_shape(const VideoRec *r, int *rw, int *rh) {
     *rw = r->out_w, *rh = r->out_h;
     if (r->known && g_settings.aspect != ASPECT_AUTO && settings_native(&w, &h)) rec_output(r->budget, w, h, rw, rh);
 }
+void settings_video_res(int *w, int *h) { rec_in_shape(&g_video_rec, w, h); }
 static VideoRec rec_now(const VideoRec *rec) {
     VideoRec r = *rec;
     rec_in_shape(rec, &r.out_w, &r.out_h);
@@ -833,7 +834,7 @@ void settings_aspect_set(int aspect) {
         g_settings.res_w = width_of(rh, w, h);
         left_w = left_h = 0;
         const bool fits = settings_res_box(w, h, &bw, &bh);
-        if (!fits && ours) rec_in_shape(&g_settings.res_w, &g_settings.res_h);
+        if (!fits && ours) rec_in_shape(&g_video_rec, &g_settings.res_w, &g_settings.res_h);
         else if (!fits) g_settings.res_w = left_w = rw, left_h = rh;
     }
     if (ours) g_taken.rec.out_w = g_settings.res_w, g_taken.rec.out_h = g_settings.res_h;  // (the shape was changed, not the size)

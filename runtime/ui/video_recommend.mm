@@ -106,8 +106,12 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (r->profile == VPROF_DECK)
         ImGui::TextUnformatted(TR("It also sets the graphics options: the Steam Deck preset, measured on one.",
                                   "Também ajusta as opções gráficas: a predefinição Steam Deck, medida em um."));
-    if (r->profile == VPROF_DECK && now.up != VUP_OFF)
-        ImGui::TextUnformatted(TR("Upscaling is turned off in it.", "Nela o upscaling fica desligado."));
+    // (as they are set, also where they don't run here: a yes switches them off)
+    const bool up = settings_video_now(settings_video_any_rate()).up != VUP_OFF, fg = g_settings.frame_generation > 1;
+    if (r->profile == VPROF_DECK && (up || fg))
+        ImGui::TextUnformatted(up && fg ? TR("Upscaling and Frame generation are turned off in it.", "Nela o upscaling e a geração de quadros ficam desligados.")
+                               : up     ? TR("Upscaling is turned off in it.", "Nela o upscaling fica desligado.")
+                                        : TR("Frame generation is turned off in it.", "Nela a geração de quadros fica desligada."));
     if (keeps)
         ImGui::TextUnformatted(TR("You use upscaling: it stays as you set it, and so does Output resolution.",
                                   "Você usa upscaling: ele fica como você o configurou, e a Resolução de saída também."));

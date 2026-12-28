@@ -292,6 +292,7 @@ VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
 bool settings_video_full(void);               // Fullscreen is on, or on a Steam Deck the window has the whole screen anyway
+void settings_video_res(int *w, int *h);     // the recommended Output resolution in the Aspect ratio in use (0 x 0: Native)
 bool settings_video_keeps(void);              // the player's upscaling and Output resolution stay as they are
 bool settings_video_in_use(void);             // matches, Fullscreen, Aspect ratio and texture filtering too: F1's row
 void settings_video_answered(bool used);      // the player used them or kept their own (not saved)

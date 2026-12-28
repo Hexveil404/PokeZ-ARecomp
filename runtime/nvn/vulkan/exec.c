@@ -8288,8 +8288,8 @@ static void prep_pipeline(void *arg) {
     build_pipeline(a->pp);
     if (g_vk.gpl_probe) gpl_probe_note(a->pp);
     // Under 24 GB of RAM it goes at once, not with all the others at the end (prep_release): the driver keeps most of the
-    // memory it once took for them. A first start holds 0.4 GB less at its peak, and 0.3 GB less in play. (Only while
-    // the game waits: no draw holds it.)
+    // memory it once took for them. A first start holds 0.4 GB less at its peak, and 0.3 GB less in play. Not in a
+    // preparation that was skipped, which goes on beside the game: a draw may hold it.
     if (a->pp->pipe && prep_all_cores() && prep_release_on()) {
         atomic_store(&a->pp->state, PIPE_LET_GO);
         vkDestroyPipeline(g_vk.dev, a->pp->pipe, NULL);

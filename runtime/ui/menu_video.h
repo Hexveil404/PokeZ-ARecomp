@@ -16,10 +16,7 @@ static double video_native(double *w, double *h) {
 // The 3D world is drawn smaller and rebuilt. In game by what runs: an upscaler that didn't start leaves it whole
 static bool upscaling_on(bool in_game) {
     if (in_game) return vk_taa_upscaling();
-    // (DLSS: running, or not started yet with its file there - it starts with the next game)
-    const bool dlss = g_settings.upscaler == UPSCALE_DLSS &&
-                      (vk_dlaa_available() || (!vk_dlaa_wanted() && vk_dlss_there() && nvidia_offered()));
-    return dlss || settings_temporal_upscaling();
+    return (g_settings.upscaler == UPSCALE_DLSS && video_dlss_runs(false)) || settings_temporal_upscaling();
 }
 #else
 static bool upscaling_on(bool) { return false; }

@@ -4279,6 +4279,16 @@ bool vk_camera_cut(uint64_t f) {
     if (step > 1.5f && step > 4 * last) return true;
     return la > 0 && lb > 0 && (a[3] * b[3] + a[7] * b[7] + a[11] * b[11]) / (la * lb) < 0.95f;
 }
+// (menu.mm video_note) How far it went since the frame before, in metres. -1: not two frames in a row with a scene, or asked
+// again before the next one
+float vk_camera_moved(void) {
+    static uint64_t last = ~0ull;
+    float p[3], q[3];
+    const bool fresh = mv_frame[0] != last && mv_frame[1] + 1 == mv_frame[0];
+    last = mv_frame[0];
+    if (!fresh || !camera_at(mv_vp[0], p) || !camera_at(mv_vp[1], q)) return -1;
+    return sqrtf((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
+}
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
 void vk_alias_stats(void) {

@@ -2873,13 +2873,9 @@ static void display_sizes(void) {
 
 void vk_display_sizes(void) { display_sizes(); }  // (the start screen: the window loop doesn't run yet)
 
-// This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files. After
-// vk_dlaa_init: only then it is known whether DLSS runs
+// This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files, and
+// always in F1 > Display. After vk_dlaa_init: only then it is known whether DLSS runs
 static void recommend_video(void) {
-    extern int g_start_screen;  // (hle/warp.c)
-    // (--play asks nothing, so NGX wasn't started for the answer - vk_dlaa_wanted. Nor does its start screen later on, back
-    // from the game: the next start's does)
-    if (g_settings.video_rec == VREC_ASK && !g_start_screen) return;
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
     VideoPc pc = {.vendor = g_vk.props.vendorID, .gpu = g_vk.props.deviceName,
@@ -2891,9 +2887,12 @@ static void recommend_video(void) {
     VkPhysicalDeviceProperties2 p0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d0};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
     pc.nvidia = d0.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
-    pc.dlss = vk_dlaa_available(), pc.dlss_file = vk_dlss_there();
+    pc.dlss = vk_dlaa_available(), pc.dlss_known = vk_dlaa_wanted(), pc.dlss_file = vk_dlss_there();
+    pc.driver = g_vk.props.driverVersion;
     pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
     settings_video_recommend(&pc);
+    extern int g_start_screen;  // (hle/warp.c)
+    if (!g_start_screen) settings_fullscreen_play();  // (--play)
 }
 
 void ui_window_init(void) {
@@ -2960,8 +2959,12 @@ void ui_window_init(void) {
         sscanf(ENV("LARECOMP_WINDOW_POS"), "%d,%d", &x, &y);
         SDL_SetWindowPosition(window, x, y);
     }
-    // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows
-    if (g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
+    // the Fullscreen setting applies from the start screen on (not only once the game runs), a first start's from the first
+    // PLAY on (menu.mm menu_fullscreen_play). Test windows stay windows
+    extern int g_start_screen;  // (hle/warp.c)
+    const bool full = settings_fullscreen_start(g_start_screen);
+    if (g_settings.fullscreen && !full) LOG("[vk] Fullscreen waits for PLAY\n");
+    if (full && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     // A chosen Graphics card that fails to start (a FATAL, a driver crash) would fail every start, the start screen's

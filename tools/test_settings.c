@@ -52,6 +52,12 @@ int main(int argc, char **argv) {
         settings_save();
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "video")) {  // the recommended video settings: apply or ask, and whether the note was shown
+        settings_load();
+        assert(g_settings.video_rec == atoi(argv[2]) && g_settings.video_note == atoi(argv[3]));
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names
         settings_load();
         assert(g_settings.tunic.pick == 3);                                          // Yellow (older tunic) -> Gold

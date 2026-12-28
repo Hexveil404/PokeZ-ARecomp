@@ -62,6 +62,22 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
+    # HUD width: Auto by default; a 0 from before Auto (no marker) becomes Auto once, a 0 written since then stays
+    cases = [('volume = 1', 'auto'), ('hud_width = auto', 'auto'), ('hud_width = 0', 'auto'), ('hud_width = 10', '10'),
+             ('hud_width = 55', '55'), ('hud_width = 100', '100'), ('hud_width = 250', '100'), ('hud_width = -5', 'auto'),
+             ('hud_width = wide', 'auto')]
+    for marked, value in [('0', '0'), ('-5', '0'), ('auto', 'auto'), ('wide', 'auto'), ('30', '30')]:
+        cases += [(f'hud_width = {marked}\nhud_width_reset = 1', value), (f'hud_width_reset = 1\nhud_width = {marked}', value)]
+    for lines, value in cases:
+        ini = directory / 'test.ini'
+        ini.write_text(lines + '\n')
+        for _ in range(2):  # (what was saved is read again)
+            subprocess.run([str(exe), 'hud-width', '-1' if value == 'auto' else value],
+                           env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+            assert f'hud_width = {value}\n' in ini.read_text(), (lines, ini.read_text())
+        count += 1
+    subprocess.run([str(exe), 'hud-width-for'], check=True, capture_output=True)
+    count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'
     ini.write_text('tunic = Yellow\nhearts = Pink\nhair = #12ab34\nshield = Sparkly\nskin = Random\n')

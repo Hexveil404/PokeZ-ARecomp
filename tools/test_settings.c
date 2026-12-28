@@ -42,7 +42,8 @@ int main(int argc, char **argv) {
         assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == 60);
         if (!strcmp(argv[2], "first") || lcd) {  // the first start: its own settings, saved
             assert(g_settings.video_rec == VREC_DONE && settings_deck_matches() && settings_video_matches_recommended(true));
-            assert(g_settings.res_mode == RES_MATCH && g_settings.res_auto && g_settings.vsync == VSYNC_ON && !g_settings.fps60);
+            assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && g_settings.res_auto && g_settings.vsync == VSYNC_ON && !g_settings.fps60);
+            assert(g_settings.fullscreen && g_settings.fullscreen_wait);  // (from the first PLAY on)
             assert(g_settings.fps_target == 60);
             assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)
@@ -65,18 +66,23 @@ int main(int argc, char **argv) {
         return 0;
     }
     // The Steam Deck preset from one start to the next, on its own screen or on a TV (LARECOMP_VIDEO_DISPLAY): deck-screen
-    // <resolution it must have> <1: all of the preset is set> [the resolution the player then picks in F1 | "preset": F1's row]
+    // <Output resolution it must have, or an older file's fixed size> <1: all of the preset is set> [the Output resolution the
+    // player then picks in F1 | "preset": F1's row]
     if ((argc == 4 || argc == 5) && !strcmp(argv[1], "deck-screen")) {
         settings_load();
         settings_resolve_defaults(true);
         settings_video_recommend(&k_deck);
-        assert(!strcmp(settings_res_name(g_settings.res_mode), argv[2]));
+        char size[32] = "native";
+        if (g_settings.res_w) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
+        assert(!strcmp(g_settings.res_mode == RES_MATCH ? size : settings_res_name(g_settings.res_mode), argv[2]));
         assert(settings_deck_matches() == (atoi(argv[3]) == 1) && settings_video_matches_recommended(true) == (atoi(argv[3]) == 1));
         if (argc == 5 && !strcmp(argv[4], "preset")) {
             settings_deck_enter();
-            assert(settings_deck_matches() && g_settings.res_mode == g_default_res_mode);
+            assert(settings_deck_matches() && g_settings.res_mode == RES_MATCH && g_settings.res_w == g_video_rec.out_w);
         } else if (argc == 5) {
-            g_settings.res_mode = !strcmp(argv[4], "1x") ? 1 : RES_MATCH, g_settings.res_auto = false;
+            settings_render_set(100);  // (menu_video.h row_resolution)
+            g_settings.res_w = g_settings.res_h = 0;
+            if (strcmp(argv[4], "native")) assert(sscanf(argv[4], "%dx%d", &g_settings.res_w, &g_settings.res_h) == 2);
         }
         settings_save();
         return 0;
@@ -85,26 +91,31 @@ int main(int argc, char **argv) {
         settings_load();
         settings_resolve_defaults(true);
         settings_video_recommend(&k_deck);
-        assert(g_settings.res_mode == RES_MATCH && settings_deck_matches());
+        // (Render scale stays 100%: g_settings.res_mode)
+        assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && settings_deck_matches());
         settings_video_display(0, 0);  // (not known)
-        assert(g_settings.res_mode == RES_MATCH && g_video_rec.w == 1280);
+        assert(!g_settings.res_w && g_video_rec.w == 1280);
         settings_video_display(3840, 2160);
-        assert(g_settings.res_mode == 1 && g_default_res_mode == 1 && settings_deck_matches() && settings_video_matches_recommended(true));
-        assert(g_video_rec.size == 1 && g_video_rec.w == 3840 && g_video_rec.h == 2160);  // (what the start screen's question shows)
-        g_settings.aspect = ASPECT_4_3;  // (a box in the display counts, not all of it: 1067x800 of 1920x800)
-        settings_video_display(1920, 800);
-        assert(g_settings.res_mode == RES_MATCH && g_video_rec.w == 1067);
+        assert(g_settings.res_mode == RES_MATCH && g_settings.res_w == 1280 && g_settings.res_h == 720 && g_default_res_mode == RES_MATCH);
+        assert(settings_deck_matches() && settings_video_matches_recommended(true));
+        assert(g_video_rec.known && g_video_rec.out_w == 1280 && g_video_rec.w == 3840 && g_video_rec.h == 2160);  // (what the start screen's question shows)
+        settings_aspect_set(ASPECT_4_3);  // (F1's row, on the TV: that shape's size there, not the one of its own screen)
+        assert(g_settings.res_w == 960 && g_settings.res_h == 720 && settings_deck_matches());
+        settings_video_display(1920, 800);  // (a box in the display counts, not all of it: 1067x800 of 1920x800)
+        assert(!g_settings.res_w && g_video_rec.w == 1067 && settings_deck_matches());
         g_settings.aspect = ASPECT_AUTO;
         settings_video_display(1280, 800);
         settings_deck_enter(), settings_video_display(3840, 2160), settings_deck_leave();  // (the preset's row left on the TV)
-        assert(g_settings.res_auto && g_settings.res_mode == 1);
+        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_settings.res_w == 1280);
+        settings_video_game(false), settings_video_game(true);  // (the game version is known then: the display it has now stays)
+        assert(g_video_rec.w == 3840 && g_settings.res_w == 1280 && settings_deck_matches());
         settings_video_display(1280, 800);
-        assert(g_settings.res_mode == RES_MATCH && settings_deck_matches());
-        g_settings.res_mode = RES_X15, g_settings.res_auto = false;  // (picked in F1)
+        assert(!g_settings.res_w && settings_deck_matches());
+        settings_render_set(100), g_settings.res_w = 1920, g_settings.res_h = 1080;  // (picked in F1)
         settings_video_display(3840, 2160);
-        assert(g_settings.res_mode == RES_X15 && !settings_deck_matches());
+        assert(g_settings.res_w == 1920 && !settings_deck_matches());
         settings_deck_enter();  // (the preset's row, on the TV)
-        assert(g_settings.res_mode == 1 && settings_deck_matches());
+        assert(g_settings.res_w == 1280 && settings_deck_matches());
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "other-4k")) {  // another PC with "resolution = auto": Native, whatever its display
@@ -114,22 +125,26 @@ int main(int argc, char **argv) {
         pc.w = 3840, pc.h = 2160;
         settings_video_recommend(&pc);
         settings_video_display(1280, 800), settings_video_display(3840, 2160);
-        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_default_res_mode == RES_MATCH);
+        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && !g_settings.res_w && g_default_res_mode == RES_MATCH);
+        const bool full = g_settings.fullscreen;
         settings_deck_enter();
-        assert(settings_deck_matches() && g_settings.res_mode == RES_MATCH && !g_settings.res_auto);
+        assert(settings_deck_matches() && g_settings.res_mode == RES_MATCH && !g_settings.res_w && !g_settings.res_auto);
+        assert(g_settings.fullscreen == full);  // (the preset's row leaves Fullscreen alone, only the recommendation sets it)
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "not-deck")) {  // the same GPU in another PC: as before
         settings_load();
         settings_video_recommend(&k_deck);
-        assert(g_video_rec.profile == VPROF_LIGHT && g_settings.res_mode == RES_Q75 && !settings_deck_matches());
+        assert(g_video_rec.profile == VPROF_LIGHT && g_settings.res_mode == RES_MATCH && !g_settings.res_w && !settings_deck_matches());
         // the menu's row going past Steam Deck: what only that preset sets comes back
         g_settings.res_mode = RES_X15, g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 120;
         g_settings.taa = TAA_FSR3, g_settings.antialias = AA_SMAA, g_settings.upscaler = UPSCALE_DLSS, g_settings.shadow_sharp = 3;
         g_settings.frame_generation = 2, g_settings.water_mode = 2, g_settings.game_drs = true, g_settings.aniso16 = false;
         g_settings.res_auto = true;
+        g_settings.res_w = 1152, g_settings.res_h = 720;
         const Settings was = g_settings;
         settings_deck_enter();
+        assert(!g_settings.res_w);
         assert(settings_deck_matches() && g_settings.fps_target == 60 && g_settings.upscaler != UPSCALE_DLSS && !g_settings.frame_generation);
         settings_deck_leave();
         g_settings.shadow_res = was.shadow_res, g_settings.soft_shadows = was.soft_shadows, g_settings.contact_shadows = was.contact_shadows;
@@ -180,6 +195,12 @@ int main(int argc, char **argv) {
         assert(!g_settings.upscaler_auto);
         settings_resolve_defaults(true);
         assert(g_settings.upscaler == UPSCALE_SHARP);
+        return 0;
+    }
+    if (argc == 4 && !strcmp(argv[1], "video")) {  // the recommended video settings: apply or ask, and whether the note was shown
+        settings_load();
+        assert(g_settings.video_rec == atoi(argv[2]) && g_settings.video_note == atoi(argv[3]));
+        settings_save();
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "colours")) {  // Cosmetics colour rows: palette names, #RRGGBB, older names

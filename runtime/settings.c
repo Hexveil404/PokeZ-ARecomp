@@ -26,6 +26,7 @@ static const char *const k_screen_filter_keys[N_SCREEN_FILTERS] = {"off", "gameb
 unsigned g_gpu_vendor;
 bool g_gpu_dozen;
 bool g_gpu_radv;
+static bool g_windowed;  // (the file says fullscreen = 0)
 bool g_settings_fresh;  // (settings_load found no settings file: a first start)
 signed char g_gpu_compat_auto[GPU_COMPAT_N] = {-1, -1, -1, -1, -1, -1, -1, -1};
 void gpu_compat_note(int feature, bool on) {
@@ -188,12 +189,17 @@ static int g_display_w, g_display_h;  // (0: not known)
 static int g_modes[MAX_DISPLAY_MODES][2], g_mode_n;
 // (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
 // one has a 16:9 box: widescreen_allowed_for)
-static void picture_box(int *w, int *h) {
+static void picture_fit(double *w, double *h) {
     static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
     const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : *h > *w ? 16.0 / 9 : 0;
     if (shape <= 0 || *w <= 0 || *h <= 0) return;
-    if (*w > *h * shape * 1.02) *w = (int)(*h * shape + .5);
-    else if (*w * 1.02 < *h * shape) *h = (int)(*w / shape + .5);
+    if (*w > *h * shape * 1.02) *w = *h * shape;
+    else if (*w * 1.02 < *h * shape) *h = *w / shape;
+}
+static void picture_box(int *w, int *h) {
+    double bw = *w, bh = *h;
+    picture_fit(&bw, &bh);
+    *w = (int)(bw + .5), *h = (int)(bh + .5);
 }
 
 void settings_display(int w, int h, const int (*modes)[2], int n) {
@@ -203,13 +209,30 @@ void settings_display(int w, int h, const int (*modes)[2], int n) {
     g_mode_n = n;
 }
 
-int settings_res_sizes(int w, int h, int (*out)[2], int most) {
+static double g_window_w, g_window_h;
+void settings_window(double w, double h) { g_window_w = w, g_window_h = h; }
+
+// The usual sizes, for a display that doesn't report one (Wayland) or only bigger ones: of its shape, 2560x1440 at 16:9
+static const int usual_lines[] = {2160, 1440, 1080, 900, 720};
+enum { N_USUAL = sizeof usual_lines / sizeof *usual_lines };
+static int usual_width(int lines, int w, int h) { return (int)((double)lines * w / h / 2 + .5) * 2; }
+static bool usual_size(int mw, int mh) {
+    int w, h;
+    for (int i = 0; i < N_USUAL && settings_native(&w, &h); i++)
+        if (mh == usual_lines[i]) return abs(mw - usual_width(mh, w, h)) <= 2;
+    return false;
+}
+
+static int res_sizes(int w, int h, int (*out)[2], int most, bool chosen) {
     int n = 0;
     const int dh = g_display_h > 0 ? g_display_h : h;
-    for (int i = 0; i < g_mode_n; i++) {
-        const int mw = g_modes[i][0], mh = g_modes[i][1];
+    // (chosen: the size recommended for this PC and the one set too, if they are usual ones - a slow card's 1600x900 on 4K.
+    // It must go on being drawn, whatever a later version recommends)
+    const int extra[2][2] = {{g_video_rec.out_w, g_video_rec.out_h}, {g_settings.res_w, g_settings.res_h}};
+    for (int i = chosen ? -2 : 0; i < g_mode_n; i++) {
+        const int mw = i < 0 ? extra[i + 2][0] : g_modes[i][0], mh = i < 0 ? extra[i + 2][1] : g_modes[i][1];
         // (the same shape within 2%, as picture_box; smaller than Native; about half the display's height: 640x480 on 800)
-        if (mw <= 0 || mh <= 0 || mw > w || mh > h || (mw >= w - 2 && mh >= h - 2) || mh * 100 < dh * 47 ||
+        if (mw <= 0 || mh <= 0 || mw > w || mh > h || (mw >= w - 2 && mh >= h - 2) || (i < 0 ? !usual_size(mw, mh) : mh * 100 < dh * 47) ||
             (double)mw * h > (double)mh * w * 1.02 || (double)mw * h * 1.02 < (double)mh * w)
             continue;
         int at = 0;
@@ -221,19 +244,21 @@ int settings_res_sizes(int w, int h, int (*out)[2], int most) {
     }
     return n;
 }
+int settings_res_sizes(int w, int h, int (*out)[2], int most) { return res_sizes(w, h, out, most, true); }
 
-bool settings_res_box(double w, double h, int *bw, int *bh) {
-    if (!g_settings.res_w || !g_settings.res_h) return false;
+static bool res_fits(double w, double h, int rw, int rh) {
     // (only a size of the picture's own shape inside it: in a window Native is the window)
     int list[64][2];
-    if (g_display_w <= 0 || g_display_h <= 0) return false;
+    if (!rw || !rh || g_display_w <= 0 || g_display_h <= 0) return false;
     const int n = settings_res_sizes((int)(w + .5), (int)(h + .5), list, 64);
-    for (int i = 0; i < n; i++) {
-        if (list[i][0] != g_settings.res_w || list[i][1] != g_settings.res_h) continue;
-        *bw = list[i][0], *bh = list[i][1];
-        return true;
-    }
+    for (int i = 0; i < n; i++)
+        if (list[i][0] == rw && list[i][1] == rh) return true;
     return false;
+}
+bool settings_res_box(double w, double h, int *bw, int *bh) {
+    if (!res_fits(w, h, g_settings.res_w, g_settings.res_h)) return false;
+    *bw = g_settings.res_w, *bh = g_settings.res_h;
+    return true;
 }
 
 bool settings_native(int *w, int *h) {
@@ -281,8 +306,38 @@ int settings_fixed_lines(int mode, bool up, bool handheld) {
     return !up && mode >= 3 && mode <= 8 && most > 0 && lines > most ? most : lines;
 }
 
+extern bool am_wants_handheld(void) __attribute__((weak));  // (services/am.c)
 int settings_render_pct(int m) {
     return m == RES_Q75 ? 75 : m == RES_Q50 ? 50 : m == RES_Q25 ? 25 : m == RES_PCT ? g_settings.render_pct : 100;
+}
+static VideoSize size_in(double w, double h, int size, bool up, int rw, int rh, bool stopped) {
+    int nw = 1920, nh = 1080;
+    const bool display = settings_native(&nw, &nh);
+    if (w <= 0 || h <= 0) w = nw, h = nh;
+    picture_fit(&w, &h);
+    if (fabs(w / h / (16.0 / 9) - 1) <= 0.005) w = fmin(w, h * 16 / 9), h = w * 9 / 16;  // (output_scale: not reshaped)
+    VideoSize s = {.pct = settings_render_pct(size), .out = OUT_NATIVE, .out_w = w, .out_h = h};
+    const double shape = w / h;
+    double full = h;
+    if (res_fits(w, h, rw, rh) && rh < h) full = rh, s.out = OUT_SET;
+    else if (display && res_fits(nw, nh, rw, rh)) s.out = OUT_FULLSCREEN;
+    if (s.out != OUT_NATIVE) s.out_w = rw, s.out_h = rh;
+    if (size == RES_X15 || (size >= 1 && size <= 8)) {  // (lines of its own, whatever the window and Output resolution)
+        full = h;
+        s.h = settings_fixed_lines(size, up, am_wants_handheld && am_wants_handheld());
+        s.pct = (int)lround(s.h * 100 / h);
+    } else s.h = full * s.pct / 100;
+    if (stopped && s.h > full) s.h = full;
+    s.w = s.h * shape;
+    return s;
+}
+VideoSize settings_video_size(int size, bool up, bool stopped) {
+    // (with Fullscreen on the display, also while the window isn't there yet: a first start's waits for PLAY)
+    const bool full = g_settings.fullscreen && g_display_w > 0;
+    return size_in(full ? 0 : g_window_w, full ? 0 : g_window_h, size, up, g_settings.res_w, g_settings.res_h, stopped);
+}
+VideoSize settings_video_rec_size(void) {
+    return size_in(0, 0, RES_MATCH, false, g_video_rec.out_w, g_video_rec.out_h, false);
 }
 void settings_render_set(int pct) {
     g_settings.res_mode = pct == 100 ? RES_MATCH : pct == 75 ? RES_Q75 : pct == 50 ? RES_Q50 : pct == 25 ? RES_Q25 : RES_PCT;
@@ -375,17 +430,19 @@ void settings_resolve_defaults(bool integrated) {
 // The profile comes from the GPU first (integrated or dedicated, video memory, the model number in its name), then the
 // CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
 // a budget of drawn pixels and a frame rate:
-//   Light   1440x810 (75% of a 1080p display), 30 FPS, plain texture filtering, never an upscaler that rebuilds
+//   Light   1600x900, on a GPU in the processor 1280x720, 30 FPS, plain texture filtering, never an upscaler that rebuilds
 //   Medium  1920x1080 (the Switch's), 60 FPS, no such upscaler either
 //   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
 //   Ultra   2880x1620, the display's own rate, 60 at the least
 // (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
-// A Steam Deck has its own, "Steam Deck" (deck_values): native resolution (1x on a TV), 60 FPS and the effects it has room for.
-// By its GPU alone it was Light.
-// The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
-// budget (rec_picture). The limit is a ceiling: below it the game keeps its pace down to 30 FPS, a PC that can't hold it only
-// loses some evenness. High starts at the slowest cards that held 60 in the players' logs (README.md, Measured performance:
-// 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
+// A Steam Deck has its own, "Steam Deck" (deck_values): its screen's own size (720 lines on a TV), 60 FPS and the effects it
+// has room for. By its GPU alone it was Light.
+// All of them in full screen: a new player's 1280x720 window has little to draw, and less with an upscaler.
+// Render scale is always 100%. With DLSS or FSR 3.1 the picture has the display's size and Upscaling mode draws the world
+// smaller until it fits the budget; without one Output resolution does (rec_picture). The limit is a ceiling: below it the
+// game keeps its pace down to 30 FPS, a PC that can't hold it only loses some evenness. High starts at the slowest cards that
+// held 60 in the players' logs (README.md, Measured performance: 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX
+// 3050, RTX 3050 Ti Laptop, RX 6600).
 // LARECOMP_VIDEO_PROFILE=light/medium/high/ultra/"steam deck": that profile; LARECOMP_VIDEO_DISPLAY=<w>x<h>[@<hz>]: that display (tests).
 VideoRec g_video_rec;
 
@@ -436,53 +493,64 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
     return gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;  // (other dedicated GPUs: Intel Arc, unknown names)
 }
 
-// The lines of F1's fixed Resolutions (docked: 1080 a step)
-static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
-
 // Above 60 FPS only where there is room for it: the 12 threads the logs' 60 FPS had
 static bool room_above_60(const VideoPc *pc) { return pc->threads >= 12; }
 
 // Game versions 1.0.0 and 2.0.0 have 30 and 60 only: what each profile gets there
 static int old_rate(int profile) { return profile == VPROF_HIGH || profile == VPROF_ULTRA ? 60 : 30; }
 
-// A Steam Deck's Resolution with its preset. Native was measured on its own 1280x800. A TV or a monitor has 2 to 8 times
-// the pixels: 1x there, 1280x720
-static int deck_res(int w, int h) { return (int64_t)w * h > 1280 * 800 * 11 / 10 ? 1 : RES_MATCH; }
+// Output resolution for a budget in pixels: the size nearest to it that the display reports, from 75% to 115% of it, else a
+// usual one of its shape. None is that small (very wide displays): the smallest. lines: the largest with no more instead
+static void rec_output(VideoRec *r, double budget, int lines) {
+    int list[64][2], best = -1;
+    int n = res_sizes(r->w, r->h, list, 64 - N_USUAL, false);
+    for (int pass = 0; pass < 2 && best < 0; pass++) {
+        for (int i = 0; pass && i < N_USUAL; i++)
+            if (usual_lines[i] < r->h) list[n][0] = usual_width(usual_lines[i], r->w, r->h), list[n++][1] = usual_lines[i];
+        for (int i = 0; i < n; i++) {
+            const double px = (double)list[i][0] * list[i][1], had = best < 0 ? 0 : (double)list[best][0] * list[best][1];
+            if (lines ? list[i][1] <= lines && px > had
+                      : px <= budget * 1.15 && (pass || px >= budget * .75) && (best < 0 || fabs(px - budget) < fabs(had - budget))) best = i;
+        }
+    }
+    if (best < 0) best = n - 1;  // (the last usual one)
+    if (best >= 0) r->out_w = list[best][0], r->out_h = list[best][1];
+}
 
 static void rec_picture(const VideoPc *pc, VideoRec *r) {
-    const double shape = (double)r->w / r->h;
+    static const double budgets[VPROF_N] = {1600.0 * 900, 1920.0 * 1080, 1920.0 * 1080, 2880.0 * 1620};
     const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
+    const double budget = p == VPROF_DECK || (p == VPROF_LIGHT && pc->integrated) ? 1280.0 * 720 : budgets[p];
     r->up = VUP_OFF, r->share = 100;
-    if (p == VPROF_DECK) { r->size = pc->deck != DECK_NO ? deck_res(r->w, r->h) : RES_MATCH; return; }
-    if (p == VPROF_LIGHT) {
-        // 75% of the display, as always. A bigger display doesn't make the GPU faster (75% of 4K was 2.3 times the pixels
-        // Medium draws): above 1080p or 1200 lines no more than 1x, which is 1280x720 on an integrated GPU
-        r->size = r->h > 1200 && r->h * .75 > (pc->integrated ? 720 : 1080) ? 1 : RES_Q75;
+    if (p == VPROF_DECK) {
+        // Its preset was measured on a Steam Deck's own 1280x800: Native there. A TV or a monitor has 2 to 8 times the pixels.
+        // Chosen on another PC it is Native whatever the display
+        if (pc->deck != DECK_NO && (double)r->w * r->h > 1280 * 800 * 1.1) rec_output(r, budget, 0);
         return;
     }
-    // What is drawn without upscaling, and never a smaller picture with it
-    r->size = p == VPROF_ULTRA ? RES_X15 : 1;
-    const double budget = p == VPROF_ULTRA ? 2880.0 * 1620 : 1920.0 * 1080;
     // DLSS where it runs right now, else FSR 3.1 where it is known to work: with NVIDIA's own driver. On AMD under Windows
     // the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186, #364), and nobody knows yet why; nobody has
     // tried AMD's bigger cards on Linux, Intel's, Mesa's driver for NVIDIA or DirectX 12
     const int up = pc->dlss ? VUP_DLSS : pc->nvidia ? VUP_FSR3 : VUP_OFF;
     // (not for Medium: what rebuilding the picture costs isn't measured on cards that slow, and below 30 FPS the game slows down)
-    if (up == VUP_OFF || p == VPROF_MEDIUM) return;
-    // The fixed size nearest to the display's lines, but no more than 4K, and 1.5x with less than 8 GB of video memory: a
-    // picture rebuilt at 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms
-    // (DLSS) - several times that on the cards that small. Not Native: the game starts in a 1280x720 window, and Native at
-    // Quality draws 858x482 there
-    int size = r->h > sqrt(1620.0 * 2160) && gb >= 8 ? 2 : r->h > sqrt(1080.0 * 1620) ? RES_X15 : 1;
-    if (size == 1) size = r->size;  // (Ultra on a 1080p display: 1.5x, smoother than its own size)
+    if (up == VUP_OFF || p < VPROF_HIGH) {
+        if ((double)r->w * r->h > budget * 1.15) rec_output(r, budget, 0);
+        return;
+    }
+    // The display's own size, but no more than 4K, and 1440 lines with less than 8 GB of video memory: a picture rebuilt at
+    // 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms (DLSS) - several times
+    // that on the cards that small
+    const int most = gb < 8 ? 1440 : 2160;
+    if (r->h > most) rec_output(r, 0, most);
+    const double w = r->out_w ? r->out_w : r->w, h = r->out_h ? r->out_h : r->h;
     // The best quality that stays within the budget, or at most 15% above it. F1's own steps (menu_video.h) without Ultra
     // Performance: too blurry to choose for somebody
-    const double lines = size_lines(size);
     const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
     int q = 0;
-    while (q < 3 && lines * shape * lines * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
-    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
-    r->up = up, r->size = size, r->share = pct[q];
+    while (q < 3 && w * h * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
+    // (on a fast display the frames are worth more than the last bit of sharpness; at 1080p Quality draws too little)
+    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc) && h > 1200) q = 1;
+    r->up = up, r->share = pct[q];
 }
 
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
@@ -521,137 +589,301 @@ static const char *up_name(int up) {
     return up >= 0 && up <= VUP_DLSS ? n[up] : "?";
 }
 
-static int deck_kind(void);
+// The recommendation this PC took, by itself at a first start or with a yes, and the size of the display it was for (the ini's
+// video_recommended_for). What of it is still set goes when another one takes its place: put_back
+enum { OWN_PICTURE = 1, OWN_EDGES = 2, OWN_FPS = 4, OWN_FILTER = 8 };
+static struct { int w, h, own; VideoRec rec; } g_taken;  // (own: what the player changed of it, own_groups)
+static int g_shown_w, g_shown_h;  // this start's display (g_pc has the picture's box in it)
+static void taken(void) {
+    const bool known = g_shown_w > 0 && g_shown_h > 0;  // (else as settings_video_pick takes it)
+    g_taken.w = known ? g_shown_w : 1920, g_taken.h = known ? g_shown_h : 1080, g_taken.rec = g_video_rec;
+}
 
-// A Deck goes from its own screen to a TV and back: a Resolution nobody chose goes with the display
-static void deck_follow(void) {
-    if (g_video_rec.profile != VPROF_DECK || deck_kind() == DECK_NO) return;
-    g_default_res_mode = g_video_rec.size;
-    if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
-}
-void settings_video_display(int w, int h) {
-    VideoRec *r = &g_video_rec;
-    const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
-    if (!r->known || r->profile != VPROF_DECK || deck_kind() == DECK_NO || w <= 0 || h <= 0 || (e && *e)) return;
-    picture_box(&w, &h);
-    if (w == r->w && h == r->h) return;
-    r->w = w, r->h = h, r->size = deck_res(w, h);
-    deck_follow();
-    LOG("[settings] Steam Deck: display %dx%d now, resolution %s (%s)\n", w, h, res_name(g_settings.res_mode), g_settings.res_auto ? "goes with it" : "chosen");
-}
+static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
+static char g_pc_gpu[sizeof g_video_rec.gpu], g_pc_chosen[sizeof g_settings.gpu_name];  // (its name; F1's Graphics card then)
 
 static bool g_game_202 = true;  // the game is 2.0.2, or not known yet (settings_video_game): deck_values
-static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
-static char g_pc_gpu[sizeof g_video_rec.gpu];
+static int deck_kind(void);
 
+// A Deck goes from its own screen to a TV and back: an Output resolution nobody chose ("auto", its preset's too) goes with the
+// display. Nothing is remembered as taken for that (g_taken is another PC's way to do it)
+static void deck_follow(void) {
+    if (g_video_rec.profile != VPROF_DECK || deck_kind() == DECK_NO || !g_settings.res_auto) return;
+    g_settings.res_mode = RES_MATCH;
+    g_settings.res_w = g_video_rec.out_w, g_settings.res_h = g_video_rec.out_h;
+}
+void settings_video_display(int w, int h) {
+    VideoRec *r = &g_video_rec, now;
+    const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
+    if (!r->known || r->profile != VPROF_DECK || deck_kind() == DECK_NO || w <= 0 || h <= 0 || (e && *e)) return;
+    g_shown_w = w, g_shown_h = h;
+    picture_box(&w, &h);
+    if (w == r->w && h == r->h) return;
+    g_pc.w = w, g_pc.h = h;
+    settings_video_pick(&g_pc, &now);
+    r->w = now.w, r->h = now.h, r->out_w = now.out_w, r->out_h = now.out_h;  // (the menu reads the rest meanwhile)
+    deck_follow();
+    LOG("[settings] Steam Deck: display %dx%d now, output resolution %dx%d (0x0: native; %s)\n", w, h, g_settings.res_w, g_settings.res_h,
+        g_settings.res_auto ? "goes with it" : "chosen");
+}
+
+static void put_back(void);
+// A first start's full screen comes with PLAY, also when that is some starts later: a file dialog of the start screen could end
+// up behind it. Not for whoever has Fullscreen on already. (At a first start itself this is asked before it is known)
+bool settings_fullscreen_start(bool start_screen) {
+    return g_settings.fullscreen && !(start_screen && (g_settings.fullscreen_wait || g_settings.video_rec == VREC_AUTO));
+}
+bool settings_fullscreen_play(void) {
+    if (!g_settings.fullscreen_wait) return false;
+    g_settings.fullscreen_wait = false;
+    settings_save();
+    return true;
+}
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
+    // (NGX not started: it takes over a second, too long just for a row in F1 - dlaa.c vk_dlaa_wanted. The card, its driver
+    // and the file say it then, unless DLSS didn't run here with this very driver. NVIDIA's GTX cards have none)
+    const bool may = pc.dlss_file && pc.nvidia && pc.gpu && strstr(pc.gpu, "RTX");
+    if (!pc.dlss_known) pc.dlss = may && !(pc.driver && pc.driver == g_settings.video_dlss_no);
     pc.threads = SDL_GetNumLogicalCPUCores(), pc.ram_gb = (SDL_GetSystemRAM() + 512) / 1024, pc.deck = deck_kind();
     const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
     if (e && *e) pc.hz = 60, sscanf(e, "%dx%d@%d", &pc.w, &pc.h, &pc.hz);
+    g_shown_w = pc.w, g_shown_h = pc.h;
     picture_box(&pc.w, &pc.h);
     VideoRec *r = &g_video_rec;
     settings_video_pick(&pc, r);
     if (pc.game) g_game_202 = pc.game == 1;
     g_pc = pc, g_pc.gpu = g_pc_gpu;
     snprintf(g_pc_gpu, sizeof g_pc_gpu, "%s", r->gpu);
+    memcpy(g_pc_chosen, g_settings.gpu_name, sizeof g_pc_chosen);
     deck_follow();
-    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
+    char out[24] = "native";
+    if (r->out_w) snprintf(out, sizeof out, "%dx%d", r->out_w, r->out_h);
+    LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): output "
         "%s, upscaling %s %d%%, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
-        pc.ram_gb, pc.w, pc.h, pc.hz, res_name(r->size), up_name(r->up), r->share, r->fps,
+        pc.ram_gb, pc.w, pc.h, pc.hz, out, up_name(r->up), r->share, r->fps,
         g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
-        g_settings.video_rec == VREC_ASK ? " - offered on the start screen" : "");
+        g_settings.video_rec == VREC_ASK ? " - offered" : "");
+    // A yes that took DLSS without knowing: this start knows, DLSS was chosen. Where it doesn't run, the picture recommended
+    // without it takes its place, unless the player has changed it since
+    const unsigned no = may && pc.dlss_known ? pc.dlss ? 0 : pc.driver : g_settings.video_dlss_no;
+    if (g_settings.video_dlss_try || no != g_settings.video_dlss_no) {
+        if (g_settings.video_dlss_try && pc.dlss_known && !pc.dlss) {
+            put_back();
+            LOG("[settings] recommended video: DLSS doesn't run here, %s %d%% in its place\n", up_name(settings_video_now(true).up), settings_video_now(true).share);
+        }
+        g_settings.video_dlss_try = false, g_settings.video_dlss_no = no;
+        settings_save();
+    }
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
+        // (a window stays one where the file has that line. The release's own says 1: it was chosen on a launcher's page)
+        const bool window = g_windowed && !g_settings.fullscreen;
         settings_video_apply_recommended();
+        if (window) g_settings.fullscreen = false;
+        g_settings.fullscreen_wait = g_settings.fullscreen;
         g_settings.video_rec = VREC_DONE;
         g_settings.video_wait = !pc.game;
+        settings_save();
+    } else if (g_taken.rec.known && g_shown_w > 0 && g_shown_h > 0 && (g_taken.w != g_shown_w || g_taken.h != g_shown_h)) {
+        // (another display since - a laptop on a TV: Native, taken for 1920x1080, would draw four times as much there. The
+        // first one's come back with it)
+        LOG("[settings] recommended video: taken for a display of %dx%d, this one's %dx%d in their place\n", g_taken.w, g_taken.h, g_shown_w, g_shown_h);
+        put_back();
         settings_save();
     }
     if (g_settings.video_wait && pc.game) settings_video_game(pc.game == 1);  // (known since before this start's device)
 }
 
+static VideoChoice choice_of(const Settings *s, bool any_rate);
+static void apply_to(Settings *s, const VideoRec *r);
+
+// What of g_taken the player has changed: the picture (size, upscaling), its edges, the frame limit, the texture filtering.
+// Theirs from then on, until they take a recommendation again: their 60 FPS are no less theirs after a start on a TV that
+// gets 60 anyway
+static int own_groups(void) {
+    const Settings *s = &g_settings;
+    const VideoRec *r = &g_taken.rec;
+    Settings had = *s;
+    int own = g_taken.own;
+    apply_to(&had, r);
+    if (s->res_mode != had.res_mode || s->res_w != had.res_w || s->res_h != had.res_h || s->up_dynamic != had.up_dynamic ||
+        s->upscaler != had.upscaler || s->dlss_render != had.dlss_render || s->taa != had.taa || s->taa_render != had.taa_render) own |= OWN_PICTURE;
+    // (without upscaling there is no word about them: SMAA, unless it was switched off. Light takes either)
+    if (r->up != VUP_OFF ? s->antialias != AA_OFF : r->profile != VPROF_LIGHT && s->antialias == AA_OFF) own |= OWN_EDGES;
+    if (s->fps60 != had.fps60 || s->fps60_lock != had.fps60_lock || s->fps_target != had.fps_target) own |= OWN_FPS;
+    if (s->aniso16 != had.aniso16) own |= OWN_FILTER;
+    return own;
+}
+
+// The settings g_video_rec has now in the place of those taken earlier: an older game version's after a first start that
+// didn't know the version and took 2.0.2's, those without DLSS where it turned out not to run, another display's. Not those
+// the player has changed (own_groups; the edges stay with a picture of theirs). Fullscreen stays.
+// Never the Steam Deck's preset, which sets more and is taken as a whole: a Deck that took another profile, before it had its
+// own or with a file from another PC, gets what that way chooses, until its player says yes to the preset
+static void put_back(void) {
+    Settings *s = &g_settings, old = *s;
+    VideoRec rec = g_video_rec;
+    if (!g_taken.rec.known) return;
+    if (rec.profile == VPROF_DECK) {
+        VideoPc pc = g_pc;
+        pc.deck = DECK_NO;
+        settings_video_pick(&pc, &rec);
+        if (rec.profile == VPROF_DECK) return;  // (LARECOMP_VIDEO_PROFILE)
+    }
+    const int own = g_taken.own = own_groups();
+    apply_to(&old, &rec);
+    if (!(own & OWN_PICTURE)) {
+        s->res_mode = old.res_mode, s->res_auto = old.res_auto, s->res_w = old.res_w, s->res_h = old.res_h, s->up_dynamic = old.up_dynamic;
+        s->upscaler = old.upscaler, s->upscaler_auto = old.upscaler_auto, s->dlss_render = old.dlss_render;
+        s->taa = old.taa, s->taa_render = old.taa_render;
+        if (!(own & OWN_EDGES)) s->antialias = old.antialias;
+    }
+    if (!(own & OWN_FPS)) s->fps60 = old.fps60, s->fps60_lock = old.fps60_lock, s->fps_target = old.fps_target;
+    if (!(own & OWN_FILTER)) s->aniso16 = old.aniso16;
+    g_settings.video_wait = !g_pc.game;
+    taken(), g_taken.rec = rec;
+}
+
 void settings_video_game(bool any_rate) {
     const bool set = g_pc.gpu != NULL, wait = set && g_settings.video_wait;
-    // (the Deck's choice doesn't depend on the version, only its distances do, and it keeps the display it has now)
-    const bool deck = g_video_rec.profile == VPROF_DECK;
+    // (the Steam Deck's preset: its distances and frame limit go by the version. All of it is still set, or it stays as it is)
+    const bool deck = g_video_rec.profile == VPROF_DECK && !g_taken.rec.known;
     bool back = false;
-    // (a first start before the version was known got 2.0.2's values: an older version puts v0.1.34's in their place,
-    // unless the player has changed them since)
-    if (wait && !any_rate) {
-        g_game_202 = true;  // (as they were applied: what matches() compares with)
-        if (!deck) {
-            VideoPc pc = g_pc;
-            pc.game = 1;
-            settings_video_pick(&pc, &g_video_rec);
-            g_pc.game = 1;  // (g_video_rec holds that pick now)
-        }
-        back = settings_video_matches_recommended(true);
-    }
+    if (deck && wait && !any_rate) g_game_202 = true, back = settings_deck_matches();  // (as it was applied: compared with that)
     g_game_202 = any_rate;
-    if (set && !deck && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
+    if (set && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
     const int fps = g_video_rec.fps_any;
     g_video_rec.fps = any_rate ? fps : old_rate(g_video_rec.profile);
     if (wait) {
-        if (back) settings_video_apply_recommended();
+        if (back) settings_deck_apply();
+        else if (!any_rate && !deck) put_back();
         g_settings.video_wait = false;
         settings_save();
     }
 }
 
-void settings_video_apply_recommended(void) {
-    const VideoRec *r = &g_video_rec;
-    if (!r->known) return;
-    if (r->profile == VPROF_DECK) { settings_deck_apply(); return; }
-    const bool had_up = settings_video_now(true).up != VUP_OFF;
-    g_settings.up_dynamic = false;
-    g_settings.res_mode = r->size, g_settings.res_auto = false;
-    g_settings.res_w = g_settings.res_h = 0;
-    // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
-    if (r->up == VUP_DLSS && r->share < 100) {
-        g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
-        g_settings.dlss_render = r->share, g_settings.taa = TAA_GAME;
-    } else {
-        if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
-        g_settings.taa = r->up == VUP_DLSS ? TAA_DLAA : r->up == VUP_FSR3 ? TAA_FSR3 : TAA_GAME;
-        if (r->up == VUP_FSR3) g_settings.taa_render = r->share;
-    }
-    if (r->up != VUP_OFF) g_settings.antialias = AA_OFF;  // (DLSS and FSR 3.1 smooth the edges: SMAA after them only costs)
-    else if (had_up && r->profile != VPROF_LIGHT && g_settings.antialias == AA_OFF) g_settings.antialias = AA_SMAA;
-    // (60 FPS on an older game version: "always", not the experimental fallback to 30. Those take fps60 and leave
-    // fps_target alone, so both are set for whichever version is played: Medium's is 60 on 2.0.2 and 30 there)
-    g_settings.fps60 = g_settings.fps60_lock = old_rate(r->profile) == 60;
-    g_settings.fps_target = r->fps_any == old_rate(r->profile) ? 0 : r->fps_any;
-    g_settings.aniso16 = r->aniso16;
+bool settings_video_any_rate(void) { return g_pc.game != -1; }
+
+// Another graphics card was chosen since the start: the question is the next start's, about that one
+static bool other_card(void) { return strcmp(g_settings.gpu_name, g_pc_chosen) != 0; }
+void settings_video_answered(bool used) {
+    g_settings.video_rec = other_card() ? VREC_ASK : VREC_DONE;
+    if (!used) memset(&g_taken, 0, sizeof g_taken);  // (their own, on whatever display)
+}
+bool settings_video_unanswered(void) {
+    return g_settings.video_rec == VREC_ASK && !other_card() && g_video_rec.known && !settings_video_matches_recommended(settings_video_any_rate());
 }
 
-VideoChoice settings_video_now(bool any_rate) {
-    VideoChoice c = {.size = g_settings.res_mode, .up = VUP_OFF, .share = 100};
-    if (g_settings.upscaler == UPSCALE_DLSS) c.up = VUP_DLSS, c.share = g_settings.dlss_render;
-    else if (g_settings.taa == TAA_DLAA) c.up = VUP_DLSS;
-    else if (g_settings.taa != TAA_GAME) {
-        c.up = g_settings.taa == TAA_FSR4 ? VUP_FSR4 : g_settings.taa == TAA_FSR3 ? VUP_FSR3 : VUP_FSR2;
-        c.share = g_settings.taa_render;
+static void apply_to(Settings *s, const VideoRec *r) {
+    if (!r->known) return;
+    const bool had_up = choice_of(s, true).up != VUP_OFF;
+    s->fullscreen = true;
+    s->up_dynamic = false;
+    s->res_mode = RES_MATCH, s->res_auto = false;
+    s->res_w = r->out_w, s->res_h = r->out_h;
+    // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
+    if (r->up == VUP_DLSS && r->share < 100) {
+        s->upscaler = UPSCALE_DLSS, s->upscaler_auto = false;
+        s->dlss_render = r->share, s->taa = TAA_GAME;
+    } else {
+        if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP, s->upscaler_auto = false;
+        s->taa = r->up == VUP_DLSS ? TAA_DLAA : r->up == VUP_FSR3 ? TAA_FSR3 : TAA_GAME;
+        if (r->up == VUP_FSR3) s->taa_render = r->share;
     }
-    if (g_settings.up_dynamic && c.up != VUP_OFF && (c.up != VUP_DLSS || g_settings.upscaler == UPSCALE_DLSS)) c.share = 0;
-    if (g_settings.up_dynamic && c.share == 100) c.size = RES_DYNAMIC;
-    c.fps = g_settings.fps_target && any_rate ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
+    if (r->up != VUP_OFF) s->antialias = AA_OFF;  // (DLSS and FSR 3.1 smooth the edges: SMAA after them only costs)
+    else if (had_up && r->profile != VPROF_LIGHT && s->antialias == AA_OFF) s->antialias = AA_SMAA;
+    // (60 FPS on an older game version: "always", not the experimental fallback to 30. Those take fps60 and leave
+    // fps_target alone, so both are set for whichever version is played: Medium's is 60 on 2.0.2 and 30 there)
+    s->fps60 = s->fps60_lock = old_rate(r->profile) == 60;
+    s->fps_target = r->fps_any == old_rate(r->profile) ? 0 : r->fps_any;
+    s->aniso16 = r->aniso16;
+}
+void settings_video_apply_recommended(void) {
+    if (g_video_rec.profile == VPROF_DECK) {
+        settings_deck_apply();
+        g_settings.fullscreen = true;  // (not the preset's own: F1's row Graphics preset goes past it on every PC)
+        g_settings.video_dlss_try = false;
+        return;
+    }
+    apply_to(&g_settings, &g_video_rec);
+    taken(), g_taken.own = 0;
+    g_settings.video_dlss_try = g_video_rec.up == VUP_DLSS && !g_pc.dlss_known;
+}
+
+void settings_aspect_set(int aspect) {
+    static int left_w, left_h;  // (a size that doesn't fit the shape since the last change here)
+    int w, h, bw, bh;
+    const int rw = g_settings.res_w, rh = g_settings.res_h;
+    const bool small = settings_native(&w, &h) && (settings_res_box(w, h, &bw, &bh) || (rh && rw == left_w && rh == left_h));
+    const bool rec = g_taken.rec.known && !(own_groups() & OWN_PICTURE);
+    g_settings.aspect = aspect;
+    if (small && settings_native(&w, &h)) {
+        // Output resolution's sizes have the picture's shape: 1280x720 becomes 960x720 at 4:3, or Native would be drawn. A size
+        // with as many lines that the display reports, else a usual one. None: kept for the next shape
+        int list[64][2], width = 0;
+        const int n = settings_res_sizes(w, h, list, 64);
+        for (int i = 0; i < n; i++)
+            if (list[i][1] == rh) width = list[i][0];
+        g_settings.res_w = width ? width : usual_width(rh, w, h);
+        left_w = left_h = 0;
+        if (!settings_res_box(w, h, &bw, &bh)) g_settings.res_w = left_w = rw, left_h = rh;
+        if (rec) g_taken.rec.out_w = g_settings.res_w;  // (the shape was changed, not the size: own_groups)
+    }
+    if (g_pc.gpu) {  // (and this PC's recommendation is one for that shape)
+        g_pc.w = g_shown_w, g_pc.h = g_shown_h;
+        picture_box(&g_pc.w, &g_pc.h);
+        settings_video_pick(&g_pc, &g_video_rec);
+        deck_follow();
+    }
+}
+
+static int fsr_of(int taa) {  // (TAA_* -> VUP_*)
+    return taa == TAA_FSR4 ? VUP_FSR4 : taa == TAA_FSR3 ? VUP_FSR3 : taa == TAA_FSR2 ? VUP_FSR2 : VUP_OFF;
+}
+static VideoChoice choice_of(const Settings *s, bool any_rate) {
+    VideoChoice c = {.size = s->res_mode, .up = VUP_OFF, .share = 100};
+    if (s->upscaler == UPSCALE_DLSS) c.up = VUP_DLSS, c.share = s->dlss_render;
+    else if (s->taa == TAA_DLAA) c.up = VUP_DLSS;
+    else if (s->taa != TAA_GAME) c.up = fsr_of(s->taa), c.share = s->taa_render;
+    if (s->up_dynamic && c.up != VUP_OFF && (c.up != VUP_DLSS || s->upscaler == UPSCALE_DLSS)) c.share = 0;
+    if (s->up_dynamic && c.share == 100) c.size = RES_DYNAMIC;
+    c.fps = s->fps_target && any_rate ? s->fps_target : s->fps60 ? 60 : 30;
+    return c;
+}
+VideoChoice settings_video_now(bool any_rate) { return choice_of(&g_settings, any_rate); }
+
+VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr) {
+    VideoChoice c = settings_video_now(any_rate);
+    c.size = g_settings.res_mode;
+    if (c.up == VUP_DLSS && dlss) c.share = g_settings.upscaler == UPSCALE_DLSS ? g_settings.dlss_render : 100;
+    else c.up = fsr_of(g_settings.taa), c.share = c.up == VUP_OFF ? 100 : g_settings.taa_render;  // (exec.c taa_kind)
+    if (c.up != VUP_OFF && c.up != VUP_DLSS && c.share < 100 && !fsr) c.up = VUP_OFF, c.share = 100;
     return c;
 }
 
-// The lines a size (RES_*) comes to on a display of h lines
-static int choice_lines(int size, bool up, int h) {
-    return size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, up, false) : (int)lround(h * settings_render_pct(size) / 100.0);
-}
 bool settings_video_matches_recommended(bool any_rate) {
     const VideoRec *r = &g_video_rec;
     if (r->known && r->profile == VPROF_DECK) return settings_deck_matches();
     const VideoChoice c = settings_video_now(any_rate);
-    // (50% of a 4K display and 1x are one picture in full screen; a window has its own size for a percentage)
-    const bool lines = g_settings.fullscreen || c.size == RES_MATCH;
-    const bool size = c.size == r->size || (lines && c.size != RES_DYNAMIC && choice_lines(c.size, c.share != 100, r->h) == choice_lines(r->size, r->share != 100, r->h));
-    return r->known && size && !g_settings.res_w && c.up == r->up && c.share == r->share && c.fps == r->fps;
+    // (by what is drawn in full screen, where they belong: an older file's 2x is Native there at 4K. Nobody is asked for
+    // Fullscreen alone, nor again after leaving it: only F1's row has it, settings_video_in_use)
+    bool size = c.size == RES_MATCH && g_settings.res_w == r->out_w && g_settings.res_h == r->out_h;
+    if (!size && c.size != RES_DYNAMIC)
+        size = lround(size_in(0, 0, c.size, c.share != 100, g_settings.res_w, g_settings.res_h, false).h) == lround(settings_video_rec_size().h);
+    return r->known && size && c.up == r->up && c.share == r->share && c.fps == r->fps;
+}
+bool settings_video_full(void) {
+    int w, h;
+    // (a Steam Deck in Game Mode: any window has the whole screen, whatever the row Fullscreen says)
+    return g_settings.fullscreen || (g_video_rec.profile == VPROF_DECK && deck_kind() != DECK_NO && settings_native(&w, &h) &&
+                                     g_window_w >= w - 1 && g_window_h >= h - 1);
+}
+bool settings_video_in_use(void) {
+    const VideoRec *r = &g_video_rec;
+    return settings_video_matches_recommended(settings_video_any_rate()) && settings_video_full() && g_settings.aniso16 == r->aniso16 &&
+           (r->up == VUP_OFF || g_settings.antialias == AA_OFF);
 }
 
 // LARECOMP_FRAME_DT=0 / 1: a test override of the frame_dt setting. Applied to g_settings at load, so F1 shows (and can
@@ -679,7 +911,7 @@ void settings_load(void) {
     bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
-    bool tip_key = false, aspect_key = false, video_key = false, out_seen = false;
+    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -699,13 +931,24 @@ void settings_load(void) {
             continue;
         }
         if (fields != 2) continue;
+        // (what the recommendation sets, settings_video_apply_recommended: with one of these lines somebody chose already)
+        static const char *const video_keys[] = {"resolution", "output_resolution", "render", "resolution_dynamic", "upscaling_dynamic",
+            "upscaler", "dlss_render", "temporal_aa", "temporal_aa_render", "antialias", "aniso16", "fps60", "fps60_lock", "fps_target"};
+        for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
+        // (a Steam Deck's sets these too: deck_values)
+        static const char *const deck_keys[] = {"present_mode", "frame_generation", "dynamic_res", "full_detail_models", "shadow_resolution",
+            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "indirect_light", "water_reflections",
+            "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance"};
+        for (size_t i = 0; i < sizeof deck_keys / sizeof *deck_keys; i++)
+            if (!strcmp(key, deck_keys[i]) && settings_deck_model()) video_set = true;
         if (!strcmp(key, "aspect")) {  // ("unlocked": Auto's name before)
             g_settings.aspect = ASPECT_AUTO;
             for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
             if (!strcmp(val, "16:9")) g_settings.aspect = ASPECT_ORIGINAL;  // (as the menu names it)
         }
         else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
-        else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
+        else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0, g_windowed = !g_settings.fullscreen;
+        else if (!strcmp(key, "fullscreen_from_play")) play_key = atoi(val) != 0;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
         else if (!strcmp(key, "reverb")) g_settings.reverb = atoi(val) != 0;
         else if (!strcmp(key, "movie_audio")) g_settings.movie_audio = atoi(val) != 0;
@@ -839,6 +1082,19 @@ void settings_load(void) {
         else if (!strcmp(key, "video_recommended_wait")) g_settings.video_wait = atoi(val) != 0;
         else if (!strcmp(key, "video_recommended"))
             g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
+        else if (!strcmp(key, "video_recommended_note")) g_settings.video_note = atoi(val) != 0;
+        else if (!strcmp(key, "video_recommended_dlss")) g_settings.video_dlss_try = !strcmp(val, "try");
+        else if (!strcmp(key, "video_no_dlss_driver")) g_settings.video_dlss_no = (unsigned)strtoul(val, NULL, 10);
+        else if (!strcmp(key, "video_recommended_for")) {  // (display, Output resolution, upscaling, its quality, FPS, profile, OWN_* if any)
+            VideoRec r = {.known = true};
+            int w, h, own = 0;
+            char p[16];
+            if (sscanf(val, "%dx%d %dx%d %d %d %d %15s %d", &w, &h, &r.out_w, &r.out_h, &r.up, &r.share, &r.fps_any, p, &own) >= 8) {
+                for (r.profile = 0; r.profile < VPROF_N && strcasecmp(p, video_profile_name(r.profile, false)); r.profile++) {}
+                r.aniso16 = r.profile != VPROF_LIGHT;
+                if (r.profile < VPROF_N) g_taken.w = w, g_taken.h = h, g_taken.own = own, g_taken.rec = r;
+            }
+        }
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -876,7 +1132,10 @@ void settings_load(void) {
     fclose(f);
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
-    if (!video_key) g_settings.video_rec = VREC_ASK;  // (a file from before the recommendation: offered once, not imposed)
+    // (a file from before the recommendation: offered once, not imposed. One that says nothing about the picture - a
+    // launcher's or a script's with only fullscreen = 0, say - is a first start like no file at all, in a window then)
+    if (!video_key) g_settings.video_rec = video_set ? VREC_ASK : VREC_AUTO;
+    g_settings.fullscreen_wait = play_key && g_settings.fullscreen;  // (fullscreen = 0: a window was chosen on a launcher's page since)
     if (g_settings.volume < 0) g_settings.volume = 0;
     if (g_settings.volume > 2) g_settings.volume = 2;
     if (!(g_settings.mouse_sens >= 0.1f && g_settings.mouse_sens <= 5)) g_settings.mouse_sens = 1.0f;
@@ -948,6 +1207,7 @@ void settings_save(void) {
     fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
     fprintf(f, "hud_width = %d\n", g_settings.hud_width);
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
+    if (g_settings.fullscreen && g_settings.fullscreen_wait) fprintf(f, "fullscreen_from_play = 1\n");  // (older versions: full screen at once)
     fprintf(f, "volume = %.2f\n", g_settings.volume);
     fprintf(f, "reverb = %d\n", g_settings.reverb);
     fprintf(f, "movie_audio = %d\n", g_settings.movie_audio);
@@ -1026,7 +1286,8 @@ void settings_save(void) {
         if (keep) fprintf(f, "render = %s\n", g_file.render);
         else {
             char size[32] = "native", scale[16] = "auto";
-            if (g_settings.res_w) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
+            // (a Deck's own goes with the display of each start: deck_follow)
+            if (g_settings.res_w && !(g_settings.res_auto && settings_deck_model())) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
             if (g_settings.res_auto && !dyn_word) {}
             else if ((m >= 1 && m <= 8) || m == RES_X15) snprintf(scale, sizeof scale, "%s", res_name(m));
             else snprintf(scale, sizeof scale, "%d", settings_render_pct(m));
@@ -1061,6 +1322,16 @@ void settings_save(void) {
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     if (g_settings.video_wait) fprintf(f, "video_recommended_wait = 1\n");
+    if (g_settings.video_note) fprintf(f, "video_recommended_note = 1\n");
+    if (g_settings.video_dlss_try) fprintf(f, "video_recommended_dlss = try\n");
+    if (g_settings.video_dlss_no) fprintf(f, "video_no_dlss_driver = %u\n", g_settings.video_dlss_no);
+    if (g_taken.rec.known) {
+        const VideoRec *r = &g_taken.rec;
+        fprintf(f, "video_recommended_for = %dx%d %dx%d %d %d %d %s", g_taken.w, g_taken.h, r->out_w, r->out_h, r->up, r->share, r->fps_any,
+                video_profile_name(r->profile, false));
+        if (g_taken.own) fprintf(f, " %d", g_taken.own);
+        fprintf(f, "\n");
+    }
     fprintf(f, "video_recommended = %s\n",
             g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);
@@ -1187,8 +1458,9 @@ bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 // the game's own 20 (hle/characters.c). The limit is 60 now, on both models, because the speed went up since.
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
-    s->res_mode = g_video_rec.known && g_video_rec.profile == VPROF_DECK ? g_video_rec.size : RES_MATCH, s->game_drs = false;
-    s->res_w = s->res_h = 0, s->up_dynamic = false;
+    const bool rec = g_video_rec.known && g_video_rec.profile == VPROF_DECK;  // (else Native: another PC's)
+    s->res_mode = RES_MATCH, s->res_w = rec ? g_video_rec.out_w : 0, s->res_h = rec ? g_video_rec.out_h : 0;
+    s->up_dynamic = s->game_drs = false;
     s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
     s->fps60 = s->fps60_lock = false, s->fps_target = 60;
@@ -1204,6 +1476,8 @@ static bool g_deck_have;  // (settings_deck_enter's; applied any other way they 
 void settings_deck_apply(void) {
     deck_values(&g_settings);
     g_settings.res_auto = settings_deck_model();  // (on a Deck "auto" goes with the display: deck_follow)
+    // (what this PC took before is gone: else put_back would take the preset's values for that one's, on another display)
+    memset(&g_taken, 0, sizeof g_taken);
     g_deck_have = false;
 }
 // The frame limit those fields come to (as settings_video_now has it)
@@ -1222,8 +1496,10 @@ bool settings_deck_matches(void) {
 // presets' to put right: 60 fps on a desktop that only went past it. What it replaced comes back when the row moves on.
 // (Not after its first start, or in another session: then they are the player's settings, and stay)
 static Settings g_deck_before;
+static __typeof__(g_taken) g_deck_taken;
 void settings_deck_enter(void) {
     memcpy(&g_deck_before, &g_settings, sizeof g_deck_before);
+    g_deck_taken = g_taken;
     settings_deck_apply();
     g_deck_have = true;
 }
@@ -1238,6 +1514,7 @@ void settings_deck_leave(void) {
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
         s->vsync = b->vsync, s->frame_generation = b->frame_generation;
         s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode;
+        g_taken = g_deck_taken;
         deck_follow();  // (docked or undocked since)
     }
     g_deck_have = false;

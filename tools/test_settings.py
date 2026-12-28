@@ -51,31 +51,35 @@ with tempfile.TemporaryDirectory() as directory:
         if mode == 'upscaler-auto':
             assert 'upscaler = auto\n' in ini.read_text()
         count += 1
-    # a Steam Deck's first start gets its own settings, once, and later ones keep the player's; a file from before is only
-    # asked about them. Another PC with the same GPU gets what it did
+    # a Steam Deck's first start gets its own settings, once, and later ones keep the player's; a file from before that says
+    # something about the picture is only asked about them. Another PC with the same GPU gets what it did
     ini = directory / 'test.ini'
     shipped = 'antialias = smaa\nresolution = 1.5x\nvideo_recommended = auto\n'
-    for deck, mode, before in [('0', ['not-deck'], shipped), ('2', ['deck', 'lcd'], shipped), ('1', ['deck', 'ask'], 'volume = 1\n'),
-                               ('1', ['deck', 'first'], shipped), ('1', ['deck', 'next'], None), ('1', ['deck', 'changed'], None),
+    for deck, mode, before in [('0', ['not-deck'], shipped), ('2', ['deck', 'lcd'], shipped), ('1', ['deck', 'ask'], 'resolution = auto\n'),
+                               ('1', ['deck', 'first'], 'volume = 1\n'), ('1', ['deck', 'first'], shipped), ('1', ['deck', 'next'], None), ('1', ['deck', 'changed'], None),
                                ('1', ['deck-dock'], shipped), ('0', ['other-4k'], 'resolution = auto\nvideo_recommended = done\n')]:
         if before:
             ini.write_text(before)
         for more in [{}, {'LARECOMP_VIDEO_PROFILE': 'steam deck'}] if mode == ['other-4k'] else [{}]:  # (also with the Deck's profile)
             subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck, **more), check=True, capture_output=True)
         count += 1
-    # its Resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays
+    # its Output resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays.
+    # (render: the size as it is saved. "resolution" is for older versions, the nearest word they have)
     own, tv = '1280x800@90', '3840x2160@60'
+    auto, small, whole = ('auto', 'native auto auto'), ('75%', '1280x720 100 75%'), ('match', 'native 100 match')
     for display, args, saved, before in [
-            (tv, ['1x', '1'], 'auto', shipped), (own, ['match', '1'], 'auto', None), ('1920x1080@60', ['1x', '1', '1x'], '1x', None),
-            (own, ['1x', '0'], '1x', None), (tv, ['1x', '1', 'match'], 'match', None), (tv, ['match', '0', 'preset'], 'auto', None),
-            (own, ['match', '1'], 'auto', None),
-            (tv, ['1x', '0'], 'auto', 'volume = 1\n'), (own, ['match', '0'], 'auto', None),  # (a file from before, unanswered)
-            (tv, ['2x', '0'], '2x', 'resolution = 2x\nvideo_recommended = done\n')]:
+            (tv, ['1280x720', '1'], auto, shipped), (own, ['native', '1'], auto, None), ('1920x1080@60', ['1280x720', '1', '1280x720'], small, None),
+            (own, ['1280x720', '0'], small, None), (tv, ['1280x720', '1', 'native'], whole, None), (tv, ['native', '0', 'preset'], auto, None),
+            (own, ['native', '1'], auto, None),
+            (tv, ['1280x720', '1'], auto, 'volume = 1\n'), (own, ['native', '1'], auto, None),  # (nothing about the picture: a first start)
+            (tv, ['1280x720', '0'], auto, 'resolution = auto\n'), (own, ['native', '0'], auto, None),  # (a file from before, unanswered)
+            (tv, ['1x', '0', '1280x720'], small, 'resolution = 1x\nvideo_recommended = done\n'), (tv, ['1280x720', '0'], small, None),
+            (tv, ['2x', '0'], ('2x', 'native 2x 2x'), 'resolution = 2x\nvideo_recommended = done\n')]:
         if before:
             ini.write_text(before)
         subprocess.run([str(exe), 'deck-screen', *args], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK='1',
                                                                   LARECOMP_VIDEO_DISPLAY=display), check=True, capture_output=True)
-        assert f'resolution = {saved}\n' in ini.read_text(), (display, args, ini.read_text())
+        assert f'\nresolution = {saved[0]}\nrender = {saved[1]}\n' in ini.read_text(), (display, args, ini.read_text())
         count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
@@ -87,6 +91,27 @@ with tempfile.TemporaryDirectory() as directory:
         env.pop('LARECOMP_INTEGRATED', None)
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
+        count += 1
+    # the recommended video settings: a file without a word about the picture is a first start (auto), one with it is asked
+    # (none); the note in the game stays shown
+    for lines, rec, saved in [([], 0, 'auto'), (['fullscreen = 0'], 0, 'auto'), (['fullscreen = 1'], 0, 'auto'),
+                              (['fullscreen = 0', 'resolution = 1x'], 1, 'none'),
+                              (['fps60 = 1'], 1, 'none'), (['video_recommended = none'], 1, 'none'),
+                              (['resolution = 1x', 'video_recommended = auto'], 0, 'auto'), (['video_recommended = done'], 2, 'done')]:
+        for note in (0, 1):
+            ini = directory / 'test.ini'
+            ini.write_text('\n'.join(lines + ['video_recommended_note = 1'] * note) + '\n')
+            subprocess.run([str(exe), 'video', str(rec), str(note)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True,
+                           capture_output=True)
+            text = ini.read_text()
+            assert f'video_recommended = {saved}\n' in text and text.count('video_recommended_note = 1\n') == note, (lines, note)
+            count += 1
+    # ... and what was taken for which display (video_recommended_for) comes back as it was, a damaged line doesn't
+    for line, kept in [('1920x1080 0x0 0 100 60 High', True), ('3840x2160 1920x1080 4 67 165 Ultra 5', True), ('1920x1080', False), ('?', False)]:
+        ini.write_text(f'fullscreen = 1\nfullscreen_from_play = 1\nvideo_recommended = done\nvideo_recommended_for = {line}\n')
+        subprocess.run([str(exe), 'video', '2', '0'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+        text = ini.read_text()
+        assert (f'video_recommended_for = {line}\n' in text) == kept == ('video_recommended_for' in text) and 'fullscreen = 1\nfullscreen_from_play = 1\n' in text, line
         count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'

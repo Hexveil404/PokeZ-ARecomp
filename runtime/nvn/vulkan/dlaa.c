@@ -210,7 +210,7 @@ bool vk_dlaa_wanted(void) {
         const char *e = getenv("LARECOMP_DLAA");
         // (the recommended video settings are about to be applied, at the first start, or asked about, on the start screen:
         // with the file there NGX says whether DLSS runs, and it runs at once then - device.c recommend_video. Not for
-        // --play, which never asks: NGX takes over a second of the start)
+        // --play, which only has F1's row and a note: NGX takes over a second of the start)
         extern int g_start_screen;  // (hle/warp.c)
         wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA || g_settings.upscaler == UPSCALE_DLSS ||
                                           ((g_settings.video_rec == VREC_AUTO || (g_settings.video_rec == VREC_ASK && g_start_screen)) &&

@@ -16,10 +16,7 @@ static double video_native(double *w, double *h) {
 // The 3D world is drawn smaller and rebuilt. In game by what runs: an upscaler that didn't start leaves it whole
 static bool upscaling_on(bool in_game) {
     if (in_game) return vk_taa_upscaling();
-    // (DLSS: running, or not started yet with its file there - it starts with the next game)
-    const bool dlss = g_settings.upscaler == UPSCALE_DLSS &&
-                      (vk_dlaa_available() || (!vk_dlaa_wanted() && vk_dlss_there() && nvidia_offered()));
-    return dlss || settings_temporal_upscaling();
+    return (g_settings.upscaler == UPSCALE_DLSS && video_dlss_runs(false)) || settings_temporal_upscaling();
 }
 #else
 static bool upscaling_on(bool) { return false; }
@@ -165,7 +162,8 @@ static void row_resolution(bool in_game, bool la) {
     (void)la;
     enum { N = 64 };
     struct Size { int w, h; } e[N];  // (0 x 0: Native)
-    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0;
+    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0, def = 0;
+    const bool deck = settings_deck_model() && g_video_rec.profile == VPROF_DECK;  // (on a bigger screen its default isn't Native)
     const bool known = settings_native(&nw, &nh);
     double ww = 0, wh = 0;  // Native as shown
     if (in_game) video_native(&ww, &wh);
@@ -174,6 +172,7 @@ static void row_resolution(bool in_game, bool la) {
     e[0] = {0, 0};
     for (int i = 0; i < ns; i++) {
         if (sizes[i][0] == g_settings.res_w && sizes[i][1] == g_settings.res_h) cur = n;
+        if (deck && sizes[i][0] == g_video_rec.out_w && sizes[i][1] == g_video_rec.out_h) def = n;
         e[n++] = {sizes[i][0], sizes[i][1]};
     }
     char lb[N][64];
@@ -184,7 +183,7 @@ static void row_resolution(bool in_game, bool la) {
         else snprintf(lb[i], sizeof lb[i], "%s", TR("Native", "Nativa"));
         names[i] = lb[i];
     }
-    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, 0,
+    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, def,
                    TR("The size of the finished picture. Native is your display's own, and the sharpest. Smaller sizes your "
                       "display reports are enlarged by the Scaling filter: faster and blurrier. Your display's mode isn't "
                       "changed.\nCPU: none. GPU: high.",
@@ -210,7 +209,7 @@ static void row_render_scale(bool in_game, bool la) {
     static const int steps[] = {50, 60, 67, 75, 90, 100, 125, 150, 175, 200};
     enum { NS = sizeof steps / sizeof *steps, N = NS + 1 };
     const int now = render_pct_now(in_game, g_settings.res_mode);
-    const bool own = g_default_res_mode != RES_MATCH;  // (a Deck on a bigger screen: its preset's)
+    const bool own = g_default_res_mode != RES_MATCH;  // (a default that isn't Native)
     const int dpct = render_pct_now(in_game, g_default_res_mode);
     // (a percentage no step has - 25 from before, an older file's N x - is listed while it is the one set)
     int pct[N], n = 0;
@@ -461,13 +460,14 @@ static void row_preset(bool in_game, bool la) {
     const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
                           "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
                           "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
-                          "resolution Native, Render scale 100% (720p for a Deck on a bigger screen), no upscaling, 60 FPS (30 before game version 2.0.2), V-Sync On, Anti-aliasing and "
-                          "Texture filtering.\n\n"
+                          "resolution Native (about 1280 x 720 for a Deck on a bigger screen), Render scale 100%, no upscaling, "
+                          "60 FPS (30 before game version 2.0.2), V-Sync On, Anti-aliasing and Texture filtering.\n\n"
                           "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
                           "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
                           "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
                           "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
-                          "Resolução de saída Nativa, a Escala de renderização em 100% (720p para um Deck em uma tela maior), sem upscaling, 60 FPS (30 antes da versão 2.0.2 do jogo), V-Sync ligado, Anti-aliasing e "
+                          "Resolução de saída Nativa (cerca de 1280 x 720 para um Deck em uma tela maior), a Escala de renderização em "
+                          "100%, sem upscaling, 60 FPS (30 antes da versão 2.0.2 do jogo), V-Sync ligado, Anti-aliasing e "
                           "Filtragem de texturas.\n\n"
                           "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
     if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;

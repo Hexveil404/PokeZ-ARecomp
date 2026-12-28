@@ -5,7 +5,8 @@
 //             upscaling, the upscaler's output), the 3D world's and Dynamic (0 / 1)
 //   run       reads the settings file, then commands: display <w> <h> [<w>x<h>...], aspect <ASPECT_*>, res <w> <h>,
 //             scale <percent>, upscale <UPSCALE_*> <TAA_*> <quality %> <dynamic>, known, sizes, ratios, draw, state, deck,
-//             recommend, save
+//             recommend, save, window <w> <h> (else the display), fixed <RES_*>, handheld <0 / 1>, norun (DLSS), stop,
+//             shown (what the recommended settings' window says is drawn now), same (the recommended picture is drawn)
 #include <assert.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,6 +24,7 @@ uint8_t g_main_build_id[8];
 int g_present_crop[4] = {0, 0, 1920, 1080};
 static bool s_handheld;
 bool am_handheld(void) { return s_handheld; }
+bool am_wants_handheld(void) { return s_handheld; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
 volatile uint32_t g_display_mhz;
@@ -66,6 +68,7 @@ static void run(void) {
             for (rest += at, dw = a, dh = b; n < MAX_DISPLAY_MODES && sscanf(rest, " %dx%d%n", &modes[n][0], &modes[n][1], &used) == 2; n++)
                 rest += used;
             settings_display(dw, dh, (const int (*)[2])modes, n);
+            settings_window(dw, dh);
         } else if (!strcmp(cmd, "aspect")) g_settings.aspect = a;
         else if (!strcmp(cmd, "res")) g_settings.res_w = a, g_settings.res_h = b;
         else if (!strcmp(cmd, "scale")) settings_render_set(a);
@@ -90,7 +93,14 @@ static void run(void) {
             g_settings.upscaler = upscaler, g_settings.taa = taa, g_settings.up_dynamic = dynamic;
             g_settings.taa_render = g_settings.dlss_render = share;
         }
-        else if (!strcmp(cmd, "window")) dw = a, dh = b;
+        else if (!strcmp(cmd, "window")) settings_window(dw = a, dh = b);
+        else if (!strcmp(cmd, "fixed")) g_settings.res_mode = a;
+        else if (!strcmp(cmd, "handheld")) s_handheld = a, g_present_crop[3] = a ? 720 : 1080;
+        else if (!strcmp(cmd, "shown")) {  // (ui/video_recommend.mm)
+            const VideoChoice c = settings_video_drawn(true, s_running, !s_stopped);
+            const VideoSize z = settings_video_size(c.size, c.up != VUP_OFF && c.share != 100, s_stopped);
+            printf("%.0f %.0f %.0f %.0f %d %d\n", z.w, z.h, z.w * c.share / 100, z.h * c.share / 100, z.pct, c.up);
+        } else if (!strcmp(cmd, "same")) printf("%d\n", settings_video_matches_recommended(true));
         else if (!strcmp(cmd, "list")) {  // (F1 > Output resolution in a window: the sizes for the picture drawn)
             int list[64][2];
             const int n = settings_res_sizes(dw, dh, list, 64);

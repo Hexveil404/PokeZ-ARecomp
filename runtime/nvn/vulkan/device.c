@@ -12,6 +12,7 @@
 #include "../../paths.h"
 #include "../../platform.h"
 #include "../../rt.h"  // (HEAP_MAX: lazy_heap_predicted)
+#include "../../game_addresses.h"
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "../rqueue.h"
@@ -2829,6 +2830,7 @@ static void recommend_video(void) {
     vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
     pc.nvidia = d0.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
     pc.dlss = vk_dlaa_available(), pc.dlss_file = vk_dlss_there();
+    pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
     settings_video_recommend(&pc);
 }
 

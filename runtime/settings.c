@@ -226,7 +226,9 @@ static int model_after(const char *name, const char *family) {
     return isdigit((unsigned char)*p) ? atoi(p) : 0;
 }
 
-static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const char *name) {
+// older: v0.1.34's list of cards. The longer one was never checked on game versions before 2.0.2, which lack the
+// patches that keep the game's pace between 30 and 60 FPS
+static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const char *name, bool older) {
     uint64_t gb = (vram + (512ull << 20)) >> 30;
     if (integrated || gb < 4) return VPROF_LIGHT;
     int m;
@@ -234,15 +236,19 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
         if ((m = model_after(name, "RTX "))) {
             int gen = m / 100, tier = m % 100;  // 3060 -> 30, 60
             if (gen >= 30 && tier >= 70 && gb >= 10) return VPROF_ULTRA;  // (RTX 3080 / 4070 / 5070 and up)
+            if (older) return gen >= 30 && tier >= 60 && gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;
             // (from the RTX 2060 and the 6 GB laptop RTX 3050 on; the 3050 Ti Laptop held 60 with 4 GB. The 4 GB 2050 and
             // 3050 are slower and in no log)
             if (gen >= 20 && (gb >= 6 || (m == 3050 && strstr(name, "3050 Ti")))) return VPROF_HIGH;
             return VPROF_MEDIUM;
         }
+        if (older && model_after(name, "GTX ")) return VPROF_MEDIUM;
         if ((m = model_after(name, "GTX ")))  // (GTX 1660 and up; the 1070 and 1080 are no slower. Not the 1650 or 1060)
             return gb >= 6 && (m >= 1660 || (m >= 1070 && m < 1600)) ? VPROF_HIGH : VPROF_MEDIUM;
     } else if (vendor == 0x1002) {  // AMD
         if ((m = model_after(name, "RX "))) {
+            if (older) return m < 6000 ? VPROF_MEDIUM : m % 1000 >= 700 && gb >= 10 ? VPROF_ULTRA
+                              : m % 1000 >= 600 && gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;
             int tier = m >= 9000 ? m % 100 * 10 : m % 1000;  // 6700 -> 700, 9070 -> 700
             if (m >= 6000 && tier >= 700 && gb >= 10) return VPROF_ULTRA;  // (RX 6700+, 7700+, 9070)
             if (m >= 5000 && tier >= 600 && gb >= 6) return VPROF_HIGH;    // (RX 5600 XT, as fast as the RTX 2060; 6600, 7600, 9060)
@@ -296,7 +302,7 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
 
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     memset(r, 0, sizeof *r);
-    int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "");
+    int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "", pc->game == -1);  // (not known yet: as 2.0.2)
     if (pc->threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 FPS needs the game code's speed)
     if (pc->threads < 6 || pc->ram_gb < 12) p = VPROF_LIGHT;
     else if (pc->ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
@@ -324,6 +330,9 @@ static const char *up_name(int up) {
     return up >= 0 && up <= VUP_XESS ? n[up] : "?";
 }
 
+static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
+static char g_pc_gpu[sizeof g_video_rec.gpu];
+
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
@@ -340,6 +349,8 @@ void settings_video_recommend(const VideoPc *gpu) {
     }
     VideoRec *r = &g_video_rec;
     settings_video_pick(&pc, r);
+    g_pc = pc, g_pc.gpu = g_pc_gpu;
+    snprintf(g_pc_gpu, sizeof g_pc_gpu, "%s", r->gpu);
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): resolution "
         "%s, upscaling %s %d%%, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
@@ -349,13 +360,39 @@ void settings_video_recommend(const VideoPc *gpu) {
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
         settings_video_apply_recommended();
         g_settings.video_rec = VREC_DONE;
+        g_settings.video_wait = !pc.game;
         settings_save();
     }
+    if (g_settings.video_wait && pc.game) settings_video_game(pc.game == 1);  // (known since before this start's device)
 }
 
 void settings_video_game(bool any_rate) {
+    const bool set = g_pc.gpu != NULL, wait = set && g_settings.video_wait;
+    bool back = false;
+    // (a first start before the version was known got 2.0.2's values: an older version puts v0.1.34's in their place,
+    // unless the player has changed them since)
+    if (wait && !any_rate) {
+        VideoPc pc = g_pc;
+        pc.game = 1;
+        settings_video_pick(&pc, &g_video_rec);
+        back = settings_video_matches_recommended(true);
+        g_pc.game = 1;  // (g_video_rec holds that pick now)
+    }
+    if (set && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
     const int fps = g_video_rec.fps_any;
     g_video_rec.fps = any_rate ? fps : fps >= 60 ? 60 : 30;
+    if (wait) {
+        if (back) {
+            const VideoRec *r = &g_video_rec;
+            VideoRec had;  // (2.0.2's: a picture size of its upscaling that the older values don't set goes too)
+            VideoPc pc = g_pc;
+            pc.game = 1, settings_video_pick(&pc, &had);
+            if (r->share >= 100 && had.share < 100 && g_settings.out_mode == had.size) g_settings.out_mode = RES_MATCH;
+            settings_video_apply_recommended();
+        }
+        g_settings.video_wait = false;
+        settings_save();
+    }
 }
 
 void settings_video_apply_recommended(void) {
@@ -573,6 +610,7 @@ void settings_load(void) {
         else if (!strcmp(key, "tracker_filters")) g_settings.tracker_filters = atoi(val);
         else if (!strcmp(key, "menu_tip_seen")) g_settings.menu_tip_seen = atoi(val) != 0, tip_key = true;
         else if (!strcmp(key, "aspect_asked")) g_settings.aspect_asked = atoi(val) != 0, aspect_key = true;
+        else if (!strcmp(key, "video_recommended_wait")) g_settings.video_wait = atoi(val) != 0;
         else if (!strcmp(key, "video_recommended"))
             g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
@@ -740,6 +778,7 @@ void settings_save(void) {
     fprintf(f, "tracker = %d\n", g_settings.tracker);
     if (g_settings.tracker_filters >= 0) fprintf(f, "tracker_filters = %d\n", g_settings.tracker_filters);
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
+    if (g_settings.video_wait) fprintf(f, "video_recommended_wait = 1\n");
     fprintf(f, "video_recommended = %s\n",
             g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);

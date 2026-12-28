@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "game_addresses.h"
 #include "nvn/output_scale.h"
 #include "settings.h"
 
@@ -15,6 +16,7 @@ int SDL_GetNumLogicalCPUCores(void) { return 16; }
 int SDL_GetSystemRAM(void) { return 32768; }
 const char *rt_settings_path(void) { return getenv("LARECOMP_SETTINGS"); }
 bool g_za_frame_hook = true;
+uint8_t g_main_build_id[8];
 int g_present_crop[4] = {0, 0, 1920, 1080};
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
@@ -36,7 +38,15 @@ static void drawn(int w, int h) {
     printf("|%.0f|%.0f", 1920 * o.sx * share(), 1080 * o.sy * share());
 }
 
+static int test_game(void) { const char *e = getenv("TEST_GAME"); return e ? atoi(e) : 1; }  // (VideoPc.game)
+
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "build")) {  // build <the main module's build id, 16 hex digits>
+        unsigned long long id = strtoull(argv[2], NULL, 16);
+        for (int i = 0; i < 8; i++) g_main_build_id[i] = (uint8_t)(id >> (56 - 8 * i));
+        printf("%d\n", game_is_202());
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "pick")) {
         char line[256], gpu[96];
         while (fgets(line, sizeof line, stdin)) {
@@ -44,6 +54,7 @@ int main(int argc, char **argv) {
             int igpu, mb, nvidia, dlss, file;
             assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
                           &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file) == 12);
+            pc.game = test_game();
             pc.integrated = igpu, pc.vram = (uint64_t)mb << 20, pc.nvidia = nvidia, pc.dlss = dlss, pc.dlss_file = file;
             VideoRec *r = &g_video_rec;
             settings_video_pick(&pc, r);
@@ -75,10 +86,13 @@ int main(int argc, char **argv) {
     }
     assert(argc == 7 && !strcmp(argv[1], "start"));
     settings_load();
-    const VideoPc pc = {.vendor = 0x10de, .gpu = "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
+    const char *gpu = getenv("TEST_GPU");
+    const VideoPc pc = {.vendor = 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
                         .dlss = atoi(argv[3]) != 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
     settings_video_recommend(&pc);
-    settings_video_game(atoi(argv[2]) != 0);
+    // (changed by the player before the version was known)
+    if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75;
+    if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
     printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec, settings_video_matches_recommended(atoi(argv[2]) != 0));
     if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")
         settings_video_apply_recommended();

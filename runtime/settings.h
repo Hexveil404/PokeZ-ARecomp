@@ -136,6 +136,7 @@ typedef struct {
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     int video_rec;       // VREC_*: the recommended video settings (settings_video_recommend) - applied, to apply, to offer
+    bool video_wait;     // ... applied before the game version was known (settings_video_game)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
@@ -243,6 +244,7 @@ typedef struct {         // the PC, as the rules see it
     bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
     bool dlss;           // DLSS runs here right now
     bool dlss_file;      // NVIDIA's file for it is there
+    int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
 } VideoPc;
 typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
                                                            // percent (100: Native AA) and Frame limit

@@ -20,6 +20,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <d3d12.h>
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,6 +64,7 @@ typedef void (*XLog)(const char *msg, int level);  // (level: 0 debug, 1 info, 2
     F(VKInit, (XContext *, const XInit *)) \
     F(VKExecute, (XContext *, VkCommandBuffer, const XExec *)) \
     F(GetProperties, (XContext *, const X2 *, XProps *)) \
+    F(GetOptimalInputResolution, (XContext *, const X2 *, int, X2 *, X2 *, X2 *)) \
     F(SetLoggingCallback, (XContext *, int, XLog)) \
     F(IsOptimalDriver, (XContext *)) \
     F(DestroyContext, (XContext *))
@@ -171,6 +173,7 @@ static struct {
     uint64_t t0;           // (when the build began)
     uint32_t ow, oh;       // the output size it is set up for (0: not yet)
     int mode;              // ... and the mode (xess_modes)
+    X2 least;              // the smallest input it takes then, by the library's word (0: not known)
     bool restart;          // the next frame starts the history again
     // the device (device.c)
     bool ready;    // made with the file there: what it is known to need is on where the GPU has it
@@ -493,6 +496,7 @@ static HRESULT d3d12_error(void) {
 
 // ================================================================== the context, on the thread that records
 int vk_xess_state(void) { return X.state; }
+double vk_xess_least_share(void) { return X.ow && X.least.x && X.least.y ? fmax((double)X.least.x / X.ow, (double)X.least.y / X.oh) : 0; }
 int vk_xess_why(int *code) { return *code = X.code, X.why; }
 void vk_xess_look_again(void) { InterlockedExchange(&X.look, 1); }
 
@@ -595,6 +599,11 @@ static bool set_up(uint32_t ow, uint32_t oh, int mode) {
     double ms = (plat_now_ns() - t0) / 1e6;
     if (r < 0) return abandon("setting it up", r);
     X.GetProperties(X.ctx, &out, &p);
+    // (the sizes this mode takes, asked of the library: they were others before its version 1.3)
+    X2 best = {0}, least = {0}, most = {0};
+    const XResult q = X.GetOptimalInputResolution(X.ctx, &out, xess_modes[mode].q, &best, &least, &most);
+    LOG("[xess] sizes for %ux%u, mode %d: best %ux%u, from %ux%u to %ux%u (%d)\n", ow, oh, xess_modes[mode].q, best.x, best.y, least.x, least.y, most.x, most.y, q);
+    X.least = q >= 0 ? least : (X2){0};
     LOG("[xess] set up for %ux%u, mode %d (%d.%d times) in %.1f ms (%d): takes %ux%u and more, %.0f + %.0f MB of buffers and images\n", ow, oh,
         xess_modes[mode].q, xess_modes[mode].tenths / 10, xess_modes[mode].tenths % 10, ms, r, xess_least(mode, ow), xess_least(mode, oh), p.buf / 1e6, p.tex / 1e6);
     X.ow = ow, X.oh = oh, X.mode = mode, X.restart = true;
@@ -627,7 +636,8 @@ bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f, int pct) {
     if (X.state != XESS_READY) return false;
     static bool said;
     if (GetCurrentThreadId() != X.thread && !said) said = true, LOG("[xess] called from thread %lu, not the one that made it\n", GetCurrentThreadId());
-    const int mode = xess_mode(pct, f->w, f->h, f->ow, f->oh);
+    // (Dynamic: one mode for all the sizes, the one that goes down to the lowest. Another would stop the GPU and start again)
+    const int mode = f->dynamic && xess_takes(xess_mode_of(pct), f->w, f->h, f->ow, f->oh) ? xess_mode_of(pct) : xess_mode(pct, f->w, f->h, f->ow, f->oh);
     if (mode < 0) {
         LOG("[xess] no mode takes %ux%u for %ux%u\n", f->w, f->h, f->ow, f->oh);
         return frame_failed("a frame of a size it doesn't take", 0);
@@ -667,6 +677,7 @@ void vk_xess_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_xess_features(VkPhysicalDevice phys, VkPhysicalDeviceFeatures2 *f, VkPhysicalDeviceVulkan13Features *f13) { (void)phys, (void)f, (void)f13; }
 void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const VkDeviceCreateInfo *ci) { (void)inst, (void)phys, (void)dev, (void)ci; }
 int vk_xess_state(void) { return XESS_FAILED; }
+double vk_xess_least_share(void) { return 0; }
 void vk_xess_frame(bool chosen) { (void)chosen; }
 void vk_xess_destroy(VkDevice dev) { (void)dev; }
 bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f, int pct) { (void)cmd, (void)f, (void)pct; return false; }

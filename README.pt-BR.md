@@ -59,7 +59,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - Resolução de saída: a da sua tela ou um tamanho menor que ela informa, e Escala de renderização de 50% a 200% dela
   (com upscaling: o que o upscaling entrega)
 - A Resolução dinâmica diminui o tamanho só até onde a sua placa de vídeo precisa para segurar o limite de FPS, até um
-  mínimo que você escolhe. Funciona sozinha e com DLSS e FSR, também com a geração de quadros
+  mínimo que você escolhe. Funciona sozinha e com DLSS, FSR e XeSS, também com a geração de quadros
 - V-Sync (Desligado / Ligado / Rápido, os que a sua placa de vídeo oferece); experimente Ligado se o fps parecer irregular
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz

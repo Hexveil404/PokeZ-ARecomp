@@ -61,7 +61,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Output resolution: your display's own or a smaller size it reports, and Render scale from 50% to 200% of it (with
   upscaling: what the upscaler puts out)
 - Dynamic resolution lowers the size only as far as your graphics card needs to hold the FPS limit, down to a minimum you
-  choose. It works on its own and with DLSS and FSR, also with frame generation
+  choose. It works on its own and with DLSS, FSR and XeSS, also with frame generation
 - V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of

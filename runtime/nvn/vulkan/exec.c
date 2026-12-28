@@ -4010,7 +4010,11 @@ double vk_taa_top_share(void) {
 // The least share of the output's width and height that the running upscaler takes
 double vk_taa_least_share(void) { return dlss_upscaling() ? vk_dlaa_least_share() : 1.0 / 3; }
 static int xess_pct(void) {  // its quality mode (xess_rules.h)
-    const int p = ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : g_settings.xess_render;
+    double ow, oh;
+    output_scale_size(&ow, &oh);
+    // (Dynamic: the mode whose range goes down to the lowest share. Another one for each size would stop the GPU each time)
+    const int p = vk_taa_dynamic() ? (int)(output_scale_lowest(oh, true, g_settings.dyn_lowest) * 100 + 1e-6)
+                : ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : g_settings.xess_render;
     return p < 33 ? 33 : p > 100 ? 100 : p;
 }
 // The scene's share of the resolution (device.c, each frame, for the next one's render scale): F1 > FSR 2 render
@@ -4044,7 +4048,9 @@ static float taa_share_wanted(void) {
         // (the output's size, as output_scale.c rounds it into the images'; handheld mode's part of them is rounded once more)
         double ow, oh;
         output_scale_size(&ow, &oh);
-        return xess_share(pct, (uint32_t)lround(ow), (uint32_t)lround(oh), mv_fx < 1 || mv_fy < 1);
+        const float least = xess_share(pct, (uint32_t)lround(ow), (uint32_t)lround(oh), mv_fx < 1 || mv_fy < 1);
+        if (!dynamic) return least;
+        return fminf(fmaxf((float)output_scale_up_share(), fmaxf(least, (float)vk_xess_least_share())), 1 - 2 / fmaxf((float)oh, 100));
     }
     if (dynamic) pct = 99;  // (never the whole: output_scale_up_share)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||

@@ -186,6 +186,12 @@ static XResult l_run(XContext *c, VkCommandBuffer cmd, const XExec *e) {
     return lib.frame_result;
 }
 static XResult l_props(XContext *c, const X2 *o, XProps *p) { (void)c, (void)o, (void)p; return 0; }
+static XResult l_sizes(XContext *c, const X2 *o, int q, X2 *best, X2 *least, X2 *most) {
+    (void)c;
+    for (int i = 0; i < XESS_MODES; i++) if (xess_modes[i].q == q) *best = *least = (X2){xess_least(i, o->x), xess_least(i, o->y)};
+    *most = *o;
+    return 0;
+}
 static XResult l_log(XContext *c, int l, XLog f) { (void)c, (void)l, (void)f; return 0; }
 static XResult l_driver(XContext *c) { (void)c; return 0; }
 static XResult l_destroy(XContext *c) { CHECK(c && !lib.broken && idles && waits, "let go in use, or a broken one: the library crashes in it"); idles = waits = 0, lib.destroys++; return 0; }
@@ -237,6 +243,7 @@ static FARPROC WINAPI t_proc(HMODULE m, LPCSTR name) {
 #define F(n, fn) if (m == (HMODULE)&f_xess && !strcmp(name, "xess" #n)) return lacks_function && !strcmp(name, lacks_function) ? NULL : (FARPROC)(void *)fn;
     F(GetVersion, l_version) F(VKGetRequiredInstanceExtensions, l_inst) F(VKGetRequiredDeviceExtensions, l_exts) F(VKGetRequiredDeviceFeatures, l_feats)
     F(VKCreateContext, l_create) F(VKBuildPipelines, l_build) F(GetPipelineBuildStatus, l_status) F(VKInit, l_init) F(VKExecute, l_run) F(GetProperties, l_props)
+    F(GetOptimalInputResolution, l_sizes)
     F(SetLoggingCallback, l_log) F(IsOptimalDriver, l_driver) F(DestroyContext, l_destroy)
 #undef F
     if (m == (HMODULE)&f_d3d12 && !strcmp(name, "D3D12SerializeRootSignature")) return (FARPROC)(void *)t_serialize;

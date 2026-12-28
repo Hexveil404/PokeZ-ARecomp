@@ -25,6 +25,7 @@ void vk_xess_device(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, const 
 
 // ---- on the thread that records
 enum { XESS_OFF, XESS_BUILDING, XESS_READY, XESS_FAILED };
+double vk_xess_least_share(void);  // the least share of the output's width and height it takes as it is set up (0: not known)
 int vk_xess_state(void);  // XESS_*. BUILDING: its shaders are compiled in the background; FAILED: until the settings change
 // Once a frame: while it is chosen, loads the library, makes its context and has its shaders built
 void vk_xess_frame(bool chosen);

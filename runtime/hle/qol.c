@@ -221,7 +221,7 @@ static bool apply_tilt(int removed) {  // false: not set up yet (or not the name
 // LARECOMP_SETTING_AT="frame:key=value,..." (test): flip an in-game menu toggle at that presented frame, as the menu
 // would (move_360, blur_removal, dpad_move: 0 / 1; Cosmetics colour rows: a palette name or #RRGGBB - tunic, hearts,
 // hair, shield, skin, leaves, grass, sand; enemy_colours: 0 / 1 / 2; screen_filter: 0-3; Upscaling mode:
-// temporal_aa_render, dlss_render: percent, upscaling_dynamic: 0 / 1).
+// temporal_aa_render, dlss_render, xess_render: percent, upscaling_dynamic: 0 / 1).
 void setting_at_tick(void) {
     static const char *spec;
     static int init;
@@ -240,7 +240,8 @@ void setting_at_tick(void) {
         int v = atoi(val);
         if (!strcmp(key, "screen_filter")) { g_settings.screen_filter = v; LOG("[qol] test: f%llu %s = %d\n", (unsigned long long)now, key, v); }
         if (!strcmp(key, "enemy_colours")) { g_settings.enemy_colours = v; LOG("[qol] test: f%llu %s = %d\n", (unsigned long long)now, key, v); }
-        int *q = !strcmp(key, "temporal_aa_render") ? &g_settings.taa_render : !strcmp(key, "dlss_render") ? &g_settings.dlss_render : NULL;
+        int *q = !strcmp(key, "temporal_aa_render") ? &g_settings.taa_render : !strcmp(key, "dlss_render") ? &g_settings.dlss_render :
+                 !strcmp(key, "xess_render") ? &g_settings.xess_render : NULL;
         if (q) { *q = v; LOG("[qol] test: f%llu %s = %d\n", (unsigned long long)now, key, v); }
         bool *b = !strcmp(key, "upscaling_dynamic") ? &g_settings.up_dynamic : !strcmp(key, "move_360") ? &g_settings.move_360 : !strcmp(key, "blur_removal") ? &g_settings.blur_removal :
                   !strcmp(key, "dpad_move") ? &g_settings.dpad_move : NULL;

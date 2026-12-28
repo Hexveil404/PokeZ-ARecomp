@@ -161,7 +161,7 @@ typedef struct {
     bool heap_probe;      // one import tried at the start, lazy chunks if it runs out of memory (exec.c whole_import_probe_oom)
     // on by default on integrated GPUs only (device.c; LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL /
     // LARECOMP_NO_FRAME_CLEAR =0 / =1 override):
-    bool lean_usage;      // colour images list their view formats instead of a bare MUTABLE_FORMAT (textures.c create_image)
+    bool lean_usage;      // (on AMD's cards too) colour images list their view formats instead of a bare MUTABLE_FORMAT (textures.c create_image)
     bool smaa_stencil;    // SMAA's weights pass only where the edge pass found edges (exec.c post_process)
     bool no_frame_clear;  // scene targets not cleared at their first use in each frame (textures.c renderer_texture_frame_fresh)
     // window

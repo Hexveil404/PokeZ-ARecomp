@@ -1003,7 +1003,8 @@ static void row_aspect(bool in_game, bool la) {
     }
 }
 
-static void rows_view(bool in_game, bool la) {
+static void row_field_of_view(bool in_game, bool la) {
+    (void)in_game;
     if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
         ImGui::BeginDisabled(widescreen_no_camera());
         opt_int(TR("Field of view", "Campo de visão"), &g_settings.fov, 60, 110, 2, FOV_GAME, "%d°",
@@ -1016,6 +1017,11 @@ static void rows_view(bool in_game, bool la) {
         if (widescreen_no_camera())
             opt_note(TR("Not available with this version of the game.", "Não disponível com esta versão do jogo."));
     }
+}
+
+// (right after Aspect ratio: it has no effect while the picture is 16:9)
+static void row_hud_position(bool in_game, bool la) {
+    (void)in_game;
     if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
     if (!la) {  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
         opt_int(TR("HUD position", "Posição do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
@@ -1813,6 +1819,7 @@ static void page_display(bool in_game, bool la) {
     row_fullscreen(in_game, la);
     row_resolution(in_game, la);
     row_aspect(in_game, la);
+    row_hud_position(in_game, la);
     row_vsync(in_game, la);
     row_render_scale(in_game, la);
     rows_upscaling(in_game, la);
@@ -1823,7 +1830,7 @@ static void page_display(bool in_game, bool la) {
     rows_old_frame_rate(in_game, la);
     rows_dynamic(in_game, la);
     rows_hdr(in_game, la);
-    rows_view(in_game, la);
+    row_field_of_view(in_game, la);
     row_show_fps(in_game, la);
 }
 static void page_graphics(bool in_game, bool la) {

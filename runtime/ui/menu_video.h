@@ -1,5 +1,5 @@
 // The rows of F1 > Display and Graphics that stand for several settings (part of menu.mm): Resolution, Upscaling with
-// its Quality, View distance and the graphics preset. They write the settings that were there before - larecomp.ini keeps
+// its Quality, Render scale, View distance and the graphics preset. They write the settings that were there before - larecomp.ini keeps
 // its keys and their meaning -, so a value from it that no row has is shown as Custom, or as the nearest.
 
 // The picture's shape and its size on this display: the largest box of that shape in the window
@@ -13,85 +13,267 @@ static double video_native(double *w, double *h) {
 }
 
 #ifndef __APPLE__
-// The 3D world is drawn smaller and rebuilt: Resolution is the size it is rebuilt at (out_mode). In game by what runs, as
-// output_scale.c picks between the two settings: an upscaler that didn't start leaves res_mode in charge.
+// The 3D world is drawn smaller and rebuilt. In game by what runs: an upscaler that didn't start leaves it whole
 static bool upscaling_on(bool in_game) {
     if (in_game) return vk_taa_upscaling();
-    return g_settings.upscaler == UPSCALE_DLSS ||
-           (g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA && (g_settings.taa == TAA_XESS ? g_settings.xess_render : g_settings.taa_render) < 100);
+    // (DLSS: running, or not started yet with its file there - it starts with the next game)
+    const bool dlss = g_settings.upscaler == UPSCALE_DLSS &&
+                      (vk_dlaa_available() || (!vk_dlaa_wanted() && vk_dlss_there() && nvidia_offered()));
+    return dlss || settings_temporal_upscaling();
 }
 #else
 static bool upscaling_on(bool) { return false; }
 #endif
 
+// Output resolution's size, what Render scale is a share of. False: not known (the start screen's window isn't the game's,
+// and the display isn't known)
+static bool base_size(bool in_game, double *w, double *h) {
+    int bw = 0, bh = 0;
+    if (in_game) video_native(w, h);
+    else if (settings_native(&bw, &bh)) *w = bw, *h = bh;
+    else return false;
+    if (settings_res_box(*w, *h, &bw, &bh) && bh < *h) *w = bw, *h = bh;
+    return true;
+}
+
+// Render scale's percent as shown: an older file's N x the Switch's picture against Native
+static int render_pct_now(bool in_game, int mode) {
+    if (!(mode >= 1 && mode <= 8) && mode != RES_X15) return settings_render_pct(mode);
+    double w = 0, h = 0;
+    int bw = 0, bh = 0;
+    if (in_game) video_native(&w, &h);
+    else if (settings_native(&bw, &bh)) h = bh;
+    if (h <= 0) h = 1080;
+    return (int)lround(settings_fixed_lines(mode, upscaling_on(in_game), output_scale_handheld()) * 100 / h);
+}
+
+// What Render scale comes to: the upscaler's output, or without one what is drawn. In game as it really is (limits, fixed
+// sizes); False: not known
+static bool scaled_size(bool in_game, double *w, double *h) {
+    if (in_game) {
+        output_scale_size(w, h);
+        return *h > 0;
+    }
+    if (!base_size(false, w, h)) return false;
+    const int pct = render_pct_now(false, g_settings.res_mode);
+    *w = *w * pct / 100, *h = *h * pct / 100;
+    return true;
+}
+
+// Render scale's percent, or with upscaling the mode's share: where Dynamic resolution starts from
+static int dynamic_top(bool up) {
+    if (!up) return 100;
+    if (g_settings.upscaler == UPSCALE_DLSS) return g_settings.dlss_render;
+    if (g_settings.taa != TAA_XESS) return g_settings.taa_render;
+    double w = 0, h = 0;
+    output_scale_size(&w, &h);
+    return (int)lround(100 * xess_share(g_settings.xess_render, (uint32_t)lround(w), (uint32_t)lround(h), 0));
+}
+
+// Dynamic resolution, on or off, and the least it may go down to (nvn/output_scale.c)
+static void rows_dynamic(bool in_game, bool la) {
+    (void)la;
+    const bool up = upscaling_on(in_game);
+    bool on = g_settings.up_dynamic;
+    double w = 0, h = 0;
+    // (in percent of Render scale's size, as the controller takes Minimum resolution)
+    if (!scaled_size(in_game, &w, &h)) w = h = 0;
+    const int top = dynamic_top(up);
+    const double full = h > 0 ? h : 1080;
+    // the switch's own word: the frame rate it aims for, as the controller takes it (nvn/objects.c) from Frame limit as set
+    // now. No room: Minimum resolution as it works out isn't below where Dynamic starts from
+    const bool room = output_scale_lowest(full, up, g_settings.dyn_lowest) * 100 < top - 0.5;
+    const double hz = &g_display_any_mhz && g_display_any_mhz > 1000 ? g_display_any_mhz / 1000.0 : 0;
+    double fps = 0;
+    if (in_game) {
+        const uint64_t period = za_frame_period();  // (0: a game version whose own two rates pace it)
+        if (!period) fps = output_scale_dynamic_target_fps();
+        else if (!za_uncapped()) fps = 1e9 / (double)period;
+        else if (hz > 0) fps = fmin(hz, 1e9 / (double)period);
+    } else {
+        fps = g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
+#ifdef __APPLE__
+        if (fps >= 1000) fps = hz;
+#else
+        const double display = vk_display_hz();
+        const bool waits = vk_present_runs(false) == PM_FIFO;
+        if (display > 0 && (waits || fps >= 1000)) fps = fmin(fps, display);
+        else if (fps >= 1000) fps = 0;
+        const double made = vk_fg_game_rate(display, waits);
+        if (made > 0 && (fps <= 0 || fps > made)) fps = made;
+#endif
+    }
+    static char aim[64];
+    const char *value = nullptr;  // (plain "On": no number known)
+    if (!room) value = TR("On (no effect)", "Ligado (sem efeito)");
+    else if (fps > 0) snprintf(aim, sizeof aim, TR("On (%.0f FPS target)", "Ligado (alvo: %.0f FPS)"), fps), value = aim;
+    if (opt_toggle(TR("Dynamic resolution", "Resolução dinâmica"), &on, false,
+                   TR("Lowers the size the 3D world is drawn at while your graphics card can't keep up with the FPS it aims "
+                      "for, and raises it again when it can. It starts from Render scale, or with upscaling from Upscaling "
+                      "mode, and goes no lower than Minimum resolution.\nCPU: none. GPU: adjusts itself.",
+                      "Diminui o tamanho em que o mundo 3D é desenhado enquanto a sua placa de vídeo não alcança o FPS "
+                      "desejado, e o aumenta de novo quando dá. Parte da Escala de renderização, ou, com upscaling, do Modo do "
+                      "upscaling, e não desce além da Resolução mínima.\nCPU: nenhum. GPU: ajusta-se sozinha."), value)) {
+        // (never Render scale or Output resolution. DLAA can't change size: DLSS up to the whole meanwhile)
+        if (on && g_settings.upscaler != UPSCALE_DLSS && g_settings.taa == TAA_DLAA)
+            g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false, g_settings.dlss_render = 100, g_settings.taa = TAA_GAME;
+        if (!on && g_settings.upscaler == UPSCALE_DLSS && g_settings.dlss_render >= 100)
+            g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false, g_settings.taa = TAA_DLAA;
+        g_settings.up_dynamic = on;
+    }
+    if (on && !room)
+        opt_note(up ? TR("No room to adjust: choose a higher Upscaling mode.",
+                         "Sem margem para ajustar: escolha um Modo do upscaling mais alto.")
+                    : TR("No room to adjust: choose a higher Render scale.",
+                         "Sem margem para ajustar: escolha uma Escala de renderização maior."));
+    static const int all[] = {33, 35, 40, 45, 50, 55, 60, 65, 70, 75, 80, 85, 90, 95, 100};
+    enum { NA = sizeof all / sizeof *all, N = NA + 2 };
+    int pct[N], n = 1;
+    pct[0] = 0;  // (Auto)
+    for (int i = 0; i < NA; i++)
+        if (all[i] <= top) pct[n++] = all[i];
+    char lb[N][48];
+    const char *names[N];
+    int cur = 0;
+    for (int i = 0; i < n; i++) {
+        const double part = i ? fmin(pct[i], top) / 100.0 : fmin(output_scale_lowest(full, up, 0), top / 100.0);
+        const int shown = i ? pct[i] : (int)lround(part * 100);
+        const char *what = i ? "" : "Auto, ";
+        if (w > 0) snprintf(lb[i], sizeof lb[i], "%s%d%% (%.0f x %.0f)", what, shown, w * part, h * part);
+        else if (i) snprintf(lb[i], sizeof lb[i], "%d%%", shown);
+        else snprintf(lb[i], sizeof lb[i], "Auto");
+        names[i] = lb[i];
+        if (i && abs(pct[i] - g_settings.dyn_lowest) < abs(pct[cur] - g_settings.dyn_lowest)) cur = i;
+    }
+    if (!on) opt_disable_next();
+    if (opt_choice(TR("Minimum resolution", "Resolução mínima"), &cur, names, n, 0,
+                   TR("The least Dynamic resolution may draw, in percent of Render scale's width and height. Higher stays "
+                      "sharper, lower holds the frame rate in heavier places. Auto chooses for your display.\nCPU: none. GPU: high.",
+                      "O mínimo que a Resolução dinâmica pode desenhar, em porcentagem da largura e da altura da Escala de renderização. Mais "
+                      "alto fica mais nítido, mais baixo segura a taxa de quadros em lugares mais pesados. Auto escolhe para a "
+                      "sua tela.\nCPU: nenhum. GPU: alto."), false))
+        g_settings.dyn_lowest = pct[cur];
+#ifndef __APPLE__
+    const bool dlss = g_settings.upscaler == UPSCALE_DLSS;
+    if (on && up && dlss && in_game && g_settings.dyn_lowest && g_settings.dyn_lowest / 100.0 < vk_dlaa_least_share() - 0.005) {
+        static char note[200];
+        snprintf(note, sizeof note, TR("DLSS takes no less than %.0f%% while the resolution changes, so it stops there.",
+                                       "O DLSS não aceita menos de %.0f%% enquanto a resolução muda, então ele para aí."), vk_dlaa_least_share() * 100);
+        opt_note(note);
+    }
+#endif
+}
+
+// Output resolution: Native and the smaller sizes of this shape that the display reports (settings.c)
 static void row_resolution(bool in_game, bool la) {
     (void)la;
-    // (the display's own first, then smaller, Dynamic, and the fixed sizes: 1x to 4x of the game's own picture)
-    static const int all[] = {RES_MATCH, RES_Q75, RES_Q50, RES_Q25, RES_DYNAMIC, 1, RES_X15, 2, 3, 4};
-    static const int out[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};  // (what Upscaling can rebuild to: settings.h out_mode)
-    const bool up = upscaling_on(in_game);
-    const int *mode = up ? out : all, n = up ? 6 : 10;
-    int *set = up ? &g_settings.out_mode : &g_settings.res_mode;
-    double nw, nh;
-    const double shape = video_native(&nw, &nh);
-    const bool hand = output_scale_handheld();
-    char lb[10][64];
-    const char *names[10];
+    enum { N = 64 };
+    struct Size { int w, h; } e[N];  // (0 x 0: Native)
+    int sizes[62][2], ns = 0, nw = 0, nh = 0, n = 1, cur = 0;
+    const bool known = settings_native(&nw, &nh);
+    double ww = 0, wh = 0;  // Native as shown
+    if (in_game) video_native(&ww, &wh);
+    else if (known) ww = nw, wh = nh;
+    if (known) ns = settings_res_sizes((int)lround(ww), (int)lround(wh), sizes, 62);  // (in a window: what fits it)
+    e[0] = {0, 0};
+    for (int i = 0; i < ns; i++) {
+        if (sizes[i][0] == g_settings.res_w && sizes[i][1] == g_settings.res_h) cur = n;
+        e[n++] = {sizes[i][0], sizes[i][1]};
+    }
+    char lb[N][64];
+    const char *names[N];
+    for (int i = 0; i < n; i++) {
+        if (i) snprintf(lb[i], sizeof lb[i], "%d x %d", e[i].w, e[i].h);
+        else if (wh > 0) snprintf(lb[i], sizeof lb[i], "%s (%.0f x %.0f)", TR("Native", "Nativa"), ww, wh);
+        else snprintf(lb[i], sizeof lb[i], "%s", TR("Native", "Nativa"));
+        names[i] = lb[i];
+    }
+    if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, 0,
+                   TR("The size of the finished picture. Native is your display's own, and the sharpest. Smaller sizes your "
+                      "display reports are enlarged by the Scaling filter: faster and blurrier. Your display's mode isn't "
+                      "changed.\nCPU: none. GPU: high.",
+                      "O tamanho da imagem final. Nativa é a da sua tela, e a mais nítida. Tamanhos menores que a sua tela "
+                      "informa são ampliados pelo Filtro de ampliação: mais rápidos e mais borrados. O modo da sua tela não "
+                      "muda.\nCPU: nenhum. GPU: alto."), false)) {
+        // (an older file's N x is a size of its own, whatever this row says: the percent it comes to from here on)
+        settings_render_set(render_pct_now(in_game, g_settings.res_mode));
+        g_settings.res_w = e[cur].w, g_settings.res_h = e[cur].h;
+    }
+    if (g_settings.res_w && !cur) {
+        static char note[200];
+        snprintf(note, sizeof note, TR("No %d x %d for this window, display or shape: Native for now, your choice is kept.",
+                                       "Sem %d x %d nesta janela, tela ou formato: Nativa por enquanto, sua escolha fica guardada."),
+                 g_settings.res_w, g_settings.res_h);
+        opt_note(note);
+    }
+}
+
+// Render scale: Output resolution times this is what the upscaler puts out, or without one what is drawn
+static void row_render_scale(bool in_game, bool la) {
+    (void)la;
+    static const int steps[] = {50, 60, 67, 75, 90, 100, 125, 150, 175, 200};
+    enum { NS = sizeof steps / sizeof *steps, N = NS + 1 };
+    const int now = render_pct_now(in_game, g_settings.res_mode);
+    const bool own = g_default_res_mode != RES_MATCH;  // (a default that isn't Native)
+    const int dpct = render_pct_now(in_game, g_default_res_mode);
+    // (a percentage no step has - 25 from before, an older file's N x - is listed while it is the one set)
+    int pct[N], n = 0;
+    bool had = false;
+    for (int i = 0; i < NS; i++) {
+        if (!had && now <= steps[i]) { had = true; if (now < steps[i]) pct[n++] = now; }
+        pct[n++] = steps[i];
+    }
+    if (!had) pct[n++] = now;
+    // the size each comes to
+    double w = 0, h = 0, rw = 0, rh = 0;  // (rw x rh: the one set, as it really is)
+    if (!base_size(in_game, &w, &h)) w = h = 0;
+    if (!scaled_size(in_game, &rw, &rh)) rw = rh = 0;
+    char lb[N][64];
+    const char *names[N];
     int cur = 0, def = 0;
     for (int i = 0; i < n; i++) {
-        const int m = mode[i];
-        if (m == *set) cur = i;
-        if (!up && m == g_default_res_mode) def = i;
-        const int pct = m == RES_Q75 ? 75 : m == RES_Q50 ? 50 : m == RES_Q25 ? 25 : 100;
-        if (m == RES_DYNAMIC) snprintf(lb[i], sizeof lb[i], "%s", TR("Dynamic", "Dinâmica"));
-        else if (m == RES_MATCH || pct < 100) {
-            char what[32];
-            if (pct == 100) snprintf(what, sizeof what, "%s", TR("Native", "Nativa"));
-            else snprintf(what, sizeof what, "%d%%", pct);
-            if (in_game) snprintf(lb[i], sizeof lb[i], "%s (%.0f x %.0f)", what, nw * pct / 100, nh * pct / 100);
-            else snprintf(lb[i], sizeof lb[i], "%s", what);  // (the start screen's window isn't the game's)
-        } else if (!in_game) {  // (handheld or not and the shape are only known in the game)
-            snprintf(lb[i], sizeof lb[i], "%s", m == RES_X15 ? "1.5x" : m == 1 ? "1x" : m == 2 ? "2x" : m == 3 ? "3x" : "4x");
-        } else {  // (output_scale.c: N times 720 lines in handheld mode, else 1080; 1x is 720 on a GPU in the processor)
-            const double k = m == RES_X15 ? 1.5 : m, lines = hand || (m == 1 && g_gpu_integrated && !up) ? 720 : 1080;
-            snprintf(lb[i], sizeof lb[i], "%.0f x %.0f", lines * k * shape, lines * k);
-        }
+        if (pct[i] == now) cur = i;
+        if (pct[i] == (own ? dpct : 100)) def = i;
+        const double sw = i == cur && rw > 0 ? rw : w * pct[i] / 100, sh = i == cur && rw > 0 ? rh : h * pct[i] / 100;
+        if (w > 0) snprintf(lb[i], sizeof lb[i], "%d%% (%.0f x %.0f)", pct[i], sw, sh);
+        else snprintf(lb[i], sizeof lb[i], "%d%%", pct[i]);
         names[i] = lb[i];
     }
     char d[900];
     int k = snprintf(d, sizeof d, "%s",
-                     up ? TR("The size of the finished picture. Upscaling draws the 3D world smaller and rebuilds it at this "
-                             "size. Native is your display's own.",
-                             "O tamanho da imagem final. O Upscaling desenha o mundo 3D menor e o reconstrói neste "
-                             "tamanho. Nativa é a da sua tela.")
-                        : TR("The size the game is drawn at. Native is your display's own, and the sharpest choice for most. "
-                             "Smaller is faster and blurrier. Dynamic lowers it only when the game can't keep up. Sizes "
-                             "above your display's give smoother edges but cost much more.",
-                             "O tamanho em que o jogo é desenhado. Nativa é a da sua tela, e a mais nítida para a maioria. "
-                             "Menor é mais rápido e mais borrado. Dinâmica só a baixa quando o jogo não dá conta. Tamanhos "
-                             "acima do da sua tela deixam as bordas mais lisas, mas custam bem mais."));
+                     TR("How large the picture is against Output resolution, which it is then fitted to; with upscaling, what the "
+                        "upscaler puts out, and it multiplies with Upscaling mode. Above 100% is sharper, but costs FPS and a "
+                        "lot of video memory. Below 100% together with upscaling gets blurry quickly.",
+                        "O tamanho da imagem em relação à Resolução de saída, à qual ela é depois ajustada; com upscaling, o que "
+                        "o upscaling entrega, e ela se multiplica com o Modo do upscaling. Acima de 100% fica mais nítido, mas "
+                        "custa FPS e muita memória de vídeo. Abaixo de 100% junto com upscaling fica borrado rápido."));
     if (in_game) {
         float sx, sy;
         renderer_get_scale(&sx, &sy);
+        const bool hand = output_scale_handheld();
         k += snprintf(d + k, sizeof d - k, TR("\n\nThe 3D world is drawn at %.0f x %.0f now.", "\n\nO mundo 3D está sendo desenhado em %.0f x %.0f."),
                       (hand ? 1280 : 1920) * sx, (hand ? 720 : 1080) * sy);
     }
     snprintf(d + k, sizeof d - k, "\nCPU: %s. GPU: %s.", TR("none", "nenhum"), TR("high", "alto"));
-    if (opt_choice(TR("Resolution", "Resolução"), &cur, names, n, def, d, false)) {
-        *set = mode[cur];
-        if (!up) g_settings.res_auto = false;
+    if (opt_choice(TR("Render scale", "Escala de renderização"), &cur, names, n, def, d, false)) {
+        if (own && pct[cur] == dpct) g_settings.res_mode = g_default_res_mode, g_settings.res_auto = false;
+        else settings_render_set(pct[cur]);
     }
+}
+
+enum { U_OFF, U_FSR2, U_FSR3, U_FSR4, U_DLSS, U_XESS };
+// DLSS at its full size is DLAA: temporal_aa = dlaa with another upscaler (exec.c taa_kind), DLSS below that upscaler = dlss
+static int upscaling_now(void) {
+    return g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA ? U_DLSS
+         : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3 : g_settings.taa == TAA_FSR4 ? U_FSR4
+         : g_settings.taa == TAA_XESS ? U_XESS : U_OFF;
 }
 
 static void rows_upscaling(bool in_game, bool la) {
     (void)in_game;
 #ifndef __APPLE__
     if (la) return;
-    enum { U_OFF, U_FSR2, U_FSR3, U_FSR4, U_DLSS, U_XESS };
-    // DLSS at its full size is DLAA: temporal_aa = dlaa with another upscaler (exec.c taa_kind), DLSS below that upscaler = dlss
-    const int now = g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA ? U_DLSS
-                  : g_settings.taa == TAA_FSR2 ? U_FSR2 : g_settings.taa == TAA_FSR3 ? U_FSR3 : g_settings.taa == TAA_FSR4 ? U_FSR4
-                  : g_settings.taa == TAA_XESS ? U_XESS : U_OFF;
+    const int now = upscaling_now();
     const char *names[6];
     int kind[6], n = 0, cur = 0;
     auto add = [&](int k, const char *name) { if (k == now) cur = n; names[n] = name, kind[n++] = k; };
@@ -119,7 +301,7 @@ static void rows_upscaling(bool in_game, bool la) {
                       "smooths edges, so fences, leaves and thin lines stop flickering. The HUD stays sharp. FSR works on "
                       "every graphics card, and 3.1 leaves fewer trails behind moving things than 2. DLSS needs an NVIDIA "
                       "RTX card. " XESS_HELP("XeSS works on many newer cards of any brand and needs Intel's libxess.dll next to "
-                      "lasrecomp.exe. ") "Off: the game's own, simpler smoothing.\nChoose how small under Upscaling quality.",
+                      "lasrecomp.exe. ") "Off: the game's own, simpler smoothing.\nChoose how small under Upscaling mode.",
                       "Desenha o mundo 3D menor e reconstrói uma imagem nítida a partir de vários quadros, para mais FPS. "
                       "Também suaviza as bordas, então grades, folhas e linhas finas param de tremular. O HUD fica nítido. "
                       "O FSR funciona em qualquer placa de vídeo, e o 3.1 deixa menos rastros atrás de coisas em movimento "
@@ -139,9 +321,11 @@ static void rows_upscaling(bool in_game, bool la) {
     }
     const int k = kind[cur];
     const bool dlaa = g_settings.taa == TAA_DLAA && g_settings.upscaler != UPSCALE_DLSS;
-    if (k != U_OFF && ((k == U_DLSS && vk_dlaa_stopped()) || vk_taa_up_stopped()))
-        opt_note(TR("Stopped after an error (details in the log). Change its settings to start it again.",
-                    "Parou após um erro (detalhes no log). Mude as configurações dele para iniciar de novo."));
+    if (vk_taa_up_stopped())
+        opt_note(TR("Stopped after an error (details in the log): Render scale counts as 100% at most meanwhile. Change its "
+                    "settings to start it again.",
+                    "Parou após um erro (detalhes no log): enquanto isso, a Escala de renderização vale no máximo 100%. Mude as "
+                    "configurações dele para iniciar de novo."));
     else if (k == U_DLSS && !vk_dlaa_available()) dlss_note(dlaa);
 #ifdef _WIN32
     else if (k == U_FSR3) fsr3_note();
@@ -160,48 +344,49 @@ static void rows_upscaling(bool in_game, bool la) {
                     "fsr4-assets precisam estar ao lado do lasrecomp, e a GPU precisa ter suporte a cooperative matrix e "
                     "shader float8."));
 #endif
+#else
+    (void)la;
+#endif
+}
 
+// Upscaling mode: how small the 3D world is drawn against Render scale's size; grey while Upscaling is off
+static void row_upscaling_quality(bool in_game, bool la) {
+#ifndef __APPLE__
+    const int k = upscaling_now();
+    if (la) return;
+    const bool dlaa = g_settings.taa == TAA_DLAA && g_settings.upscaler != UPSCALE_DLSS;
     // The share of the Resolution it is drawn at (exec.c vk_taa_render_share), by AMD's, NVIDIA's and Intel's own names
     // (Intel's are one step off the others': what they call Quality, 1.5 times, is its Ultra Quality)
     static const int fsr_pct[] = {100, 67, 59, 50}, dlss_pct[] = {100, 67, 58, 50, 33};
     const char *mode[] = {TR("Native AA", "AA nativo"), TR("Quality", "Qualidade"), TR("Balanced", "Equilibrado"),
                           TR("Performance", "Desempenho"), TR("Ultra Performance", "Ultra desempenho")};
-    const char *xess_mode_names[XESS_MODES] = {mode[0], TR("Ultra Quality Plus", "Ultra qualidade Plus"), TR("Ultra Quality", "Ultra qualidade"),
+    const char *xess_mode_names[XESS_MODES] = {mode[0], TR("Ultra Quality Plus", "Ultra Quality Plus"), TR("Ultra Quality", "Ultra Quality"),
                                                mode[1], mode[2], mode[3], mode[4]};
     int xess_pct[XESS_MODES];
     for (int i = 0; i < XESS_MODES; i++) xess_pct[i] = xess_modes[i].pct;
     const bool xess = k == U_XESS;
     const char *const *name = xess ? xess_mode_names : mode;
     const int *pct = xess ? xess_pct : k == U_DLSS ? dlss_pct : fsr_pct, np = xess ? XESS_MODES : k == U_DLSS ? 5 : 4;
-    int share = xess ? g_settings.xess_render : k == U_DLSS ? (dlaa ? 100 : g_settings.dlss_render) : g_settings.taa_render, q = k == U_DLSS && !dlaa ? 1 : 0;
+    int share = xess ? g_settings.xess_render : k == U_DLSS ? (dlaa ? 100 : g_settings.dlss_render) : g_settings.taa_render, q = k == U_DLSS && !dlaa && share < 100 ? 1 : 0;
     for (int i = q; i < np; i++) if (abs(share - pct[i]) < abs(share - pct[q])) q = i;
     char lb[XESS_MODES][64];
     const char *qs[XESS_MODES];
+    double w = 0, h = 0;  // (Render scale's size; off: the saved mode without one)
+    if (k == U_OFF || !scaled_size(in_game, &w, &h)) w = h = 0;
     for (int i = 0; i < np; i++) {
-        double w = 0, h = 0;
-        output_scale_size(&w, &h);
-        // (the sizes are of the Resolution chosen for upscaling: only right while it runs)
-        const double part = xess ? xess_share(pct[i], (uint32_t)lround(w), (uint32_t)lround(h), 0) : pct[i] / 100.0;
-        if (i && w > 0 && vk_taa_upscaling()) snprintf(lb[i], sizeof lb[i], "%s (%.0f x %.0f)", name[i], w * part, h * part);
-        else if (i) snprintf(lb[i], sizeof lb[i], "%s (%d%%)", name[i], pct[i]);
-        else snprintf(lb[i], sizeof lb[i], "%s", name[i]);
+        const int p = i ? pct[i] : 100;  // (Native AA draws all of it)
+        const double part = !i ? 1 : xess ? xess_share(pct[i], (uint32_t)lround(w), (uint32_t)lround(h), 0) : pct[i] / 100.0;
+        if (w > 0) snprintf(lb[i], sizeof lb[i], "%s, %d%% (%.0f x %.0f)", name[i], p, w * part, h * part);
+        else snprintf(lb[i], sizeof lb[i], "%s, %d%%", name[i], p);
         qs[i] = lb[i];
     }
-    if (k == U_OFF) {  // (greyed out under Off, so that it is known to be there)
-        static const char *const none[] = {"-"};
-        int z = 0;
-        opt_disable_next();
-        opt_choice(TR("Upscaling quality", "Modo do upscaling"), &z, none, 1, 0,
-                   TR("How small the 3D world is drawn before Upscaling rebuilds it. Turn on Upscaling first.",
-                      "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ligue o Upscaling antes."));
-        return;
-    }
-    if (opt_choice(TR("Upscaling quality", "Modo do upscaling"), &q, qs, np, xess ? 3 : 1,
+    if (k == U_OFF) opt_disable_next();
+    if (opt_choice(TR("Upscaling mode", "Modo do upscaling"), &q, qs, np, xess ? 3 : 1,
                    xess ? TR("How small the 3D world is drawn before Upscaling rebuilds it. Ultra Quality Plus is the sharpest that "
                              "raises the FPS, Ultra Performance the fastest and blurriest. Intel's names are one step off: its "
                              "Quality draws as small as Balanced with FSR and DLSS. Native AA doesn't draw smaller: it only "
                              "smooths edges, and costs FPS.",
-                             "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ultra qualidade Plus é a "
+                             "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ultra Quality Plus é a "
                              "mais nítida que aumenta o FPS, Ultra desempenho a mais rápida e borrada. Os nomes da Intel ficam um "
                              "passo adiante: a Qualidade dela desenha tão pequeno quanto o Equilibrado do FSR e do DLSS. AA nativo "
                              "não desenha menor: só suaviza as bordas, e custa FPS.") :
@@ -215,7 +400,8 @@ static void rows_upscaling(bool in_game, bool la) {
         else if (k != U_DLSS) g_settings.taa_render = pct[q];
         else {
             g_settings.upscaler_auto = false;
-            if (q == 0) g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_DLAA;
+            if (q == 0 && g_settings.up_dynamic) g_settings.upscaler = UPSCALE_DLSS, g_settings.dlss_render = 100, g_settings.taa = TAA_GAME;
+            else if (q == 0) g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_DLAA;
             else {
                 if (g_settings.taa == TAA_DLAA) g_settings.taa = TAA_GAME;
                 g_settings.upscaler = UPSCALE_DLSS, g_settings.dlss_render = pct[q];
@@ -223,7 +409,7 @@ static void rows_upscaling(bool in_game, bool la) {
         }
     }
 #else
-    (void)la;
+    (void)in_game, (void)la;
 #endif
 }
 
@@ -295,9 +481,11 @@ static void preset_set(const VideoPreset *p) {
 }
 static void row_preset(bool in_game, bool la) {
     (void)in_game, (void)la;
-    enum { N = sizeof k_presets / sizeof *k_presets };
-    const char *names[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra",
-                           TR("Custom", "Personalizado")};
+    enum { NP = sizeof k_presets / sizeof *k_presets, DECK = 1, N = NP + 1 };  // (DECK: its place in the row)
+    const char *all[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra"};
+    // One more, after Original: the Steam Deck's (settings.c deck_values), all of them, the resolution and the frame limit
+    // too. On every PC, for other handhelds; only a Deck starts with it by itself.
+    const char *names[N + 1];
     const VideoPreset now = preset_now();
     int cur = N;
     for (int i = 0; i < N; i++) if (!memcmp(&now, &k_presets[i], sizeof now)) cur = i;

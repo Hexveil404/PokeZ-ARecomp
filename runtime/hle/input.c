@@ -1222,7 +1222,7 @@ static void fill_state(Cpu *c) {
       run_timer_tick();  // (run timer / LiveSplit: runtime/hle/run_timer.c)
       extern void pets_game_tick(Cpu *c);
       pets_game_tick(c); }
-    }
+    } else { extern void setting_at_tick(void); setting_at_tick(); }  // (LARECOMP_SETTING_AT; above it is a part of qol_tick)
     extern uint64_t g_watch_lo, g_watch_hi;
     if (id == 0 && !g_pad_obj) g_pad_obj = c->x[1] - 8;
     if (id == 0 && !g_watch_lo && getenv("LARECOMP_WATCH_PAD")) {

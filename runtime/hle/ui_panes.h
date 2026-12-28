@@ -9,15 +9,17 @@
 enum { UI_LEFT = 1, UI_RIGHT = 2, UI_BOTTOM = 4, UI_TOP = 8 };
 
 // The edges that a shade has to go on to, whatever its image: a panel of the screen's full height at one side (the main menu's,
-// the rank-up's, Mable's research), or a corner of a backdrop (the results after a Battle Zone's night), at least 3/4 of a
+// the rank-up's, Mable's research; also while it slides in from outside), or a corner of a backdrop (the results after a Battle Zone's night), at least 3/4 of a
 // half-screen each way. Titles and portraits that end at an edge are smaller. scale: the pane's, up and down; a panel has the
 // screen's height by itself, a logo or a map's zone only for a moment while it grows. taller: the window is taller than 16:9,
 // there is more of it above and below instead of at the sides.
 static int ui_panel(const float lo[2], const float hi[2], float scale, bool taller) {
-    int at = (fabsf(lo[0] + 1) < 0.01f ? UI_LEFT : 0) | (fabsf(hi[0] - 1) < 0.01f ? UI_RIGHT : 0);
     int up = (fabsf(lo[1] + 1) < 0.01f ? UI_BOTTOM : 0) | (fabsf(hi[1] - 1) < 0.01f ? UI_TOP : 0);
-    bool one_side = at == UI_LEFT || at == UI_RIGHT, corner = one_side && (up == UI_BOTTOM || up == UI_TOP);
-    if (up == (UI_BOTTOM | UI_TOP)) {
+    bool high = up == (UI_BOTTOM | UI_TOP);
+    int at = (high ? lo[0] < -0.99f && hi[0] > -0.99f : fabsf(lo[0] + 1) < 0.01f) ? UI_LEFT : 0;
+    if (high ? hi[0] > 0.99f && lo[0] < 0.99f : fabsf(hi[0] - 1) < 0.01f) at |= UI_RIGHT;
+    bool one_side = at == UI_LEFT || at == UI_RIGHT, corner = one_side && up && !high;
+    if (high) {
         if (hi[0] - lo[0] < 0.3f || fabsf(fabsf(scale) - 1) > 0.01f) return 0;
     } else if (!corner || hi[0] - lo[0] < 0.75f || hi[1] - lo[1] < 0.75f) return 0;
     return taller ? up : one_side ? at : 0;

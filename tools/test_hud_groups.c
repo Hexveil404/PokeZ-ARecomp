@@ -18,11 +18,17 @@ static void panels(void) {
     enum { L = UI_LEFT, R = UI_RIGHT, B = UI_BOTTOM, T = UI_TOP };
     static const struct { const char *name; float x0, y0, x1, y1; int wide, tall; float scale; } c[] = {
         {"the main menu's left shade", -960, -540, -168, 540, L, B | T, 1},
+        {"the same as it slides in", -1004.5f, -540, -212.5f, 540, L, B | T, 1},
+        {"and out", -978.3f, -540, -186.3f, 540, L, B | T, 1},
+        {"the donut shop's, sliding out", -1013.5f, -540, -155.4f, 540, L, B | T, 1},
+        {"a side panel at the right, sliding in", 212.5f, -540, 1004.5f, 540, R, B | T, 1},
+        {"one that waits outside", -1760, -540, -960, 540, 0, B | T, 1},
         {"the rank-up's panel", -969, -540, 172, 540, L, B | T, 1},
         {"Mable's research", -960, -539, 10, 541, L, B | T, 1},
         {"the results' corner shade", -962, 27, -120, 542, L, T, 1},
         {"a link battle's backdrop", -594, -58, 962, 542, R, T, 1},
         {"the other corner", -962, -542, 594, 58, L, B, 1},
+        {"a light across a corner", -1000, -544, 80, 242, 0, 0, 1},  // (the Pokédex's, the rank-up's letters: not cut off there)
         {"a full-height light in the middle", -192, -540, 108, 540, 0, B | T, 1},
         {"a menu's title", -960, 380, -420, 540, 0, 0, 1},          // (letters that end at two edges)
         {"a portrait", 380, -540, 960, -100, 0, 0, 1},              // (at two edges, but smaller)

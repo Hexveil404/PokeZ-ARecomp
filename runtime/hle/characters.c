@@ -1,4 +1,5 @@
-// Pokémon Z-A 2.0.2, F1 > Appear distance: which people and Pokémon are shown when there are more than the game shows.
+// Pokémon Z-A 2.0.2, F1 > People & Pokémon limit, People & Pokémon distance: how many people and Pokémon are shown at
+// once, and which when there are more.
 // It shows 20 at most, however many there are (54 in one street at 3x). Each frame it gives every character points,
 // orders them and takes them from the top (0xaf150; the points: 0xb11b0, called for the ones whose models are kept and
 // for the ones shown, twice each, with other weights for the last few places). Past 25 m its points don't know how far
@@ -9,8 +10,7 @@
 // priorities, another area) stay.
 // More of them, too: 20 shown, 22 (25 with a group's others) with their models kept become limits_wanted's numbers.
 // They are plain numbers of the object that chooses, read again each frame; the lists they fill grow by themselves, and
-// the step that thins out the animations by how many are shown stops counting at 25. The game's own come back with the
-// option. The models kept matter for the ones in view: that list prefers everybody within 30 m, behind the camera too.
+// the step that thins out the animations by how many are shown stops counting at 25. The game's own come back with 20. The models kept matter for the ones in view: that list prefers everybody within 30 m, behind the camera too.
 // And sooner: whoever was taken away isn't shown again for a second, so turning back to somebody showed an empty place
 // for up to 1.4 s. Whoever only had no place, is gone (not still fading out) and has the model there comes back as soon
 // as they are in view. Whoever another part of the game took away waits as before.
@@ -67,14 +67,13 @@ RT_ON_RESET(characters_reset) { g_points = g_places = g_remove = NULL; g_tried =
 #define AT(type, a) (*(type *)(uintptr_t)(a))
 extern int distances_appear(void);  // (runtime/hle/distances.c: what is played with now)
 static bool logging(void) { return ENV("LARECOMP_LOG_CHARACTERS") != NULL; }
-static bool choosing(void) { return distances_appear() > 100 && !ENV("LARECOMP_CHARACTERS_GAME"); }
+static bool choosing(void) { return (distances_appear() > 100 || g_settings.people_limit > 20) && !ENV("LARECOMP_CHARACTERS_GAME"); }
 
 static const Limits GAME_LIMITS = {20, 17, 22, 25};
 // (measured in a street with 54 of them, 720p: 30 cost 0.8 ms a frame and 40 1.7 ms, on two cores 0.9 and 2.7 ms)
-// A Steam Deck stays at 20: in a busy park 30 cost it 8 of 48 fps, its CPU being the limit there. The choice of who is
-// shown stays, and they still appear from farther away.
+// (a Steam Deck in a busy park: 30 cost it 8 of 48 fps, its CPU being the limit there)
 static Limits limits_wanted(void) {
-    int d = distances_appear(), n = !choosing() || settings_deck_model() ? 20 : d >= 300 ? 40 : d >= 200 ? 30 : 25;
+    int n = choosing() ? g_settings.people_limit : 20;
     if (choosing() && ENV("LARECOMP_CHARACTERS")) n = atoi(ENV("LARECOMP_CHARACTERS"));
     return n == 20 ? GAME_LIMITS : (Limits){n, n - 3, n + n * 3 / 4, n + n * 3 / 4 + 5};
 }

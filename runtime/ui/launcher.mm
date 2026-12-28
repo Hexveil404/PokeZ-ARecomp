@@ -1521,7 +1521,7 @@ extern "C" void launcher_drawdist_kick(void) {
                     g_drawdist_proc ? "being made (cache/drawdist.log)" : "zaprompts didn't start");
 }
 
-// F1 > Appear distance, Loading distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
+// F1 > People & Pokémon distance, Loading distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
 // about ten seconds) when one isn't the game's and none was made for this data and choice (cache/popin.src). Log:
 // cache/popin.log.
 static PlatProc g_popin_proc;

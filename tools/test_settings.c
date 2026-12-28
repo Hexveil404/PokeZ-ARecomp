@@ -13,6 +13,18 @@ static const VideoPc k_deck = {.game = 1,  // (2.0.2: the longer distances)
                                .w = 1280, .h = 800, .hz = 90};
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !strcmp(argv[1], "people")) {  // how many people and Pokémon are shown at once
+        settings_load();
+        assert(g_settings.people_limit == atoi(argv[2]));
+        settings_deck_enter();  // (the Steam Deck preset on any PC: 20)
+        assert(g_settings.people_limit == 20 && settings_deck_matches());
+        g_settings.people_limit = 25;
+        assert(!settings_deck_matches());
+        g_settings.people_limit = atoi(argv[2]);
+        settings_deck_leave();
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
         settings_load();
         assert(g_settings.upscaler_auto);
@@ -45,7 +57,7 @@ int main(int argc, char **argv) {
             assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && !g_settings.res_auto && g_settings.vsync == VSYNC_FAST && !g_settings.fps60);
             assert(g_settings.fullscreen && g_settings.fullscreen_wait);  // (from the first PLAY on)
             assert(g_settings.fps_target == (lcd ? 40 : 45));
-            assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
+            assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100 && g_settings.people_limit == 20);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)
             assert(settings_deck_matches());
         } else if (!strcmp(argv[2], "next")) {  // the next one: they are kept, and the player changes one

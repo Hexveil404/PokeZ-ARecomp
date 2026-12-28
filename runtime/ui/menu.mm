@@ -31,7 +31,7 @@ extern "C" int g_drawdist_pct;
 extern "C" bool detail_live(void);  // runtime/hle/detail.c: Full-detail models acts at once
 extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
-extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
+extern "C" void launcher_popin_kick(void);  // F1 > People & Pokémon distance, Loading distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;
 extern "C" int vk_soft_known(void);  // vulkan/exec.c: -1 this game's shader isn't one we know
@@ -1286,23 +1286,38 @@ static void rows_distance(bool in_game, bool la) {
                     if (wa == pcts[i]) ai = i;
                     if (wl == pcts[i]) li = i;
                 }
-                if (opt_choice(TR("Appear distance", "Distância de surgimento"), &ai, ds, 4, 0,
+                if (opt_choice(TR("People & Pokémon distance", "Distância de pessoas e Pokémon"), &ai, ds, 4, 0,
                                TR("How far away people and Pokémon appear, as a multiple of the original distance "
                                   "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
-                                  "keep the original distance. More are shown at once too: up to 25, 30 or 40 instead of "
-                                  "20 (not on a Steam Deck), the nearest first. Changes at once; turned down, whoever is "
-                                  "there stays until you walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
-                                  "in about ten seconds, and needs a game restart.\n"
+                                  "keep the original distance. How many are shown at once is People & Pokémon limit. "
+                                  "Changes at once; turned down, whoever is there stays until you walk away. Before game "
+                                  "version 2.0.2: made from your own game files in about ten seconds, and needs a game "
+                                  "restart.\n"
                                   "CPU: medium at 2x, high at 3x. GPU: low.",
                                   "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
                                   "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
-                                  "itens aleatórios ficam na distância original. Também aparecem mais ao mesmo tempo: "
-                                  "até 25, 30 ou 40 em vez de 20 (não no Steam Deck), os mais próximos primeiro. Muda na "
-                                  "hora; ao diminuir, quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
-                                  "20 ao mesmo tempo, feito a partir dos seus arquivos do jogo em cerca de dez "
-                                  "segundos, e precisa reiniciar o jogo.\n"
+                                  "itens aleatórios ficam na distância original. Quantos aparecem ao mesmo tempo é o "
+                                  "Limite de pessoas e Pokémon. Muda na hora; ao diminuir, quem já está lá fica até "
+                                  "você se afastar. Antes da versão 2.0.2 do jogo: feito a partir dos seus arquivos do "
+                                  "jogo em cerca de dez segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.appear_dist = pcts[ai];
+                {   // runtime/hle/characters.c
+                    static const int most[] = {20, 25, 30, 35, 40};
+                    const char *ms[] = {"20", "25", "30", "35", "40"};
+                    int mi = 0;
+                    for (int i = 1; i < 5; i++) if (g_settings.people_limit == most[i]) mi = i;
+                    if (in_game && !distances_live()) opt_disable_next();
+                    if (opt_choice(TR("People & Pokémon limit", "Limite de pessoas e Pokémon"), &mi, ms, 5, 0,
+                                   TR("How many people and Pokémon are shown at once in a busy place, the nearest first. The "
+                                      "game's own limit is 20. Changes at once. Needs game version 2.0.2.\n"
+                                      "CPU: medium at 30, high at 40. GPU: low.",
+                                      "Quantas pessoas e Pokémon aparecem ao mesmo tempo num lugar movimentado, os mais "
+                                      "próximos primeiro. O limite do próprio jogo é 20. Muda na hora. Precisa da versão "
+                                      "2.0.2 do jogo.\n"
+                                      "CPU: médio em 30, alto em 40. GPU: baixo.")))
+                        g_settings.people_limit = most[mi];
+                }
                 if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 4, 0,
                                TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
                                   "of the original distances (about 70 to 250 m). Higher means sharper buildings far away "

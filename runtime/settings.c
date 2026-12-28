@@ -77,7 +77,7 @@ Settings g_settings = {
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
     .smooth_anim = true,  // (Pokémon Z-A 2.0.2: distant characters animate every frame)
     .draw_dist = 100,  // (the game's own draw distances: #190's option off)
-    .appear_dist = 100, .load_dist = 100,
+    .appear_dist = 100, .load_dist = 100, .people_limit = 20,
     .dof = true, .bloom = true, .fov = FOV_GAME,
     .frame_dt = true,    // (Pokémon Z-A: the world step from a wall-clock accumulator - the same speed at any frame rate)
     .tex_hd = true,
@@ -790,7 +790,7 @@ void settings_load(void) {
     bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
-    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false;
+    bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false, people_key = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -817,7 +817,8 @@ void settings_load(void) {
         // (a Steam Deck's sets these too: deck_values)
         static const char *const deck_keys[] = {"present_mode", "frame_generation", "dynamic_res", "full_detail_models", "shadow_resolution",
             "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "indirect_light", "water_reflections",
-            "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance"};
+            "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
+            "people_limit"};
         for (size_t i = 0; i < sizeof deck_keys / sizeof *deck_keys; i++)
             if (!strcmp(key, deck_keys[i]) && settings_deck_model()) video_set = true;
         if (!strcmp(key, "aspect")) {  // ("unlocked": Auto's name before)
@@ -845,6 +846,7 @@ void settings_load(void) {
         else if (!strcmp(key, "draw_distance")) g_settings.draw_dist = atoi(val);
         else if (!strcmp(key, "appear_distance")) g_settings.appear_dist = atoi(val);
         else if (!strcmp(key, "loading_distance")) g_settings.load_dist = atoi(val);
+        else if (!strcmp(key, "people_limit")) g_settings.people_limit = atoi(val), people_key = true;
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
@@ -1024,6 +1026,9 @@ void settings_load(void) {
     for (int *p = &g_settings.appear_dist; p; p = p == &g_settings.appear_dist ? &g_settings.load_dist : NULL)
         if (*p != 150 && *p != 200 && *p != 300) *p = 100;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
+    // (a file from before it had its own option: as many as its appear_distance showed)
+    if (!people_key) g_settings.people_limit = g_settings.appear_dist == 300 ? 40 : g_settings.appear_dist == 200 ? 30 : g_settings.appear_dist == 150 ? 25 : 20;
+    if (g_settings.people_limit < 20 || g_settings.people_limit > 40 || g_settings.people_limit % 5) g_settings.people_limit = 20;
     const bool dlss = g_settings.upscaler == UPSCALE_DLSS, temporal = g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA;
     if (with[0] && !strcmp(with, word)) {  // this format: one size, one switch
         int w = 0, h = 0;
@@ -1100,6 +1105,7 @@ void settings_save(void) {
     fprintf(f, "full_detail_models = %d\n", g_settings.full_detail);
     fprintf(f, "draw_distance = %d\n", g_settings.draw_dist);
     fprintf(f, "appear_distance = %d\nloading_distance = %d\n", g_settings.appear_dist, g_settings.load_dist);
+    fprintf(f, "people_limit = %d\n", g_settings.people_limit);
     fprintf(f, "aniso16 = %d\n", g_settings.aniso16);
     fprintf(f, "depth_of_field = %d\nbloom = %d\nfield_of_view = %d\n", g_settings.dof, g_settings.bloom, g_settings.fov);
     fprintf(f, "hdr = %d\n", g_settings.hdr);
@@ -1345,6 +1351,7 @@ static void deck_values(Settings *s) {
     s->water_ssr = true, s->water_mode = 0, s->water_depth = s->water_caustics = true;
     // (longer distances were never checked before 2.0.2, where they go through changed game files)
     s->draw_dist = g_game_202 ? 150 : 100, s->appear_dist = g_game_202 ? 200 : 100, s->load_dist = 100;
+    s->people_limit = 20;  // (its CPU's limit in a crowd: characters.c)
 }
 static bool g_deck_have;  // (settings_deck_enter's; applied any other way they are the player's, nothing to put back)
 void settings_deck_apply(void) {

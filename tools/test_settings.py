@@ -1,6 +1,7 @@
 """Native settings regression checks; no game files or player settings are used."""
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import sys
@@ -63,6 +64,21 @@ with tempfile.TemporaryDirectory() as directory:
         for more in [{}, {'LARECOMP_VIDEO_PROFILE': 'steam deck'}] if mode == ['other-4k'] else [{}]:  # (also with the Deck's profile)
             subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck, **more), check=True, capture_output=True)
         count += 1
+    # how many people and Pokémon are shown at once: a file from before the option keeps what its distance brought, and that is
+    # what the Graphics presets with that distance set too
+    menu = (ROOT / 'runtime/ui/menu_video.h').read_text(encoding='utf-8')
+    presets = [[int(n) for n in row.split(',')] for row in re.findall(r'^    \{([\d, ]+)\},  //', menu[menu.index('k_presets[] = {'):], flags=re.M)[:4]]
+    assert [p[8] for p in presets] == [100, 100, 150, 200] and all(len(p) == 11 for p in presets), presets
+    for lines, people in [('', 20), ('volume = 1\n', 20), ('people_limit = 35\n', 35), ('appear_distance = 300\npeople_limit = 20\n', 20),
+                          ('people_limit = 40\nappear_distance = 100\n', 40), ('people_limit = 33\n', 20), ('people_limit = 45\n', 20),
+                          ('people_limit = 0\n', 20), ('people_limit = 33\nappear_distance = 200\n', 20), ('appear_distance = 300\n', 40),
+                          ('appear_distance = 250\n', 20), *((f'appear_distance = {p[8]}\n', p[10]) for p in presets)]:
+        for deck in '01':
+            ini = directory / 'test.ini'
+            ini.write_text(lines)
+            subprocess.run([str(exe), 'people', str(people)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck), check=True, capture_output=True)
+            assert f'\npeople_limit = {people}\n' in ini.read_text(), (lines, people, ini.read_text())
+            count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),

@@ -198,6 +198,8 @@ typedef struct {
                       // for pieces of the world to load, in percent (100: the game's; 150, 200, 300: load's only for Lumiose's
                       // buildings, the rest stops at 200): cache/popin,
                       // made as cache/drawdist is (tools/za/pop_in.py), from the next start. 2.0.2: at once, as above
+    int people_limit;  // Pokémon Z-A 2.0.2: how many people and Pokémon are shown at once (20: the game's; to 40 in steps of 5):
+                      // runtime/hle/characters.c
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts
                           // --content: runtime/ui/launcher.mm launcher_content_kick; layered by runtime/services/fs.c).

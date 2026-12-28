@@ -406,7 +406,7 @@ static void row_scaling_filter(bool in_game, bool la) {
         g_settings.upscaler = f ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 }
 
-// Draw, Appear and Loading distance as one (each on its own under Advanced)
+// Draw distance, People & Pokémon distance and Loading distance as one (each on its own under Advanced)
 static void view_distance_set(int pct) {
     g_settings.draw_dist = g_settings.appear_dist = g_settings.load_dist = pct;
     launcher_drawdist_kick(), launcher_popin_kick();
@@ -434,23 +434,24 @@ static void row_view_distance(bool in_game, bool la) {
 
 // What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Depth of field, Bloom and the
 // looks of taste (Vivid water, Sharpening) are the player's own: it leaves them alone.
-struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail; };
+struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail, people; };
 static const VideoPreset k_presets[] = {
-    {1, 0, 0, 0, 0, 0, 0, 0, 100, 0},  // Original: as on the Switch
-    {2, 0, 0, 1, 0, 1, 0, 0, 100, 0},  // Medium
-    {2, 1, 1, 2, 1, 1, 1, 0, 150, 0},  // High
-    {4, 1, 1, 3, 3, 1, 1, 1, 200, 1},  // Ultra
+    {1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 20},  // Original: as on the Switch
+    {2, 0, 0, 1, 0, 1, 0, 0, 100, 0, 20},  // Medium
+    {2, 1, 1, 2, 1, 1, 1, 0, 150, 0, 25},  // High
+    {4, 1, 1, 3, 3, 1, 1, 1, 200, 1, 30},  // Ultra
 };
 static VideoPreset preset_now(void) {
     return {g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res, g_settings.soft_shadows, g_settings.contact_shadows,
             g_settings.gtao, g_settings.ssgi, g_settings.water_ssr, g_settings.water_depth, g_settings.water_caustics, view_distance(),
-            g_settings.full_detail};
+            g_settings.full_detail, g_settings.people_limit};
 }
 static void preset_set(const VideoPreset *p) {
     const bool detail = g_settings.full_detail;
     g_settings.shadow_res = p->shadows, g_settings.soft_shadows = p->soft;
     g_settings.contact_shadows = p->contact, g_settings.gtao = p->ao, g_settings.ssgi = p->gi, g_settings.water_ssr = p->reflections;
     g_settings.water_depth = p->depth, g_settings.water_caustics = p->caustics, g_settings.full_detail = p->detail;
+    g_settings.people_limit = p->people;
     view_distance_set(p->view);
     if (g_settings.full_detail && !detail) launcher_maxlod_kick();
 }

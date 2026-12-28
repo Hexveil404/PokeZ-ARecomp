@@ -9754,14 +9754,15 @@ static void draw_(CmdRec *r, bool indexed) {
             bool tilted = za_pane && widescreen_ui_tilted((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
             bool picture = tilted || (za_pane && pr->fi->ntex && ui_picture(tex_wh[1][0][0], tex_wh[1][0][1], (const float *)(uintptr_t)st.ubuf[0][0].addr + 28));
             bool big = za_pane && !picture && wide >= 1.95f && wide <= 3.6f;
-            bool plain = za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && b - a >= 0.3f;
+            bool fill = za_pane && ui_fill(pr->fi->ntex, tex_wh[1][0][0], tex_wh[1][0][1]);
+            bool plain = fill && b - a >= 0.3f;
             bool at_l = (big && b_lo[0] <= -0.99f) || (plain && fabsf(b_lo[0] + 1) < 0.002f);
             bool at_r = (big && b_hi[0] >= 0.99f) || (plain && fabsf(b_hi[0] - 1) < 0.002f);
             // (the same up and down in a window taller than 16:9; y up)
             float s = fmaxf(b_lo[1], -1), t = fminf(b_hi[1], 1), high = b_hi[1] - b_lo[1];
             bool taller = pass_sx < pass_sy;
             bool tall = taller && big && high >= 1.95f;  // (the minimap's map is 2.7 or 9.4 high, but not that wide)
-            bool flat = taller && za_pane && (pr->fi->ntex == 0 || (tex_wh[1][0][0] <= 64 && tex_wh[1][0][1] <= 64)) && t - s >= 0.3f;
+            bool flat = taller && fill && t - s >= 0.3f;
             // (a band right across the screen, shaded by a narrow image: the backing of a battle's messages, 6x380, ended 40
             // pixels above a Steam Deck's lower edge; the map's header and its shadows. Wider images are pictures and letters)
             bool band = taller && za_pane && pr->fi->ntex <= 1 && b_lo[0] <= -0.99f && b_hi[0] >= 0.99f && wide <= 3.6f &&

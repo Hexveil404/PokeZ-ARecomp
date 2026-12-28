@@ -25,6 +25,11 @@ static int ui_panel(const float lo[2], const float hi[2], float scale, bool tall
     return taller ? up : one_side ? at : 0;
 }
 
+// A plain fill, which goes on to the window's edge where it ends at the screen's: without an image, or with one of 64 pixels or
+// less. Not with a second image: that is a shape cut out by a mask, like a zone on the minimap, which was pulled out to the
+// window's edge for a moment whenever its own edge came by the screen's.
+static bool ui_fill(int images, unsigned image_w, unsigned image_h) { return !images || (images == 1 && image_w <= 64 && image_h <= 64); }
+
 // Letters, lines and logos as wide as a backdrop, told by their image alone: a pane's own size changes while it grows, and the
 // layers of one logo have different sizes, but all of them need one answer. Such an image is a good deal wider than high, and not
 // of the screen's shape (within 2 %), as a backdrop's is; glows and shades have square images or small ones. laid: the rows at

@@ -50,6 +50,13 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
+// ---- plain fills (ui_panes.h)
+static void fills(void) {
+    if (!ui_fill(0, 0, 0) || !ui_fill(1, 16, 16) || !ui_fill(1, 64, 64)) printf("a plain fill isn't taken for one\n"), bad++;
+    // (a zone on the minimap and the map: a white image, a mask and a pattern; the strip beside a finished donut)
+    if (ui_fill(2, 16, 16) || ui_fill(3, 16, 16) || ui_fill(2, 48, 48)) printf("a masked shape is taken for a plain fill\n"), bad++;
+    if (ui_fill(1, 65, 16) || ui_fill(1, 288, 48)) printf("a picture is taken for a plain fill\n"), bad++;
+}
 // ---- letters and logos as wide as a backdrop (ui_panes.h), by their image and how often it lies on the pane
 static void pictures(void) {
     static const struct { const char *name; unsigned w, h; float across, down; bool picture; } c[] = {
@@ -301,6 +308,7 @@ static void run(const char *name, const Case *c, int n) {
 
 int main(void) {
     panels();
+    fills();
     pictures();
     windows();
     images();

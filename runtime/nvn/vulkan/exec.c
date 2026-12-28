@@ -3164,8 +3164,9 @@ static bool draw_writes_depth(void) {
     return false;
 }
 // Can a draw sample the depth image it is drawn against where it is, without a copy? Vulkan allows it as long as nothing in the
-// pass writes the image, the pass' end neither (storeOp NONE, Vulkan 1.3). Pokémon Z-A has two such places a frame, its decals
-// among them, and both copies are gone: 0.27 ms a frame on a Steam Deck OLED at 1280x800 (a busy street: 54.8 -> 55.2 fps).
+// pass writes the image, the pass' end neither (storeOp NONE, Vulkan 1.3). Pokémon Z-A has two or three such places a
+// frame, its decals among them. Without their copies: 0.27 ms a frame less on a Steam Deck OLED at 1280x800 (a busy street: 54.8 ->
+// 55.2 fps).
 // LARECOMP_VK_DEPTH_IN_PLACE=0: copied, as for draws that write it.
 // (Dozen: Direct3D 12 wants another view and another state for that)
 static bool depth_can_stay(void) {
@@ -4290,6 +4291,8 @@ static void resolve_feedback(Prog *pr) {
             if (t == st.rt.depth && depth_can_stay()) {
                 if (!pass_reads) st.rt_dirty = true;  // (a pass of its own, behind what was drawn into the image)
                 depth_in_place = true;
+                // (its last copy may be frames old by now: forgotten, or a draw that writes it too would read that one: self_write)
+                for (int k = 0; k < 8; k++) if (snap_tex[k] == t && !snap_ok[k]) snap_tex[k] = NULL;
                 continue;
             }
             bool have = false;

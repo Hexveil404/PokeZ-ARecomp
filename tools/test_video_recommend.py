@@ -115,13 +115,13 @@ PCS = [
     (RTX4070[:4] + (16, 8), FHD, RUNS, ('Light', '1600x900', OFF, 100, 30)),
     # a Steam Deck, by its model: its own settings, also with the RAM the graphics card leaves it
     (DECK, (1280, 800, 90), MESA, ('Steam Deck', '', OFF, 100, 45), OLED),
-    (DECK, (1280, 800, 60), MESA, ('Steam Deck', '', OFF, 100, 45), LCD),
+    (DECK, (1280, 800, 60), MESA, ('Steam Deck', '', OFF, 100, 40), LCD),
     (DECK[:5] + (11,), (1280, 800, 90), MESA, ('Steam Deck', '', OFF, 100, 45), OLED),
     # ... on a monitor or a TV a smaller Output resolution, not two to eight times the pixels of its own screen
     (DECK, (1920, 1080, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 45), OLED),
     (DECK, (1920, 1200, 60), MESA, ('Steam Deck', '1280x800', OFF, 100, 45), OLED),
     (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 45), OLED),
-    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 45), LCD),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1280x720', OFF, 100, 40), LCD),
     (DECK, (1440, 900, 60), MESA, ('Steam Deck', '1280x800', OFF, 100, 45), OLED),
     (DECK, (1366, 768, 60), MESA, ('Steam Deck', '', OFF, 100, 45), OLED),  # (hardly more than its own)
     (DECK, (0, 0, 0), MESA, ('Steam Deck', '1280x720', OFF, 100, 45), OLED),  # (not known: taken as 1920x1080)

@@ -553,7 +553,8 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     r->up = up, r->share = pct[q];
 }
 
-enum { DECK_FPS = 45 };  // the Steam Deck preset's frame limit, on both models: deck_values
+// The Steam Deck preset's frame limit (deck_values): 45, on the LCD model 40
+static int deck_rate(int deck) { return deck == DECK_LCD ? 40 : 45; }
 
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     memset(r, 0, sizeof *r);
@@ -569,7 +570,7 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     r->profile = p;
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
     rec_picture(pc, r);
-    r->fps_any = p == VPROF_DECK ? DECK_FPS : p == VPROF_LIGHT ? 30 : 60;
+    r->fps_any = p == VPROF_DECK ? deck_rate(pc->deck) : p == VPROF_LIGHT ? 30 : 60;
     r->hz = pc->hz;
     const int hz = frame_rate_own(pc->hz);
     if (room_above_60(pc) && hz > 60) {
@@ -1459,7 +1460,7 @@ bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 // depth and light patterns and the 1.5x Draw distance are in that; ambient occlusion costs the most of them. FSR's softer
 // picture gains nothing where the CPU is the limit. People and Pokémon appear from twice as far, no more of them at once than
 // the game's own 20 (hle/characters.c). The speed went up since: with a limit of 60 the slowest
-// seconds make 51 to 55 fps, so 45 (DECK_FPS) is the one it holds.
+// seconds make 51 to 55 fps, so 45 is the one it holds (the LCD model: 40, deck_rate).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
     const bool rec = g_video_rec.known && g_video_rec.profile == VPROF_DECK;  // (else Native: another PC's)
@@ -1467,7 +1468,7 @@ static void deck_values(Settings *s) {
     s->up_dynamic = s->game_drs = false;
     s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
-    s->fps60 = s->fps60_lock = false, s->fps_target = DECK_FPS;
+    s->fps60 = s->fps60_lock = false, s->fps_target = deck_rate(deck_kind());
     // (Fast, the default everywhere: On slows the game with the desktop)
     s->vsync = VSYNC_FAST, s->frame_generation = 0;
     s->aniso16 = true, s->full_detail = false;

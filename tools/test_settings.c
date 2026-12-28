@@ -39,12 +39,12 @@ int main(int argc, char **argv) {
         settings_load();
         const Settings was = g_settings;
         settings_video_recommend(&k_deck);
-        assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == 45);
+        assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == (lcd ? 40 : 45));
         if (!strcmp(argv[2], "first") || lcd) {  // the first start: its own settings, saved
             assert(g_settings.video_rec == VREC_DONE && settings_deck_matches() && settings_video_matches_recommended(true));
             assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && g_settings.res_auto && g_settings.vsync == VSYNC_FAST && !g_settings.fps60);
             assert(g_settings.fullscreen && g_settings.fullscreen_wait);  // (from the first PLAY on)
-            assert(g_settings.fps_target == 45);
+            assert(g_settings.fps_target == (lcd ? 40 : 45));
             assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)
             assert(settings_deck_matches());

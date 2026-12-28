@@ -243,6 +243,7 @@ static const char fg_pick_glsl[] =
     "layout(set = 0, binding = 5, rg16f) uniform writeonly image2D dst;\n"  // the vector that fits, in the picture's pixels, for each 2x2 of the search's
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // x: t; y: what leaving the game's own vector costs, 0: there is none; z: how well it must fit; w: the picture's pixels per pixel of the search
+    "    vec4 part;\n"  // how much of the motion's images is this frame's, x, y, and the last one's, z, w (Dynamic resolution: less than all)
     "} pc;\n"
     "vec2 inv;\n"
     "float t;\n"
@@ -274,8 +275,8 @@ static const char fg_pick_glsl[] =
     "vec2 first(vec2 p, out int has) {\n"
     "    vec2 size = vec2(textureSize(fa, 0));\n"
     "    if (pc.a.y > 0.0) {\n"
-    "        vec2 k = vec2(textureSize(motion, 0)) * inv;\n"
-    "        ivec2 hi = textureSize(motion, 0) - 1;\n"
+    "        vec2 k = pc.part.xy * inv;\n"
+    "        ivec2 hi = ivec2(pc.part.xy) - 1;\n"
     "        vec4 m = vec4(0.0), next = m;\n"
     "        for (int i = 0; i < 4; i++) m = next, next = texelFetch(motion, clamp(ivec2((p + (1.0 - t) * m.xy) * k), ivec2(0), hi), 0);\n"
     "        bool covered = next.z > m.z * 1.15 + 1e-5;\n"
@@ -331,14 +332,16 @@ static const char fg_carry_glsl[] =
     "layout(set = 0, binding = 5, r32ui) uniform uimage2D dst;\n"  // (cleared before)
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // x: t, y: the pixels from one that is looked at to the next
+    "    vec4 part;\n"  // how much of the motion's images is this frame's, x, y, and the last one's, z, w (Dynamic resolution: less than all)
     "} pc;\n"
     // (how many cells what the picture's edge cuts off is continued at most: with the camera turning fast a block in a corner
     // would fill the whole picture, one cell after the other)
     "const int FAR = 32;\n"
     "void main() {\n"
-    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), cells = imageSize(dst), hi = textureSize(motion, 0) - 1;\n"
-    "    if (any(greaterThanEqual(g, cells))) return;\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), hi = ivec2(pc.part.xy) - 1;\n"
     "    int e = int(pc.a.y);\n"
+    "    ivec2 cells = (hi + 8 * e) / (8 * e);\n"
+    "    if (any(greaterThanEqual(g, cells))) return;\n"
     "    vec2 k = (1.0 - pc.a.x) * vec2(hi + 1) / vec2(textureSize(fb, 0));\n"
     "    for (int b = 0; b < 4; b++) {\n"
     "        ivec2 blk = g * 2 + ivec2(b & 1, b >> 1), at = ivec2(0);\n"
@@ -366,11 +369,13 @@ static const char fg_near_glsl[] =
     "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"  // (always one for 8x8 pixels)
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // (as fg_carry's)
+    "    vec4 part;\n"
     "} pc;\n"
     "void main() {\n"
-    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), cells = textureSize(carry, 0), hi = textureSize(motion, 0) - 1;\n"
-    "    if (any(greaterThanEqual(g, imageSize(dst)))) return;\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), hi = ivec2(pc.part.xy) - 1;\n"
+    "    if (any(greaterThanEqual(g, (hi + 8) / 8))) return;\n"
     "    int e = int(pc.a.y);\n"
+    "    ivec2 cells = (hi + 8 * e) / (8 * e);\n"
     "    uint most = 0u;\n"
     "    for (int i = 0; i < 9; i++) most = max(most, texelFetch(carry, clamp(g / e + ivec2(i % 3 - 1, i / 3 - 1), ivec2(0), cells - 1), 0).r);\n"
     "    int blk = int(most & 0x1fffffu);\n"
@@ -395,6 +400,7 @@ static const char fg_synth_glsl[] =
     "layout(set = 0, binding = 5, rgba8) uniform writeonly image2D dst;\n"
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // (as fg_pick's; z below 0: there is no `before`)
+    "    vec4 part;\n"
     "} pc;\n"
     "vec2 inv;\n"
     "float t;\n"
@@ -426,22 +432,22 @@ static const char fg_synth_glsl[] =
     "vec4 m = vec4(0.0);\n"
     "bool none = false;\n"
     "vec4 game(vec2 p, vec2 v) {\n"  // the motion where a pixel at p goes to with v
-    "    return texelFetch(motion, clamp(ivec2((p + (1.0 - t) * v) * k), ivec2(0), textureSize(motion, 0) - 1), 0);\n"
+    "    return texelFetch(motion, clamp(ivec2((p + (1.0 - t) * v) * k), ivec2(0), ivec2(pc.part.xy) - 1), 0);\n"
     "}\n"
     "float was(vec2 p, vec2 v) {\n"  // how near the last picture was where it comes from
-    "    return texelFetch(before, clamp(ivec2((p - t * v) * k), ivec2(0), textureSize(before, 0) - 1), 0).z;\n"
+    "    return texelFetch(before, clamp(ivec2((p - t * v) * (pc.part.zw * inv)), ivec2(0), ivec2(pc.part.zw) - 1), 0).z;\n"
     "}\n"
     "bool nearer(float a, float b) { return a > b * 1.15 + 1e-5; }\n"
     "vec2 first(vec2 p, out int has) {\n"
     "    vec2 size = vec2(textureSize(fa, 0));\n"
     "    if (pc.a.y > 0.0) {\n"
-    "        k = vec2(textureSize(motion, 0)) * inv;\n"
+    "        k = pc.part.xy * inv;\n"
     "        vec4 next = m;\n"
     "        for (int i = 0; i < 4; i++) m = next, next = game(p, m.xy);\n"
     "        bool covered = nearer(next.z, m.z);\n"
     "        vec2 over = next.xy;\n"
     "        if (nearer(m.z, next.z)) over = m.xy, m = next, covered = true;\n"
-    "        vec4 c = texelFetch(near, clamp(ivec2(p * k / 8.0), ivec2(0), textureSize(near, 0) - 1), 0);\n"
+    "        vec4 c = texelFetch(near, clamp(ivec2(p * k / 8.0), ivec2(0), (ivec2(pc.part.xy) - 1) / 8), 0);\n"
     "        if (c.z > m.z * 1.02 && any(greaterThan(abs(c.xy - m.xy), vec2(1.0)))) {\n"
     "            vec4 n = game(p, c.xy), e = game(p, n.xy);\n"
     "            int in_ = where(p, e.xy);\n"
@@ -615,9 +621,10 @@ static const char fg_motion_glsl[] =
     "layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D dst;\n"
     "layout(push_constant) uniform Params {\n"
     "    vec4 a;\n"  // x, y: the picture's pixels per pixel of the vectors (x below 0: there is no `last`); z, w: the scene's jitter
+    "    vec4 part;\n"  // how much of the motion's images is this frame's, x, y, and the last one's, z, w (Dynamic resolution: less than all)
     "} pc;\n"
     "void main() {\n"
-    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), size = imageSize(dst);\n"
+    "    ivec2 g = ivec2(gl_GlobalInvocationID.xy), size = ivec2(pc.part.xy);\n"
     "    if (any(greaterThanEqual(g, size))) return;\n"
     "    ivec2 c = min(ivec2(vec2(g) + 0.5 + pc.a.zw), size - 1), at = c;\n"  // (what the picture shows here was drawn there)
     "    float near = texelFetch(depth, c, 0).r;\n"
@@ -627,6 +634,6 @@ static const char fg_motion_glsl[] =
     "        if (d > near) near = d, at = q;\n"
     "    }\n"
     "    vec2 v = texelFetch(mv, at, 0).xy, was = vec2(g) + 0.5 + v;\n"
-    "    bool hid = pc.a.x > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThan(was, vec2(size))) && texelFetch(last, ivec2(was), 0).z > near * 1.15 + 1e-5;\n"
+    "    bool hid = pc.a.x > 0.0 && all(greaterThanEqual(was, vec2(0.0))) && all(lessThan(was, vec2(size))) && texelFetch(last, ivec2(was * (pc.part.zw / pc.part.xy)), 0).z > near * 1.15 + 1e-5;\n"
     "    imageStore(dst, g, vec4(-v * abs(pc.a.xy), near, hid ? 1.0 : 0.0));\n"
     "}\n";

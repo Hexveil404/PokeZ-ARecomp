@@ -47,6 +47,12 @@ int main(int argc, char **argv) {
         assert(g_settings.upscaler == UPSCALE_SHARP);
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "video")) {  // the recommended video settings: apply or ask, and whether the note was shown
+        settings_load();
+        assert(g_settings.video_rec == atoi(argv[2]) && g_settings.video_note == atoi(argv[3]));
+        settings_save();
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "build")) {  // build <the main module's build id, 16 hex digits>
         unsigned long long id = strtoull(argv[2], NULL, 16);
         for (int i = 0; i < 8; i++) g_main_build_id[i] = (uint8_t)(id >> (56 - 8 * i));

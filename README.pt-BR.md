@@ -56,8 +56,11 @@ para *The Legend of Zelda: Link's Awakening*.
 
 **Desempenho**
 - Qualquer taxa de quadros de 30 fps (como no Switch) até sem limite, na velocidade normal do jogo (versão 2.0.2 do jogo; 30 ou 60 fps nas anteriores)
-- Resolução de 25% da tela até 4x (1x = 1080p), além de Dinâmica e Nativa
-- Opção de ritmo dos quadros (Suave / Padrão) para telas em que o fps parece irregular
+- Resolução de saída: a da sua tela ou um tamanho menor que ela informa, e Escala de renderização de 50% a 200% dela
+  (com upscaling: o que o upscaling entrega)
+- A Resolução dinâmica diminui o tamanho só até onde a sua placa de vídeo precisa para segurar o limite de FPS, até um
+  mínimo que você escolhe. Funciona sozinha e com DLSS e FSR, também com a geração de quadros
+- V-Sync (Desligado / Ligado / Rápido, os que a sua placa de vídeo oferece); experimente Ligado se o fps parecer irregular
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - Geração de quadros (2x, 3x, 4x): quadros gerados entre os do jogo, para um movimento mais suave em telas acima de 60 Hz
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
@@ -157,6 +160,12 @@ O `recomplauncher.json` existe só para o [RecompLauncher](https://github.com/el
 nossos lançamentos e atualizações; nada além disso é nosso. Antes de relatar um bug aqui, veja se ele também acontece
 abrindo o `lasrecomp.exe` direto, e anexe os logs dessa execução (`logs/`).
 
+Um launcher que entra direto no jogo pula a nossa tela inicial. As configurações de vídeo recomendadas para o seu PC só são
+usadas então se você ainda não escolheu nenhuma; **F1 > Tela > Configurações recomendadas** mostra as duas lado a lado e troca.
+Elas incluem a Tela cheia (F11 sai dela) e sempre deixam a Escala de renderização em 100%: o que uma placa mais lenta não
+consegue desenhar é poupado pelo Upscaling ou por uma Resolução de saída menor.
+Numa tela de outro tamanho depois, uma TV por exemplo, o que você deixou como recomendado muda para o que combina com ela.
+
 ### DLC Mega Dimension
 
 A DLC é suportada pelo caminho do **dump** (as pastas extraídas `exefs` / `romfs` não incluem ela); um `.nup` também pode ser usado:
@@ -232,16 +241,18 @@ GAME=1 JOBS=3 tools/za/build-linux.sh         # compila o código do jogo: cerca
 build/linux/x86_64/za/lasrecomp extracted --play
 ```
 
-Numa GPU integrada, baixe a **Resolução** no menu F1 para o jogo rodar mais liso. Mais detalhes, outras opções e
+Numa GPU integrada, baixe a **Escala de renderização** no menu F1 para o jogo rodar mais liso. Mais detalhes, outras opções e
 problemas conhecidos: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 
 ## Controles
 
-Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, resolução,
+Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, escala de renderização,
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
-Na primeira vez que abre, o ZA Recomp escolhe a resolução e o fps para o seu PC (pela placa de vídeo, CPU e RAM); quem
-vem de uma versão anterior recebe uma pergunta única na tela inicial. O **Limite de quadros** é
+Na primeira vez que abre, o ZA Recomp escolhe a escala de renderização, o upscaling e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
+vem de uma versão anterior recebe uma pergunta única na tela inicial. Na versão 2.0.2 do jogo o limite é a taxa de
+atualização da sua tela no Ultra, até 120 FPS no Alto, 60 no Médio e 30 no Leve (acima de 60 só com 12 threads de CPU
+ou mais); 1.0.0 e 2.0.0 recebem 60 no Alto e no Ultra, 30 nos outros. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
 | Teclado (padrão) | Switch |
@@ -397,7 +408,7 @@ renderizador no driver **DirectX 12** da placa, o que ajuda quando o driver Vulk
   era ligado. O renderizador agora ativa o recurso promovido `VK_EXT_extended_dynamic_state` em dispositivos RADV 1.3,
   o que faz o RADV inicializar o cache. Mesa 26.2.6 (estável) e o mesa-git atual funcionam; não é preciso voltar para
   o driver estável. Veja [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Fps baixo**: diminua a Resolução ou ponha em Dinâmica, e desligue os recursos gráficos opcionais.
+- **Fps baixo**: diminua a Escala de renderização ou ligue a Resolução dinâmica, e desligue os recursos gráficos opcionais.
 - **Relatar um bug**: [abra uma issue](https://github.com/Hexveil404/PokeZ-ARecomp/issues) com a sua GPU, a versão do
   driver, a versão do jogo e o `logs/play.log`.
 

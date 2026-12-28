@@ -21,6 +21,7 @@ int g_present_crop[4] = {0, 0, 1920, 1080};
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
+volatile uint32_t g_display_mhz;  // (hle/framepace.c)
 bool devtools_view(double dw, double dh, double *x, double *y, double *w, double *h) {
     (void)dw; (void)dh; (void)x; (void)y; (void)w; (void)h;
     return false;
@@ -60,7 +61,7 @@ int main(int argc, char **argv) {
             settings_video_pick(&pc, r);
             assert(r->known);
             printf("%s|%s|%d|%d|%d|", video_profile_name(r->profile, false), settings_res_name(r->size), r->up, r->share, r->fps_any);
-            printf("%s|%d|%d", settings_res_name(r->res_mode), r->aniso16, r->dlss_missing);  // (one buffer for the name)
+            printf("%d|%d", r->aniso16, r->dlss_missing);
             g_gpu_integrated = pc.integrated;
             settings_video_apply_recommended();
             drawn(1280, 720), drawn(r->w, r->h);
@@ -89,9 +90,10 @@ int main(int argc, char **argv) {
     const char *gpu = getenv("TEST_GPU");
     const VideoPc pc = {.vendor = 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
                         .dlss = atoi(argv[3]) != 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
+    settings_dlss_known(pc.dlss);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);
     // (changed by the player before the version was known)
-    if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75;
+    if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
     printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec, settings_video_matches_recommended(atoi(argv[2]) != 0));
     if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")

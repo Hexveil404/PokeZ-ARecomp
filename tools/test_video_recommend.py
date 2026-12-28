@@ -115,7 +115,7 @@ with tempfile.TemporaryDirectory() as directory:
     out = subprocess.run([str(exe), 'pick'], input=lines, env=env, check=True, capture_output=True, text=True).stdout.splitlines()
     assert len(out) == len(PCS), out
     for (card, display, driver, want), line in zip(PCS, out):
-        profile, size, up, share, fps, whole, aniso, missing, *drawn = line.split('|')
+        profile, size, up, share, fps, aniso, missing, *drawn = line.split('|')
         case = (card[1], display, line)
         up, share = int(up), int(share)
         assert (profile, size, up, share, int(fps)) == want, (case, want)
@@ -130,8 +130,6 @@ with tempfile.TemporaryDirectory() as directory:
         assert full[1] >= old_full[1] * share // 100 - 1 or (profile, size) == ('Light', '1x'), case
         if up:  # near the budget: at most 15% over it, unless Performance is still too much
             assert full[0] * full[1] <= BUDGET[profile] * 1.15 or share == 50, case
-            # what is left when upscaling is turned off in F1: the size without it
-            assert whole == ('1.5x' if profile == 'Ultra' else '1x'), case
     count = len(PCS)
 
     # before 2.0.2: v0.1.34's cards alone get 60 (RTX 30xx xx60+ 8 GB, RX 6600+). Not known yet: as 2.0.2
@@ -181,11 +179,11 @@ with tempfile.TemporaryDirectory() as directory:
     release = (ROOT / 'tools/za/za-default.ini').read_text(encoding='utf-8')
     rec, same, got, _ = start(release)
     assert rec == 2 and same and got['video_recommended'] == 'done'
-    assert [got[k] for k in picture] == ['1.5x', '2x', 'dlss', '67', 'game', '100', 'off', '1', '120', '1'], got
+    assert [got[k] for k in picture] == ['2x', '2x', 'dlss', '67', 'game', '100', 'off', '1', '120', '1'], got
     rec, same, got, _ = start(release, dlss=0, display=(2560, 1440, 144))
     assert [got[k] for k in picture] == ['1.5x', '1.5x', 'fsr1', '67', 'fsr3', '67', 'off', '1', '120', '1'], got
     rec, same, got, _ = start(release, display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='medium')
-    assert [got[k] for k in picture] == ['1x', 'match', 'fsr1', '67', 'game', '100', 'smaa', '0', '0', '1'], got
+    assert [got[k] for k in picture] == ['1x', '1x', 'fsr1', '67', 'game', '100', 'smaa', '0', '0', '1'], got
     # Light: plain texture filtering, whatever the file had
     rec, same, got, _ = start(release + 'aniso16 = 1\n', display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='light')
     assert [got[k] for k in picture] == ['75%', 'match', 'fsr1', '67', 'game', '100', 'smaa', '0', '0', '0'], got
@@ -224,6 +222,10 @@ with tempfile.TemporaryDirectory() as directory:
     for had, smaa in [('upscaler = dlss\ndlss_render = 50\n', 1), ('temporal_aa = fsr3\n', 1), ('upscaler = fsr1\n', 0)]:
         *_, now = start('resolution = 1.5x\nantialias = off\n' + had, display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='medium')
         assert now == smaa, (had, now)
+    # sizes are compared by what they come to on this display: in full screen 50% of 4K is 1x, in a window it is less
+    for word, full, equal in [('50%', 1, True), ('75%', 1, False), ('1x', 1, True), ('50%', 0, False), ('1x', 0, True)]:
+        rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\nfps60 = 0\n', display=(3840, 2160, 60), LARECOMP_VIDEO_PROFILE='light')
+        assert same == equal, (word, full, rec, same)
     mine = 'resolution = 1x\noutput_resolution = {}\nupscaler = dlss\ndlss_render = 67\nfps60 = 1\nfps_target = {}\n'
     for size, fps, any_rate, equal in [('2x', 120, 1, True), ('match', 120, 1, True), ('1x', 120, 1, False), ('2x', 0, 1, False),
                                        ('2x', 0, 0, True), ('2x', 120, 0, True)]:  # (any_rate 0: a game version with 30 and 60)

@@ -2807,6 +2807,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         if (tabs[k].id == g_tab) focus_check(down1, up1, down, focused_tab, g_tab, tabs[k].name);
 }
 
+// How large the settings are drawn, here and on the start screen: by the window's height, 1 at 1080 lines. In a window narrower
+// than 16:10 by its width instead: by the height alone the text was too wide for its rows, and values were cut to "Ga..."
+float menu_page_scale(float w, float h) { return fminf(h / 1080, w / 1728); }
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float)) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
@@ -2969,6 +2972,11 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (open) {
         // dim the game behind the menu (towards the start screen's night blue)
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(4, 10, 19, 150));
+        const ImGuiStyle look = ImGui::GetStyle();  // (the menu's own scale; the overlays keep theirs)
+        const float fonts = io.FontGlobalScale, scale = fmaxf(menu_page_scale(io.DisplaySize.x, io.DisplaySize.y), 0.45f);
+        ImGui::GetStyle() = base;
+        ImGui::GetStyle().ScaleAllSizes(scale);
+        io.FontGlobalScale = scale;
         float w = fminf(io.DisplaySize.x * 0.9f, 1500 * scale), h = io.DisplaySize.y - 2 * 18 * scale;  // (all the height: a slim margin)
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
@@ -3023,6 +3031,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         g_font_big = keep_big;
         ImGui::End();
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
+        ImGui::GetStyle() = look;
+        io.FontGlobalScale = fonts;
+        ImGui::PushFont(NULL), ImGui::PopFont();  // (the current font at that size again)
     }
 
     if (kbd) keyboard_draw(io, scale);

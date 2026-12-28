@@ -2442,6 +2442,7 @@ static float W_ = 1280, H_ = 720;  // the window in layout units
 extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
+float menu_page_scale(float w, float h);
 void menu_tabs_focus(bool first_tab);
 extern int g_tab_request_ext;
 extern "C" void menu_apply_window_requests(void *sdl_window), menu_fullscreen_play(void);
@@ -4349,7 +4350,8 @@ extern "C" void launcher_run(const char *root) {
 
             // ================= Settings: the in-game menu's tabs (runtime/ui/menu.mm), in a panel
             if (g_tab == TAB_SETTINGS) {
-                float sc = ds.y / 1080.0f;
+                const float sc = menu_page_scale(ds.x, ds.y), fonts = io.FontGlobalScale;
+                io.FontGlobalScale = sc * 0.75f;  // (as above, for the page's own scale)
                 ImGui::SetCursorScreenPos(P(40, 80));
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.03f, 0.07f, 0.12f, 0.94f));
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 18 * g_s);
@@ -4361,6 +4363,7 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PushFont(g_font_small);
                 if (g_focus_page && !--g_focus_page) menu_tabs_focus(false);  // (open_settings)
                 menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
+                io.FontGlobalScale = fonts;
                 ImGui::PopFont();
                 ImGui::EndChild();
                 bar = {C_TEAL, TR("Settings are saved as you change them · in game: F1", "As configurações são salvas na hora · no jogo: F1")};

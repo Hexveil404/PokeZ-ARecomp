@@ -9779,7 +9779,7 @@ static void draw_(CmdRec *r, bool indexed) {
             // F1 > HUD width: over the world (not a frame laid out whole)
             extern int widescreen_hud_width(void);  // widescreen.c
             int hud_width = widescreen_hud_width();
-            bool hud = !g_game_is_la && hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr;
+            bool play = !g_game_is_la && g_settings.aspect != ASPECT_ORIGINAL && scene_frame == fr && whole_frame != fr, hud = play && hud_width > 0;
             // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width: the
             // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
             extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame);
@@ -9816,7 +9816,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 static uint64_t map_frame = ~0ull;
                 if (za_pane && !wipe && pr->fi->ntex == 1 && wide > 2.05f && high > 2.05f && tex_wh[1][0][0] >= 1024 && tex_wh[1][0][1] >= 1024) map_frame = fr;
                 extern bool widescreen_ui_own_world(const float *u, uint64_t size);
-                bool world = !hud ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
+                bool world = !play ? false : of_layout ? (piece & LAYOUT_WORLD) != 0
                              : widescreen_ui_own_world((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size);
                 window[0] = pw, window[1] = ph;
                 past_box = !g_game_is_la && !wipe && (map_frame == fr || world || picture) && st.scissor[0][2] >= shown_w && st.scissor[0][3] >= shown_h;

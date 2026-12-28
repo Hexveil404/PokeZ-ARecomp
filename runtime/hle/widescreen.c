@@ -19,8 +19,8 @@ void widescreen_set_factor(float f) { g_wide = f; }
 float widescreen_factor(void) { return g_wide; }
 // F1 > HUD width as it applies now (Auto follows the picture's shape)
 int widescreen_hud_width(void) { return hud_width_for(g_settings.hud_width, g_wide); }
-// F1 > HUD width has something to move (layouts.c)
-bool widescreen_hud_moves(void) { return widescreen_hud_width() > 0 && fabsf(g_wide - 1) > 0.01f; }
+// The window isn't 16:9: the layouts' answers matter (layouts.c)
+bool widescreen_boxed(void) { return fabsf(g_wide - 1) > 0.01f; }
 
 // Effects drawn as a mesh around the camera, sized to cover a 16:9 view: with the widened camera their outer edge
 // shows (Mysterious Woods fog ring: a hard-edged oval at 32:9, a stray cloud piece at the far left). Their draws
@@ -201,7 +201,7 @@ static void za_place(Cpu *c) {
     float w = g_wide;
     if (w > 1.0f) o[0] = 960 + (o[0] - 960) * w, o[4] *= w;
     else if (w < 1.0f && w > 0) o[1] = 540 + (o[1] - 540) / w, o[5] /= w;
-    if (w != 1.0f && widescreen_hud_width() > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
+    if (w != 1.0f) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
 static bool za_view_tried, za_layout_tried, za_names;  // (za_names: a layout's name is known to be at +0x30)
@@ -248,11 +248,10 @@ static void za_view_hook(void) {
     LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s\n", (unsigned long long)at[0],
         (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)");
 }
-// The game's wipes, told by their layout's name (layouts.c), cover the window whatever F1 > HUD width says
-bool widescreen_wipes(void) { return za_names && fabsf(g_wide - 1) > 0.01f; }
-// The call that records a layout (layouts.c), only once there is something to move, or in a window that isn't 16:9 for the wipes
+bool widescreen_names(void) { return za_names; }
+// The call that records a layout (layouts.c), only once the window isn't 16:9
 static void za_layout_hook(void) {
-    if (za_layout_tried || !za_view_body || !(widescreen_hud_moves() || widescreen_wipes())) return;
+    if (za_layout_tried || !za_view_body || !widescreen_boxed()) return;
     za_layout_tried = true;
     extern bool layouts_hook(uint64_t at);
     LOG("[widescreen] Pokémon Z-A layouts at %llx: %s\n", (unsigned long long)za_layout_at,

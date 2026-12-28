@@ -79,10 +79,9 @@ static void windows(void) {
 // ---- what layouts.c asks from the rest of the runtime
 volatile bool g_rec_note;
 _Thread_local CmdRec *g_rec_first, *g_rec_last;
-static bool moves = true, hooked_by_mod;
-bool widescreen_hud_moves(void) { return moves; }
-static bool wipes;  // (the game's version is known, and the window isn't 16:9)
-bool widescreen_wipes(void) { return wipes; }
+static bool boxed = true, names, hooked_by_mod;
+bool widescreen_boxed(void) { return boxed; }
+bool widescreen_names(void) { return names; }
 bool codehooks_entry_unhooked(uint64_t addr, GuestFn to, GuestFn *body) {
     (void)addr;
     *body = hooked_by_mod ? NULL : to;
@@ -207,10 +206,10 @@ static void layouts(void) {
     layout("more command memory", 1, 2, (const int[]){-1, 1});
     layout("a layout within a layout", 2, 3, (const int[]){-1, -1, 1});
     layout("nothing drawn", 4, 0, (const int[]){0});
-    moves = false;
-    layout("nothing to move", 0, 3, (const int[]){9, 9, 9});
-    if (g_rec_note) printf("records are noted with nothing to move\n"), bad++;
-    // the wipes, by the layout's name: whole, with F1 > HUD width at 0 too
+    boxed = false;
+    layout("a 16:9 window", 0, 3, (const int[]){9, 9, 9});
+    if (g_rec_note) printf("records are noted at 16:9\n"), bad++;
+    // the wipes, by the layout's name: whole, in a window that isn't 16:9
     static const struct { const char *name; bool wipe; } n[] = {{"transition_dim_00", true}, {"transition_dim_simple_01", true}, {"transition_prebattle_00", true},
         {"transition_switch_00", true}, {"transition_title_00", false}, {"transition_rankup_00", false}, {"hud_minimap_top_00", false}, {"transition", false}, {"", false}, {NULL, false}};
     static Cpu cpu;
@@ -219,14 +218,14 @@ static void layouts(void) {
     for (int known = 0; known < 2; known++)
         for (int k = 0; k < 2; k++)
             for (size_t i = 0; i < sizeof n / sizeof *n; i++) {
-                wipes = known, moves = k, object[6] = n[i].name;
-                bool wipe = known && n[i].wipe;
+                names = known, boxed = k, object[6] = n[i].name;
+                bool wipe = known && k && n[i].wipe;
                 layout(n[i].name ? n[i].name : "no name", 0, 3, wipe ? (const int[]){0, 0, 0} : k ? (const int[]){0, 1, 1} : (const int[]){9, 9, 9});
                 uint32_t tag;
                 memcpy(&tag, &draws[1]->f[2], 4);
                 if (((tag & ~LAYOUT_BITS) == LAYOUT_PIECE && (tag & LAYOUT_WIPE)) != wipe) printf("%s: wipe %d\n", n[i].name, !wipe), bad++;
             }
-    wipes = moves = false, the_layout = NULL;
+    names = boxed = false, the_layout = NULL;
     hooked_by_mod = true;
     if (layouts_hook(8) || layouts_hook(0)) printf("a mod's hook was replaced\n"), bad++;
 }

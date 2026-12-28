@@ -1,6 +1,7 @@
 // Pokémon Z-A: its 2D screens and its HUD are layouts (nn::ui2d). Each is recorded by one call of the library's
-// Layout::Draw, so what belongs together is known there, and only there: to the renderer they are single quads. With F1 >
-// HUD width the pieces go out to the window's sides, each group of a layout as a whole (hud_groups.h). The answer travels
+// Layout::Draw, so what belongs together is known there, and only there: to the renderer they are single quads. In a
+// window that isn't 16:9 a layout says which of its groups go out to the sides with F1 > HUD width (hud_groups.h), what stands
+// at a place in the world and what is a wipe: those go on past the 16:9 box, whatever the HUD width. The answer travels
 // in the draw's record (CmdRec f[2], which a draw doesn't use).
 #include <stdlib.h>
 #include <string.h>
@@ -13,7 +14,7 @@
 extern volatile bool g_rec_note;  // cmdbuf.c: note what is recorded: the first since g_rec_first was cleared, and the last
 extern _Thread_local CmdRec *g_rec_first, *g_rec_last;
 extern bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p);  // widescreen.c
-extern bool widescreen_hud_moves(void), widescreen_wipes(void);
+extern bool widescreen_boxed(void), widescreen_names(void);  // (the window isn't 16:9; and a layout's name is known to be at +0x30)
 
 static GuestFn layout_draw_body;
 static _Thread_local CmdRec **g_draw;  // (the layout's draws, and the same as pieces)
@@ -24,7 +25,7 @@ static _Thread_local int g_cap;
 // place. (Not the title card's nor the rank-up's: they have letters near the screen's sides)
 static bool layout_wipe(const Cpu *c) {
     static const char *const names[] = {"transition_dim_", "transition_prebattle_", "transition_switch_"};
-    if (!widescreen_wipes() || !c->x[0]) return false;
+    if (!widescreen_names() || !c->x[0]) return false;
     const char *name = *(const char *const *)(uintptr_t)(c->x[0] + 0x30);
     for (size_t i = 0; name && i < sizeof names / sizeof *names; i++)
         if (!strncmp(name, names[i], strlen(names[i]))) return true;
@@ -84,9 +85,10 @@ __attribute__((noinline)) static CmdRec **rec_first(void) {
 }
 
 static void layout_draw(Cpu *c) {
-    bool moves = widescreen_hud_moves(), note = moves || widescreen_wipes(), wipe = layout_wipe(c);
-    if (g_rec_note != note) g_rec_note = note;  // (for all layouts alike: several threads record them)
-    if (!moves && !wipe) { layout_draw_body(c); return; }
+    bool boxed = widescreen_boxed();
+    if (g_rec_note != boxed) g_rec_note = boxed;
+    if (!boxed) { layout_draw_body(c); return; }
+    bool wipe = layout_wipe(c);
     // (this thread's own: layouts are recorded by several at once. The list is still being recorded, so nothing reads it yet)
     CmdRec **first = rec_first(), *outer = *first;
     *first = NULL;

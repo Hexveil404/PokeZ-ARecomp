@@ -11,6 +11,7 @@
 
 #include "nvn.h"
 #include "shader_prep.h"
+#include "../game_addresses.h"
 #include "../settings.h"
 
 uint64_t shader_code_hash(const uint8_t *code, size_t n) {  // FNV-1a, 64-bit
@@ -676,7 +677,9 @@ void shader_prep_program(const struct NvnProgram *p) {
 // What is left to do of it: l->total states, from pair l->from on (none: all done by an earlier start), after l->had
 static void files_open(FilesList *l) {
     const char *e = getenv("LARECOMP_SHADER_FILES");
-    if (g_game_is_la || !renderer_prepare_pair || (e && !atoi(e))) return;
+    // (the list is from 2.0.2's files, never checked on the older versions: there only the first list, as in v0.1.34,
+    // and no longer first start)
+    if (g_game_is_la || !game_is_202() || !renderer_prepare_pair || (e && !atoi(e))) return;
     const bool first = !files_nstates;
     int missing = 0, npairs = 0;
     uint64_t list = 0xcbf29ce484222325ull;

@@ -77,10 +77,12 @@ static bool ui_screen_sized(unsigned image_w, unsigned image_h) {
 // and cut off at two sides. Drawn out by its last rows instead, a room or a town got stripes. Colours with alpha (BC3, BC7): cut out,
 // over a backdrop and beside other things (Mable's portrait beside her level): place and size stay, and only its empty edge goes on.
 // Masks and lights (one or two channels) are stretched like the backdrops.
+// names: the layouts' names are known (2.0.2). Without them a story's painting can't be told from a room and would lose its edges,
+// so the opaque ones are stretched there, as they always were.
 enum { UI_STRETCHED, UI_GOES_ON, UI_COVERS };
-static int ui_picture_fit(int format, unsigned image_w, unsigned image_h) {
+static int ui_picture_fit(int format, unsigned image_w, unsigned image_h, bool names) {
     if (!ui_screen_sized(image_w, image_h)) return UI_STRETCHED;
-    if (format == 0x41 || format == 0x42 || format == 0x45 || format == 0x46) return UI_COVERS;
+    if (format == 0x41 || format == 0x42 || format == 0x45 || format == 0x46) return names ? UI_COVERS : UI_STRETCHED;
     return format == 0x44 || format == 0x48 || format == 0x4D || format == 0x4E ? UI_GOES_ON : UI_STRETCHED;
 }
 
@@ -88,6 +90,18 @@ static int ui_picture_fit(int format, unsigned image_w, unsigned image_h) {
 // 2.05 times as wide as high, with black bars above and below it in the image (70 of 1080 rows each): it is shown whole. In a wider
 // window it grows until the bars are outside, and the window is black beside it; in a taller one it goes on by its bars.
 static float ui_cover(bool painting, float sx, float sy) { return painting ? fminf(fmaxf(sx, sy), sy * 1.155f) : fmaxf(sx, sy); }
+// The black beside it: where the left (side 1) and the right strip (2) begins and how wide it is, in a window as wide as `window`
+// with the painting `size` wide in the middle.
+static void ui_beside(int side, float window, float size, float *first, float *length) {
+    *length = (window - size) * 0.5f, *first = side == 1 ? 0 : *length + size;
+}
+// It is the painting's own draw with all four corners on one point of the image's upper bar (2 % down of its 6.5 %; the lower bar
+// is as high, if the image is upside down): black at the opacity the painting has at that moment, which isn't known here.
+static void ui_black_bar(float *u) {
+    float *a = u + 56, at[2];
+    for (int k = 0; k < 2; k++) at[k] = 0.49f * (a[k] + a[4 + k]) + 0.01f * (a[8 + k] + a[12 + k]);
+    for (int i = 0; i < 4; i++) a[4 * i] = at[0], a[4 * i + 1] = at[1];
+}
 
 // Letters, lines and logos as wide as a backdrop, told by their image alone: a pane's own size changes while it grows, and the
 // layers of one logo have different sizes, but all of them need one answer. Such an image is a good deal wider than high (the

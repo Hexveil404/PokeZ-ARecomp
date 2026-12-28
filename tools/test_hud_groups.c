@@ -124,13 +124,37 @@ static void screen_pictures(void) {
         {"a logo's glow", 0x44, 2860, 1430, UI_STRETCHED}, {"a light", 0x42, 512, 512, UI_STRETCHED},
     };
     for (int i = 0; i < (int)(sizeof of / sizeof *of); i++)
-        if (ui_picture_fit(of[i].format, of[i].w, of[i].h) != of[i].fit) printf("%s: %d\n", of[i].what, ui_picture_fit(of[i].format, of[i].w, of[i].h)), bad++;
+        for (int names = 0; names < 2; names++) {  // (1.0.0 and 2.0.0, where names aren't known: the opaque ones as they always were)
+            int fit = ui_picture_fit(of[i].format, of[i].w, of[i].h, names), is = !names && of[i].fit == UI_COVERS ? UI_STRETCHED : of[i].fit;
+            if (fit != is) printf("%s, names %d: %d\n", of[i].what, names, fit), bad++;
+        }
     // (a painting's rows 70 to 1007 of 1080 stay in the window, at 2:1, 21:9 and 32:9; a room covers all of them)
     static const float wide[] = {2, 21 / 9.f, 32 / 9.f};
     for (int i = 0; i < 3; i++) {
         float sx = wide[i] * 9 / 16, u = ui_cover(true, sx, 1);
         if ((540 - 73) * u > 540.5f || u > sx || (i && (540 - 67) * u < 540)) printf("a painting at %.2f:1: %.3f\n", wide[i], u), bad++;
         if (ui_cover(false, sx, 1) != sx || ui_cover(false, 1, sx) != sx) printf("a room doesn't cover %.2f:1\n", wide[i]), bad++;
+    }
+    // (a painting's first frame, a quarter there, over white, at 21:9 and 32:9: each pixel is drawn on once, black only beside it)
+    for (int s = 1; s < 3; s++) {
+        int w = (int)(1080 * wide[s] + 0.5f), wrong = 0;
+        float size = 1920 * ui_cover(true, w / 1920.f, 1), first[3] = {(w - size) * 0.5f}, length[3] = {size};
+        for (int i = 1; i < 3; i++) ui_beside(i, (float)w, size, &first[i], &length[i]);
+        for (int x = 0; x < w; x++) {
+            float at = 1, mid = x + 0.5f;
+            for (int i = 0; i < 3; i++)
+                if (mid >= first[i] && mid < first[i] + length[i]) at = at * 0.75f + 0.25f * (i ? 0 : 0.6f);
+            wrong += fabsf(at - (fabsf(mid - w * 0.5f) < size * 0.5f ? 0.9f : 0.75f)) > 0.001f;
+        }
+        if (wrong) printf("a painting that fades in at %.2f:1: %d columns wrong\n", wide[s], wrong), bad++;
+    }
+    // (its black: one point of the image's upper bar, 70 of 1080 rows, for corners from 0 to 1 and for a wider range)
+    for (int k = 1; k < 4; k += 2) {
+        float b[140] = {0};
+        for (int i = 0; i < 4; i++) b[56 + 4 * i] = (float)(k * (i & 1)), b[57 + 4 * i] = (float)(k * (i >> 1));
+        ui_black_bar(b);
+        for (int i = 0; i < 4; i++)
+            if (fabsf(b[56 + 4 * i] - 0.5f * k) > 0.001f || b[57 + 4 * i] < 0.01f * k || b[57 + 4 * i] > 0.05f * k) printf("a painting's black: corner %d at %.3f %.3f\n", i, b[56 + 4 * i], b[57 + 4 * i]), bad++;
     }
     // (Mable at 4:3: 1440 by 1080, the 16:9 box 810 high from 135 on. Her pane fills the window, her picture stays in the box)
     float u[140] = {0}, was[2] = {135, 810}, now[2] = {0, 1080};

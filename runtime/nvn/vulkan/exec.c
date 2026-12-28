@@ -9066,6 +9066,8 @@ static void shown_size(const NvnTexture *t, float *w, float *h) {
 }
 
 static void draw_(CmdRec *r, bool indexed);
+static bool ui_beside_due;  // (the draw was a story's painting that leaves the window's sides free)
+static int ui_beside_now;   // (1, 2: the same draw once more, as the black left and right of it)
 static void gtao_before_lighting(Prog *pr);
 static void contact_before_lighting(Prog *pr);
 static bool lit_inputs(Prog *pr);
@@ -9241,6 +9243,10 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
     draw_(r, indexed);
+    if (ui_beside_due) {
+        for (ui_beside_now = 1; ui_beside_now <= 2; ui_beside_now++) draw_(r, indexed);
+        ui_beside_now = 0, ui_beside_due = false;
+    }
     // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
     // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
     if ((g_vk.hdr || vk_fg_n() > 1) && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
@@ -9733,26 +9739,28 @@ static void draw_(CmdRec *r, bool indexed) {
         extern bool widescreen_effect_fills(uint64_t fs_hash);  // (the red edge when the player is hurt)
         // (a picture as large as the screen keeps its shape: ui_picture_fit. Of those that the GPU draws only the Royale menu's town,
         // seen by a camera of the screen's shape under a mask as large; the world behind a menu has the window's shape)
+        extern bool widescreen_names(void);
+        uint32_t piece;
+        memcpy(&piece, &r->f[2], 4);
+        bool of_layout = (piece & ~LAYOUT_BITS) == LAYOUT_PIECE, names = of_layout && widescreen_names();
         int fit = UI_STRETCHED;
         for (int i = 0; za_pane && b_hi[0] - b_lo[0] >= 1.95f && i < pr->fi->ntex && i < 3 && fit == UI_STRETCHED; i++) {
             NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
             if (!t || !t->backend) continue;
-            if (!renderer_is_gpu_owned(t)) fit = ui_picture_fit((int)t->format, tex_wh[1][i][0], tex_wh[1][i][1]);
-            else if (i == 0 && pr->fi->ntex == 2 && ui_screen_sized(tex_wh[1][1][0], tex_wh[1][1][1])) fit = UI_COVERS;
+            if (!renderer_is_gpu_owned(t)) fit = ui_picture_fit((int)t->format, tex_wh[1][i][0], tex_wh[1][i][1], names);
+            else if (names && i == 0 && pr->fi->ntex == 2 && ui_screen_sized(tex_wh[1][1][0], tex_wh[1][1][1])) fit = UI_COVERS;
         }
         bool composite = reads_scene || fade_fill || (fullscreen_fill && wide_frame == fr) || widescreen_effect_fills(g_cur_fs_hash);
         if (!composite) wide_frame = ~0ull;
         goes_on = fit == UI_GOES_ON;
         if (fit == UI_COVERS) covers = true, covers_w = shown_w, covers_h = shown_h;
         if (!composite) {
-            uint32_t piece;
-            memcpy(&piece, &r->f[2], 4);
             // (a wipe of Pokémon Z-A's covers the window: scaled evenly like the rest, but so far that its sides or its upper and
             // lower end lie outside - circles stay round, and all its parts move together)
-            bool of_layout = (piece & ~LAYOUT_BITS) == LAYOUT_PIECE, wipe = of_layout && (piece & LAYOUT_WIPE);
+            bool wipe = of_layout && (piece & LAYOUT_WIPE);
             float pw = shown_w * pass_sx, ph = shown_h * pass_sy;  // (the window's, in pixels)
             if (wipe) fit = UI_STRETCHED, covers = false;
-            painting = covers && of_layout && (piece & LAYOUT_PAINTING);
+            painting = covers && (piece & LAYOUT_PAINTING);
             if (painting && pass_sx < pass_sy) painting = covers = false, goes_on = true, fit = UI_GOES_ON;
             float u = wipe ? fmaxf(pass_sx, pass_sy) : fminf(pass_sx, pass_sy);
             vp_sx = vp_sy = u;
@@ -9871,16 +9879,11 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     if (covers) {
         float u = ui_cover(painting, pass_sx, pass_sy);
-        // (black beside a painting: before the first one of a frame, as one fades into the next, and only if it is seen)
-        extern uint64_t renderer_exec_frame(void);
-        static uint64_t black = ~0ull;
-        const float *c = st.ubuf[1][0].size >= 16 ? (const float *)(uintptr_t)st.ubuf[1][0].addr : NULL;
-        if (u < pass_sx && black != renderer_exec_frame() && c && c[3] > 0) {
-            black = renderer_exec_frame();
-            clear(0, 0, (const float[4]){0, 0, 0, 1}, 0xF, false, 0, false, 0, 0);
-        }
         vp_sx = vp_sy = u;
         vp_ox = (covers_w * pass_sx - covers_w * vp_sx) * 0.5f, vp_oy = (covers_h * pass_sy - covers_h * vp_sy) * 0.5f;
+        // (black beside a painting: the same draw again on each side, so it fades with the painting and the middle stays)
+        if (!ui_beside_now) ui_beside_due = painting && u < pass_sx;
+        else ui_beside(ui_beside_now, covers_w * pass_sx, covers_w * u, &vp_ox, &vp_sx), vp_sx /= covers_w, vp_sy = pass_sy, vp_oy = 0;
     }
     {   // camera-attached effects sized for 16:9 are widened with the view (runtime/hle/widescreen.c)
         extern float widescreen_effect_stretch(uint64_t fs_hash);
@@ -9896,8 +9899,10 @@ static void draw_(CmdRec *r, bool indexed) {
         const Range ui = st.ubuf[0][0];
         past_box = past_box && ui.addr && (ui.size == 560 || ui.size == 128);
         float u[140];
-        if (past_box || (stretched >= 0 && ui.addr && ui.size == 560)) memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
-        if (past_box || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, goes_on ? (pr->fi->ntex < 3 ? pr->fi->ntex : 3) : 0, stretched, pane_was, pane_now))) {
+        bool beside = ui_beside_now && ui.addr && ui.size == 560;
+        if (past_box || beside || (stretched >= 0 && ui.addr && ui.size == 560)) memcpy(u, (const void *)(uintptr_t)ui.addr, ui.size);
+        if (beside) ui_black_bar(u);
+        if (past_box || beside || (stretched >= 0 && ui.addr && ui.size == 560 && ui_image_stays(u, goes_on ? (pr->fi->ntex < 3 ? pr->fi->ntex : 3) : 0, stretched, pane_was, pane_now))) {
             float box[4] = {vx, vy, vw, vp[3] * vp_sy};
             if (past_box) ui_in_window(u, box, window);  // (the same place, with the whole window as the viewport)
             ui_uniforms = u, ndyn = 0;

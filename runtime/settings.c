@@ -58,6 +58,7 @@ bool gpu_feature_on(int feature, const char *env) {
     return !(g_gpu_vendor == 0x1002 && (feature == GPU_ROBUST2 || feature == GPU_SHADER_PREP));
 }
 
+static const char *const k_floors[FLOOR_N] = {"auto", "low", "high", "full"};
 static const char *const k_aspects[] = {"auto", "original", "4:3", "16:10", "21:9"};  // (ASPECT_*)
 Settings g_settings = {
     .aspect = ASPECT_AUTO,
@@ -331,6 +332,13 @@ void settings_dlss_known(bool runs) {
     g_old.pending = false;
 }
 
+int settings_water_floor(int lines, bool others) {
+    static bool few;  // (with Dynamic the lines change while playing: not back and forth around 1200)
+    few = lines <= (few ? 1300 : 1200);
+    const int f = g_settings.water_floor;
+    return f == FLOOR_FULL ? 1 : f == FLOOR_HIGH || (f == FLOOR_AUTO && few && others) ? 2 : 0;
+}
+
 // The `resolution` line: one of the words older versions know, for the nearest picture to what Output resolution and Render
 // scale come to on this display (1080 lines where it isn't known). What they can't say goes in the `render` line
 static const char *older_word(void) {
@@ -585,6 +593,9 @@ void settings_load(void) {
         else if (!strcmp(key, "water_reflection_method")) { int v = atoi(val); g_settings.water_mode = v < 0 ? 0 : v > 2 ? 2 : v; }
         else if (!strcmp(key, "water_depth")) g_settings.water_depth = atoi(val) != 0;
         else if (!strcmp(key, "water_caustics")) g_settings.water_caustics = atoi(val) != 0;
+        else if (!strcmp(key, "water_floor")) {
+            for (int i = 0; i < FLOOR_N; i++) if (!strcmp(val, k_floors[i])) g_settings.water_floor = i;
+        }
         else if (!strcmp(key, "water_vivid")) g_settings.water_vivid = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) g_settings.tex_dump = atoi(val) != 0;
         else if (!strcmp(key, "render")) sscanf(val, "%31s %15s %15s", size, scale, with);
@@ -821,6 +832,7 @@ void settings_save(void) {
     fprintf(f, "water_reflection_method = %d\n", g_settings.water_mode);
     fprintf(f, "water_depth = %d\n", g_settings.water_depth);
     fprintf(f, "water_caustics = %d\n", g_settings.water_caustics);
+    fprintf(f, "water_floor = %s\n", k_floors[g_settings.water_floor]);
     fprintf(f, "water_vivid = %d\n", g_settings.water_vivid);
     fprintf(f, "tex_dump = %d\n", g_settings.tex_dump);
     fprintf(f, "upscaler = %s\n", g_settings.upscaler_auto ? "auto" : g_settings.upscaler == UPSCALE_METALFX ? "metalfx" :

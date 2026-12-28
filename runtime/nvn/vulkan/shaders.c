@@ -2050,7 +2050,7 @@ static const char *builtin_src(const char *name, int *stage) {
                "}\n";
     }
     // ---- caustics (exec.c caustics_before), multiplying the copy of the lit image that the game's water shows its floor
-    // from (a quarter of the picture's lines): t0 the depth before the water, t1 the G-buffer's normals, t2 the game's sun
+    // from (a quarter of the picture's lines, or more: exec.c floor_before): t0 the depth before the water, t1 the G-buffer's normals, t2 the game's sun
     // shadow mask (half size), t3 the depth of the water itself, of the copy's size (exec.c water_surface). prm.x the time,
     // prm.y the strength and the sun's light, prm.w and sz.x the direction to the sun (x, z), sz.y the copy's height and
     // width (these pairs: 16 bits each). Light is moved, not added: the mean over the floor stays 1.

@@ -19,6 +19,7 @@ enum { UPSCALE_BILINEAR = 0, UPSCALE_METALFX = 1 /* macOS */, UPSCALE_FSR1 = 2 /
 #define UPSCALE_SHARP UPSCALE_FSR1
 #endif
 enum { AA_OFF = 0, AA_SMAA = 1 };
+enum { FLOOR_AUTO = 0, FLOOR_LOW, FLOOR_HIGH, FLOOR_FULL, FLOOR_N };  // (Underwater detail)
 // Sharpening (AMD FSR 1's RCAS, runtime/nvn/vulkan/exec.c post_process): Auto = FSR's own after its upscale only
 enum { SHARPEN_AUTO = 0, SHARPEN_OFF, SHARPEN_LOW, SHARPEN_MEDIUM, SHARPEN_HIGH, SHARPEN_N };
 enum { PROMPTS_AUTO = 0, PROMPTS_NINTENDO = 1, PROMPTS_XBOX = 2, PROMPTS_PLAYSTATION = 3, PROMPTS_KEYBOARD = 4, PROMPTS_STEAMDECK = 5 };  // (keyboard: Pokémon Z-A's font glyphs, runtime/hle/pl.c)
@@ -112,6 +113,7 @@ typedef struct {
     int water_mode;      // how they are found: 0 screen search, 1 mirrored picture (SSPR), 2 mirrored scene (planar)
     bool water_depth;    // water: deeper is darker and bluer (from its real depth), in the same pass
     bool water_caustics; // water: moving light patterns on the floor under it
+    int water_floor;     // water: how sharp the floor under it is, FLOOR_* (vulkan/exec.c floor_before)
     bool water_vivid;    // water: a more turquoise, slightly glowing look (stylized; off: the game's colours)
     int tex_hd_cache_mb;    // HD pack images kept in memory once read (MB; 0: none): vulkan/textures.c hd_pending_process
     bool tex_hd, tex_dump;  // HD texture packs (textures/hd) on; dump the game's textures (textures/dump): vulkan/textures.c
@@ -226,6 +228,9 @@ extern Settings g_settings;
 
 void settings_load(void);
 void settings_save(void);
+// F1 > Underwater detail where the game draws that many lines, with another water option on or not: the floor's size as a
+// part of the picture's (2: half, 1: all; 0: the game's own copy, a quarter). Once a frame
+int settings_water_floor(int lines, bool others);
 extern bool g_settings_fresh;  // no settings file at load: a first start (runtime/hle/bindings.c bind_pad_first_start)
 // At device init: the defaults that depend on the GPU. integrated (Vulkan: an integrated GPU; never on macOS): plain
 // bilinear upscaling instead of the sharp upscaler, whose pass at the window's size costs as much as the game's frame

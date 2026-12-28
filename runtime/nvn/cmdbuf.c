@@ -121,6 +121,7 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
         guest_call(c, cb->callback);
         memcpy(c->x, saved, sizeof saved);
     }
+    if (cb->mark && !cmd_in_pass(op)) cb->mark[-1] = 1;
     CmdRec *r = raw_rec(cb->mem + cb->used, op, size);
     cb->used += size;
     return r;
@@ -134,9 +135,9 @@ NVN(nvnCommandBufferBeginRecording) {
     r->x[6] = LIST_MARKS(cb->start);
     cb->mark = &r->x[5];
 }
-// (nvn.h LIST_MARKS) r, a fence or a call just recorded, joins its list's chain
+// (nvn.h LIST_MARKS) r, a fence, a call or render targets just recorded, joins its list's chain
 static void mark(NvnCmdBuf *cb, CmdRec *r) {
-    r->x[6] = 0;
+    r->x[5] = r->x[6] = 0;
     if (cb->mark) *cb->mark = (uint64_t)(uintptr_t)r;
     cb->mark = &r->x[6];
 }
@@ -305,6 +306,7 @@ NVN(nvnCommandBufferSetRenderTargets) {
     CmdRec *r = record(c, CMD_SET_RENDER_TARGETS, sizeof rt, &s);
     r->x[0] = (uint64_t)n;
     memcpy(r->extra, &rt, sizeof rt);
+    mark(cb_of(s.x[0]), r);
 }
 
 // viewports/scissors/depth ranges
@@ -562,7 +564,7 @@ NVN(nvnCommandBufferCopyCommands) {
             CmdRec *dst = rec(c, cb, src->op, size - (uint32_t)sizeof(CmdRec));
             memcpy(dst, src, size);
             dst->size = size;
-            if (src->op == CMD_FENCE_SYNC || src->op == CMD_CALL) mark(cb, dst);
+            if (src->op == CMD_FENCE_SYNC || src->op == CMD_CALL || src->op == CMD_SET_RENDER_TARGETS) mark(cb, dst);
             p += size;
         }
     }

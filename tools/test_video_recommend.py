@@ -134,8 +134,12 @@ with tempfile.TemporaryDirectory() as directory:
             assert whole == ('1.5x' if profile == 'Ultra' else '1x'), case
     count = len(PCS)
 
-    # before 2.0.2, and while the version isn't known: v0.1.34's cards alone get 60 (RTX 30xx xx60+ 8 GB, RX 6600+)
-    for game in ('-1', '0'):
+    # before 2.0.2: v0.1.34's cards alone get 60 (RTX 30xx xx60+ 8 GB, RX 6600+). Not known yet: as 2.0.2
+    out = subprocess.run([str(exe), 'pick'], input=lines, env=dict(env, TEST_GAME='0'), check=True,
+                         capture_output=True, text=True).stdout.splitlines()
+    assert [x.split('|')[0] for x in out] == [case[3][0] for case in PCS], out
+    count += len(out)
+    for game in ('-1',):
         out = subprocess.run([str(exe), 'pick'], input=lines, env=dict(env, TEST_GAME=game), check=True,
                              capture_output=True, text=True).stdout.splitlines()
         for (card, _, _, want), line in zip(PCS, out):
@@ -192,17 +196,22 @@ with tempfile.TemporaryDirectory() as directory:
                                  ('auto', (1440, 2560, 60), (1440, 810)), ('original', (1440, 2560, 60), (1440, 810))]:
         rec, same, got, real = start(old + f'video_recommended = done\naspect = {aspect}\n', display=display)
         assert real == box, (aspect, display, real)
-    # a first start before the game is there: v0.1.34's 30 FPS for an RTX 2060, and 60 once it turns out to be 2.0.2
+    # a first start before the game is there: 2.0.2's 60 FPS for an RTX 2060, and v0.1.34's 30 once it turns out older
     slow = dict(display=(1920, 1080, 60), TEST_GPU='NVIDIA GeForce RTX 2060')
-    for any_rate, fps60, waits in [(-1, '0', True), (0, '0', False), (1, '1', False)]:
+    for any_rate, fps60, waits in [(-1, '1', True), (0, '0', False), (1, '1', False)]:
         rec, same, got, _ = start(release, any_rate, **slow)
         assert rec == 2 and got['fps60'] == fps60 and ('video_recommended_wait' in got) == waits, (any_rate, got)
-    # ... at the next start too, but never over what the player changed meanwhile
-    start(release, -1, **slow)
-    rec, same, got, _ = start(ini.read_text(), 1, **slow)
-    assert got['fps60'] == '1' and 'video_recommended_wait' not in got, got
-    rec, same, got, _ = start(release, 1, TEST_MINE='1', **slow)
-    assert got['fps60'] == '0' and got['resolution'] == '75%', got
+    # ... at the next start too, with the picture as a first start on that version gives it
+    for any_rate, display in [(0, (1920, 1080, 60)), (1, (1920, 1080, 60)), (0, (3840, 2160, 60)), (1, (3840, 2160, 60))]:
+        pc = dict(slow, display=display)
+        fresh = start(release, any_rate, **pc)[2]
+        start(release, -1, **pc)
+        got = start(ini.read_text(), any_rate, **pc)[2]
+        assert [got[k] for k in picture] == [fresh[k] for k in picture], (any_rate, display, got, fresh)
+    # ... but never over what the player changed meanwhile: on 2.0.2 and on an older version it stays
+    for any_rate in (1, 0):
+        got = start(release, any_rate, TEST_MINE='1', **slow)[2]
+        assert got['fps60'] == '1' and got['resolution'] == '75%' and 'video_recommended_wait' not in got, (any_rate, got)
 
     # a player who answered: nothing changes, not a byte
     for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:

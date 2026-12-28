@@ -313,7 +313,7 @@ static int deck_rate(int deck) { return deck == DECK_LCD ? 30 : 45; }
 
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     memset(r, 0, sizeof *r);
-    int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "", pc->game != 1);
+    int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "", pc->game == -1);  // (not known yet: as 2.0.2)
     if (pc->threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 FPS needs the game code's speed)
     if (pc->threads < 6 || pc->ram_gb < 12) p = VPROF_LIGHT;
     else if (pc->ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
@@ -371,7 +371,7 @@ void settings_video_display(int w, int h) {
     LOG("[settings] Steam Deck: display %dx%d now, resolution %s (%s)\n", w, h, res_name(g_settings.res_mode), g_settings.res_auto ? "goes with it" : "chosen");
 }
 
-static bool g_game_202;  // the game is 2.0.2, as far as known (settings_video_game): deck_values
+static bool g_game_202 = true;  // the game is 2.0.2, or not known yet (settings_video_game): deck_values
 static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
 static char g_pc_gpu[sizeof g_video_rec.gpu];
 
@@ -400,20 +400,39 @@ void settings_video_recommend(const VideoPc *gpu) {
         g_settings.video_wait = !pc.game;
         settings_save();
     }
+    if (g_settings.video_wait && pc.game) settings_video_game(pc.game == 1);  // (known since before this start's device)
 }
 
 void settings_video_game(bool any_rate) {
-    const bool set = g_pc.gpu != NULL;
-    // (a first start before the version was known got v0.1.34's cards: on 2.0.2 the longer list's values take their
-    // place, unless the player has changed them since)
-    const bool upgrade = set && g_settings.video_wait && any_rate && g_pc.game != 1 && settings_video_matches_recommended(false);
+    const bool set = g_pc.gpu != NULL, wait = set && g_settings.video_wait;
+    // (the Deck's choice doesn't depend on the version, only its distances do, and it keeps the display it has now)
+    const bool deck = g_video_rec.profile == VPROF_DECK;
+    bool back = false;
+    // (a first start before the version was known got 2.0.2's values: an older version puts v0.1.34's in their place,
+    // unless the player has changed them since)
+    if (wait && !any_rate) {
+        g_game_202 = true;  // (as they were applied: what matches() compares with)
+        if (!deck) {
+            VideoPc pc = g_pc;
+            pc.game = 1;
+            settings_video_pick(&pc, &g_video_rec);
+            g_pc.game = 1;  // (g_video_rec holds that pick now)
+        }
+        back = settings_video_matches_recommended(true);
+    }
     g_game_202 = any_rate;
-    // (the Deck's choice doesn't depend on the version, and keeps the display it has now)
-    if (set && g_video_rec.profile != VPROF_DECK && (g_pc.game == 1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
+    if (set && !deck && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
     const int fps = g_video_rec.fps_any;
     g_video_rec.fps = any_rate ? fps : fps >= 60 ? 60 : 30;
-    if (set && g_settings.video_wait) {
-        if (upgrade) settings_video_apply_recommended();
+    if (wait) {
+        if (back) {
+            const VideoRec *r = &g_video_rec;
+            VideoRec had;  // (2.0.2's: a picture size of its upscaling that the older values don't set goes too)
+            VideoPc pc = g_pc;
+            pc.game = 1, settings_video_pick(&pc, &had);
+            if (r->share >= 100 && had.share < 100 && g_settings.out_mode == had.size) g_settings.out_mode = RES_MATCH;
+            settings_video_apply_recommended();
+        }
         g_settings.video_wait = false;
         settings_save();
     }

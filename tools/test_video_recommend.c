@@ -90,7 +90,8 @@ int main(int argc, char **argv) {
     const VideoPc pc = {.vendor = 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
                         .dlss = atoi(argv[3]) != 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
     settings_video_recommend(&pc);
-    if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75;  // (changed by the player before the version was known)
+    // (changed by the player before the version was known)
+    if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
     printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec, settings_video_matches_recommended(atoi(argv[2]) != 0));
     if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")

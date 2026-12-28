@@ -1154,6 +1154,7 @@ void settings_load(void) {
         const int pct = atoi(scale);
         if (strchr(scale, 'x')) g_settings.res_mode = !strcmp(scale, "1.5x") ? RES_X15 : pct >= 1 && pct <= 4 ? pct : RES_MATCH, g_settings.res_auto = false;
         else if (pct >= 10 && pct <= 800) settings_render_set(pct);
+        else if (!strcmp(scale, "auto")) g_settings.res_auto = true;  // (a Deck's own size, with Dynamic resolution: `resolution` can't say both)
         g_settings.up_dynamic = dyn_key > 0;
         if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
     } else {
@@ -1288,7 +1289,7 @@ void settings_save(void) {
             char size[32] = "native", scale[16] = "auto";
             // (a Deck's own goes with the display of each start: deck_follow)
             if (g_settings.res_w && !(g_settings.res_auto && settings_deck_model())) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
-            if (g_settings.res_auto && !dyn_word) {}
+            if (g_settings.res_auto && (!dyn_word || settings_deck_model())) {}
             else if ((m >= 1 && m <= 8) || m == RES_X15) snprintf(scale, sizeof scale, "%s", res_name(m));
             else snprintf(scale, sizeof scale, "%d", settings_render_pct(m));
             fprintf(f, "render = %s %s %s\n", size, scale, word);
@@ -1515,6 +1516,11 @@ void settings_deck_leave(void) {
         s->vsync = b->vsync, s->frame_generation = b->frame_generation;
         s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode;
         g_taken = g_deck_taken;
+        if (s->aspect != b->aspect) {  // (Aspect ratio changed meanwhile: that size takes the new shape as well)
+            const int aspect = s->aspect;
+            s->aspect = b->aspect;
+            settings_aspect_set(aspect);
+        }
         deck_follow();  // (docked or undocked since)
     }
     g_deck_have = false;

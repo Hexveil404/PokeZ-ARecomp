@@ -63,6 +63,13 @@ with tempfile.TemporaryDirectory() as directory:
         for more in [{}, {'LARECOMP_VIDEO_PROFILE': 'steam deck'}] if mode == ['other-4k'] else [{}]:  # (also with the Deck's profile)
             subprocess.run([str(exe), *mode], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck, **more), check=True, capture_output=True)
         count += 1
+    # ... with Dynamic resolution as well, saved on a TV and on its own screen
+    ini.write_text(shipped)
+    for w, h in [(3840, 2160), (1280, 800), (3840, 2160), (1920, 1080)]:
+        subprocess.run([str(exe), 'deck-dynamic', str(w), str(h)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK='1'),
+                       check=True, capture_output=True)
+        assert 'render = native auto dynamic\n' in ini.read_text() and 'resolution_dynamic = 1\n' in ini.read_text(), (w, h, ini.read_text())
+        count += 1
     # its Output resolution goes with the display of each start, a TV's or its own, until the player picks one. The rest stays.
     # (render: the size as it is saved. "resolution" is for older versions, the nearest word they have)
     own, tv = '1280x800@90', '3840x2160@60'

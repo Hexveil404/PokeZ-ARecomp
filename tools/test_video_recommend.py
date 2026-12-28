@@ -425,6 +425,13 @@ with tempfile.TemporaryDirectory() as directory:
     assert start(ini.read_text(), display=tv, TEST_SCREEN='2', **radeon)[2]['render'].startswith('1440x1080 ')
     for d in (fhd, tv, fhd):
         assert pictures(start(ini.read_text(), display=d, **radeon)[2]) == in_shape[d], (d, values(ini), in_shape[d])
+    # (... also on the Steam Deck preset, which the row Graphics preset only goes past)
+    for screen, want in [('d2D', '1440x1080 '), ('d21D', '1920x1080 '), ('2dD', '1440x1080 '), ('2d1D', '1920x1080 ')]:
+        start(release, display=tv, **radeon)
+        assert start(ini.read_text(), display=tv, TEST_SCREEN=screen, **radeon)[2]['render'].startswith(want), (screen, values(ini))
+        for d in (fhd, tv):
+            got = pictures(start(ini.read_text(), display=d, **radeon)[2])
+            assert '2' not in screen or '1' in screen or got == in_shape[d], (screen, d, values(ini))
     # (... but a size of their own stays one)
     start(release, display=tv, **radeon)
     text = ini.read_text().replace('render = 1920x1080 100 50%', 'render = 1280x720 100 25%').replace('resolution = 50%', 'resolution = 25%')

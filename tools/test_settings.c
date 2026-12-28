@@ -118,6 +118,20 @@ int main(int argc, char **argv) {
         assert(g_settings.res_w == 1280 && settings_deck_matches());
         return 0;
     }
+    if (argc == 4 && !strcmp(argv[1], "deck-dynamic")) {  // a start on a display of <width> x <height>, Dynamic resolution switched on
+        settings_load();
+        settings_resolve_defaults(true);
+        VideoPc pc = k_deck;
+        pc.w = atoi(argv[2]), pc.h = atoi(argv[3]);
+        settings_video_recommend(&pc);
+        const int w = pc.w > 1280 ? 1280 : 0;  // (its own size still goes with the display, in this start and the next)
+        assert(g_settings.res_auto && g_settings.res_mode == RES_MATCH && g_settings.res_w == w);
+        g_settings.up_dynamic = true;
+        settings_save();
+        settings_video_display(1280, 800);
+        assert(g_settings.res_auto && !g_settings.res_w && g_settings.up_dynamic);
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "other-4k")) {  // another PC with "resolution = auto": Native, whatever its display
         settings_load();
         settings_resolve_defaults(true);

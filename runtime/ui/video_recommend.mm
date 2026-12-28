@@ -154,7 +154,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (pick == VIDEO_USED || pick == VIDEO_KEPT) {
         if (pick == VIDEO_USED) settings_video_apply_recommended();
         rt_launcher_log("[%s] recommended video settings %s\n", asked ? "launcher" : "menu", pick == VIDEO_USED ? "applied" : "declined");
-        settings_video_answered();
+        settings_video_answered(pick == VIDEO_USED);
         settings_save();
     }
     if (pick != VIDEO_OPEN) ImGui::CloseCurrentPopup();

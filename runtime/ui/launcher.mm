@@ -2699,7 +2699,7 @@ static bool aspect_prompt(float s) {
         ImGui::SameLine(0, gap);
         if (ImGui::Button(TR("Auto (fill the screen)", "Automática (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_AUTO;
         if (pick >= 0) {
-            g_settings.aspect = pick;
+            settings_aspect_set(pick);
             g_settings.aspect_asked = true;
             settings_save();
             ImGui::CloseCurrentPopup();

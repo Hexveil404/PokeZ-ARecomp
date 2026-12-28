@@ -575,10 +575,19 @@ static const char *up_name(int up) {
     return up >= 0 && up <= VUP_DLSS ? n[up] : "?";
 }
 
+// The recommendation this PC took, by itself at a first start or with a yes, and the size of the display it was for (the ini's
+// video_recommended_for). What of it is still set goes when another one takes its place: put_back
+static struct { int w, h; VideoRec rec; } g_taken;
+static int g_shown_w, g_shown_h;  // this start's display (g_pc has the picture's box in it)
+static void taken(void) {
+    const bool known = g_shown_w > 0 && g_shown_h > 0;  // (else as settings_video_pick takes it)
+    g_taken.w = known ? g_shown_w : 1920, g_taken.h = known ? g_shown_h : 1080, g_taken.rec = g_video_rec;
+}
+
 static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
 static char g_pc_gpu[sizeof g_video_rec.gpu], g_pc_chosen[sizeof g_settings.gpu_name];  // (its name; F1's Graphics card then)
 
-static void put_back(const VideoRec *first);
+static void put_back(void);
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
@@ -589,6 +598,7 @@ void settings_video_recommend(const VideoPc *gpu) {
     pc.threads = SDL_GetNumLogicalCPUCores(), pc.ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
     const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
     if (e && *e) pc.hz = 60, sscanf(e, "%dx%d@%d", &pc.w, &pc.h, &pc.hz);
+    g_shown_w = pc.w, g_shown_h = pc.h;
     picture_box(&pc.w, &pc.h);
     VideoRec *r = &g_video_rec;
     settings_video_pick(&pc, r);
@@ -608,11 +618,7 @@ void settings_video_recommend(const VideoPc *gpu) {
     const unsigned no = may && pc.dlss_known ? pc.dlss ? 0 : pc.driver : g_settings.video_dlss_no;
     if (g_settings.video_dlss_try || no != g_settings.video_dlss_no) {
         if (g_settings.video_dlss_try && pc.dlss_known && !pc.dlss) {
-            VideoPc then = pc;
-            VideoRec first;
-            then.dlss = true;
-            settings_video_pick(&then, &first);
-            put_back(&first);
+            put_back();
             LOG("[settings] recommended video: DLSS doesn't run here, %s %d%% in its place\n", up_name(settings_video_now(true).up), settings_video_now(true).share);
         }
         g_settings.video_dlss_try = false, g_settings.video_dlss_no = no;
@@ -623,6 +629,12 @@ void settings_video_recommend(const VideoPc *gpu) {
         g_settings.video_rec = VREC_DONE;
         g_settings.video_wait = !pc.game;
         settings_save();
+    } else if (g_taken.rec.known && g_shown_w > 0 && g_shown_h > 0 && (g_taken.w != g_shown_w || g_taken.h != g_shown_h)) {
+        // (another display since - a laptop on a TV: Native, taken for 1920x1080, would draw four times as much there. The
+        // first one's come back with it)
+        LOG("[settings] recommended video: taken for a display of %dx%d, this one's %dx%d in their place\n", g_taken.w, g_taken.h, g_shown_w, g_shown_h);
+        put_back();
+        settings_save();
     }
     if (g_settings.video_wait && pc.game) settings_video_game(pc.game == 1);  // (known since before this start's device)
 }
@@ -630,12 +642,13 @@ void settings_video_recommend(const VideoPc *gpu) {
 static VideoChoice choice_of(const Settings *s, bool any_rate);
 static void apply_to(Settings *s, const VideoRec *r);
 
-// The settings g_video_rec has now in the place of an earlier recommendation's (first): an older game version's after a
-// first start that didn't know the version and took 2.0.2's, or those without DLSS where it turned out not to run. Only
-// where nothing was changed since: the picture (size, upscaling, edges), the frame limit, the texture filtering
-static void put_back(const VideoRec *first) {
+// The settings g_video_rec has now in the place of those taken earlier: an older game version's after a first start that
+// didn't know the version and took 2.0.2's, those without DLSS where it turned out not to run, another display's. Only where
+// nothing was changed since: the picture (size, upscaling, edges), the frame limit, the texture filtering
+static void put_back(void) {
     Settings *s = &g_settings, had = *s, old = *s;
-    apply_to(&had, first), apply_to(&old, &g_video_rec);
+    if (!g_taken.rec.known) return;
+    apply_to(&had, &g_taken.rec), apply_to(&old, &g_video_rec);
     if (s->res_mode == had.res_mode && s->res_w == had.res_w && s->res_h == had.res_h && s->up_dynamic == had.up_dynamic &&
         s->upscaler == had.upscaler && s->dlss_render == had.dlss_render && s->taa == had.taa && s->taa_render == had.taa_render) {
         const int edges = s->antialias == had.antialias ? old.antialias : s->antialias;
@@ -646,21 +659,17 @@ static void put_back(const VideoRec *first) {
     if (s->fps60 == had.fps60 && s->fps60_lock == had.fps60_lock && s->fps_target == had.fps_target)
         s->fps60 = old.fps60, s->fps60_lock = old.fps60_lock, s->fps_target = old.fps_target;
     if (s->aniso16 == had.aniso16) s->aniso16 = old.aniso16;
+    g_settings.video_wait = !g_pc.game;
+    taken();
 }
 
 void settings_video_game(bool any_rate) {
     const bool set = g_pc.gpu != NULL, wait = set && g_settings.video_wait;
-    VideoRec first;
-    if (wait) {
-        VideoPc pc = g_pc;
-        pc.game = 1;
-        settings_video_pick(&pc, &first);
-    }
     if (set && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
     const int fps = g_video_rec.fps_any;
     g_video_rec.fps = any_rate ? fps : old_rate(g_video_rec.profile);
     if (wait) {
-        if (!any_rate) put_back(&first);
+        if (!any_rate) put_back();
         g_settings.video_wait = false;
         settings_save();
     }
@@ -670,7 +679,10 @@ bool settings_video_any_rate(void) { return g_pc.game != -1; }
 
 // Another graphics card was chosen since the start: the question is the next start's, about that one
 static bool other_card(void) { return strcmp(g_settings.gpu_name, g_pc_chosen) != 0; }
-void settings_video_answered(void) { g_settings.video_rec = other_card() ? VREC_ASK : VREC_DONE; }
+void settings_video_answered(bool used) {
+    g_settings.video_rec = other_card() ? VREC_ASK : VREC_DONE;
+    if (!used) memset(&g_taken, 0, sizeof g_taken);  // (their own, on whatever display)
+}
 bool settings_video_unanswered(void) {
     return g_settings.video_rec == VREC_ASK && !other_card() && g_video_rec.known && !settings_video_matches_recommended(settings_video_any_rate());
 }
@@ -700,7 +712,32 @@ static void apply_to(Settings *s, const VideoRec *r) {
 }
 void settings_video_apply_recommended(void) {
     apply_to(&g_settings, &g_video_rec);
+    taken();
     g_settings.video_dlss_try = g_video_rec.up == VUP_DLSS && !g_pc.dlss_known;
+}
+
+void settings_aspect_set(int aspect) {
+    static int left_w, left_h;  // (a size that doesn't fit the shape since the last change here)
+    int w, h, bw, bh;
+    const int rw = g_settings.res_w, rh = g_settings.res_h;
+    const bool small = settings_native(&w, &h) && (settings_res_box(w, h, &bw, &bh) || (rh && rw == left_w && rh == left_h));
+    g_settings.aspect = aspect;
+    if (small && settings_native(&w, &h)) {
+        // Output resolution's sizes have the picture's shape: 1280x720 becomes 960x720 at 4:3, or Native would be drawn. A size
+        // with as many lines that the display reports, else a usual one. None: kept for the next shape
+        int list[64][2], width = 0;
+        const int n = settings_res_sizes(w, h, list, 64);
+        for (int i = 0; i < n; i++)
+            if (list[i][1] == rh) width = list[i][0];
+        g_settings.res_w = width ? width : usual_width(rh, w, h);
+        left_w = left_h = 0;
+        if (!settings_res_box(w, h, &bw, &bh)) g_settings.res_w = left_w = rw, left_h = rh;
+    }
+    if (g_pc.gpu) {  // (and this PC's recommendation is one for that shape)
+        g_pc.w = g_shown_w, g_pc.h = g_shown_h;
+        picture_box(&g_pc.w, &g_pc.h);
+        settings_video_pick(&g_pc, &g_video_rec);
+    }
 }
 
 static int fsr_of(int taa) {  // (TAA_* -> VUP_*)
@@ -938,6 +975,16 @@ void settings_load(void) {
         else if (!strcmp(key, "video_recommended_note")) g_settings.video_note = atoi(val) != 0;
         else if (!strcmp(key, "video_recommended_dlss")) g_settings.video_dlss_try = !strcmp(val, "try");
         else if (!strcmp(key, "video_no_dlss_driver")) g_settings.video_dlss_no = (unsigned)strtoul(val, NULL, 10);
+        else if (!strcmp(key, "video_recommended_for")) {  // (display, Output resolution, upscaling, its quality, FPS, profile)
+            VideoRec r = {.known = true};
+            int w, h;
+            char p[16];
+            if (sscanf(val, "%dx%d %dx%d %d %d %d %15s", &w, &h, &r.out_w, &r.out_h, &r.up, &r.share, &r.fps_any, p) == 8) {
+                for (r.profile = 0; r.profile < VPROF_N && strcasecmp(p, video_profile_name(r.profile, false)); r.profile++) {}
+                r.aniso16 = r.profile != VPROF_LIGHT;
+                if (r.profile < VPROF_N) g_taken.w = w, g_taken.h = h, g_taken.rec = r;
+            }
+        }
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
         else if (!strcmp(key, "chaos_letters"))
             g_settings.chaos_letters = !strcmp(val, "off") ? CHAOS_LETTERS_OFF : !strcmp(val, "explored") ? CHAOS_LETTERS_EXPLORED : CHAOS_LETTERS_MAP;
@@ -1165,6 +1212,11 @@ void settings_save(void) {
     if (g_settings.video_note) fprintf(f, "video_recommended_note = 1\n");
     if (g_settings.video_dlss_try) fprintf(f, "video_recommended_dlss = try\n");
     if (g_settings.video_dlss_no) fprintf(f, "video_no_dlss_driver = %u\n", g_settings.video_dlss_no);
+    if (g_taken.rec.known) {
+        const VideoRec *r = &g_taken.rec;
+        fprintf(f, "video_recommended_for = %dx%d %dx%d %d %d %d %s\n", g_taken.w, g_taken.h, r->out_w, r->out_h, r->up, r->share, r->fps_any,
+                video_profile_name(r->profile, false));
+    }
     fprintf(f, "video_recommended = %s\n",
             g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");
     fprintf(f, "menu_tip_seen = %d\n", g_settings.menu_tip_seen);

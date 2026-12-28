@@ -274,7 +274,8 @@
           "set": {
             "resolution": "match",
             "render": "native 100 match",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -282,7 +283,8 @@
           "set": {
             "resolution": "25%",
             "render": "native 25 25%",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -290,7 +292,8 @@
           "set": {
             "resolution": "50%",
             "render": "native 50 50%",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -298,7 +301,8 @@
           "set": {
             "resolution": "75%",
             "render": "native 75 75%",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -306,7 +310,8 @@
           "set": {
             "resolution": "1x",
             "render": "native 1x 1x",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -314,7 +319,8 @@
           "set": {
             "resolution": "1.5x",
             "render": "native 1.5x 1.5x",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -322,7 +328,8 @@
           "set": {
             "resolution": "2x",
             "render": "native 2x 2x",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -330,7 +337,8 @@
           "set": {
             "resolution": "3x",
             "render": "native 3x 3x",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -338,7 +346,8 @@
           "set": {
             "resolution": "4x",
             "render": "native 4x 4x",
-            "resolution_dynamic": "0"
+            "resolution_dynamic": "0",
+            "video_recommended": "done"
           }
         },
         {
@@ -346,7 +355,8 @@
           "set": {
             "resolution": "dynamic",
             "render": "native 100 dynamic",
-            "resolution_dynamic": "1"
+            "resolution_dynamic": "1",
+            "video_recommended": "done"
           }
         }
       ],
@@ -363,98 +373,112 @@
           "label": "30 FPS",
           "set": {
             "fps60": "0",
-            "fps_target": "0"
+            "fps_target": "0",
+            "video_recommended": "done"
           }
         },
         {
           "label": "40 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "40"
+            "fps_target": "40",
+            "video_recommended": "done"
           }
         },
         {
           "label": "45 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "45"
+            "fps_target": "45",
+            "video_recommended": "done"
           }
         },
         {
           "label": "50 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "50"
+            "fps_target": "50",
+            "video_recommended": "done"
           }
         },
         {
           "label": "60 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "0"
+            "fps_target": "0",
+            "video_recommended": "done"
           }
         },
         {
           "label": "72 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "72"
+            "fps_target": "72",
+            "video_recommended": "done"
           }
         },
         {
           "label": "75 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "75"
+            "fps_target": "75",
+            "video_recommended": "done"
           }
         },
         {
           "label": "90 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "90"
+            "fps_target": "90",
+            "video_recommended": "done"
           }
         },
         {
           "label": "100 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "100"
+            "fps_target": "100",
+            "video_recommended": "done"
           }
         },
         {
           "label": "120 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "120"
+            "fps_target": "120",
+            "video_recommended": "done"
           }
         },
         {
           "label": "144 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "144"
+            "fps_target": "144",
+            "video_recommended": "done"
           }
         },
         {
           "label": "165 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "165"
+            "fps_target": "165",
+            "video_recommended": "done"
           }
         },
         {
           "label": "240 FPS",
           "set": {
             "fps60": "1",
-            "fps_target": "240"
+            "fps_target": "240",
+            "video_recommended": "done"
           }
         },
         {
           "label": "Uncapped",
           "set": {
             "fps60": "1",
-            "fps_target": "1000"
+            "fps_target": "1000",
+            "video_recommended": "done"
           }
         }
       ],

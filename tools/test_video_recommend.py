@@ -1,8 +1,10 @@
 """The recommended video settings (runtime/settings.c settings_video_pick): PCs, what each gets and how big the world is
 drawn then (runtime/nvn/output_scale.c), and that a player's file is only changed at a first start. No game files or
 player settings are used."""
+import json
 import os
 from pathlib import Path
+import re
 import shlex
 import subprocess
 import tempfile
@@ -231,6 +233,8 @@ with tempfile.TemporaryDirectory() as directory:
         r = subprocess.run([str(exe), 'start', str(any_rate), str(dlss), *map(str, display)],
                            env=dict(env, LARECOMP_SETTINGS=str(ini), **more), check=True, capture_output=True, text=True)
         out, _, smaa = r.stdout.strip().partition('applied ')
+        global world
+        world = tuple(map(int, re.search(r'^drawn\|(\d+)\|(\d+)$', out, re.M).groups()))  # (the 3D world's size in full screen)
         w, h, rec, same = map(int, out.split()[-4:])
         return rec, same, values(ini), (w, h) if rec != 1 else int(smaa)
 
@@ -303,6 +307,85 @@ with tempfile.TemporaryDirectory() as directory:
                 assert {k: got[k] for k in picture} == want, (card, any_rate, mine, {k: got[k] for k in picture}, want)
                 assert 'video_recommended_wait' not in got, (card, any_rate, mine)
 
+    # another display at a later start, a laptop on a TV: what was taken goes, and that display's own come in its place - Native
+    # taken at 1080p would draw four times as much at 4K, with nothing to save it. On the first one again: the first ones
+    def pictures(got):
+        return {k: got[k] for k in picture + ['render']}
+    fhd, laptop, qhd, tv, deck = (1920, 1080, 60), (2560, 1600, 165), (2560, 1440, 144), (3840, 2160, 60), (1280, 800, 60)
+    pcs = [dict(LARECOMP_VIDEO_PROFILE='light', dlss=0, TEST_GPU='AMD Radeon RX 550'), dict(LARECOMP_VIDEO_PROFILE='medium', dlss=0),
+           dict(dlss=0, TEST_GPU='AMD Radeon RX 6600'), dict(LARECOMP_VIDEO_PROFILE='high'), dict(dlss=0), dict()]
+    for pc in pcs:
+        for here, there in [(a, b) for a in (fhd, laptop, qhd, tv, deck) for b in (fhd, laptop, qhd, tv, deck) if a != b]:
+            fresh = pictures(start(release, display=there, **pc)[2])
+            fresh_world = world
+            for any_rate in (1, -1):  # (-1: the game's version is only known later in that start)
+                first = pictures(start(release, display=here, **pc)[2])
+                first_world, had = world, ini.read_text()
+                rec, same, got, _ = start(had, any_rate, display=there, **pc)
+                assert rec == 2 and same == 2 and world == fresh_world and pictures(got) == dict(fresh, dlss_render=got['dlss_render'], temporal_aa_render=got['temporal_aa_render']), (pc, here, there, got, fresh)
+                assert got['video_recommended_for'].startswith('%dx%d ' % there[:2]), got
+                rec, same, got, _ = start(ini.read_text(), display=here, **pc)
+                assert same == 2 and world == first_world and pictures(got) == dict(first, dlss_render=got['dlss_render'], temporal_aa_render=got['temporal_aa_render']), (pc, here, there, got, first)
+                # ... and the same display again writes nothing
+                again = ini.read_text()
+                start(again, display=here, **pc)
+                assert ini.read_text() == again, (pc, here)
+    radeon = dict(dlss=0, TEST_GPU='AMD Radeon RX 6600')
+    for here, there, first, then in [(fhd, tv, (1920, 1080), (1920, 1080)), (laptop, tv, (1920, 1200), (1920, 1080))]:
+        start(release, display=here, **radeon)
+        assert world == first, world
+        start(ini.read_text(), display=there, **radeon)
+        assert world == then, world
+    # ... only what the player left alone: their picture, frame limit or filtering stays, on both
+    start(release, display=laptop, **radeon)
+    had = ini.read_text()
+    tv_own = start(release, display=tv, **radeon)[2]
+    for change, kept in [(('render = 1920x1200 100 ', 'render = 1920x1200 90 '), ['resolution', 'render']), (('fps_target = 120', 'fps_target = 40'), ['fps_target']),
+                         (('aniso16 = 1', 'aniso16 = 0'), ['aniso16'])]:
+        assert change[0] in had, (change, had)
+        mine = had.replace(*change)
+        got = start(mine, display=tv, **radeon)[2]
+        want = dict(pictures(tv_own), **{k: got[k] for k in kept})
+        assert change[1] in ini.read_text() and dict(pictures(got), output_resolution='') == dict(want, output_resolution=''), (change, got, want)
+        start(ini.read_text(), display=laptop, **radeon)
+        assert change[1] in ini.read_text(), change
+    # ... after a yes too. Nobody else's: "Keep mine", also after the recommendation was in use, and a file without the line
+    start(old, display=fhd, TEST_YES='1', **radeon)
+    yes_file = ini.read_text()
+    assert 'video_recommended_for = 1920x1080 0x0 0 100 60 High\n' in yes_file, yes_file
+    start(yes_file, display=tv, **radeon)
+    assert world == (1920, 1080), world
+    start(yes_file.replace('video_recommended = done', 'video_recommended = none').replace('resolution = match', 'resolution = 2x'), display=fhd, TEST_YES='1', TEST_NO='1', **radeon)
+    no_file = ini.read_text()
+    assert 'video_recommended_for' not in no_file and 'video_recommended = done' in no_file, no_file
+    for text in (no_file, had.replace(next(x for x in had.splitlines(True) if x.startswith('video_recommended_for')), ''),
+                 had.replace('video_recommended_for = 2560x1600 1920x1200', 'video_recommended_for = 2560x1600')):
+        start(text, display=tv, **radeon)
+        assert ini.read_text() == text
+    # ... on game versions before 2.0.2, also when the start learns the version late
+    for late in (0, -1):
+        start(release, 0, display=fhd, TEST_GPU='NVIDIA GeForce RTX 2060')
+        got = start(ini.read_text(), late, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
+        if late < 0:
+            got = start(ini.read_text(), 0, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
+        fresh = start(release, 0, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
+        assert pictures(got) == dict(pictures(fresh), dlss_render=got['dlss_render'], temporal_aa_render=got['temporal_aa_render']), (late, got, fresh)
+
+    # F1 > Aspect ratio: Output resolution keeps its lines in the new shape, or Native would be drawn - and F1's row goes by that
+    shapes = {'auto': 0, 'original': 1, '4:3': 2, '16:10': 3, '21:9': 4}
+    done = 'video_recommended = done\n' + old
+    for size, steps in [('1280x720', [('4:3', (960, 720)), ('16:10', (1152, 720)), ('original', (1280, 720)), ('21:9', (1706, 720)), ('auto', (1280, 720))]),
+                        ('1600x900', [('4:3', (1200, 900)), ('21:9', (1920, 810)), ('auto', (1600, 900))]),  # (21:9 has 810 lines here: Native)
+                        ('native', [('4:3', (1440, 1080)), ('auto', (1920, 1080))])]:
+        text = done.replace('resolution = 1.5x', f'render = {size} 100 match\nresolution = match')
+        for i, (shape, want) in enumerate(steps):  # (one after the other, as the row goes through them)
+            start(text, display=fhd, TEST_ASPECT=''.join(str(shapes[x]) for x, _ in steps[:i + 1]), **radeon)
+            assert max(abs(world[0] - want[0]), abs(world[1] - want[1])) <= 1, (size, shape, world, want)
+            count += 1
+    for steps, want, use in [('', (1600, 900), 2), ('2', (1200, 900), 0), ('21', (1600, 900), 2)]:  # (at 4:3 Light gets 1440x1080)
+        same = start(release, display=fhd, TEST_ASPECT=steps, LARECOMP_VIDEO_PROFILE='light', **radeon)[1]
+        assert world == want and same == use, (steps, world, same)
+
     # a player who answered: nothing changes, not a byte
     for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
         rec, same, *_ = start(answered)
@@ -319,7 +402,18 @@ with tempfile.TemporaryDirectory() as directory:
         for line in said + ['video_recommended = none']:
             rec, same, *_ = start(text + line + '\n')
             assert rec == 1 and ini.read_text() == text + line + '\n', (text, line, rec)
-    assert start('resolution = 1x\nfps60 = 0\nvideo_recommended = auto\n')[2]['resolution'] == 'match'  # (asked for: RecompLauncher)
+    # RecompLauncher's page, on the release's file its setup has copied: what the player picks as Render scale or Frame rate is
+    # an answer. "Use them at the next start" applies them over it
+    entries = {e['id']: e for e in json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings']}
+    def picked(text, id, label):
+        keys = next(c['set'] for c in entries[id]['choices'] if c['label'] == label)
+        return '\n'.join([x for x in text.splitlines() if x.split(' = ')[0] not in keys] + [f'{k} = {v}' for k, v in keys.items()]) + '\n'
+    for id in ('resolution', 'fps60'):
+        assert 'video_recommended' not in entries[id]['defaults']
+        for choice in entries[id]['choices']:
+            text = picked(release, id, choice['label'])
+            assert start(text)[0] == 2 and ini.read_text() == text, (id, choice)
+            assert start(picked(text, 'video_recommended', 'Use them at the next start'))[2]['render'] == 'native 100 match', (id, choice)
     # F1's row: In use only with the texture filtering, and without SMAA after DLSS. The question before PLAY doesn't ask
     # for those alone
     start(release)
@@ -352,6 +446,9 @@ with tempfile.TemporaryDirectory() as directory:
         assert ini.read_text() == failed
     rec, same, got, _ = start(yes(), **file)  # (it runs)
     assert got['upscaler'] == 'dlss' and same == 2 and not {'video_no_dlss_driver', 'video_recommended_dlss'} & set(got), got
+    on_tv = start(release, dlss=0, display=(2560, 1440, 60), **file)[2]  # (... and on another display than the yes was for)
+    rec, same, got, _ = start(yes(), dlss=0, display=(2560, 1440, 60), **file)
+    assert pictures(got) == dict(pictures(on_tv), dlss_render=got['dlss_render'], temporal_aa_render=got['temporal_aa_render']) and same == 2, (got, on_tv)
     mine = yes().replace('dlss_render = 67', 'dlss_render = 50')  # (changed since: left alone)
     got = start(mine, dlss=0, **file)[2]
     assert (got['upscaler'], got['dlss_render']) == ('dlss', '50'), got

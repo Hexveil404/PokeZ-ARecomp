@@ -1056,7 +1056,7 @@ static void row_aspect(bool in_game, bool la) {
                           "mostra mais dos lados, uma mais alta mostra mais em cima e embaixo. As outras opções "
                           "mantêm o próprio formato, com barras pretas onde sobra espaço. 16:9 é o formato do jogo "
                           "original.")))
-            g_settings.aspect = order[pick];
+            settings_aspect_set(order[pick]);
     }
 }
 

@@ -164,6 +164,7 @@ releases and updates; nothing else of it is ours. Before reporting a bug here, c
 A launcher that goes straight into the game skips our start screen. The video settings recommended for your PC are then
 used only if you have chosen none yet; **F1 > Display > Recommended settings** shows them next to yours and switches to them.
 They always keep Render scale at 100%: what a slower card can't draw is saved by Upscaling or a smaller Output resolution.
+On a display of another size later, a TV for example, whatever you left as recommended changes to what suits that one.
 
 ### Mega Dimension DLC
 

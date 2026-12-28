@@ -243,7 +243,8 @@ void settings_resolve_defaults(bool integrated);
 // runs here it sets the resolution, upscaling, the frame limit and texture filtering. larecomp.ini "video_recommended":
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
-// of what it sets in the file (one from before the recommendation), else auto.
+// of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
+// for which display. On another one that one's take the place of whatever of it is still set.
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
 enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
@@ -281,6 +282,8 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (t
 void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
 void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
+// F1 > Aspect ratio changed: Output resolution keeps its lines in the new shape, where there is such a size
+void settings_aspect_set(int aspect);
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 // ... and what comes of it, with the saved size and quality where Dynamic moves them. dlss: DLSS runs, or starts with the
 // game (else FSR behind it does, if there is one); fsr: FSR isn't off after errors
@@ -288,7 +291,7 @@ VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in this window, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
 bool settings_video_in_use(void);             // matches, texture filtering and anti-aliasing too: F1's row
-void settings_video_answered(void);           // the player used them or kept their own (not saved)
+void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
 bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
 const char *settings_res_name(int res_mode);
 // The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at

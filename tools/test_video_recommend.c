@@ -128,6 +128,8 @@ int main(int argc, char **argv) {
     if (!strcmp(mine, "edges")) g_settings.antialias = AA_SMAA;
     if (!strcmp(mine, "limit")) g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 40;
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
+    for (const char *a = getenv("TEST_ASPECT"); a && *a; a++) settings_aspect_set(*a - '0');  // (F1 > Aspect ratio, a digit each)
+    printf("drawn"), drawn(pc.w, pc.h), printf("\n");  // (in full screen)
     printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec,
            settings_video_in_use() ? 2 : settings_video_matches_recommended(atoi(argv[2]) != 0));  // (2: F1's row says In use)
     if (g_settings.video_rec == VREC_ASK) {  // ("Use the recommended")
@@ -135,13 +137,13 @@ int main(int argc, char **argv) {
         settings_video_apply_recommended();
         assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && settings_video_in_use());
         printf("applied %d\n", g_settings.antialias);
-        settings_video_answered();
+        settings_video_answered(!getenv("TEST_NO"));
         assert(g_settings.video_rec == VREC_DONE);
         if (getenv("TEST_YES")) settings_save();
         // (another graphics card chosen for the next start: that one's are offered then)
         snprintf(g_settings.gpu_name, sizeof g_settings.gpu_name, "Another one");
         g_settings.res_w = 1280, g_settings.res_h = 720;
-        settings_video_answered();
+        settings_video_answered(true);
         assert(g_settings.video_rec == VREC_ASK && !settings_video_unanswered());
     }
     return 0;

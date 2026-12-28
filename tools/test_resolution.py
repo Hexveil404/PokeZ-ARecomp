@@ -400,7 +400,7 @@ with tempfile.TemporaryDirectory() as directory:
     sizes = next(s for s in json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings'] if s['id'] == 'resolution')
     # (if it writes the defaults of lines a file doesn't have: that never changes what is drawn, and answers no question)
     entries = json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings']
-    assert [s['defaults'] for s in entries if 'video_recommended' in str(s)] == [{'video_recommended': 'none'}]
+    assert [s['defaults'] for s in entries if 'video_recommended' in str(s.get('defaults'))] == [{'video_recommended': 'none'}]
     for text in ['resolution = dynamic\n', 'resolution = 1.5x\noutput_resolution = 2x\n' + dlss, 'resolution = 1.5x\noutput_resolution = match\n' + fsr,
                  'resolution = 75%\nrender = 1920x1080 75 75%\n', 'resolution = 1.5x\n']:
         lines = {**sizes['defaults'], 'video_recommended': 'none', **dict(x.split(' = ') for x in text.splitlines())}

@@ -581,7 +581,8 @@ static const char *up_name(int up) {
 
 // The recommendation this PC took, by itself at a first start or with a yes, and the size of the display it was for (the ini's
 // video_recommended_for). What of it is still set goes when another one takes its place: put_back
-static struct { int w, h; VideoRec rec; } g_taken;
+enum { OWN_PICTURE = 1, OWN_EDGES = 2, OWN_FPS = 4, OWN_FILTER = 8 };
+static struct { int w, h, own; VideoRec rec; } g_taken;  // (own: what the player changed of it, own_groups)
 static int g_shown_w, g_shown_h;  // this start's display (g_pc has the picture's box in it)
 static void taken(void) {
     const bool known = g_shown_w > 0 && g_shown_h > 0;  // (else as settings_video_pick takes it)
@@ -661,23 +662,40 @@ void settings_video_recommend(const VideoPc *gpu) {
 static VideoChoice choice_of(const Settings *s, bool any_rate);
 static void apply_to(Settings *s, const VideoRec *r);
 
+// What of g_taken the player has changed: the picture (size, upscaling), its edges, the frame limit, the texture filtering.
+// Theirs from then on, until they take a recommendation again: their 60 FPS are no less theirs after a start on a TV that
+// gets 60 anyway
+static int own_groups(void) {
+    const Settings *s = &g_settings;
+    const VideoRec *r = &g_taken.rec;
+    Settings had = *s;
+    int own = g_taken.own;
+    apply_to(&had, r);
+    if (s->res_mode != had.res_mode || s->res_w != had.res_w || s->res_h != had.res_h || s->up_dynamic != had.up_dynamic ||
+        s->upscaler != had.upscaler || s->dlss_render != had.dlss_render || s->taa != had.taa || s->taa_render != had.taa_render) own |= OWN_PICTURE;
+    // (without upscaling there is no word about them: SMAA, unless it was switched off. Light takes either)
+    if (r->up != VUP_OFF ? s->antialias != AA_OFF : r->profile != VPROF_LIGHT && s->antialias == AA_OFF) own |= OWN_EDGES;
+    if (s->fps60 != had.fps60 || s->fps60_lock != had.fps60_lock || s->fps_target != had.fps_target) own |= OWN_FPS;
+    if (s->aniso16 != had.aniso16) own |= OWN_FILTER;
+    return own;
+}
+
 // The settings g_video_rec has now in the place of those taken earlier: an older game version's after a first start that
-// didn't know the version and took 2.0.2's, those without DLSS where it turned out not to run, another display's. Only where
-// nothing was changed since: the picture (size, upscaling, edges), the frame limit, the texture filtering. Fullscreen stays
+// didn't know the version and took 2.0.2's, those without DLSS where it turned out not to run, another display's. Not those
+// the player has changed (own_groups; the edges stay with a picture of theirs). Fullscreen stays
 static void put_back(void) {
-    Settings *s = &g_settings, had = *s, old = *s;
+    Settings *s = &g_settings, old = *s;
     if (!g_taken.rec.known) return;
-    apply_to(&had, &g_taken.rec), apply_to(&old, &g_video_rec);
-    if (s->res_mode == had.res_mode && s->res_w == had.res_w && s->res_h == had.res_h && s->up_dynamic == had.up_dynamic &&
-        s->upscaler == had.upscaler && s->dlss_render == had.dlss_render && s->taa == had.taa && s->taa_render == had.taa_render) {
-        const int edges = s->antialias == had.antialias ? old.antialias : s->antialias;
+    const int own = g_taken.own = own_groups();
+    apply_to(&old, &g_video_rec);
+    if (!(own & OWN_PICTURE)) {
         s->res_mode = old.res_mode, s->res_auto = old.res_auto, s->res_w = old.res_w, s->res_h = old.res_h, s->up_dynamic = old.up_dynamic;
         s->upscaler = old.upscaler, s->upscaler_auto = old.upscaler_auto, s->dlss_render = old.dlss_render;
-        s->taa = old.taa, s->taa_render = old.taa_render, s->antialias = edges;
+        s->taa = old.taa, s->taa_render = old.taa_render;
+        if (!(own & OWN_EDGES)) s->antialias = old.antialias;
     }
-    if (s->fps60 == had.fps60 && s->fps60_lock == had.fps60_lock && s->fps_target == had.fps_target)
-        s->fps60 = old.fps60, s->fps60_lock = old.fps60_lock, s->fps_target = old.fps_target;
-    if (s->aniso16 == had.aniso16) s->aniso16 = old.aniso16;
+    if (!(own & OWN_FPS)) s->fps60 = old.fps60, s->fps60_lock = old.fps60_lock, s->fps_target = old.fps_target;
+    if (!(own & OWN_FILTER)) s->aniso16 = old.aniso16;
     g_settings.video_wait = !g_pc.game;
     taken();
 }
@@ -732,7 +750,7 @@ static void apply_to(Settings *s, const VideoRec *r) {
 }
 void settings_video_apply_recommended(void) {
     apply_to(&g_settings, &g_video_rec);
-    taken();
+    taken(), g_taken.own = 0;
     g_settings.video_dlss_try = g_video_rec.up == VUP_DLSS && !g_pc.dlss_known;
 }
 
@@ -741,6 +759,7 @@ void settings_aspect_set(int aspect) {
     int w, h, bw, bh;
     const int rw = g_settings.res_w, rh = g_settings.res_h;
     const bool small = settings_native(&w, &h) && (settings_res_box(w, h, &bw, &bh) || (rh && rw == left_w && rh == left_h));
+    const bool rec = g_taken.rec.known && !(own_groups() & OWN_PICTURE);
     g_settings.aspect = aspect;
     if (small && settings_native(&w, &h)) {
         // Output resolution's sizes have the picture's shape: 1280x720 becomes 960x720 at 4:3, or Native would be drawn. A size
@@ -752,6 +771,7 @@ void settings_aspect_set(int aspect) {
         g_settings.res_w = width ? width : usual_width(rh, w, h);
         left_w = left_h = 0;
         if (!settings_res_box(w, h, &bw, &bh)) g_settings.res_w = left_w = rw, left_h = rh;
+        if (rec) g_taken.rec.out_w = g_settings.res_w;  // (the shape was changed, not the size: own_groups)
     }
     if (g_pc.gpu) {  // (and this PC's recommendation is one for that shape)
         g_pc.w = g_shown_w, g_pc.h = g_shown_h;
@@ -993,14 +1013,14 @@ void settings_load(void) {
         else if (!strcmp(key, "video_recommended_note")) g_settings.video_note = atoi(val) != 0;
         else if (!strcmp(key, "video_recommended_dlss")) g_settings.video_dlss_try = !strcmp(val, "try");
         else if (!strcmp(key, "video_no_dlss_driver")) g_settings.video_dlss_no = (unsigned)strtoul(val, NULL, 10);
-        else if (!strcmp(key, "video_recommended_for")) {  // (display, Output resolution, upscaling, its quality, FPS, profile)
+        else if (!strcmp(key, "video_recommended_for")) {  // (display, Output resolution, upscaling, its quality, FPS, profile, OWN_* if any)
             VideoRec r = {.known = true};
-            int w, h;
+            int w, h, own = 0;
             char p[16];
-            if (sscanf(val, "%dx%d %dx%d %d %d %d %15s", &w, &h, &r.out_w, &r.out_h, &r.up, &r.share, &r.fps_any, p) == 8) {
+            if (sscanf(val, "%dx%d %dx%d %d %d %d %15s %d", &w, &h, &r.out_w, &r.out_h, &r.up, &r.share, &r.fps_any, p, &own) >= 8) {
                 for (r.profile = 0; r.profile < VPROF_N && strcasecmp(p, video_profile_name(r.profile, false)); r.profile++) {}
                 r.aniso16 = r.profile != VPROF_LIGHT;
-                if (r.profile < VPROF_N) g_taken.w = w, g_taken.h = h, g_taken.rec = r;
+                if (r.profile < VPROF_N) g_taken.w = w, g_taken.h = h, g_taken.own = own, g_taken.rec = r;
             }
         }
         else if (!strcmp(key, "onedrive_kept")) g_settings.onedrive_kept = atoi(val) != 0;
@@ -1234,8 +1254,10 @@ void settings_save(void) {
     if (g_settings.video_dlss_no) fprintf(f, "video_no_dlss_driver = %u\n", g_settings.video_dlss_no);
     if (g_taken.rec.known) {
         const VideoRec *r = &g_taken.rec;
-        fprintf(f, "video_recommended_for = %dx%d %dx%d %d %d %d %s\n", g_taken.w, g_taken.h, r->out_w, r->out_h, r->up, r->share, r->fps_any,
+        fprintf(f, "video_recommended_for = %dx%d %dx%d %d %d %d %s", g_taken.w, g_taken.h, r->out_w, r->out_h, r->up, r->share, r->fps_any,
                 video_profile_name(r->profile, false));
+        if (g_taken.own) fprintf(f, " %d", g_taken.own);
+        fprintf(f, "\n");
     }
     fprintf(f, "video_recommended = %s\n",
             g_settings.video_rec == VREC_AUTO ? "auto" : g_settings.video_rec == VREC_DONE ? "done" : "none");

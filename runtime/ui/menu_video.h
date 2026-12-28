@@ -149,6 +149,7 @@ static void rows_dynamic(bool in_game, bool la) {
                       "alto fica mais nítido, mais baixo segura a taxa de quadros em lugares mais pesados. Auto escolhe para a "
                       "sua tela.\nCPU: nenhum. GPU: alto."), false))
         g_settings.dyn_lowest = pct[cur];
+#ifndef __APPLE__
     const bool dlss = g_settings.upscaler == UPSCALE_DLSS;
     if (on && up && dlss && in_game && g_settings.dyn_lowest && g_settings.dyn_lowest / 100.0 < vk_dlaa_least_share() - 0.005) {
         static char note[200];
@@ -156,6 +157,7 @@ static void rows_dynamic(bool in_game, bool la) {
                                        "O DLSS não aceita menos de %.0f%% enquanto a resolução muda, então ele para aí."), vk_dlaa_least_share() * 100);
         opt_note(note);
     }
+#endif
 }
 
 // Output resolution: Native and the smaller sizes of this shape that the display reports (settings.c)

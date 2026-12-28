@@ -949,7 +949,7 @@ static void xbox_layout_before_play(void) {
     rt_launcher_log("[launcher] Xbox battle layout: %s (zaprompts exit %d; textures/xbox-layout.log)\n",
             r == 0 ? "prepared" : "not prepared", r);
 }
-// Full-detail models, Draw, Appear and Loading distance: game version 2.0.2 has them at once, without files
+// Full-detail models, Draw, Appear and City detail distance: game version 2.0.2 has them at once, without files
 // (runtime/hle/detail.c, distances.c)
 static bool options_by_files(void) {
     // (the runtime's own file fallbacks forced: the files must be there for it, as on other versions)
@@ -1521,7 +1521,7 @@ extern "C" void launcher_drawdist_kick(void) {
                     g_drawdist_proc ? "being made (cache/drawdist.log)" : "zaprompts didn't start");
 }
 
-// F1 > People & Pokémon distance, Loading distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
+// F1 > People & Pokémon distance, City detail distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
 // about ten seconds) when one isn't the game's and none was made for this data and choice (cache/popin.src). Log:
 // cache/popin.log.
 static PlatProc g_popin_proc;

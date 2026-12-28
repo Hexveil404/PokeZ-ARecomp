@@ -5232,9 +5232,9 @@ static uint64_t gmem_lo, gmem_window;
 // on Linux (amdgpu revalidates a userptr import at every submit there too: an RX 7800 XT at ~7 fps with all of it);
 // LARECOMP_VK_GMEM_WINDOW=0 imports it all
 // The game fills its memory from the top, so the more of the world is loaded, the lower the characters' skinned vertices
-// (transform feedback) lie: ~200 MB below the end of the pool at 1x, 265-306 MB with every option turned up or Loading distance
+// (transform feedback) lie: ~200 MB below the end of the pool at 1x, 265-306 MB with every option turned up or City detail distance
 // at 3x (one street of Lumiose). Past the 256 MB this was, they read as zero: the player, Pokémon and people missing or in spikes
-// (Steam Deck). 512 MB with a distance above 1x at the start; 384 without, as the distances can be turned up while playing and
+// (Steam Deck). 512 MB with a distance above 1x or more people at the start; 384 without, as the distances can be turned up while playing and
 // the window can't follow (its base is baked into the shaders). Steam Deck, all effects: 53.6 fps at 256 MB, 51.6 at 512,
 // 49.3 at 1024.
 static bool gmem_switch2_edition(void) {
@@ -5255,7 +5255,7 @@ static void gmem_window_init(void) {
     if (small && g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU && gmem_switch2_edition())
         small = false, s2 = true;
 #endif
-    bool far = g_settings.draw_dist > 100 || g_settings.appear_dist > 100 || g_settings.load_dist > 100;
+    bool far = g_settings.draw_dist > 100 || g_settings.appear_dist > 100 || g_settings.load_dist > 100 || g_settings.people_limit > 20;
     gmem_window = w ? strtoull(w, NULL, 10) << 20 : s2 ? 1024ull << 20 : !small ? 0 : far ? 512ull << 20 : 384ull << 20;
 }
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {

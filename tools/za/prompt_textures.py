@@ -302,7 +302,7 @@ if args.drawdist:
     with open(os.path.join(new, '.made'), 'w') as f: f.write('%d %d\n' % (len(trpfs), round(args.factor * 100)))
     sys.exit(0)  # (DIR.new: taken in by the game at its next start, runtime/services/fs.c cache_take_new - #266)
 
-# F1 > People & Pokémon distance, Loading distance (runtime/ui/launcher.mm launcher_popin_kick): tools/za/pop_in.py, the spawners'
+# F1 > People & Pokémon distance, City detail distance (runtime/ui/launcher.mm launcher_popin_kick): tools/za/pop_in.py, the spawners'
 # triggers times --appear and the world's streaming distances times --load, into DIR.new (.made: data.trpfs's size and
 # both in percent, + pop_in.REVISION, checked by runtime/services/fs.c)
 if args.popin:

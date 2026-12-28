@@ -405,7 +405,7 @@ static void drawdist_layer(void) {
     LOG("[fs] draw distance: %d%% (cache/drawdist)\n", pct);
 }
 
-// F1 > People & Pokémon distance, Loading distance: cache/popin/romfs, the world's scenes with their spawn triggers and streaming
+// F1 > People & Pokémon distance, City detail distance: cache/popin/romfs, the world's scenes with their spawn triggers and streaming
 // distances scaled (tools/za/pop_in.py via zaprompts --popin). .made: the data.trpfs size and "<appear>+<load>" percent, "+" the rules it was made by
 int g_popin_appear = 100, g_popin_load = 100;  // (what this session plays with: F1)
 RT_ON_RESET(popin_reset) { g_popin_appear = g_popin_load = 100; }

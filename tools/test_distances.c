@@ -1,4 +1,4 @@
-// The blocks of Lumiose under F1 > Loading distance (runtime/hle/distances.c blocks_update) on made-up groups: no game
+// The blocks of Lumiose under F1 > City detail distance (runtime/hle/distances.c blocks_update) on made-up groups: no game
 // files, no window. Build + run: tools/test_distances.py.
 #include <assert.h>
 #include "../runtime/hle/distances.c"
@@ -63,6 +63,6 @@ int main(void) {
     assert(group_factor("world/t1_1_streaming_m_0.trscn", 1, 3) == 2);  // (3x is the blocks' only)
     assert(group_factor("world/t1_1_streaming_m_0.trscn", 1, 1.5f) == 1.5f);
     assert(group_factor("world/t1_1_pokemon_streaming_0.trscn", 1, 3) == 1);
-    puts("PASS: Loading distance - a block's sizes for the update only, everything else as it was");
+    puts("PASS: City detail distance - a block's sizes for the update only, everything else as it was");
     return 0;
 }

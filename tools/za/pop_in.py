@@ -1,4 +1,4 @@
-# Pokémon Z-A's pop-in (F1 > People & Pokémon distance, Loading distance): the world's scene files say from how far away things
+# Pokémon Z-A's pop-in (F1 > People & Pokémon distance, City detail distance): the world's scene files say from how far away things
 # come into being at all, which draw_dist.py's tables (how far away what exists is drawn, and in how much detail) don't:
 #   OuterPlayerTrigger      a cylinder around each spawner (people, Pokémon, trainers, items: about 18,000 of them,
 #                           nearly all 50 m wide): what it spawns appears once the player is inside

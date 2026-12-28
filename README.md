@@ -166,10 +166,10 @@ releases and updates; nothing else of it is ours. Before reporting a bug here, c
 
 A launcher that goes straight into the game skips our start screen. The video settings recommended for your PC are then
 used only if you have chosen none yet; **F1 > Display > Recommended settings** shows them next to yours and switches to them.
-They include Fullscreen (F11 leaves it) and Aspect ratio Auto, and always keep Render scale at 100%: a card too slow for your
-display's size gets a smaller Output resolution. They turn on neither Upscaling nor Frame generation, and if you use
-Upscaling, it and your Output resolution stay as they are.
-On a display of another size later, a TV for example, whatever you left as recommended changes to what suits that one.
+They are Fullscreen (F11 leaves it), Aspect ratio Auto, Output resolution Native, Render scale 100%, and a Frame limit and
+Texture filtering that suit your PC. They turn on neither Upscaling nor Frame generation, and if you use Upscaling, it stays
+as it is. If the game runs too slowly for you, turn on Upscaling or lower Output resolution.
+On a display of another size later, a TV for example, a Frame limit you left as recommended changes to what suits that one.
 
 ### Mega Dimension DLC
 

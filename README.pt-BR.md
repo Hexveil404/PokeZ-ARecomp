@@ -166,10 +166,11 @@ abrindo o `lasrecomp.exe` direto, e anexe os logs dessa execução (`logs/`).
 
 Um launcher que entra direto no jogo pula a nossa tela inicial. As configurações de vídeo recomendadas para o seu PC só são
 usadas então se você ainda não escolheu nenhuma; **F1 > Tela > Configurações recomendadas** mostra as duas lado a lado e troca.
-Elas incluem a Tela cheia (F11 sai dela) e a Proporção em Auto, e sempre deixam a Escala de renderização em 100%: uma placa
-lenta demais para o tamanho da sua tela recebe uma Resolução de saída menor. Elas não ligam o Upscaling nem a Geração de
-quadros, e se você usa Upscaling, ele e a sua Resolução de saída ficam como estão.
-Numa tela de outro tamanho depois, uma TV por exemplo, o que você deixou como recomendado muda para o que combina com ela.
+São elas: Tela cheia (F11 sai dela), Proporção em Auto, Resolução de saída Nativa, Escala de renderização em 100%, e um Limite
+de quadros e uma Filtragem de texturas que combinam com o seu PC. Elas não ligam o Upscaling nem a Geração de quadros, e se
+você usa Upscaling, ele fica como está. Se o jogo rodar devagar demais, ligue o Upscaling ou diminua a Resolução de saída.
+Numa tela de outro tamanho depois, uma TV por exemplo, o Limite de quadros que você deixou como recomendado muda para o que
+combina com ela.
 
 ### DLC Mega Dimension
 

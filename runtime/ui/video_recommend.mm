@@ -89,7 +89,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
             ImGui::TableNextColumn(), ImGui::TextDisabled("%s", mine.c_str());
         };
         row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
-        // (as F1 > Display has them. Whoever uses an upscaler keeps it and Output resolution: settings.c apply_to)
+        // (as F1 > Display has them. Whoever uses an upscaler keeps it: settings.c apply_to)
         const VideoSize mine = settings_video_size(now.size, !video_drawn_whole(now.up, now.share), stopped), best = settings_video_rec_size();
         const std::string dynamic = g_settings.up_dynamic ? TR(", Dynamic", ", Dinâmica") : "";
         static const char *const ratio[] = {"Auto", "16:9", "4:3", "16:10", "21:9"};  // (ASPECT_*)
@@ -105,8 +105,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     }
     ImGui::Spacing();
     if (keeps)
-        ImGui::TextUnformatted(TR("You use upscaling: it stays as you set it, and so does Output resolution.",
-                                  "Você usa upscaling: ele fica como você o configurou, e a Resolução de saída também."));
+        ImGui::TextUnformatted(TR("You use upscaling: it stays as you set it.", "Você usa upscaling: ele fica como você o configurou."));
     if (used)
         ImGui::TextUnformatted(TR("You already use these settings.", "Você já usa essas configurações."));
     else

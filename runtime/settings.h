@@ -240,9 +240,9 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 void settings_resolve_defaults(bool integrated);
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size it sets Fullscreen, Aspect
-// ratio (Auto), the resolution, the frame limit and texture filtering. It turns on neither upscaling nor frame generation; a
-// player who uses an upscaler keeps it and their Output resolution. larecomp.ini "video_recommended":
+// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's rate it sets the frame limit and
+// texture filtering. For everyone Fullscreen, Aspect ratio Auto, Output resolution Native and Render scale 100%. It turns on
+// neither upscaling nor frame generation; a player who uses an upscaler keeps it. larecomp.ini "video_recommended":
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
 // of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
@@ -264,8 +264,6 @@ typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (R
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
-    int out_w, out_h;    // Output resolution (0: Native). Render scale is always 100%
-    double budget;       // the pixels a frame may have, for Output resolution in another Aspect ratio
     int fps;             // the frame limit
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;
@@ -305,7 +303,7 @@ typedef struct { double w, h; int pct, out; double out_w, out_h; } VideoSize;  /
 VideoSize settings_video_size(int size, bool up, bool stopped);
 VideoSize settings_video_rec_size(void);
 // Resolution's sizes below Native for a picture of w x h (Native) on that display, largest first: of its shape, inside it,
-// not under about half the display's height. Also the size set and the one recommended for this PC, where they are usual ones
+// not under about half the display's height. Also the size set, where it is a usual one
 int settings_res_sizes(int w, int h, int (*out)[2], int most);
 // The chosen Resolution, if this display and shape have it, in a picture whose Native is w x h; else false (Native)
 bool settings_res_box(double w, double h, int *bw, int *bh);

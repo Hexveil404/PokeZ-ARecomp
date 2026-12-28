@@ -15,6 +15,7 @@
 
 #include "imgui.h"
 #include "option_rows.h"
+#include "frame_rates.h"
 #include "imgui_internal.h"  // (NavCursorVisible)
 #include "osk.h"
 #include "pad_nav.h"
@@ -1065,10 +1066,16 @@ static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two 
         // version).
         extern bool g_za_frame_hook, g_za_any_rate, g_fps60_fell_back;
         if (!in_game || g_za_frame_hook) {  // (g_game_is_la stays 1 until the boot: no help on the start screen)
-            static const int fps[] = {30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240, 1000};
-            const char *rates[] = {TR("30 FPS (Switch)", "30 FPS (Switch)"), "40 FPS", "45 FPS", "50 FPS", "60 FPS", "72 FPS", "75 FPS",
-                                   "90 FPS", "100 FPS", "120 FPS", "144 FPS", "165 FPS", "240 FPS", TR("Uncapped", "Sem limite")};
-            const int nfps = (int)(sizeof fps / sizeof fps[0]);
+            int hz = &g_display_any_mhz && g_display_any_mhz > 1000 ? (int)((g_display_any_mhz + 500) / 1000) : 0;
+            if (!hz) hz = g_video_rec.hz;  // (the start screen)
+            int fps[FRAME_RATE_STEPS];
+            const int nfps = frame_rate_steps(hz, fps);
+            static char numbers[FRAME_RATE_STEPS][12];
+            const char *rates[FRAME_RATE_STEPS];
+            for (int i = 0; i < nfps; i++) {
+                snprintf(numbers[i], sizeof numbers[i], "%d FPS", fps[i]);
+                rates[i] = fps[i] == 30 ? TR("30 FPS (Switch)", "30 FPS (Switch)") : fps[i] == 1000 ? TR("Uncapped", "Sem limite") : numbers[i];
+            }
             bool two = in_game && !g_za_any_rate;
             int now = g_settings.fps_target && !two ? g_settings.fps_target : g_settings.fps60 ? 60 : 30, fr = 0;
             while (fr < nfps - 1 && fps[fr + 1] <= now) fr++;  // (another number in larecomp.ini: shown as the one below it)

@@ -10,6 +10,7 @@
 #include "hle.h"
 #include "input_bind.h"
 #include "profiles.h"
+#include "ui/frame_rates.h"
 
 #define SETTINGS_FILE settings_file()
 
@@ -375,13 +376,14 @@ void settings_resolve_defaults(bool integrated) {
 // CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
 // a budget of drawn pixels and a frame rate:
 //   Light   1440x810 (75% of a 1080p display), 30 FPS, plain texture filtering, never an upscaler that rebuilds
-//   Medium  1920x1080 (the Switch's), 30 FPS, no such upscaler either
-//   High    1920x1080, 60 FPS
-//   Ultra   2880x1620, 60 FPS, or up to 120 on a faster display if upscaling makes room for it
+//   Medium  1920x1080 (the Switch's), 60 FPS, no such upscaler either
+//   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
+//   Ultra   2880x1620, the display's own rate, 60 at the least
+// (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
 // The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
-// budget (rec_picture). Aiming at 60 on a PC that can't always hold it costs evenness, not speed: the game keeps its pace down to
-// 30. So 60 goes to every card at least as fast as the slowest ones that held it in the players' logs (README.md, Measured
-// performance: 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
+// budget (rec_picture). The limit is a ceiling: below it the game keeps its pace down to 30 FPS, a PC that can't hold it only
+// loses some evenness. High starts at the slowest cards that held 60 in the players' logs (README.md, Measured performance:
+// 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
 // LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile; LARECOMP_VIDEO_DISPLAY=<w>x<h>[@<hz>]: that display (tests).
 VideoRec g_video_rec;
 
@@ -434,8 +436,11 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
 // The lines of F1's fixed Resolutions (docked: 1080 a step)
 static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
 
-// Above 60 FPS only where there is room for it: Ultra, a faster display, and the 12 threads the logs' 60 FPS had
-static bool room_above_60(const VideoPc *pc, int profile) { return profile == VPROF_ULTRA && pc->hz >= 72 && pc->threads >= 12; }
+// Above 60 FPS only where there is room for it: the 12 threads the logs' 60 FPS had
+static bool room_above_60(const VideoPc *pc) { return pc->threads >= 12; }
+
+// Game versions 1.0.0 and 2.0.0 have 30 and 60 only: what each profile gets there
+static int old_rate(int profile) { return profile == VPROF_HIGH || profile == VPROF_ULTRA ? 60 : 30; }
 
 static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const double shape = (double)r->w / r->h;
@@ -468,7 +473,7 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
     int q = 0;
     while (q < 3 && lines * shape * lines * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
-    if (!q && room_above_60(pc, p)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
+    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
     r->up = up, r->size = size, r->share = pct[q];
 }
 
@@ -485,12 +490,17 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     r->profile = p;
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
     rec_picture(pc, r);
-    r->fps_any = p >= VPROF_HIGH ? 60 : 30;
-    // (and only with upscaling that draws the world smaller.) F1's nearest rate below the display's, 120 at the most
-    static const int rates[] = {72, 75, 90, 100, 120};
-    for (int i = 0; i < 5 && r->share < 100 && room_above_60(pc, p); i++)
-        if (rates[i] <= pc->hz) r->fps_any = rates[i];
-    r->fps = r->fps_any;
+    r->fps_any = p == VPROF_LIGHT ? 30 : 60;
+    r->hz = pc->hz;
+    const int hz = frame_rate_own(pc->hz);
+    if (room_above_60(pc) && hz > 60) {
+        // Ultra: the display's own rate. High: F1's nearest rate below it, 120 at the most
+        if (p == VPROF_ULTRA) r->fps_any = hz;
+        static const int rates[] = {72, 75, 90, 100, 120};
+        for (int i = 0; i < 5 && p == VPROF_HIGH; i++)
+            if (rates[i] <= hz) r->fps_any = rates[i];
+    }
+    r->fps = pc->game == -1 ? old_rate(p) : r->fps_any;
     r->aniso16 = p != VPROF_LIGHT;
     r->dlss_missing = r->up == VUP_FSR3 && !pc->dlss_file && pc->gpu && strstr(pc->gpu, "RTX");
     snprintf(r->gpu, sizeof r->gpu, "%s", pc->gpu ? pc->gpu : "");
@@ -545,7 +555,7 @@ void settings_video_game(bool any_rate) {
     }
     if (set && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
     const int fps = g_video_rec.fps_any;
-    g_video_rec.fps = any_rate ? fps : fps >= 60 ? 60 : 30;
+    g_video_rec.fps = any_rate ? fps : old_rate(g_video_rec.profile);
     if (wait) {
         if (back) settings_video_apply_recommended();
         g_settings.video_wait = false;
@@ -572,9 +582,9 @@ void settings_video_apply_recommended(void) {
     if (r->up != VUP_OFF) g_settings.antialias = AA_OFF;  // (DLSS and FSR 3.1 smooth the edges: SMAA after them only costs)
     else if (had_up && r->profile != VPROF_LIGHT && g_settings.antialias == AA_OFF) g_settings.antialias = AA_SMAA;
     // (60 FPS on an older game version: "always", not the experimental fallback to 30. Those take fps60 and leave
-    // fps_target alone, so a first start without a game yet can set both)
-    g_settings.fps60 = g_settings.fps60_lock = r->fps >= 60;
-    g_settings.fps_target = r->fps == 30 || r->fps == 60 ? 0 : r->fps;
+    // fps_target alone, so both are set for whichever version is played: Medium's is 60 on 2.0.2 and 30 there)
+    g_settings.fps60 = g_settings.fps60_lock = old_rate(r->profile) == 60;
+    g_settings.fps_target = r->fps_any == old_rate(r->profile) ? 0 : r->fps_any;
     g_settings.aniso16 = r->aniso16;
 }
 

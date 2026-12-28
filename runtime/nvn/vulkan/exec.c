@@ -31,6 +31,7 @@
 #include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
+#include "../../game_addresses.h"
 #include "../../settings.h"
 
 // LARECOMP_SKIP_WHY=1: skipped draws / dispatches per source line, with the stats
@@ -118,6 +119,7 @@ static int passes_in_sub;  // render passes in the submission being recorded (LA
 // before their GPU time is known: in this mode an end counter reports the latest completed frame's GPU span
 // (cq_resolve keeps it host side and no longer writes the game's memory late - the game may have reused the slot).
 // LARECOMP_GPU_OVERLAP=0: off (the wait on the fence's own submission, as before); =1: on.
+// RADV's case is on by itself with game version 2.0.2 only: the older versions were never checked with it.
 #define VK_OVERLAP_DEFAULT 1  // on where the write watch can run (overlap_on: off by itself without page write tracking, but for RADV)
 static uint64_t deferred_seq[2];  // (seq_lock) the latest two fences the game waited on, newest first (overlap_defer)
 static uint64_t present_seq[2];   // (seq_lock) the game's latest two presents' submissions, newest first: frames' ends
@@ -147,6 +149,12 @@ static bool overlap_decide(void) {
             // there at the first frames in the world, "read invalid 0xbeefdeadc000" (#39, #54)
             on = 0;
             LOG("[vk] GPU overlap off on this AMD GPU (#39; F1 > Compatibility or LARECOMP_GPU_OVERLAP=1: on)\n");
+            return on;
+        } else if (VK_OVERLAP_DEFAULT && g_vk.radv && !game_is_202()) {
+            // (on RADV it was only tried with 2.0.2: elsewhere off by itself, as in v0.1.33)
+            on = 0;
+            LOG("[vk] GPU overlap off: on RADV it is on by itself with game version 2.0.2 only (F1 > Compatibility or "
+                "LARECOMP_GPU_OVERLAP=1: on)\n");
             return on;
         } else if (VK_OVERLAP_DEFAULT && !tracked && !g_vk.radv) {
             on = 0;

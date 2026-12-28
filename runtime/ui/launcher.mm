@@ -50,6 +50,9 @@ extern "C" {
 bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on Configure inputs
 void input_mouse_release(SDL_Window *w);   // runtime/hle/input.c
 void ui_window_init(void);
+#ifndef __APPLE__
+void vk_display_sizes(void);  // (vulkan/device.c)
+#endif
 SDL_Window *ui_window(void);
 #ifdef __APPLE__
 void *ui_metal_layer(void);
@@ -2710,27 +2713,43 @@ static bool aspect_prompt(float s) {
 static bool game_any_rate(void) { return game_version(g_root) == "2.0.2"; }  // (older ones have 30 and 60 FPS)
 // The 3D picture's height that a fixed Resolution stands for (output_scale.c); 0: it goes by the display's
 static int size_lines(int size, bool whole) {
-    const bool hand = am_wants_handheld();
-    const int base = hand || (size == 1 && whole && g_gpu_integrated) ? 720 : 1080;
-    return size == RES_X15 ? base * 3 / 2 : size >= 1 && size <= 4 ? base * size : 0;
+    return size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, !whole, am_wants_handheld()) : 0;
 }
-// Resolution as in F1, with its size on this display: "Native (2560 x 1440)", "2x (3840 x 2160)"
-static std::string size_text(int size, bool whole) {
-    const VideoRec *r = &g_video_rec;
-    if (size == RES_DYNAMIC) return TR("Dynamic", "Dinâmica");
-    const int lines = size_lines(size, whole), pct = size == RES_Q75 ? 75 : size == RES_Q50 ? 50 : size == RES_Q25 ? 25 : 100;
-    const int h = lines ? lines : r->h * pct / 100, w = lines ? (lines * r->w + r->h / 2) / r->h : r->w * pct / 100;
-    const std::string name = lines || pct < 100 ? settings_res_name(size) : TR("Native", "Nativa");
-    return name + " (" + std::to_string(w) + " x " + std::to_string(h) + ")";
+// "Quality"
+static const char *mode_name(int up, int share) {
+    return !share ? TR("Dynamic", "Dinâmico") : share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
+         : share >= 54 ? TR("Balanced", "Equilibrado") : share >= 42 ? TR("Performance", "Desempenho")
+                                                       : TR("Ultra Performance", "Ultra desempenho");
 }
-// "NVIDIA DLSS, Performance"; brief: "DLSS Performance"
-static std::string up_text(int up, int share, bool brief) {
+// "DLSS Performance"; full: "NVIDIA DLSS", as F1 > Upscaling has it
+static std::string up_text(int up, int share, bool full = false) {
     static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS"};
     if (up == VUP_OFF) return TR("Off", "Desligado");
-    const char *q = share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
-                  : share >= 54 ? TR("Balanced", "Equilibrado") : share >= 42 ? TR("Performance", "Desempenho")
-                                                                : TR("Ultra Performance", "Ultra desempenho");
-    return std::string(brief ? "" : up == VUP_DLSS ? "NVIDIA " : "AMD ") + names[up] + (brief ? " " : ", ") + q;
+    if (full) return std::string(up == VUP_DLSS ? "NVIDIA " : "AMD ") + names[up];
+    return std::string(names[up]) + " " + mode_name(up, share);
+}
+static std::string dims_text(double w, double h) {
+    char b[48];
+    snprintf(b, sizeof b, "%.0f x %.0f", w, h);
+    return b;
+}
+// Nothing is drawn smaller to be rebuilt: the whole size, where an older file's 3x and 4x end at 200% (Native AA too)
+static bool drawn_whole(int up, int share) { return up == VUP_OFF || share == 100; }
+// F1 > Display's Render scale and Upscaling mode on this display, for a size (RES_*) and an upscaler's quality: "150% (2880 x
+// 1620)", "Quality, 67% (1929 x 1085)". mine: the player's own, with their Output resolution
+static void video_sizes(int size, int up, int share, bool mine, std::string &scale, std::string &mode, std::string *out = nullptr) {
+    int w = 0, h = 0, bw, bh;
+    if (!settings_native(&w, &h)) w = g_video_rec.w, h = g_video_rec.h;
+    const int lines = size_lines(size, drawn_whole(up, share));
+    const int pct = lines ? (int)lround(lines * 100.0 / h) : settings_render_pct(size);
+    const bool small = mine && settings_res_box(w, h, &bw, &bh) && bh < h;
+    if (small) w = bw, h = bh;
+    if (small && out) *out = dims_text(w, h);
+    const double sw = w * pct / 100.0, sh = h * pct / 100.0;
+    scale = std::to_string(pct) + "% (" + dims_text(sw, sh) + ")";
+    if (up == VUP_OFF) { mode = "-"; return; }
+    const double part = share / 100.0;
+    mode = std::string(mode_name(up, share)) + ", " + std::to_string(share) + "% (" + dims_text(sw * part, sh * part) + ")";
 }
 static std::string fps_text(int fps) {
     return fps >= 1000 ? TR("Uncapped", "Sem limite") : std::to_string(fps) + " FPS";
@@ -2752,8 +2771,17 @@ static bool video_prompt(float s) {
                 ImGui::TableNextColumn(), ImGui::TextDisabled("%s", mine.c_str());
             };
             row("", TR("Recommended", "Recomendado"), TR("Now", "Agora"));
-            row(TR("Resolution", "Resolução"), size_text(r->size, r->share == 100), size_text(now.size, now.share == 100));
-            row("Upscaling", up_text(r->up, r->share, false), up_text(now.up, now.share, false));
+            // (as F1 > Display has them. Upscaling mode: the saved one, also while Dynamic moves it)
+            const int share = now.up == VUP_DLSS
+                            ? (g_settings.upscaler == UPSCALE_DLSS ? g_settings.dlss_render : 100) : g_settings.taa_render;
+            std::string scale, mode, my_scale, my_mode, my_out;
+            video_sizes(r->size, r->up, r->share, false, scale, mode);
+            video_sizes(g_settings.res_mode, now.up, share, true, my_scale, my_mode, &my_out);
+            if (g_settings.up_dynamic) my_scale += TR(", Dynamic", ", Dinâmica");
+            if (!my_out.empty()) row(TR("Output resolution", "Resolução de saída"), TR("Native", "Nativa"), my_out);
+            row(TR("Render scale", "Escala de renderização"), scale, my_scale);
+            row("Upscaling", up_text(r->up, r->share, true), up_text(now.up, share, true));
+            row(TR("Upscaling mode", "Modo do upscaling"), mode, my_mode);
             row(TR("Frame limit", "Limite de quadros"), fps_text(r->fps), fps_text(now.fps));
             ImGui::EndTable();
         }
@@ -3057,12 +3085,17 @@ static bool chip_button(const char *id, float x, float y, float right, int ic, c
 // the window's
 static std::string video_summary(bool any_rate) {
     const VideoChoice c = settings_video_now(any_rate);
-    int lines = size_lines(c.size, c.share == 100);
-    if (c.size == RES_MATCH && g_settings.fullscreen && g_video_rec.known) lines = g_video_rec.h;
-    const std::string size = lines ? lines == 2160 ? "4K" : lines == 4320 ? "8K" : std::to_string(lines) + "p"
-                           : c.size == RES_DYNAMIC ? TR("Dynamic", "Dinâmica") : c.size == RES_MATCH ? TR("Native", "Nativa")
-                           : settings_res_name(c.size);
-    return size + (c.up ? ", " + up_text(c.up, c.share, true) : "") + ", " +
+    const int mode = g_settings.res_mode;  // (c.size says Dynamic in its place)
+    int lines = size_lines(mode, drawn_whole(c.up, c.share));
+    // (Output resolution x Render scale, in lines where the size is known: in a window Native is the window's)
+    int w = g_video_rec.w, h = g_video_rec.h, bw, bh;
+    const bool known = settings_native(&w, &h) || g_video_rec.known;
+    const bool small = known && settings_res_box(w, h, &bw, &bh);
+    if (!lines && known && (small || g_settings.fullscreen)) lines = (small ? bh : h) * settings_render_pct(mode) / 100;
+    std::string size = lines ? lines == 2160 ? "4K" : lines == 4320 ? "8K" : std::to_string(lines) + "p"
+                     : mode == RES_MATCH ? TR("Native", "Nativa") : settings_res_name(mode);
+    if (g_settings.up_dynamic && c.share) size += TR(", Dynamic", ", Dinâmica");
+    return size + (c.up ? ", " + up_text(c.up, c.share) : "") + ", " +
            (c.fps >= 1000 ? TR("no FPS limit", "sem limite de FPS") : fps_text(c.fps));
 }
 
@@ -3726,6 +3759,8 @@ extern "C" void launcher_run(const char *root) {
         {
             // one frame per refresh of the window's display: the swapchain presents without waiting (mailbox, for the
             // game's own pacing: device.c), so the start screen alone would draw as fast as the GPU goes
+            static uint64_t looked;  // (the display's sizes, once a second: Output resolution and what is saved)
+            if (!looked || plat_now_ns() - looked > 1000000000ull) looked = plat_now_ns(), vk_display_sizes();
             static uint64_t next_frame;
             const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
             uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();

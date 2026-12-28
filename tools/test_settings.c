@@ -42,7 +42,7 @@ int main(int argc, char **argv) {
         assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == (lcd ? 30 : 45));
         if (!strcmp(argv[2], "first") || lcd) {  // the first start: its own settings, saved
             assert(g_settings.video_rec == VREC_DONE && settings_deck_matches() && settings_video_matches_recommended(true));
-            assert(g_settings.res_mode == RES_MATCH && g_settings.res_auto && g_settings.present_fifo && !g_settings.fps60);
+            assert(g_settings.res_mode == RES_MATCH && g_settings.res_auto && g_settings.vsync == VSYNC_ON && !g_settings.fps60);
             assert(g_settings.fps_target == (lcd ? 0 : 45));
             assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)

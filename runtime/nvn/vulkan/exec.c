@@ -24,6 +24,8 @@
 #include "rscale_limit.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "upscale_rules.h"
+#include "../output_scale.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
 #include "../renderer.h"
@@ -3932,7 +3934,8 @@ static int fsr2_uneven;      // (so many frames in a row)
 // Counts the changes of what the upscalers' work depends on: after errors one is off until the next (dlaa.c, fsr2.cpp,
 // fsr3.cpp, fsr4.cpp, fsr2_up_broken). A count, so that going to another choice and back is one too
 unsigned vk_taa_settings_key(void) {
-    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode, g_settings.out_mode};
+    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode, g_settings.up_dynamic, g_settings.render_pct,
+                     g_settings.res_w, g_settings.res_h};
     unsigned k = 2166136261u;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
     static unsigned last, count;
@@ -3967,6 +3970,21 @@ static int taa_kind(void) {
     default: return TAA_GAME;
     }
 }
+// F1 > Dynamic resolution with upscaling: the share follows the load (nvn/output_scale.c output_scale_up_share). Not with DLAA, which
+// is DLSS at the full size
+bool vk_taa_dynamic(void) {
+    // (DLSS takes no size under its range while it changes, Ultra Performance is under it: drawn at that fixed size)
+    if (dlss_upscaling() && g_settings.dlss_render / 100.0 < vk_dlaa_least_share() - 0.005) return false;
+    return g_settings.up_dynamic && !ENV("LARECOMP_TAA_RENDER") &&
+           (dlss_upscaling() || (taa_kind() != TAA_DLAA && settings_temporal_upscaling()));
+}
+// The Upscaling mode's share: Dynamic's top end (nvn/output_scale.c)
+double vk_taa_top_share(void) {
+    if (dlss_upscaling()) return fmin(100, fmax(33, g_settings.dlss_render)) / 100.0;
+    return fmin(100, fmax(50, g_settings.taa_render)) / 100.0;
+}
+// The least share of the output's width and height that the running upscaler takes
+double vk_taa_least_share(void) { return dlss_upscaling() ? vk_dlaa_least_share() : 1.0 / 3; }
 // The scene's share of the resolution (device.c, each frame, for the next one's render scale): F1 > FSR 2 render
 // resolution (LARECOMP_TAA_RENDER=<percent> overrides it, 50-100). Below 1 the scene is drawn into the top-left part of
 // its images, as with Dynamic resolution, and FSR 2 upscales it to the whole of the shown image, the HUD drawn over it
@@ -3985,23 +4003,30 @@ static float taa_share_wanted(void) {
     pct = pct < 50 ? 50 : pct > 100 ? 100 : pct;
     if (env <= 0 && dlss_upscaling()) pct = g_settings.dlss_render < 33 ? 33 : g_settings.dlss_render > 99 ? 99 : g_settings.dlss_render;
     int kind = taa_kind();
+    const bool dynamic = vk_taa_dynamic();
     static bool logged;
     if (!logged) {  // (one line: which of the temporal paths the setting chose)
         logged = true;
-        LOG("[taa] setting %d, running %d, render %d%%\n", g_settings.taa, kind, pct);
+        LOG("[taa] setting %d, running %d, render %d%%%s\n", g_settings.taa, kind, pct, dynamic ? " (Dynamic)" : "");
     }
     // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
     // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
+    if (dynamic) pct = 99;  // (never the whole: output_scale_up_share)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
         (kind == TAA_FSR2 && vk_fsr2_stopped()))
         return 1;
-    return pct / 100.0f;
+    return dynamic ? (float)output_scale_up_share() : pct / 100.0f;
 }
 // The scene is meant to be drawn smaller and rebuilt by DLSS / FSR: its size comes from F1 > Output resolution
-// (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
+// and Render scale (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
 bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
 // (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
-bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()); }
+bool vk_taa_up_stopped(void) {  // (upscale_rules.h)
+    static UpStop s;
+    taa_share_wanted();  // (first: it takes back the errors of other settings)
+    return up_stopped(&s, vk_taa_settings_key(), g_settings.upscaler, g_settings.taa, vk_dlaa_stopped(),
+                      fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()));
+}
 // Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after
 // the choice changed (the last frames resolved are submitted by then; vk_fsr*_destroy waits for the GPU)
 static void upscalers_idle(void) {
@@ -9749,7 +9774,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
             } else if (!g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL &&
                        scene_frame == fr && whole_frame != fr) {
-                // F1 > HUD width: over the world (not a frame laid out whole), a piece on the left / right side
+                // F1 > HUD position: over the world (not a frame laid out whole), a piece on the left / right side
                 // (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it; a taller window: up and down), never
                 // stretched: the minimap, the party, the battle panels reach the corners (and markers over the world there).
                 extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame);
@@ -11667,8 +11692,11 @@ static bool fsr2_copy(Prog *pr) {
         return false;
     }
     vk_end_pass();
-    TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    // (Dynamic: images for the largest share, the scene in their top-left part. Made again at each step they would stall)
+    const bool dynamic = !only && vk_taa_dynamic();
+    const uint32_t iw = dynamic ? ow : w, ih = dynamic ? oh : h;
+    TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!mvb || !rb || (!ob && !only)) return false;
     static const VkComponentMapping id = {0};
@@ -11789,17 +11817,17 @@ static bool fsr2_copy(Prog *pr) {
     // DLSS Frame Generation wants the characters' motion with every anti-aliasing; FSR goes on without it (objmv_on)
     TexBackend *full = mvb;
     if (fg && taa_kind() != TAA_DLAA && !only) {
-        full = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        full = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .extent = {w, h, 1}};
         if (full) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, full->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
     }
-    TexBackend *own = fg && full && !reset && objmv_plants() == 2 ? fsr2_image(8, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) : NULL;
+    TexBackend *own = fg && full && !reset && objmv_plants() == 2 ? fsr2_image(8, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) : NULL;
     if (own) fg_plants_pipe(NULL, NULL);  // (built with the engine's first ones, not at the first plant)
     TexBackend *to = full;  // DLSS Frame Generation's: with the plants', which the upscaler and the built-in engine go on without
     const bool plants = full && objmv_replay(full, zv, w, h, own, u);  // (DLAA: the characters' own motion over the camera's)
     if (plants && full == mvb && !only) {
-        to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, w, h, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .extent = {w, h, 1}};
         if (to) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
@@ -11807,7 +11835,7 @@ static bool fsr2_copy(Prog *pr) {
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, false);
     if (fg && full) {
-        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .w = w, .h = h, .ow = ow, .oh = oh,
+        VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .w = w, .h = h, .iw = iw, .ih = ih, .dynamic = dynamic, .ow = ow, .oh = oh,
                         .vp = mv_vp[0], .jx = fsr2_jx, .jy = fsr2_jy, .reset = reset};
         // (a cut's motion is left at none, as FSR's)
         memcpy(m.to_prev, u, sizeof m.to_prev);
@@ -11833,7 +11861,8 @@ static bool fsr2_copy(Prog *pr) {
                       .color_view = cv, .depth_view = zv, .mv_view = post_view(mvb), .reactive_view = post_view(rb), .out_view = post_view(ob),
                       .color_format = sb->format, .depth_format = zb->format, .out_format = VK_FORMAT_R8G8B8A8_UNORM,
                       .w = w, .h = h, .ow = ow, .oh = oh, .cw = sb->width, .ch = sb->height, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
-                      .near_z = pa < 1 && pb > 0 ? pb / (1 - pa) : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset};
+                      .near_z = pa < 1 && pb > 0 ? pb / (1 - pa) : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset,
+                      .iw = mvb->width, .ih = mvb->height, .dynamic = dynamic};
     // DLAA, FSR 3.1 when chosen and its DLL loads, else FSR 2; a switch between them starts the history again (each has its own)
     int kind = taa_kind();
     static int last_kind;
@@ -11874,9 +11903,9 @@ static bool fsr2_copy(Prog *pr) {
             renderer_save_texture_tex(ob, "build/fsr2_out.png");
         }
     }
-    static int nlog;
-    static uint32_t last_w;  // (and each change of the render size)
-    if (nlog++ < 3 || w != last_w)
+    static int nlog, nlog2;
+    static uint32_t last_w;  // (and each change of the render size, Dynamic's first ones)
+    if (nlog++ < 3 || (w != last_w && (!dynamic || nlog2++ < 50)))
         LOG("[%s] frame %llu: %ux%u -> %ux%u, jitter %.3f %.3f%s\n", kind == TAA_DLAA ? "dlaa" :
             kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
@@ -12034,7 +12063,7 @@ static void pv_resolve(void) {
     VkFsr2Frame fr = {.color = cb->image, .depth = zb->image, .mv = mvb->image, .reactive = mvb->image, .out = oc->image,
                       .color_view = cv, .depth_view = zv, .mv_view = post_view(mvb), .reactive_view = post_view(mvb),
                       .out_view = post_view(oc), .color_format = cb->format, .depth_format = zb->format,
-                      .out_format = VK_FORMAT_R16G16B16A16_SFLOAT, .w = w, .h = h, .ow = w, .oh = h, .cw = cb->width, .ch = cb->height, .jx = jx, .jy = jy,
+                      .out_format = VK_FORMAT_R16G16B16A16_SFLOAT, .w = w, .h = h, .ow = w, .oh = h, .cw = cb->width, .ch = cb->height, .iw = w, .ih = h, .jx = jx, .jy = jy,
                       .dt_ms = fminf(fmaxf(dt, 1), 100), .near_z = 0.1f, .fov_y = 1.0f, .reset = reset, .slot = 1};
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = vk_dlaa_record(g_vk.dev, sec, &fr);
@@ -12607,7 +12636,8 @@ static TexBackend *ssgi_new(VkCommandBuffer cb, const VkImageView in[4], VkImage
         pc[15 + i * 4] = (float)o;
     }
     TexBackend *old = post_image_f(19 + cur, raw->width, raw->height, VK_FORMAT_R16G16B16A16_SFLOAT), *out = post_image_f(20 - cur, raw->width, raw->height, VK_FORMAT_R16G16B16A16_SFLOAT);
-    bool have = now - frame <= 2 && lw == w && lh == h && old->image == from;
+    bool have = now - frame <= 2 && old->image == from;  // (drawn at another size, with Dynamic: pc[29], pc[30])
+    pc[29] = (float)(have ? lw : w), pc[30] = (float)(have ? lh : h);
     pc[31] = have ? gtao_env("LARECOMP_SSGI_HIST", 0.12f) : 1;
     if (lean) {  // (the filter and the mix in one pass)
         for (int k = 0; k < 3; k++)
@@ -12616,7 +12646,7 @@ static TexBackend *ssgi_new(VkCommandBuffer cb, const VkImageView in[4], VkImage
                 for (int r = 0; r < 3; r++) s += (double)gtao.view[k * 4 + r] * pc[12 + r * 4 + i];
                 v[k * 4 + i] = (float)s;
             }
-        v[20] = pc[15], v[21] = pc[19], v[22] = pc[23], v[23] = pc[31], v[24] = pc[28];
+        v[20] = pc[15], v[21] = pc[19], v[22] = pc[23], v[23] = pc[31], v[24] = pc[28], v[25] = pc[29], v[26] = pc[30];
         post_pc_big = v;
         post_pass(cb, "ssgi_fin.frag", (VkImageView[]){post_view(raw), post_view(old), in[2]}, 3, out, NULL, false);
     } else {
@@ -13347,7 +13377,7 @@ static void water_before(void) {
 }
 
 static bool planar_inputs(VkImageView *lit, VkImageView *depth, float *y);  // (planar water reflections: below)
-static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkImageView *out, float *y);  // (and SSPR)
+static bool sspr_run(VkImageView dpre, VkImageView cpre, const TexBackend *tb, float *wpc, VkImageView *out);  // (and SSPR)
 static void water_apply_pending(void) {
     if (!water.pending || st.rt.color[0] == water.target) return;  // (still drawing onto the lit image: later)
     water.pending = false;
@@ -13377,7 +13407,7 @@ static void water_apply_pending(void) {
     // (inputs 4, 5: the mirror image and its depth - planar_inputs -, or stand-ins the shader doesn't read: bit 8 off)
     VkImageView in[6] = {dnow, dpre, cpre, probe, cpre, dnow};
     if (planar_inputs(&in[4], &in[5], &pc[31])) pc[21] += 8;
-    else if (sspr_run(dpre, cpre, pc, &in[4], &pc[31])) pc[21] += 16, pc[24] = pc[25] = 1;  // (its image: the picture alone)
+    else if (sspr_run(dpre, cpre, tb, pc, &in[4])) pc[21] += 16;
     post_area_w = cw, post_area_h = ch;
     post_mips_last = true;  // (the cube: its smaller levels for the blur and the cap)
     // (kind 6: dual-source - the game's water x a per-channel transmittance, plus reflection and light; 5: alpha)
@@ -14546,7 +14576,8 @@ static void planar_light_pending(void) {
 // picture's edges as in the article: what's left empty goes to the water shader's screen search, then the cube.
 // Sees only what the picture shows, like that search, but exactly and at one cost. One plane: the commonest level
 // (planar_level_probe); other water keeps the search. F1 > Reflection method: Mirrored picture (LARECOMP_WATER_MODE=1).
-static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkImageView *out, float *y) {
+// tb: the lit image; wpc: the water pass's constants, whose [24], [25] become the part of the image *out it fills, [31] the plane
+static bool sspr_run(VkImageView dpre, VkImageView cpre, const TexBackend *tb, float *wpc, VkImageView *out) {
     if (water_mode() != 1 || !pl_lv.have) return false;
     static VkPipeline pipe;
     static VkPipelineLayout layout;
@@ -14567,7 +14598,10 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
         VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &pipe));
     }
     uint32_t sw = (uint32_t)wpc[26], sh = (uint32_t)wpc[27], w = sw / 2, h = sh / 2;
-    TexBackend *hb = planar_image(13, VK_FORMAT_R32_UINT, w, h), *cb2 = planar_image(14, VK_FORMAT_R16G16B16A16_SFLOAT, w, h);
+    // (the picture alone; where its size follows the load, images for the largest one: made again at each step they would stall)
+    const bool moves = vk_taa_dynamic() || (!vk_taa_upscaling() && g_settings.up_dynamic);
+    const uint32_t iw = moves ? tb->width / 2 : w, ih = moves ? tb->height / 2 : h;
+    TexBackend *hb = planar_image(13, VK_FORMAT_R32_UINT, iw, ih), *cb2 = planar_image(14, VK_FORMAT_R16G16B16A16_SFLOAT, iw, ih);
     if (!hb || !cb2) return false;
     // the projection's constants: the mirror as one matrix from the picture's (ndc, depth) to its own clip space
     // (VP x mirror x VP^-1), and the two rows of VP^-1 that give the world height
@@ -14609,9 +14643,11 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
     const float *water_pc = post_pc_big;  // (the water pass's, in the middle of setting up)
     post_pc_big = pc, post_nearest_first = true;
     VkImageView in[3] = {post_view(hb), cpre, dpre};
+    post_area_w = w, post_area_h = h;
     post_pass_ex(cb, "sspr_resolve.frag", in, 3, cb2, NULL, true, NULL, 0);
+    post_area_w = post_area_h = 0;
     post_pc_big = water_pc, post_nearest_first = false;
-    *out = post_view(cb2), *y = pl.y;
+    *out = post_view(cb2), wpc[24] = (float)w / (float)iw, wpc[25] = (float)h / (float)ih, wpc[31] = pl.y;
     return true;
 }
 

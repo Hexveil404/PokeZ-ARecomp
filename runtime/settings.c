@@ -10,6 +10,7 @@
 #include "hle.h"
 #include "input_bind.h"
 #include "profiles.h"
+#include "ui/frame_rates.h"
 
 #define SETTINGS_FILE settings_file()
 
@@ -176,10 +177,184 @@ bool g_gpu_integrated;
 static const char *res_name(int m) {
     static char n[8];
     if (m >= 1 && m <= 8) { snprintf(n, sizeof n, "%dx", m); return n; }
+    if (m == RES_PCT) { snprintf(n, sizeof n, "%d%%", g_settings.render_pct); return n; }
     return m == RES_X15 ? "1.5x" : m == RES_DYNAMIC ? "dynamic" : m == RES_Q75 ? "75%" : m == RES_Q50 ? "50%" : m == RES_Q25 ? "25%" : "match";
 }
 
 const char *settings_res_name(int m) { return res_name(m); }  // ("1.5x", "75%", "match"...: the ini's words)
+
+// ---- Resolution and Render scale (settings.h)
+static int g_display_w, g_display_h;  // (0: not known)
+static int g_modes[MAX_DISPLAY_MODES][2], g_mode_n;
+// (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
+// one has a 16:9 box: widescreen_allowed_for)
+static void picture_box(int *w, int *h) {
+    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
+    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : *h > *w ? 16.0 / 9 : 0;
+    if (shape <= 0 || *w <= 0 || *h <= 0) return;
+    if (*w > *h * shape * 1.02) *w = (int)(*h * shape + .5);
+    else if (*w * 1.02 < *h * shape) *h = (int)(*w / shape + .5);
+}
+
+void settings_display(int w, int h, const int (*modes)[2], int n) {
+    g_display_w = w, g_display_h = h;
+    n = n < 0 ? 0 : n > MAX_DISPLAY_MODES ? MAX_DISPLAY_MODES : n;
+    if (n) memcpy(g_modes, modes, (size_t)n * sizeof *modes);  // (read by the render thread: the count last)
+    g_mode_n = n;
+}
+
+int settings_res_sizes(int w, int h, int (*out)[2], int most) {
+    int n = 0;
+    const int dh = g_display_h > 0 ? g_display_h : h;
+    for (int i = 0; i < g_mode_n; i++) {
+        const int mw = g_modes[i][0], mh = g_modes[i][1];
+        // (the same shape within 2%, as picture_box; smaller than Native; about half the display's height: 640x480 on 800)
+        if (mw <= 0 || mh <= 0 || mw > w || mh > h || (mw >= w - 2 && mh >= h - 2) || mh * 100 < dh * 47 ||
+            (double)mw * h > (double)mh * w * 1.02 || (double)mw * h * 1.02 < (double)mh * w)
+            continue;
+        int at = 0;
+        while (at < n && (out[at][1] > mh || (out[at][1] == mh && out[at][0] > mw))) at++;
+        if ((at < n && out[at][0] == mw && out[at][1] == mh) || at >= most) continue;  // (once, whatever the refresh rate)
+        if (n < most) n++;
+        memmove(out + at + 1, out + at, (size_t)(n - at - 1) * sizeof *out);
+        out[at][0] = mw, out[at][1] = mh;
+    }
+    return n;
+}
+
+bool settings_res_box(double w, double h, int *bw, int *bh) {
+    if (!g_settings.res_w || !g_settings.res_h) return false;
+    // (only a size of the picture's own shape inside it: in a window Native is the window)
+    int list[64][2];
+    if (g_display_w <= 0 || g_display_h <= 0) return false;
+    const int n = settings_res_sizes((int)(w + .5), (int)(h + .5), list, 64);
+    for (int i = 0; i < n; i++) {
+        if (list[i][0] != g_settings.res_w || list[i][1] != g_settings.res_h) continue;
+        *bw = list[i][0], *bh = list[i][1];
+        return true;
+    }
+    return false;
+}
+
+bool settings_native(int *w, int *h) {
+    if (g_display_w <= 0 || g_display_h <= 0) return false;
+    *w = g_display_w, *h = g_display_h;
+    picture_box(w, h);
+    return true;
+}
+bool settings_aspect_offered(int aspect) {
+    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
+    const int dw = g_display_w, dh = g_display_h;
+    if (aspect <= ASPECT_AUTO || aspect > ASPECT_21_9 || !g_mode_n || dw <= 0 || dh <= 0) return true;
+    for (int i = -1; i < g_mode_n; i++) {  // (-1: the display's own)
+        const int w = i < 0 ? dw : g_modes[i][0], h = i < 0 ? dh : g_modes[i][1];
+        if (w <= dw && h <= dh && h * 100 >= dh * 47 && fabs((double)w / h / shapes[aspect] - 1) <= 0.02) return true;
+    }
+    return false;
+}
+int settings_aspect_rows(int out[5], int *cur) {
+    static const int all[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
+    int n = 0;
+    *cur = 0;
+    for (int i = 0; i < 5; i++) {
+        if (all[i] != g_settings.aspect && !settings_aspect_offered(all[i])) continue;
+        if (all[i] == g_settings.aspect) *cur = n;
+        out[n++] = all[i];
+    }
+    return n;
+}
+// FSR draws smaller than the picture (at 100%, Native AA, it doesn't)
+bool settings_temporal_upscaling(void) {
+    if (g_settings.taa == TAA_GAME || g_settings.taa == TAA_DLAA) return false;
+    return g_settings.taa_render < 100;
+}
+static int native_lines(void) {
+    int w, h;
+    return settings_native(&w, &h) ? h : 0;
+}
+int settings_res_most_lines(void) { return 2 * native_lines(); }
+// (output_scale.c: N times 720 lines in handheld mode, else 1080; without upscaling 1x is 720 on a GPU in the processor,
+// and 3x, 4x are 200% of the display at most)
+int settings_fixed_lines(int mode, bool up, bool handheld) {
+    const int one = handheld || (mode == 1 && g_gpu_integrated && !up) ? 720 : 1080, most = settings_res_most_lines();
+    const int lines = mode == RES_X15 ? one * 3 / 2 : mode * one;
+    return !up && mode >= 3 && mode <= 8 && most > 0 && lines > most ? most : lines;
+}
+
+int settings_render_pct(int m) {
+    return m == RES_Q75 ? 75 : m == RES_Q50 ? 50 : m == RES_Q25 ? 25 : m == RES_PCT ? g_settings.render_pct : 100;
+}
+void settings_render_set(int pct) {
+    g_settings.res_mode = pct == 100 ? RES_MATCH : pct == 75 ? RES_Q75 : pct == 50 ? RES_Q50 : pct == 25 ? RES_Q25 : RES_PCT;
+    g_settings.render_pct = pct;
+    g_settings.res_auto = false;
+}
+
+// The resolution lines as read with a `render` line: written back while the display isn't known (what they say depends
+// on it)
+static struct { int res_mode, res_w, res_h, render_pct; bool up_dynamic; char word[16], render[72]; } g_file;
+
+// An older file (no `render` line: v0.1.34 writes none, and drops one) had two sizes: `resolution`, and output_resolution
+// in its place while upscaling rebuilt the picture. One is taken, once. With DLSS chosen that is known only with the
+// device (settings_dlss_known); till then its lines are written back as read
+static struct { bool pending, res_auto; int res_mode, out_mode, dyn_key, shown[9]; char word[16], out_word[16]; } g_old;
+extern bool vk_dlss_there(void) __attribute__((weak));  // (nvn/vulkan/dlaa.c)
+
+// What the player can change on the start screen
+static void old_shown(int *v) {
+    const int now[9] = {g_settings.res_mode, g_settings.render_pct, g_settings.res_w, g_settings.res_h, g_settings.upscaler,
+                         g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.up_dynamic};
+    memcpy(v, now, sizeof now);
+}
+static bool old_untouched(void) {
+    int now[9];
+    old_shown(now);
+    return !memcmp(now, g_old.shown, sizeof now);
+}
+// (v0.1.34 has no FSR on macOS: a copied file's doesn't run there)
+static bool old_temporal(void) {
+#if defined(__APPLE__) || defined(LARECOMP_NO_TEMPORAL)  // (the second: tools/test_resolution.py)
+    return false;
+#else
+    return settings_temporal_upscaling();
+#endif
+}
+// As v0.1.34: upscaling rebuilds at output_resolution (Dynamic there by its own key), else `resolution` and its dynamic
+static void old_pick(bool up, bool dynamic) {
+    g_settings.res_mode = up ? g_old.out_mode : g_old.res_mode;
+    g_settings.res_auto = !up && g_old.res_auto;
+    g_settings.up_dynamic = dynamic || (up ? g_old.dyn_key > 0 : g_old.res_mode == RES_DYNAMIC);
+    if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
+}
+void settings_dlss_known(bool runs) {
+    if (g_old.pending && old_untouched()) old_pick(runs || old_temporal(), false);  // (FSR behind DLSS runs in its place)
+    g_old.pending = false;
+}
+
+// The `resolution` line: one of the words older versions know, for the nearest picture to what Output resolution and Render
+// scale come to on this display (1080 lines where it isn't known). What they can't say goes in the `render` line
+static const char *older_word(void) {
+    const int m = g_settings.res_mode;
+    if (g_settings.up_dynamic && !settings_temporal_upscaling()) return "dynamic";  // (with DLSS chosen too: it may not run)
+    if (m != RES_PCT && !g_settings.res_w) return res_name(m);
+    const int nh = native_lines() > 0 ? native_lines() : 1080;
+    const double pct = (double)settings_render_pct(m) * (g_settings.res_h ? g_settings.res_h : nh) / nh;
+    if (pct <= 100) return pct < 37.5 ? "25%" : pct < 62.5 ? "50%" : pct < 87.5 ? "75%" : "match";
+    const double lines = pct * nh / 100;
+    return lines < 1350 ? "1x" : lines < 1890 ? "1.5x" : lines < 2700 ? "2x" : lines < 3780 ? "3x" : "4x";
+}
+// The output_resolution line, which v0.1.34 draws at while upscaling: the nearest of its sizes
+static const char *older_output(void) {
+    const int m = g_settings.res_mode;
+    if ((m >= 1 && m <= 8) || m == RES_X15) return res_name(m);
+    const int nh = native_lines() > 0 ? native_lines() : 1080;
+    const double lines = (double)settings_render_pct(m) * (g_settings.res_h ? g_settings.res_h : nh) / 100;
+    const int size[] = {nh, 1080, 1620, 2160, 3240, 4320}, mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
+    int best = 0;
+    for (int i = 1; i < 6; i++)
+        if (fabs(lines - size[i]) < fabs(lines - size[best])) best = i;
+    return res_name(mode[best]);
+}
 
 void settings_resolve_defaults(bool integrated) {
     const char *e = getenv("LARECOMP_INTEGRATED");
@@ -201,15 +376,16 @@ void settings_resolve_defaults(bool integrated) {
 // CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
 // a budget of drawn pixels and a frame rate:
 //   Light   1440x810 (75% of a 1080p display), 30 FPS, plain texture filtering, never an upscaler that rebuilds
-//   Medium  1920x1080 (the Switch's), 30 FPS, no such upscaler either
-//   High    1920x1080, 60 FPS
-//   Ultra   2880x1620, 60 FPS, or up to 120 on a faster display if upscaling makes room for it
+//   Medium  1920x1080 (the Switch's), 60 FPS, no such upscaler either
+//   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
+//   Ultra   2880x1620, the display's own rate, 60 at the least
+// (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
 // A Steam Deck has its own, "Steam Deck" (deck_values): native resolution (1x on a TV), 45 FPS (LCD: 30) and the effects it has room for.
 // By its GPU alone it was Light.
 // The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
-// budget (rec_picture). Aiming at 60 on a PC that can't always hold it costs evenness, not speed: the game keeps its pace down to
-// 30. So 60 goes to every card at least as fast as the slowest ones that held it in the players' logs (README.md, Measured
-// performance: 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
+// budget (rec_picture). The limit is a ceiling: below it the game keeps its pace down to 30 FPS, a PC that can't hold it only
+// loses some evenness. High starts at the slowest cards that held 60 in the players' logs (README.md, Measured performance:
+// 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
 // LARECOMP_VIDEO_PROFILE=light/medium/high/ultra/"steam deck": that profile; LARECOMP_VIDEO_DISPLAY=<w>x<h>[@<hz>]: that display (tests).
 VideoRec g_video_rec;
 
@@ -263,8 +439,11 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
 // The lines of F1's fixed Resolutions (docked: 1080 a step)
 static int size_lines(int size) { return size == RES_X15 ? 1620 : size * 1080; }
 
-// Above 60 FPS only where there is room for it: Ultra, a faster display, and the 12 threads the logs' 60 FPS had
-static bool room_above_60(const VideoPc *pc, int profile) { return profile == VPROF_ULTRA && pc->hz >= 72 && pc->threads >= 12; }
+// Above 60 FPS only where there is room for it: the 12 threads the logs' 60 FPS had
+static bool room_above_60(const VideoPc *pc) { return pc->threads >= 12; }
+
+// Game versions 1.0.0 and 2.0.0 have 30 and 60 only: what each profile gets there
+static int old_rate(int profile) { return profile == VPROF_HIGH || profile == VPROF_ULTRA ? 60 : 30; }
 
 // A Steam Deck's Resolution with its preset. Native was measured on its own 1280x800. A TV or a monitor has 2 to 8 times
 // the pixels: 1x there, 1280x720
@@ -274,15 +453,15 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const double shape = (double)r->w / r->h;
     const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
     r->up = VUP_OFF, r->share = 100;
-    if (p == VPROF_DECK) { r->size = r->res_mode = pc->deck != DECK_NO ? deck_res(r->w, r->h) : RES_MATCH; return; }
+    if (p == VPROF_DECK) { r->size = pc->deck != DECK_NO ? deck_res(r->w, r->h) : RES_MATCH; return; }
     if (p == VPROF_LIGHT) {
         // 75% of the display, as always. A bigger display doesn't make the GPU faster (75% of 4K was 2.3 times the pixels
         // Medium draws): above 1080p or 1200 lines no more than 1x, which is 1280x720 on an integrated GPU
-        r->size = r->res_mode = r->h > 1200 && r->h * .75 > (pc->integrated ? 720 : 1080) ? 1 : RES_Q75;
+        r->size = r->h > 1200 && r->h * .75 > (pc->integrated ? 720 : 1080) ? 1 : RES_Q75;
         return;
     }
     // What is drawn without upscaling, and never a smaller picture with it
-    r->size = r->res_mode = p == VPROF_ULTRA ? RES_X15 : 1;
+    r->size = p == VPROF_ULTRA ? RES_X15 : 1;
     const double budget = p == VPROF_ULTRA ? 2880.0 * 1620 : 1920.0 * 1080;
     // DLSS where it runs right now, else FSR 3.1 where it is known to work: with NVIDIA's own driver. On AMD under Windows
     // the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186, #364), and nobody knows yet why; nobody has
@@ -302,12 +481,11 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
     int q = 0;
     while (q < 3 && lines * shape * lines * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
-    if (!q && room_above_60(pc, p)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
+    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc)) q = 1;  // (on a fast display the frames are worth more than the last bit of sharpness)
     r->up = up, r->size = size, r->share = pct[q];
-    if (!q) r->res_mode = size;  // (Native AA is drawn at Resolution. Else that one stays for when upscaling is turned off)
 }
 
-// 45 is half the OLED's 90 Hz, so with Smooth every frame stays for two refreshes. On the LCD's 60 Hz it would stay for
+// 45 is half the OLED's 90 Hz, so with V-Sync On every frame stays for two refreshes. On the LCD's 60 Hz it would stay for
 // one, one and two: 30 there, two each.
 static int deck_rate(int deck) { return deck == DECK_LCD ? 30 : 45; }
 
@@ -325,12 +503,17 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     r->profile = p;
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
     rec_picture(pc, r);
-    r->fps_any = p == VPROF_DECK ? deck_rate(pc->deck) : p >= VPROF_HIGH ? 60 : 30;
-    // (and only with upscaling that draws the world smaller.) F1's nearest rate below the display's, 120 at the most
-    static const int rates[] = {72, 75, 90, 100, 120};
-    for (int i = 0; i < 5 && r->share < 100 && room_above_60(pc, p); i++)
-        if (rates[i] <= pc->hz) r->fps_any = rates[i];
-    r->fps = r->fps_any;
+    r->fps_any = p == VPROF_DECK ? deck_rate(pc->deck) : p == VPROF_LIGHT ? 30 : 60;
+    r->hz = pc->hz;
+    const int hz = frame_rate_own(pc->hz);
+    if (room_above_60(pc) && hz > 60) {
+        // Ultra: the display's own rate. High: F1's nearest rate below it, 120 at the most
+        if (p == VPROF_ULTRA) r->fps_any = hz;
+        static const int rates[] = {72, 75, 90, 100, 120};
+        for (int i = 0; i < 5 && p == VPROF_HIGH; i++)
+            if (rates[i] <= hz) r->fps_any = rates[i];
+    }
+    r->fps = pc->game == -1 ? old_rate(p) : r->fps_any;
     r->aniso16 = p != VPROF_LIGHT;
     r->dlss_missing = r->up == VUP_FSR3 && !pc->dlss_file && pc->gpu && strstr(pc->gpu, "RTX");
     snprintf(r->gpu, sizeof r->gpu, "%s", pc->gpu ? pc->gpu : "");
@@ -344,20 +527,10 @@ static const char *up_name(int up) {
 
 static int deck_kind(void);
 
-// (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
-// one has a 16:9 box: widescreen_allowed_for)
-static void picture_box(int *w, int *h) {
-    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
-    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : *h > *w ? 16.0 / 9 : 0;
-    if (shape <= 0 || *w <= 0 || *h <= 0) return;
-    if (*w > *h * shape * 1.02) *w = (int)(*h * shape + .5);
-    else if (*w * 1.02 < *h * shape) *h = (int)(*w / shape + .5);
-}
-
 // A Deck goes from its own screen to a TV and back: a Resolution nobody chose goes with the display
 static void deck_follow(void) {
     if (g_video_rec.profile != VPROF_DECK || deck_kind() == DECK_NO) return;
-    g_default_res_mode = g_video_rec.res_mode;
+    g_default_res_mode = g_video_rec.size;
     if (g_settings.res_auto) g_settings.res_mode = g_default_res_mode;
 }
 void settings_video_display(int w, int h) {
@@ -366,7 +539,7 @@ void settings_video_display(int w, int h) {
     if (!r->known || r->profile != VPROF_DECK || deck_kind() == DECK_NO || w <= 0 || h <= 0 || (e && *e)) return;
     picture_box(&w, &h);
     if (w == r->w && h == r->h) return;
-    r->w = w, r->h = h, r->size = r->res_mode = deck_res(w, h);
+    r->w = w, r->h = h, r->size = deck_res(w, h);
     deck_follow();
     LOG("[settings] Steam Deck: display %dx%d now, resolution %s (%s)\n", w, h, res_name(g_settings.res_mode), g_settings.res_auto ? "goes with it" : "chosen");
 }
@@ -423,16 +596,9 @@ void settings_video_game(bool any_rate) {
     g_game_202 = any_rate;
     if (set && !deck && (g_pc.game != -1) != any_rate) g_pc.game = any_rate ? 1 : -1, settings_video_pick(&g_pc, &g_video_rec);
     const int fps = g_video_rec.fps_any;
-    g_video_rec.fps = any_rate ? fps : fps >= 60 ? 60 : 30;
+    g_video_rec.fps = any_rate ? fps : old_rate(g_video_rec.profile);
     if (wait) {
-        if (back) {
-            const VideoRec *r = &g_video_rec;
-            VideoRec had;  // (2.0.2's: a picture size of its upscaling that the older values don't set goes too)
-            VideoPc pc = g_pc;
-            pc.game = 1, settings_video_pick(&pc, &had);
-            if (r->share >= 100 && had.share < 100 && g_settings.out_mode == had.size) g_settings.out_mode = RES_MATCH;
-            settings_video_apply_recommended();
-        }
+        if (back) settings_video_apply_recommended();
         g_settings.video_wait = false;
         settings_save();
     }
@@ -443,9 +609,10 @@ void settings_video_apply_recommended(void) {
     if (!r->known) return;
     if (r->profile == VPROF_DECK) { settings_deck_apply(); return; }
     const bool had_up = settings_video_now(true).up != VUP_OFF;
-    g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
+    g_settings.up_dynamic = false;
+    g_settings.res_mode = r->size, g_settings.res_auto = false;
+    g_settings.res_w = g_settings.res_h = 0;
     // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
-    if (r->share < 100) g_settings.out_mode = r->size;
     if (r->up == VUP_DLSS && r->share < 100) {
         g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
         g_settings.dlss_render = r->share, g_settings.taa = TAA_GAME;
@@ -457,9 +624,9 @@ void settings_video_apply_recommended(void) {
     if (r->up != VUP_OFF) g_settings.antialias = AA_OFF;  // (DLSS and FSR 3.1 smooth the edges: SMAA after them only costs)
     else if (had_up && r->profile != VPROF_LIGHT && g_settings.antialias == AA_OFF) g_settings.antialias = AA_SMAA;
     // (60 FPS on an older game version: "always", not the experimental fallback to 30. Those take fps60 and leave
-    // fps_target alone, so a first start without a game yet can set both)
-    g_settings.fps60 = g_settings.fps60_lock = r->fps >= 60;
-    g_settings.fps_target = r->fps == 30 || r->fps == 60 ? 0 : r->fps;
+    // fps_target alone, so both are set for whichever version is played: Medium's is 60 on 2.0.2 and 30 there)
+    g_settings.fps60 = g_settings.fps60_lock = old_rate(r->profile) == 60;
+    g_settings.fps_target = r->fps_any == old_rate(r->profile) ? 0 : r->fps_any;
     g_settings.aniso16 = r->aniso16;
 }
 
@@ -471,18 +638,24 @@ VideoChoice settings_video_now(bool any_rate) {
         c.up = g_settings.taa == TAA_FSR4 ? VUP_FSR4 : g_settings.taa == TAA_FSR3 ? VUP_FSR3 : VUP_FSR2;
         c.share = g_settings.taa_render;
     }
-    if (c.share < 100) c.size = g_settings.out_mode;
+    if (g_settings.up_dynamic && c.up != VUP_OFF && (c.up != VUP_DLSS || g_settings.upscaler == UPSCALE_DLSS)) c.share = 0;
+    if (g_settings.up_dynamic && c.share == 100) c.size = RES_DYNAMIC;
     c.fps = g_settings.fps_target && any_rate ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
     return c;
 }
 
+// The lines a size (RES_*) comes to on a display of h lines
+static int choice_lines(int size, bool up, int h) {
+    return size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, up, false) : (int)lround(h * settings_render_pct(size) / 100.0);
+}
 bool settings_video_matches_recommended(bool any_rate) {
     const VideoRec *r = &g_video_rec;
     if (r->known && r->profile == VPROF_DECK) return settings_deck_matches();
     const VideoChoice c = settings_video_now(any_rate);
-    // (Native and the fixed size of the same lines are one picture in full screen)
-    const bool size = c.size == r->size || (c.size == RES_MATCH && r->size != RES_Q75 && size_lines(r->size) == r->h);
-    return r->known && size && c.up == r->up && c.share == r->share && c.fps == r->fps;
+    // (50% of a 4K display and 1x are one picture in full screen; a window has its own size for a percentage)
+    const bool lines = g_settings.fullscreen || c.size == RES_MATCH;
+    const bool size = c.size == r->size || (lines && c.size != RES_DYNAMIC && choice_lines(c.size, c.share != 100, r->h) == choice_lines(r->size, r->share != 100, r->h));
+    return r->known && size && !g_settings.res_w && c.up == r->up && c.share == r->share && c.fps == r->fps;
 }
 
 // LARECOMP_FRAME_DT=0 / 1: a test override of the frame_dt setting. Applied to g_settings at load, so F1 shows (and can
@@ -503,6 +676,13 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
+    // (the `render` line counts only beside the `resolution` it was written with: one changed by hand, by a script or by an
+    // older version wins)
+    char word[16] = "", with[16] = "", size[32] = "", scale[16] = "";
+    int dyn_key = -1;      // (resolution_dynamic; -1: not there)
+    bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
+    int out = RES_MATCH;   // (output_resolution)
+    char out_word[16] = "";
     bool tip_key = false, aspect_key = false, video_key = false, out_seen = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -526,6 +706,7 @@ void settings_load(void) {
         if (!strcmp(key, "aspect")) {  // ("unlocked": Auto's name before)
             g_settings.aspect = ASPECT_AUTO;
             for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
+            if (!strcmp(val, "16:9")) g_settings.aspect = ASPECT_ORIGINAL;  // (as the menu names it)
         }
         else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
@@ -549,7 +730,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
-        else if (!strcmp(key, "present_mode")) g_settings.present_fifo = !strcmp(val, "fifo");
+        else if (!strcmp(key, "present_mode")) g_settings.vsync = !strcmp(val, "fifo") ? VSYNC_ON : !strcmp(val, "immediate") ? VSYNC_OFF : VSYNC_FAST;
         else if (!strcmp(key, "frame_generation")) { int n = atoi(val); g_settings.frame_generation = n < 2 ? 0 : n > 4 ? 4 : n; }
         else if (!strcmp(key, "frame_generation_engine"))
             g_settings.fg_engine = !strcmp(val, "dlss") ? FG_ENGINE_DLSS : !strcmp(val, "builtin") ? FG_ENGINE_BUILTIN : FG_ENGINE_AUTO;
@@ -584,8 +765,10 @@ void settings_load(void) {
         else if (!strcmp(key, "water_caustics")) g_settings.water_caustics = atoi(val) != 0;
         else if (!strcmp(key, "water_vivid")) g_settings.water_vivid = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) g_settings.tex_dump = atoi(val) != 0;
+        else if (!strcmp(key, "render")) sscanf(val, "%31s %15s %15s", size, scale, with);
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
             int n = atoi(val);
+            snprintf(word, sizeof word, "%.15s", val);
             g_settings.res_auto = !strcmp(val, "auto");
             if (g_settings.res_auto) { g_settings.res_mode = g_default_res_mode; continue; }
             g_settings.res_mode = !strcmp(val, "1.5x") ? RES_X15 :
@@ -595,7 +778,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "output_resolution")) {
             int n = atoi(val);
-            g_settings.out_mode = !strcmp(val, "1.5x") ? RES_X15 : n >= 1 && n <= 4 ? n : RES_MATCH, out_seen = true;
+            out = !strcmp(val, "1.5x") ? RES_X15 : n >= 1 && n <= 4 ? n : RES_MATCH, out_seen = true;
+            snprintf(out_word, sizeof out_word, "%.15s", val);
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
@@ -616,7 +800,10 @@ void settings_load(void) {
             for (int i = 0; i < TAA_N; i++) if (!strcmp(val, taa_names[i])) g_settings.taa = i;
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
-        else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
+        else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 100 ? v : 67; }  // (100: Dynamic's top end)
+        else if (!strcmp(key, "resolution_dynamic")) dyn_key = atoi(val) != 0;
+        else if (!strcmp(key, "upscaling_dynamic")) dyn_old = atoi(val) != 0;
+        else if (!strcmp(key, "dynamic_lowest")) { int v = atoi(val); g_settings.dyn_lowest = v >= 33 && v <= 100 ? v : 0; }  // ("auto": 0)
         else if (!strcmp(key, "dlss_model"))
             g_settings.dlss_model = !strcmp(val, "auto") ? 0 : val[0] && !val[1] && strchr("fklm", val[0]) ? val[0] - 'a' + 1 : 11;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
@@ -705,12 +892,44 @@ void settings_load(void) {
     for (int *p = &g_settings.appear_dist; p; p = p == &g_settings.appear_dist ? &g_settings.load_dist : NULL)
         if (*p != 150 && *p != 200 && *p != 300) *p = 100;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
-    // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
-    // output, 1x and the shares were what kept a 4K display at 1080p)
-    if (!out_seen && ((g_settings.res_mode >= 2 && g_settings.res_mode <= 4) || g_settings.res_mode == RES_X15) &&
-        (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa_render < 100))
-        g_settings.out_mode = g_settings.res_mode;
+    const bool dlss = g_settings.upscaler == UPSCALE_DLSS, temporal = g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA;
+    if (with[0] && !strcmp(with, word)) {  // this format: one size, one switch
+        int w = 0, h = 0;
+        if (sscanf(size, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200 && w <= 16384 && h <= 16384) g_settings.res_w = w, g_settings.res_h = h;
+        const int pct = atoi(scale);
+        if (strchr(scale, 'x')) g_settings.res_mode = !strcmp(scale, "1.5x") ? RES_X15 : pct >= 1 && pct <= 4 ? pct : RES_MATCH, g_settings.res_auto = false;
+        else if (pct >= 10 && pct <= 800) settings_render_set(pct);
+        g_settings.up_dynamic = dyn_key > 0;
+        if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
+    } else {
+        // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
+        // output, 1x and the shares were what kept a 4K display at 1080p)
+        if (!out_seen && ((g_settings.res_mode >= 2 && g_settings.res_mode <= 4) || g_settings.res_mode == RES_X15) &&
+            (dlss || g_settings.taa_render < 100))
+            out = g_settings.res_mode;
+        g_old.res_mode = g_settings.res_mode, g_old.res_auto = g_settings.res_auto, g_old.out_mode = out, g_old.dyn_key = dyn_key;
+        snprintf(g_old.word, sizeof g_old.word, "%s", word);
+        snprintf(g_old.out_word, sizeof g_old.out_word, "%s", out_word);
+        // (upscaling_dynamic, before the one switch: up to the whole picture, whatever the quality said)
+        const bool whole = dyn_key < 0 && dyn_old && (dlss || temporal);
+        if (whole && dlss) g_settings.dlss_render = 100;
+        else if (whole) g_settings.taa_render = 100;
+        if (whole) old_pick(true, true);
+        else if (!dlss) old_pick(old_temporal(), false);
+        else {
+            old_pick((vk_dlss_there && vk_dlss_there()) || old_temporal(), false);  // (what is shown till the device says)
+            old_shown(g_old.shown);
+            g_old.pending = true;
+        }
+    }
     settings_env_overrides();
+    g_file.render[0] = 0;
+    if (with[0] && !strcmp(with, word)) {
+        snprintf(g_file.render, sizeof g_file.render, "%s %s %s", size, scale, with);
+        snprintf(g_file.word, sizeof g_file.word, "%s", word);
+        g_file.res_mode = g_settings.res_mode, g_file.res_w = g_settings.res_w, g_file.res_h = g_settings.res_h;
+        g_file.render_pct = g_settings.render_pct, g_file.up_dynamic = g_settings.up_dynamic;
+    }
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
     {   // F1 > Compatibility choices that aren't Auto, and a chosen graphics card: a report's log shows them (#288 had
         // robust access 2 on, which Auto keeps off on AMD GPUs, and nothing in its log said so)
@@ -753,7 +972,7 @@ void settings_save(void) {
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
-    fprintf(f, "present_mode = %s\n", g_settings.present_fifo ? "fifo" : "mailbox");
+    fprintf(f, "present_mode = %s\n", g_settings.vsync == VSYNC_ON ? "fifo" : g_settings.vsync == VSYNC_OFF ? "immediate" : "mailbox");
     fprintf(f, "frame_generation = %d\n", g_settings.frame_generation);
     fprintf(f, "frame_generation_engine = %s\n", g_settings.fg_engine == FG_ENGINE_DLSS ? "dlss" : g_settings.fg_engine == FG_ENGINE_BUILTIN ? "builtin" : "auto");
     fprintf(f, "reflex = %d\n", g_settings.reflex);
@@ -790,10 +1009,35 @@ void settings_save(void) {
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
+    fprintf(f, "resolution_dynamic = %d\n", g_old.pending ? g_old.dyn_key > 0 : g_settings.up_dynamic);
+    if (g_settings.dyn_lowest) fprintf(f, "dynamic_lowest = %d\n", g_settings.dyn_lowest);
+    else fprintf(f, "dynamic_lowest = auto\n");
     if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
     else fprintf(f, "dlss_model = auto\n");
-    fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
-    fprintf(f, "output_resolution = %s\n", res_name(g_settings.out_mode));
+    if (g_old.pending && !old_untouched()) g_old.pending = false;  // (changed: what is on the screen counts)
+    const bool dyn_word = g_settings.up_dynamic && !settings_temporal_upscaling();  // (never "auto" then)
+    const char *word = g_settings.res_auto && !dyn_word ? "auto" : older_word();
+    const bool keep = native_lines() <= 0 && g_file.render[0] && g_settings.res_mode == g_file.res_mode &&
+                      g_settings.res_w == g_file.res_w && g_settings.res_h == g_file.res_h &&
+                      g_settings.render_pct == g_file.render_pct && g_settings.up_dynamic == g_file.up_dynamic;
+    const int m = g_settings.res_mode;
+    if (g_old.pending) {  // (still the older file)
+        if (g_old.word[0]) fprintf(f, "resolution = %s\n", g_old.word);
+        if (g_old.out_word[0]) fprintf(f, "output_resolution = %s\n", g_old.out_word);
+    } else {
+        fprintf(f, "resolution = %s\n", keep ? g_file.word : word);
+        // the one size as it is, which the older lines can't always say
+        if (keep) fprintf(f, "render = %s\n", g_file.render);
+        else {
+            char size[32] = "native", scale[16] = "auto";
+            if (g_settings.res_w) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
+            if (g_settings.res_auto && !dyn_word) {}
+            else if ((m >= 1 && m <= 8) || m == RES_X15) snprintf(scale, sizeof scale, "%s", res_name(m));
+            else snprintf(scale, sizeof scale, "%d", settings_render_pct(m));
+            fprintf(f, "render = %s %s %s\n", size, scale, word);
+        }
+        fprintf(f, "output_resolution = %s\n", older_output());
+    }
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "battle_abxy_position = %d\n", g_settings.battle_abxy_position);
@@ -948,11 +1192,12 @@ static int deck_fps(void) { return deck_rate(deck_kind()); }
 // the game's own 20 (hle/characters.c).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get the 30 it holds.
 static void deck_values(Settings *s) {
-    s->res_mode = g_video_rec.known && g_video_rec.profile == VPROF_DECK ? g_video_rec.res_mode : RES_MATCH, s->game_drs = false;
+    s->res_mode = g_video_rec.known && g_video_rec.profile == VPROF_DECK ? g_video_rec.size : RES_MATCH, s->game_drs = false;
+    s->res_w = s->res_h = 0, s->up_dynamic = false;
     s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
     s->fps60 = s->fps60_lock = false, s->fps_target = deck_fps() == 30 ? 0 : deck_fps();
-    s->present_fifo = true, s->frame_generation = 0;
+    s->vsync = VSYNC_ON, s->frame_generation = 0;
     s->aniso16 = true, s->full_detail = false;
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = false, s->contact_shadows = true;
     s->gtao = 2, s->ssgi = 0;
@@ -988,10 +1233,11 @@ void settings_deck_leave(void) {
         const Settings *b = &g_deck_before;
         Settings *s = &g_settings;
         s->res_mode = b->res_mode, s->res_auto = b->res_auto, s->game_drs = b->game_drs;
+        s->res_w = b->res_w, s->res_h = b->res_h, s->render_pct = b->render_pct, s->up_dynamic = b->up_dynamic;
         s->taa = b->taa, s->antialias = b->antialias;
         if (b->upscaler == UPSCALE_DLSS) s->upscaler = b->upscaler;  // (else it wasn't replaced: a filter chosen since stays)
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
-        s->present_fifo = b->present_fifo, s->frame_generation = b->frame_generation;
+        s->vsync = b->vsync, s->frame_generation = b->frame_generation;
         s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode;
         deck_follow();  // (docked or undocked since)
     }

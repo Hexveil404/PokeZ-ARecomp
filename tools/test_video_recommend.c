@@ -1,6 +1,7 @@
 // runtime/settings.c's recommended video settings with runtime/nvn/output_scale.c, for tools/test_video_recommend.py:
 //   pick                             reads PCs, a line each, and writes what they get and how big the world is drawn
 //   fps                              the frame limit on an older game version
+//   steps <hz>                       F1 > Frame limit's list on a display of that rate
 //   start <any rate> <dlss> <w> <h> <hz>   a start of the program on an RTX 4070 with 16 threads
 #include <assert.h>
 #include <stdio.h>
@@ -9,6 +10,7 @@
 #include "game_addresses.h"
 #include "nvn/output_scale.h"
 #include "settings.h"
+#include "ui/frame_rates.h"
 
 bool bind_settings_load(const char *key, const char *val) { (void)key; (void)val; return false; }
 void bind_settings_save(FILE *file) { (void)file; }
@@ -21,6 +23,7 @@ int g_present_crop[4] = {0, 0, 1920, 1080};
 bool am_handheld(void) { return false; }
 void pace_hitch(const char *why) { (void)why; }
 void pace_settings_changed(const char *what) { (void)what; }
+volatile uint32_t g_display_mhz;  // (hle/framepace.c)
 bool devtools_view(double dw, double dh, double *x, double *y, double *w, double *h) {
     (void)dw; (void)dh; (void)x; (void)y; (void)w; (void)h;
     return false;
@@ -60,9 +63,10 @@ int main(int argc, char **argv) {
             settings_video_pick(&pc, r);
             assert(r->known);
             printf("%s|%s|%d|%d|%d|", video_profile_name(r->profile, false), settings_res_name(r->size), r->up, r->share, r->fps_any);
-            printf("%s|%d|%d", settings_res_name(r->res_mode), r->aniso16, r->dlss_missing);  // (one buffer for the name)
+            printf("%d|%d|", r->aniso16, r->dlss_missing);
             g_gpu_integrated = pc.integrated;
             settings_video_apply_recommended();
+            printf("%d|%d|%d", r->fps, g_settings.fps60, g_settings.fps_target);
             drawn(1280, 720), drawn(r->w, r->h);
             // v0.1.34's: 75%, 1x, 1x, 1.5x, drawn whole
             g_settings.upscaler = UPSCALE_SHARP, g_settings.taa = TAA_GAME;
@@ -72,10 +76,10 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    if (argc == 2 && !strcmp(argv[1], "fps")) {
-        static const int rates[] = {30, 40, 45, 50, 60, 72, 120};
-        for (int i = 0; i < 7; i++) {
-            g_video_rec.known = true, g_video_rec.fps_any = rates[i];
+    if (argc == 2 && !strcmp(argv[1], "fps")) {  // each profile: on 2.0.2, then on an older version
+        static const int rates[VPROF_N] = {30, 60, 120, 170, 45};
+        for (int i = 0; i < VPROF_N; i++) {
+            g_video_rec.known = true, g_video_rec.profile = i, g_video_rec.fps_any = rates[i];
             settings_video_game(true);
             printf("%d ", g_video_rec.fps);
             settings_video_game(false);
@@ -84,11 +88,19 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "steps")) {
+        int steps[FRAME_RATE_STEPS];
+        const int n = frame_rate_steps(atoi(argv[2]), steps);
+        for (int i = 0; i < n; i++) printf("%d ", steps[i]);
+        printf("\n");
+        return 0;
+    }
     assert(argc == 7 && !strcmp(argv[1], "start"));
     settings_load();
     const char *gpu = getenv("TEST_GPU");
     const VideoPc pc = {.vendor = 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = 12ull << 30, .nvidia = true,
                         .dlss = atoi(argv[3]) != 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
+    settings_dlss_known(pc.dlss);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);
     // (changed by the player before the version was known)
     if (getenv("TEST_MINE")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)

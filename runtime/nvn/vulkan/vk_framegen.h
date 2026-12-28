@@ -63,6 +63,8 @@ typedef struct {
     struct TexBackend *mv, *mv_dlss;  // to the last frame, in pixels, RG16F of w x h: the built-in engine's, read at once, and
                                     // DLSS's, read when the picture is shown
     uint32_t w, h, ow, oh;          // the scene's size, and how much of the shown image it fills
+    uint32_t iw, ih;                // the images of mv and mv_dlss, of which it is the top-left part: larger than w x h with
+    bool dynamic;                   // Dynamic resolution, where w x h changes from frame to frame
     const float *vp;                // the camera (VkDlssgFrame)
     float to_prev[16], to_cur[16], jx, jy;
     bool reset;

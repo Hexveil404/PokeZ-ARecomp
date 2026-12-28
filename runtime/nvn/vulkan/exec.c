@@ -24,6 +24,7 @@
 #include "rscale_limit.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "upscale_rules.h"
 #include "../output_scale.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
@@ -3933,7 +3934,8 @@ static int fsr2_uneven;      // (so many frames in a row)
 // Counts the changes of what the upscalers' work depends on: after errors one is off until the next (dlaa.c, fsr2.cpp,
 // fsr3.cpp, fsr4.cpp, fsr2_up_broken). A count, so that going to another choice and back is one too
 unsigned vk_taa_settings_key(void) {
-    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode, g_settings.out_mode, g_settings.up_dynamic};
+    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode, g_settings.up_dynamic, g_settings.render_pct,
+                     g_settings.res_w, g_settings.res_h};
     unsigned k = 2166136261u;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
     static unsigned last, count;
@@ -3968,9 +3970,19 @@ static int taa_kind(void) {
     default: return TAA_GAME;
     }
 }
-// F1 > Upscaling quality, Dynamic: the share follows the load (nvn/output_scale.c output_scale_up_share). Not with DLAA, which
+// F1 > Dynamic resolution with upscaling: the share follows the load (nvn/output_scale.c output_scale_up_share). Not with DLAA, which
 // is DLSS at the full size
-bool vk_taa_dynamic(void) { return g_settings.up_dynamic && !ENV("LARECOMP_TAA_RENDER") && (dlss_upscaling() || taa_kind() != TAA_DLAA); }
+bool vk_taa_dynamic(void) {
+    // (DLSS takes no size under its range while it changes, Ultra Performance is under it: drawn at that fixed size)
+    if (dlss_upscaling() && g_settings.dlss_render / 100.0 < vk_dlaa_least_share() - 0.005) return false;
+    return g_settings.up_dynamic && !ENV("LARECOMP_TAA_RENDER") &&
+           (dlss_upscaling() || (taa_kind() != TAA_DLAA && settings_temporal_upscaling()));
+}
+// The Upscaling mode's share: Dynamic's top end (nvn/output_scale.c)
+double vk_taa_top_share(void) {
+    if (dlss_upscaling()) return fmin(100, fmax(33, g_settings.dlss_render)) / 100.0;
+    return fmin(100, fmax(50, g_settings.taa_render)) / 100.0;
+}
 // The least share of the output's width and height that the running upscaler takes
 double vk_taa_least_share(void) { return dlss_upscaling() ? vk_dlaa_least_share() : 1.0 / 3; }
 // The scene's share of the resolution (device.c, each frame, for the next one's render scale): F1 > FSR 2 render
@@ -4006,10 +4018,15 @@ static float taa_share_wanted(void) {
     return dynamic ? (float)output_scale_up_share() : pct / 100.0f;
 }
 // The scene is meant to be drawn smaller and rebuilt by DLSS / FSR: its size comes from F1 > Output resolution
-// (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
+// and Render scale (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
 bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
 // (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
-bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()); }
+bool vk_taa_up_stopped(void) {  // (upscale_rules.h)
+    static UpStop s;
+    taa_share_wanted();  // (first: it takes back the errors of other settings)
+    return up_stopped(&s, vk_taa_settings_key(), g_settings.upscaler, g_settings.taa, vk_dlaa_stopped(),
+                      fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()));
+}
 // Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after
 // the choice changed (the last frames resolved are submitted by then; vk_fsr*_destroy waits for the GPU)
 static void upscalers_idle(void) {
@@ -9757,7 +9774,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 vp_sy = nh / vp[3], vp_oy = ny - vp[1] * vp_sy;
             } else if (!g_game_is_la && g_settings.hud_width > 0 && g_settings.aspect != ASPECT_ORIGINAL &&
                        scene_frame == fr && whole_frame != fr) {
-                // F1 > HUD width: over the world (not a frame laid out whole), a piece on the left / right side
+                // F1 > HUD position: over the world (not a frame laid out whole), a piece on the left / right side
                 // (widescreen_ui_hud_side) moves out by that share of the extra width (vp_ox: half of it; a taller window: up and down), never
                 // stretched: the minimap, the party, the battle panels reach the corners (and markers over the world there).
                 extern int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame);
@@ -14582,7 +14599,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const TexBackend *tb, f
     }
     uint32_t sw = (uint32_t)wpc[26], sh = (uint32_t)wpc[27], w = sw / 2, h = sh / 2;
     // (the picture alone; where its size follows the load, images for the largest one: made again at each step they would stall)
-    const bool moves = vk_taa_dynamic() || (g_settings.res_mode == RES_DYNAMIC && !vk_taa_upscaling());
+    const bool moves = vk_taa_dynamic() || (!vk_taa_upscaling() && g_settings.up_dynamic);
     const uint32_t iw = moves ? tb->width / 2 : w, ih = moves ? tb->height / 2 : h;
     TexBackend *hb = planar_image(13, VK_FORMAT_R32_UINT, iw, ih), *cb2 = planar_image(14, VK_FORMAT_R16G16B16A16_SFLOAT, iw, ih);
     if (!hb || !cb2) return false;

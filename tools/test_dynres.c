@@ -13,7 +13,7 @@
 #include "../runtime/settings.h"
 #include "../runtime/nvn/output_scale.h"
 
-Settings g_settings = {.res_mode = RES_DYNAMIC};
+Settings g_settings = {.up_dynamic = true};
 bool g_gpu_integrated = true;
 void pace_hitch(const char *why) { (void)why; }  // (output_scale.c's render scale changes: nvn/pace.c)
 void pace_settings_changed(const char *what) { (void)what; }  // (output_scale.c's setting watch: nvn/pace.c)
@@ -180,7 +180,34 @@ static void check(int ok, const char *what) {
 }
 
 #include "test_dynres_any.h"
+// Dynamic's top end (F1 > Render scale, or the Upscaling mode): 1 of the factor is <pct> % of the Resolution. A GPU
+// whose time goes with the pixels drawn, too slow at the top from 10 s to 60 s. Writes the factor and the size drawn (of
+// the Resolution's 2160 lines) before, during and after, and the size the images are allocated at
+static bool g_upscaling;
+bool vk_taa_upscaling(void) { return g_upscaling; }
+bool vk_taa_dynamic(void) { return g_upscaling; }
+static double g_quality = 1;
+double vk_taa_top_share(void) { return g_quality; }
+static int top_end(int pct, bool up, int lowest) {
+    g_settings.res_mode = up ? RES_MATCH : RES_PCT, g_settings.render_pct = pct, g_settings.up_dynamic = true;
+    g_upscaling = up, g_quality = up ? pct / 100.0 : 1;
+    g_out_frame_vsyncs = 1, g_settings.dyn_lowest = lowest ? lowest : up && pct < 100 ? 33 : 0;  // (Auto stops at Performance)
+    double now = 1.0, gpu = -1, seen[3][2], alloc = 0;
+    while (now < 180) {
+        OutScale o;
+        output_scale(3840, 2160, false, now, gpu, gpu < 0 ? -1 : 0, &o);
+        const double share = up ? output_scale_up_share() : o.sy / 2;  // (of the Resolution: 2160 lines, o.sy of 1080)
+        gpu = (now > 10 && now < 60 ? 40.0 : 8.0) * share * share / (pct * pct / 1e4);
+        const int phase = now < 10 ? 0 : now < 60 ? 1 : 2;
+        seen[phase][0] = output_scale_dynamic_factor(), seen[phase][1] = share, alloc = o.ay / 2;
+        now += fmax(1000.0 / 60, gpu) / 1000;
+    }
+    printf("%.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", seen[0][0], seen[0][1], seen[1][0], seen[1][1], seen[2][0], seen[2][1], alloc);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 5 && !strcmp(argv[1], "top")) return top_end(atoi(argv[2]), atoi(argv[3]) != 0, atoi(argv[4]));
     if (argc > 3 && !strcmp(argv[1], "any")) return any_run(argv[2], atoi(argv[3]));
     // (each case is its own process: the controller's state is static) argv[1]: the case's index
     static const Case cases[] = {

@@ -23,6 +23,10 @@
 
 extern bool g_za_frame_hook;  // (hle/framepace.c) the game is Pokémon Z-A
 extern bool am_handheld(void);  // (services/am.c) the mode the game was told
+// (runtime/settings.c: weak, tools/test_dynres.c is built without it)
+extern bool settings_res_box(double w, double h, int *bw, int *bh) __attribute__((weak));
+extern int settings_res_most_lines(void) __attribute__((weak));
+extern double vk_taa_top_share(void) __attribute__((weak));  // (vulkan/exec.c: the Upscaling mode's share)
 
 #define MAX_TEX 16384.0
 
@@ -100,6 +104,9 @@ static double g_dyn = 1.0;
 static double g_dyn_floor = DYN_FLOOR_SHARE;  // (set from the window: dyn_set_floor)
 static bool g_up;                             // an upscaler rebuilds the picture (output_scale)
 static bool g_dyn_up;                         // ... and the factor is the share an upscaler rebuilds the picture from
+static bool g_dyn_on;                         // Dynamic without upscaling
+// What the factor's 1 stands for, per side against Output resolution: Render scale, with upscaling the mode's share
+static double g_dyn_top = 1;
 static unsigned g_down_hist;  // the last decisions over budget (bit 0: the latest)
 static int g_down_fast_votes;  // decisions in a row missing 60 outright
 static double g_dyn_gpu_sum, g_dyn_win_sum, g_last_t, g_dyn_dt[DYN_MOST], g_dyn_dt_sum;
@@ -170,7 +177,9 @@ double output_scale_lowest(double lines, bool up, int pct) {
 }
 // the floor for a Match display of `lines` render lines (Auto: 1 when that is 540 or less)
 static void dyn_set_floor(double lines) {
-    double f = output_scale_lowest(lines, g_dyn_up, g_settings.dyn_lowest);
+    // (Minimum resolution is a percent of Render scale's size: the upscaler's output, or without one the factor's 1)
+    const double top = g_dyn_up ? g_dyn_top : 1;
+    double f = fmin(1.0, output_scale_lowest(lines / top, g_dyn_up, g_settings.dyn_lowest) / top);
     if (fabs(f - g_dyn_floor) < 1e-9) return;
     g_dyn_floor = f;
     if (g_dyn < f) g_dyn = f;
@@ -661,7 +670,7 @@ double output_scale_up_share(void) {
         }
         pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
     }
-    double f = g_dyn, least = output_scale_lowest(last_h, true, g_settings.dyn_lowest);
+    double f = g_dyn * g_dyn_top, least = fmin(g_dyn_top, output_scale_lowest(last_h, true, g_settings.dyn_lowest));
     if (pinned > 0) f = pinned;
     if (test[0] > 0) {
         extern uint64_t vk_frame_counter(void) __attribute__((weak));
@@ -671,12 +680,19 @@ double output_scale_up_share(void) {
     return fmin(fmax(f, least), 1 - 2 / fmax(last_h, 100));
 }
 // (F1 > Show FPS) the share of the full width and height the game is drawn at now; 0: not Dynamic
-double output_scale_dynamic_share(void) { return g_dyn_up ? output_scale_up_share() : g_settings.res_mode == RES_DYNAMIC && !g_up ? g_dyn : 0; }
+double output_scale_dynamic_share(void) { return g_dyn_up ? output_scale_up_share() : g_dyn_on ? g_dyn * g_dyn_top : 0; }
 // The game's own image is 1280x720 (handheld), not 1920x1080: as its last picture was, which follows the mode it was told
 // a frame or two later when that changes in play (services/am.c am_mode_frame)
 bool output_scale_handheld(void) {
     extern int g_present_crop[4];
     return g_za_frame_hook && (g_present_crop[3] > 0 ? g_present_crop[3] <= 720 : am_handheld());
+}
+// The frame rate Dynamic aims for, as dyn_update takes it (nvn/objects.c: the Frame limit, uncapped the display's rate,
+// with frame generation the game's own frames)
+double output_scale_dynamic_target_fps(void) {
+    double iv = g_out_present_interval >= 1 && g_out_present_interval <= 4 ? g_out_present_interval : 1;
+    if (g_out_frame_vsyncs > 0) iv = g_out_frame_vsyncs;
+    return 60 / iv;
 }
 double output_scale_dynamic_hold_fps(void) { return g_hold_dt > 0 ? 1000 / g_hold_dt : 0; }
 
@@ -686,7 +702,7 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
     extern void pace_hitch(const char *why);  // pace.c: new targets at the new size, a stall
     // (Dynamic's steps, the same images with a smaller or larger part of them drawn, are none)
     static double pax, pay;
-    const bool part = o->ax == pax && o->ay == pay && dw == pdw && dh == pdh && (g_dyn_up || (g_settings.res_mode == RES_DYNAMIC && !g_up));
+    const bool part = o->ax == pax && o->ay == pay && dw == pdw && dh == pdh && (g_dyn_up || g_dyn_on);
     pax = o->ax, pay = o->ay;
     if (psx && !part && (o->sx != psx || o->sy != psy || dw != pdw || dh != pdh)) pace_hitch("a render scale change");
     if ((o->sx != psx || o->sy != psy || dw != pdw || dh != pdh) && nlog++ < 200)
@@ -698,9 +714,9 @@ void output_scale_log(unsigned long long frame, double dw, double dh, const OutS
 // (DevTools, runtime/ui/devtools.mm: while its IDE layout is up the game goes in a box of the window - weak)
 extern bool devtools_view(double dw, double dh, double *x, double *y, double *w, double *h) __attribute__((weak));
 // (vulkan/exec.c: DLSS or FSR draws the scene smaller and rebuilds it. The size it is rebuilt at is F1 > Output resolution
-// then - the display's own by default -, not the internal resolution: that one is for a picture drawn whole, and at 1x
-// DLSS on a 4K display only rebuilt 1080p from 540p.)
+// times Render scale)
 extern bool vk_taa_upscaling(void) __attribute__((weak));
+extern bool vk_taa_up_stopped(void) __attribute__((weak));  // (... off after errors)
 extern bool vk_taa_dynamic(void) __attribute__((weak));  // (... and its share follows the load)
 void output_scale_size(double *w, double *h) { *w = last_w; *h = last_h; }
 
@@ -729,36 +745,53 @@ void output_scale(double dw, double dh, bool reshape_allowed, double now, double
     bool hh = output_scale_handheld();  // (Pokémon Z-A told it runs handheld: its image is 720 lines)
     const bool up = vk_taa_upscaling && vk_taa_upscaling();
     g_up = up;
-    int mode = up ? g_settings.out_mode : g_settings.res_mode;
+    int mode = g_settings.res_mode;  // (with upscaling: what the upscaler puts out)
+    // F1 > Output resolution below Native: the picture is drawn at it and enlarged. An older file's N x goes its own way
+    int box_w = 0, box_h = 0;
+    const bool small = !(mode >= 1 && mode <= 8) && mode != RES_X15 && settings_res_box && // (without reshaping the picture is the 16:9 one in the window)
+        settings_res_box(reshape ? dw : 1920.0 * fit, reshape ? dh : 1080.0 * fit, &box_w, &box_h);
     // The user changed a setting that changes the GPU's load (the menu, the start screen; Dynamic's own steps are g_dyn,
     // not a setting): the frame pacer's 30 fps hold and backoff were learned under the old load (pace.c).
-    static int p_mode = -1, p_ups, p_aa;
+    static int p_mode = -1, p_ups, p_aa, p_box, p_pct, p_dyn;
     if (p_mode >= 0) {
         extern void pace_settings_changed(const char *what);
-        if (mode != p_mode) pace_settings_changed("resolution");
+        if (mode != p_mode || (small ? box_h : 0) != p_box || (mode == RES_PCT && g_settings.render_pct != p_pct) || g_settings.up_dynamic != p_dyn)
+            pace_settings_changed("resolution");
         else if (g_settings.upscaler != p_ups) pace_settings_changed("upscaler");
         else if (g_settings.antialias != p_aa) pace_settings_changed("anti-aliasing");
     }
-    p_mode = mode, p_ups = g_settings.upscaler, p_aa = g_settings.antialias;
+    p_mode = mode, p_ups = g_settings.upscaler, p_aa = g_settings.antialias, p_box = small ? box_h : 0, p_pct = g_settings.render_pct, p_dyn = g_settings.up_dynamic;
+    double full = (reshape ? dh / 1080.0 : fit);  // Resolution, before Render scale
+    if (small) full = fmin(full, box_h / 1080.0);
+    if (hh) full *= 1080.0 / 720.0;
     if (forced > 0) h = forced;
     else if (mode >= 1 && mode <= 8) h = mode == 1 && g_gpu_integrated && !up && !hh ? 720 / 1080.0 : mode;
     else if (mode == RES_X15) h = 1.5;  // (between 1x and 2x: most of 2x's smoothing for about half its cost)
     else {
-        h = reshape ? dh / 1080.0 : fit;  // Match display
-        if (hh) h *= 1080.0 / 720.0;
-        if (mode == RES_DYNAMIC) {
-            static double pinned = -1;
-            if (pinned < 0) pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
-            if (pinned > 0) dyn = pinned;
-            else { dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080)); dyn = g_dyn; }
-        }
-        else if (mode == RES_Q75) h *= 0.75;
+        h = full;
+        if (mode == RES_Q75) h *= 0.75;
         else if (mode == RES_Q25) h *= 0.25;
         else if (mode == RES_Q50) h *= 0.5;
+        else if (mode == RES_PCT) h *= g_settings.render_pct / 100.0;
     }
+    // (an older file's 3x and 4x: no more than 200% of a small display)
+    if (!(forced > 0) && !up && mode >= 3 && mode <= 8 && settings_res_most_lines && settings_res_most_lines() > 0)
+        h = fmin(h, settings_res_most_lines() / (hh ? 720.0 : 1080.0));
+    if (!(forced > 0) && vk_taa_up_stopped && vk_taa_up_stopped()) h = fmin(h, full);  // (drawn whole: 100% at most)
     h = fmax(h, 0.1);  // (.25x of a small window)
     g_dyn_up = up && vk_taa_dynamic && vk_taa_dynamic();
-    if (g_dyn_up) dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080));  // (output_scale_up_share)
+    g_dyn_on = !up && g_settings.up_dynamic;
+    g_dyn_top = 1;
+    if (g_dyn_up) {  // (output_scale_up_share)
+        if (vk_taa_top_share) g_dyn_top = vk_taa_top_share();
+        dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080) * g_dyn_top);
+    } else if (g_dyn_on) {
+        g_dyn_top = h / full;
+        static double pinned = -1;
+        if (pinned < 0) pinned = getenv("LARECOMP_DYN_TEST") ? atof(getenv("LARECOMP_DYN_TEST")) : 0;
+        if (pinned > 0) dyn = pinned;
+        else { dyn_update(now, game_ms, win_ms, h * (hh ? 720 : 1080)); dyn = g_dyn; }
+    }
     // The game sizes its render targets for the screen of the mode it was told (handheld: 1280x720, else 1920x1080), and
     // sx/sy are relative to that size. A fixed N x means N times the game's own image; only "match the display" and dynamic
     // resolution come from the window in units of the docked 1080 lines and need 1080/720 for a handheld game.

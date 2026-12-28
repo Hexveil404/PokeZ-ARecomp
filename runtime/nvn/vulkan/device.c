@@ -2830,6 +2830,49 @@ int vk_dx12_state(void) { return g_vk.dozen ? 1 : dx12_no_files ? -1 : 0; }
 #endif
 
 
+// The size in pixels and the refresh rate of the display that the window is on (left alone: not known)
+static void display_size(int *w, int *h, int *hz) {
+    const SDL_DisplayMode *dm = SDL_GetDesktopDisplayMode(SDL_GetDisplayForWindow(window));
+    if (!dm) return;
+    const float d = dm->pixel_density > 0 ? dm->pixel_density : 1;
+    *w = (int)(dm->w * d + .5f), *h = (int)(dm->h * d + .5f), *hz = (int)(dm->refresh_rate + .5f);
+}
+
+// (F1's start screen, where the window loop that keeps g_display_any_mhz doesn't run yet) 0: not known
+double vk_display_hz(void) {
+    int w = 0, h = 0, hz = 0;
+    const char *test = ENV("LARECOMP_DISPLAY_HZ");
+    if (test) return atoi(test);
+    display_size(&w, &h, &hz);
+    return hz;
+}
+
+// ... and the sizes it reports, for F1 > Output resolution (settings.c). Nothing is switched to them
+static void display_sizes(void) {
+    static int sizes[MAX_DISPLAY_MODES][2];
+    int w = 0, h = 0, hz = 0, n = 0, count = 0;
+    const char *test = ENV("LARECOMP_DISPLAY_MODES");  // (test: "<w>x<h>,<w>x<h>,...", the display's own size first)
+    if (test) {
+        for (int used; n < MAX_DISPLAY_MODES && sscanf(test, "%dx%d%n", &sizes[n][0], &sizes[n][1], &used) == 2; n++)
+            test += used + (test[used] == ',');
+        if (n) settings_display(sizes[0][0], sizes[0][1], (const int (*)[2])sizes, n);
+        return;
+    }
+    display_size(&w, &h, &hz);
+    SDL_DisplayMode **modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(window), &count);
+    for (int i = 0; modes && i < count && n < MAX_DISPLAY_MODES; i++) {
+        const float d = modes[i]->pixel_density > 0 ? modes[i]->pixel_density : 1;
+        const int mw = (int)(modes[i]->w * d + .5f), mh = (int)(modes[i]->h * d + .5f);
+        int k = 0;
+        while (k < n && (sizes[k][0] != mw || sizes[k][1] != mh)) k++;
+        if (k == n) sizes[n][0] = mw, sizes[n][1] = mh, n++;
+    }
+    SDL_free(modes);
+    settings_display(w, h, (const int (*)[2])sizes, n);
+}
+
+void vk_display_sizes(void) { display_sizes(); }  // (the start screen: the window loop doesn't run yet)
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -2888,6 +2931,7 @@ void ui_window_init(void) {
     window = SDL_CreateWindow("ZA Recomp", win_w, win_h, wflags);
     if (!window) FATAL("SDL_CreateWindow: %s\n", SDL_GetError());
     rt_window_icon(window);
+    display_sizes();  // (known on the start screen, and by what is saved from here on)
     if (ENV("LARECOMP_WINDOW_POS")) {  // (two games side by side: local play tests)
         int x = 0, y = 0;
         sscanf(ENV("LARECOMP_WINDOW_POS"), "%d,%d", &x, &y);
@@ -2905,6 +2949,7 @@ void ui_window_init(void) {
     pick_device();
     create_device();
     vk_dlaa_init(g_vk.inst, g_vk.phys, g_vk.dev);
+    settings_dlss_known(vk_dlaa_available());
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();
@@ -3015,6 +3060,7 @@ int ui_run(void) {
                 if (hz) mhz = (uint32_t)atoi(hz) * 1000;
                 g_display_mhz = swapchain_synced ? mhz : 0;
                 g_display_any_mhz = mhz;
+                display_sizes();
             }
         }
         SDL_Event e;

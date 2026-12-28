@@ -58,7 +58,10 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 
 **Performance**
 - Any frame rate from 30 fps (as on the Switch) to uncapped, at the game's normal speed (game version 2.0.2; 30 or 60 fps on older ones)
-- Resolution from 25% of your display up to 4x (1x = 1080p), plus Dynamic and Native
+- Output resolution: your display's own or a smaller size it reports, and Render scale from 50% to 200% of it (with
+  upscaling: what the upscaler puts out)
+- Dynamic resolution lowers the size only as far as your graphics card needs to hold the FPS limit, down to a minimum you
+  choose. It works on its own and with DLSS and FSR, also with frame generation
 - V-Sync (Off / On / Fast, those your graphics card offers); try On if the frame rate looks uneven
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
 - Frame generation (2x, 3x, 4x): made frames between the game's own, for smoother motion on displays above 60 Hz (any brand of
@@ -233,15 +236,15 @@ GAME=1 JOBS=3 tools/za/build-linux.sh         # compiles the game code: about 20
 build/linux/x86_64/za/lasrecomp extracted --play
 ```
 
-On an integrated GPU, lower **Resolution** in the F1 menu for a smoother frame rate. More details, other options and
+On an integrated GPU, lower **Render scale** in the F1 menu for a smoother frame rate. More details, other options and
 known problems: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 
 ## Controls
 
-Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, resolution,
+Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, render scale,
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
-On its first start, ZA Recomp picks the resolution and frame rate for your PC (from your GPU, CPU and RAM); an
+On its first start, ZA Recomp picks the render scale and frame rate for your PC (from your GPU, CPU and RAM); an
 install from an earlier version is asked once on the start screen whether to use them. **Frame limit** is
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
@@ -436,8 +439,8 @@ card's **DirectX 12** driver, which helps where the Vulkan driver crashes or mis
   the promoted `VK_EXT_extended_dynamic_state` feature on RADV 1.3 devices, which makes it initialize the cache.
   Mesa 26.2.6 (stable) and current mesa-git both work; no stable-driver downgrade is needed. See
   [docs/linux.md](docs/linux.md#amd-rdna4-and-mesa-270-devel).
-- **Low frame rate**: lower the Resolution or set it to Dynamic, and turn off the optional graphics
-  features.
+- **Low frame rate**: turn on **Upscaling** (F1 > Display), lower the Render scale or turn on Dynamic resolution, and turn
+  off the optional graphics features.
 - **Mystery Gift says "We aren't able to retrieve that gift right now"** or lists nothing: check
   **F1 > Online > Mystery Gift** is on and look at the `[mystery-gift]` lines in `logs/play.log` (the gifts listed, or
   why a download failed; curl's own messages are in `cache/mystery_gift/curl.log`). Offline, the gifts downloaded

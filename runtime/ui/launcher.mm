@@ -50,6 +50,9 @@ extern "C" {
 bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on Configure inputs
 void input_mouse_release(SDL_Window *w);   // runtime/hle/input.c
 void ui_window_init(void);
+#ifndef __APPLE__
+void vk_display_sizes(void);  // (vulkan/device.c)
+#endif
 SDL_Window *ui_window(void);
 #ifdef __APPLE__
 void *ui_metal_layer(void);
@@ -2425,6 +2428,7 @@ static float g_fb = 1;  // pixel size per unit of a font's nominal size (Baloo 2
 static float g_s = 1;   // window pixels per layout unit
 static ImVec2 g_o;      // the window's top left
 static float W_ = 1280, H_ = 720;  // the window in layout units
+extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
@@ -2692,14 +2696,19 @@ static bool aspect_prompt(float s) {
 }
 // ---- first PLAY with a settings file from before the recommendation: offer this PC's video settings (settings.c
 // settings_video_recommend). Either answer is kept (video_recommended = done): asked once.
-static const char *res_label(int m) {
-    static char b[2][24];
-    static int k;
-    char *o = b[k ^= 1];
-    const char *n = settings_res_name(m);
-    if (!strcmp(n, "match")) snprintf(o, 24, "%s", TR("the window's", "a da janela"));
-    else snprintf(o, 24, "%s", n);
-    return o;
+// "Render scale 150% (2880 x 1620)", as F1 > Display has it, for a size (RES_*); mine: with the player's Output resolution
+static std::string render_scale_text(int size, bool mine) {
+    int w = 0, h = 0, bw, bh;
+    const bool known = settings_native(&w, &h);
+    // (a fixed size: output_scale.c)
+    const int lines = size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, false, am_wants_handheld()) : 0;
+    const int pct = lines ? (int)lround(lines * 100.0 / (known ? h : 1080)) : settings_render_pct(size);
+    std::string t = std::string(TR("Render scale", "Escala de renderização")) + " " + std::to_string(pct) + "%";
+    if (!known) return t;
+    if (mine && settings_res_box(w, h, &bw, &bh)) w = bw, h = bh;
+    char b[48];
+    snprintf(b, sizeof b, " (%.0f x %.0f)", w * pct / 100.0, h * pct / 100.0);
+    return t + b;
 }
 static bool video_prompt(float s) {
     bool done = false;
@@ -2718,9 +2727,13 @@ static bool video_prompt(float s) {
             snprintf(t, sizeof text[0], "%d fps", fps);
             return (const char *)t;
         };
-        ImGui::Text("%s  %s %s, %s", TR("Recommended:", "Recomendado:"), TR("resolution", "resolução"), res_label(r->res_mode),
-                    fps_text(r->fps60 ? 60 : 30));
-        ImGui::TextDisabled("%s  %s %s, %s", TR("Now:", "Agora:"), TR("resolution", "resolução"), res_label(g_settings.res_mode),
+        std::string rec, now;  // (Render scale: with upscaling it stays as it is)
+        if (settings_video_sets_size()) {
+            rec = render_scale_text(r->res_mode, false) + ", ";
+            now = render_scale_text(g_settings.res_mode, true) + (g_settings.up_dynamic ? TR(", Dynamic, ", ", Dinâmica, ") : ", ");
+        }
+        ImGui::Text("%s  %s%s", TR("Recommended:", "Recomendado:"), rec.c_str(), fps_text(r->fps60 ? 60 : 30));
+        ImGui::TextDisabled("%s  %s%s", TR("Now:", "Agora:"), now.c_str(),
                             fps_text(g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30));
         ImGui::Spacing();
         ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
@@ -3635,6 +3648,8 @@ extern "C" void launcher_run(const char *root) {
         {
             // one frame per refresh of the window's display: the swapchain presents without waiting (mailbox, for the
             // game's own pacing: device.c), so the start screen alone would draw as fast as the GPU goes
+            static uint64_t looked;  // (the display's sizes, once a second: Output resolution and what is saved)
+            if (!looked || plat_now_ns() - looked > 1000000000ull) looked = plat_now_ns(), vk_display_sizes();
             static uint64_t next_frame;
             const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(win));
             uint64_t period = (uint64_t)(1e9 / (dm && dm->refresh_rate > 1 ? dm->refresh_rate : 60.0f)), now = plat_now_ns();

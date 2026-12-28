@@ -99,5 +99,25 @@ with tempfile.TemporaryDirectory() as directory:
     more_failed, more = any_pcs(exe, env)
     failed += more_failed
     n += more
+    # Dynamic's top end: Render scale 50, 77 and 200 %, and the Upscaling mode at 50 and 77 %
+    for pct, up in [(50, 0), (77, 0), (200, 0), (50, 1), (77, 1)]:
+        out = subprocess.run([str(exe), 'top', str(pct), str(up), '0'], check=True, capture_output=True, text=True, env=env).stdout
+        f0, s0, f1, s1, f2, s2, alloc = map(float, out.split())
+        top = pct / 100
+        # at the top while it fits (upscaling: never quite the whole), lower under load, the top again after it
+        ok = (f0 == 1 and abs(s0 - top) < .002 and f1 < .9 and s1 < s0 - .05 and s1 >= top / 3 - .002 and
+              f2 == 1 and abs(s2 - top) < .002 and abs(alloc - (1 if up else top)) < .002)
+        print(f"{'ok' if ok else 'FAIL'}: top end {pct}%{' of an upscaler' if up else ''}: factor, size {f0:.2f} {s0:.2f} -> "
+              f"{f1:.2f} {s1:.2f} -> {f2:.2f} {s2:.2f}, allocated {alloc:.2f}")
+        failed += not ok
+        n += 1
+    # Minimum resolution is a percent of the Render scale's size: a load too heavy for it stays there
+    for pct, lowest in [(200, 75), (50, 75)]:
+        out = subprocess.run([str(exe), 'top', str(pct), '0', str(lowest)], check=True, capture_output=True, text=True, env=env).stdout
+        s1 = float(out.split()[3])
+        ok = abs(s1 - pct * lowest / 1e4) < .002
+        print(f"{'ok' if ok else 'FAIL'}: Render scale {pct}%, minimum {lowest}%: size {s1:.3f}")
+        failed += not ok
+        n += 1
     print(f'{n - failed} of {n} dynamic resolution cases passed')
     sys.exit(1 if failed else 0)

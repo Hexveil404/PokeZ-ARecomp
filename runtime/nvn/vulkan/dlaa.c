@@ -38,8 +38,10 @@ typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
 #ifdef _WIN32
+#define DLSS_THERE (!dll_check("nvngx_dlss.dll"))
 #define DLSSG_THERE (!dll_check("nvngx_dlssg.dll"))
 #else
+#define DLSS_THERE vk_dlaa_file_there(DLSS_SO)
 #define DLSSG_THERE vk_dlaa_file_there(DLSSG_SO)
 #endif
 #define NGX_APP 231313132ull  // (the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id)
@@ -521,6 +523,7 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
 }
 
 extern unsigned vk_taa_settings_key(void);
+extern double vk_taa_top_share(void);  // (exec.c)
 extern bool vk_upscale_fail_test(void);
 extern uint64_t vk_frame_counter(void);
 
@@ -533,6 +536,7 @@ bool vk_dlaa_available(void) {
     return vk_dlaa_wanted() && N.available && !N.failed;
 }
 bool vk_dlaa_stopped(void) { return N.available && N.failed; }
+bool vk_dlss_there(void) { return DLSS_THERE; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) {
     *code = N.why_code, *driver_old = N.driver_old;
     return N.why;
@@ -755,7 +759,7 @@ int vk_dlssg_record(VkCommandBuffer cmd, const VkDlssgFrame *f) {
     reap();
     // (Dynamic: the depth's and motion's size changes from frame to frame, within images that stay. NVIDIA's guide: a fixed
     // internal size, about the middle of what is drawn, that changes with F1's settings only)
-    const double mid = f->dynamic ? (1 + output_scale_lowest(f->h, true, g_settings.dyn_lowest)) / 2 : 1;
+    const double mid = f->dynamic ? (vk_taa_top_share() + output_scale_lowest(f->h, true, g_settings.dyn_lowest)) / 2 : 1;
     const uint32_t rw = f->dynamic ? (uint32_t)(f->w * mid) & ~1u : f->rw, rh = f->dynamic ? (uint32_t)(f->h * mid) & ~1u : f->rh;
     if (G.feat && (G.w != f->w || G.h != f->h || G.rw != rw || G.rh != rh || G.moving != f->dynamic)) retire_handle(G.feat, G.used), G.feat = NULL;
     bool first = !G.feat || f->reset || G.at + 1 != f->frame;
@@ -885,6 +889,7 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
 bool vk_dlaa_available(void) { return false; }
 bool vk_dlaa_stopped(void) { return false; }
+bool vk_dlss_there(void) { return false; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_NOT_STARTED; }
 void vk_dlaa_drop(int sl) { (void)sl; }
 void vk_dlaa_idle(bool scene) { (void)scene; }

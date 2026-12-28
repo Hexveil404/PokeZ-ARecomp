@@ -32,6 +32,7 @@ code = '\n'.join((
     cut(present, 'static double shown_time(int n) {', '\n}\n'),
     cut(present, 'int vk_fg_most(void) {', '\n}\n'),
     cut(present, 'uint64_t vk_fg_period(void) {', '\n}\n'),
+    cut(present, 'double vk_fg_game_rate(double hz, bool waits) {', '\n}\n'),
     cut(present, 'static struct {\n    uint64_t at, ready, period;', '} pace;\n'),
     cut(present, 'static uint64_t frame_time(uint64_t ready) {', '\n}\n'),
     cut(present, 'static uint64_t batch_start(uint64_t ready) {', '\n}\n'),
@@ -57,9 +58,12 @@ enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS };
 static struct { int fg_engine; } g_settings;
 static int dlss;
 static int vk_dlssg_card(void) { return dlss; }  // (also after DLSS stopped)
+static int wanted;  // (F1 > Frame generation)
+int vk_fg_want(void);
 static uint64_t mv_frame[2];
 static float mv_vp[2][16];
 ''' + code + r'''
+int vk_fg_want(void) { int n = vk_fg_most(); return wanted < n ? wanted : n; }
 static int most(uint32_t mhz, bool synced, int f) { return g_display_any_mhz = mhz, g_display_mhz = synced ? mhz : 0, fixed = f, vk_fg_most(); }
 static double rate(uint32_t mhz, bool synced, int n) {
     g_display_any_mhz = mhz, g_display_mhz = synced ? mhz : 0, fg_n = n;
@@ -126,6 +130,17 @@ int main(void) {
     assert(fabs(rate(165000, false, 2) - 78.72) < .01 && fabs(rate(165000, false, 3) - 52.48) < .01);
     assert(fabs(rate(59940, true, 2) - 29.97) < .001 && fabs(rate(59940, false, 2) - 30) < .001 && fabs(rate(119880, true, 3) - 39.96) < .001);
     assert(fabs(rate(60000, false, 2) - 30) < .001 && fabs(rate(90000, false, 2) - 43.875) < .001 && fabs(rate(120000, false, 3) - 38.667) < .001);
+    // F1's start screen (no window loop yet, so no rate of its own) says the rate the game will run at
+    for (uint32_t mhz = 60000; mhz <= 240000; mhz += 1000)
+        for (int s = 0; s < 2; s++)
+            for (wanted = 2; wanted <= 4; wanted++) {
+                const int room = most(mhz, s, 0), n = wanted < room ? wanted : room;
+                const double game = n > 1 ? rate(mhz, s, n) : 0;
+                g_display_any_mhz = g_display_mhz = 0;
+                const double said = vk_fg_game_rate(mhz / 1000., s);
+                if (fabs(said - game) >= .01) printf("%u mHz waits %d, %dx: start screen %.2f, game %.2f\n", mhz, s, wanted, said, game);
+                assert(fabs(said - game) < .01);
+            }
     fg_n = 1;
     assert(!vk_fg_period());
 

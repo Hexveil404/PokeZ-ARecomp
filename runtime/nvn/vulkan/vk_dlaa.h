@@ -17,6 +17,8 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 // NGX is up and DLSS can run on this GPU
 bool vk_dlaa_available(void);
+// NVIDIA's file for it is there now (nvngx_dlss.dll next to lasrecomp.exe; Linux: DLSS_SO)
+bool vk_dlss_there(void);
 // Dynamic resolution: the least share of the output's width and height DLSS takes when the size changes from frame to frame
 double vk_dlaa_least_share(void);
 // Off after three errors in a row, until the upscaling settings change (F1's note says so)

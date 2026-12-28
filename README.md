@@ -95,8 +95,8 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
 - Every button and key can be rebound; button icons match your controller (Xbox, PlayStation, Nintendo, Steam Deck,
   keyboard)
 - Battle moves by position, right stick snap to axis; a flick of the right stick changes the target
-- A faster first step (game version 2.0.2, off by default): the player moves in the same frame that reads the stick. Set
-  `first_step = 1` in `larecomp.ini`
+- Reduce movement delay (F1 > Controls, game version 2.0.2, off by default): you start to walk one frame sooner after you
+  push the stick
 
 **Start screen**
 - Sets the game up from your own files and compiles it once on your PC
@@ -407,7 +407,7 @@ you receive them in the game as on a console (the gift, its ribbons and IDs are 
   too.
 - **Turn it on:** **F1 > Online > Mystery Gift** (off by default). Off, the game sees no internet connection, as
   before, and nothing is downloaded.
-- **Needs** game version **2.0.2**. Typed codes (Get with Code/Password) aren't supported: their gifts are in the list.
+- Works with all three game versions. Typed codes (Get with Code/Password) aren't supported: their gifts are in the list.
 - **Multiplayer isn't affected:** Link Play with Nearby Players and F1 > Online use the emulated local wireless, not
   this.
 

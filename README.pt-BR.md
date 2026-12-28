@@ -96,8 +96,8 @@ para *The Legend of Zelda: Link's Awakening*.
 - Todos os botões e teclas podem ser remapeados; os ícones dos botões seguem o seu controle (Xbox, PlayStation,
   Nintendo, Steam Deck, teclado)
 - Golpes por posição e encaixe do analógico direito no eixo; um toque rápido no analógico direito troca de alvo
-- Um primeiro passo mais rápido (versão 2.0.2 do jogo, desligado por padrão): o jogador se move no mesmo quadro que lê o
-  analógico. Coloque `first_step = 1` no `larecomp.ini`
+- Reduzir atraso do movimento (F1 > Controles, versão 2.0.2 do jogo, desligado por padrão): você começa a andar um quadro
+  antes depois de mover o analógico
 
 **Tela inicial**
 - Prepara o jogo a partir dos seus arquivos e compila uma única vez no seu PC

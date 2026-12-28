@@ -9,8 +9,8 @@
 enum { UI_LEFT = 1, UI_RIGHT = 2, UI_BOTTOM = 4, UI_TOP = 8 };
 
 // The edges that a shade has to go on to, whatever its image: a panel of the screen's full height at one side (the main menu's,
-// the rank-up's, Mable's research; also while it slides in from outside), or a corner of a backdrop (the results after a Battle Zone's night), at least 3/4 of a
-// half-screen each way. Titles and portraits that end at an edge are smaller. scale: the pane's, up and down; a panel has the
+// the rank-up's, Mable's research; also while it slides in from outside), or a corner of a backdrop (the results after a Battle
+// Zone's night), at least 3/4 of a half-screen each way. Titles and portraits that end at an edge are smaller. scale: the pane's, up and down; a panel has the
 // screen's height by itself, a logo or a map's zone only for a moment while it grows. taller: the window is taller than 16:9,
 // there is more of it above and below instead of at the sides.
 static int ui_panel(const float lo[2], const float hi[2], float scale, bool taller) {
@@ -24,6 +24,9 @@ static int ui_panel(const float lo[2], const float hi[2], float scale, bool tall
     } else if (!corner || hi[0] - lo[0] < 0.75f || hi[1] - lo[1] < 0.75f) return 0;
     return taller ? up : one_side ? at : 0;
 }
+// (the same, once its image is known: not a picture that the GPU drew, like the clothing screen's character, whose pane has the
+// place of such a panel)
+static int ui_panel_image(int edges, bool gpu_drawn) { return gpu_drawn ? 0 : edges; }
 
 // A plain fill, which goes on to the window's edge where it ends at the screen's: without an image, or with one of 64 pixels or
 // less. Not with a second image: that is a shape cut out by a mask, like a zone on the minimap, which was pulled out to the

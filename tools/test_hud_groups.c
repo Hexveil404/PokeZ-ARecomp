@@ -50,6 +50,15 @@ static void panels(void) {
         if (wide != c[i].wide || tall != c[i].tall) printf("%s: %d in a wide window, %d in a tall one\n", c[i].name, wide, tall), bad++;
     }
 }
+// The character on the clothing and hair screens, 1600x1080 drawn by the GPU: only its image tells it from a side panel.
+static void characters(void) {
+    static const float at[2][4] = {{-0.323f, -1, 1.344f, 1}, {-0.343f, -1, 1.324f, 1}};
+    for (int i = 0; i < 2; i++)
+        for (int taller = 0; taller < 2; taller++) {
+            int edges = ui_panel(at[i], at[i] + 2, 1, taller);
+            if (!edges || ui_panel_image(edges, true) || ui_panel_image(edges, false) != edges) printf("character %d is taken for a side panel\n", i), bad++;
+        }
+}
 // ---- plain fills (ui_panes.h)
 static void fills(void) {
     if (!ui_fill(0, 0, 0) || !ui_fill(1, 16, 16) || !ui_fill(1, 64, 64)) printf("a plain fill isn't taken for one\n"), bad++;
@@ -347,6 +356,7 @@ static void run(const char *name, const Case *c, int n) {
 
 int main(void) {
     panels();
+    characters();
     fills();
     drawings();
     stretches();

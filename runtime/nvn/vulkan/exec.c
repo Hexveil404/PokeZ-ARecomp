@@ -9790,7 +9790,7 @@ static void draw_(CmdRec *r, bool indexed) {
             int edges = za_pane && pr->fi->ntex <= 1 && !scaled0 ? ui_panel(b_lo, b_hi, ((const float *)(uintptr_t)st.ubuf[0][0].addr)[21], taller) : 0;
             if (edges && pr->fi->ntex) {
                 NvnTexture *image = hook_pass ? ftex[0] : shader_texture_object(1, &pr->fi->tex[0]);
-                if (image && image->backend && renderer_is_gpu_owned(image)) edges = 0;
+                edges = ui_panel_image(edges, image && image->backend && renderer_is_gpu_owned(image));
             }
             bool shade = edges && pr->fi->ntex && !(at_l || at_r || at_b || at_t);  // (one that only this rule takes)
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;

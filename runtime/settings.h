@@ -150,8 +150,6 @@ typedef struct {
     int video_rec;       // VREC_*: the recommended video settings (settings_video_recommend) - applied, to apply, to offer
     bool video_wait;     // ... applied before the game version was known (settings_video_game)
     bool video_note;     // ... the note in the game that they are there was shown (menu.mm video_note)
-    bool video_dlss_try; // ... with DLSS, before anybody knew that it runs: the next start sees (settings_video_recommend)
-    unsigned video_dlss_no;  // the NVIDIA driver that DLSS didn't run with (VideoPc.driver), 0: none
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
@@ -242,8 +240,9 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 void settings_resolve_defaults(bool integrated);
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size and what upscaling
-// runs here it sets Fullscreen, the resolution, upscaling, the frame limit and texture filtering. larecomp.ini "video_recommended":
+// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's size it sets Fullscreen, Aspect
+// ratio (Auto), the resolution, the frame limit and texture filtering. It turns on neither upscaling nor frame generation; a
+// player who uses an upscaler keeps it and their Output resolution. larecomp.ini "video_recommended":
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
 // of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
@@ -258,11 +257,6 @@ typedef struct {         // the PC, as the rules see it
     uint64_t vram;       // bytes
     int threads, ram_gb;
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
-    bool nvidia;         // NVIDIA's own Vulkan driver (not Mesa's NVK, nor DirectX 12)
-    bool dlss;           // DLSS runs here right now, or will after a restart (device.c recommend_video)
-    bool dlss_file;      // NVIDIA's file for it is there
-    bool dlss_known;     // dlss is what NVIDIA's library said (else it wasn't asked: settings_video_recommend guesses)
-    unsigned driver;     // the driver's version, whatever its form
     int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
 } VideoPc;
 typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
@@ -271,12 +265,11 @@ typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
     int out_w, out_h;    // Output resolution (0: Native). Render scale is always 100%
-    int up, share;       // as in VideoChoice
+    double budget;       // the pixels a frame may have, for Output resolution in another Aspect ratio
     int fps;             // the frame limit
     int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
     bool aniso16;
-    int w, h, hz;        // the display (hz 0: not known)
-    bool dlss_missing;   // FSR 3.1, and with NVIDIA's file this card could run DLSS
+    int w, h, hz;        // the display's picture with Aspect ratio Auto (hz 0: not known)
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;
@@ -295,7 +288,7 @@ VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
-bool settings_video_in_use(void);             // matches, Fullscreen, texture filtering and anti-aliasing too: F1's row
+bool settings_video_in_use(void);             // matches, Fullscreen, Aspect ratio and texture filtering too: F1's row
 void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
 bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
 const char *settings_res_name(int res_mode);

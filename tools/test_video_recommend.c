@@ -2,7 +2,7 @@
 //   pick                             reads PCs, a line each, and writes what they get and how big the world is drawn
 //   fps                              the frame limit on an older game version
 //   steps <hz>                       F1 > Frame limit's list on a display of that rate
-//   start <any rate> <dlss> <w> <h> <hz>   a start of the program on an RTX 4070 with 16 threads
+//   start <any rate> <w> <h> <hz>    a start of the program on an RTX 4070 with 16 threads
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -39,14 +39,15 @@ bool vk_taa_upscaling(void) { return share() < 1; }
 // The world's size as g_settings has it drawn in a window of w x h
 static void drawn(int w, int h) {
     OutScale o;
-    output_scale(w, h, w >= h || g_settings.aspect != ASPECT_AUTO, 1, -1, -1, &o);
+    // (device.c widescreen_allowed_for)
+    output_scale(w, h, g_settings.aspect != ASPECT_ORIGINAL && (w >= h || g_settings.aspect != ASPECT_AUTO), 1, -1, -1, &o);
     printf("|%.0f|%.0f", 1920 * o.sx * share(), 1080 * o.sy * share());
 }
 
 // The numbers in the ini's video_recommended_for: files have them, a new upscaler comes after them
 _Static_assert(VUP_OFF == 0 && VUP_FSR2 == 1 && VUP_FSR3 == 2 && VUP_FSR4 == 3 && VUP_DLSS == 4 && VUP_XESS == 5, "VUP_*");
 
-// Intel XeSS is chosen: that is what the window with the question and F1's row say, whatever is recommended
+// Intel XeSS is chosen: that is what F1's row says of it, whatever is recommended
 static void xess_named(void) {
     if (g_settings.taa != TAA_XESS || g_settings.upscaler == UPSCALE_DLSS) return;
     const bool any = settings_video_any_rate();
@@ -54,7 +55,6 @@ static void xess_named(void) {
     assert(now.up == VUP_XESS && now.share == (g_settings.up_dynamic ? 0 : g_settings.xess_render));
     assert(drawn.up == VUP_XESS && drawn.share == g_settings.xess_render);
     assert(g_settings.xess_render == 100 || (stopped.up == VUP_OFF && stopped.share == 100));  // (off after errors: "Intel XeSS (not running)")
-    assert(!settings_video_matches_recommended(any) && !settings_video_in_use());
 }
 
 static int test_game(void) { const char *e = getenv("TEST_GAME"); return e ? atoi(e) : 1; }  // (VideoPc.game)
@@ -70,31 +70,33 @@ int main(int argc, char **argv) {
         char line[1024], gpu[96];
         while (fgets(line, sizeof line, stdin)) {
             VideoPc pc = {.gpu = gpu};
-            int igpu, mb, nvidia, dlss, file, at, modes[MAX_DISPLAY_MODES][2], n = 0, used;
-            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d|%d|%d%n", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
-                          &pc.w, &pc.h, &pc.hz, &nvidia, &dlss, &file, &at) == 12);
+            int igpu, mb, at, modes[MAX_DISPLAY_MODES][2], n = 0, used;
+            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d%n", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
+                          &pc.w, &pc.h, &pc.hz, &at) == 9);
             // (then the sizes the display reports)
             for (const char *p = line + at; sscanf(p, " %dx%d%n", &modes[n][0], &modes[n][1], &used) == 2; n++) p += used;
             settings_display(pc.w, pc.h, (const int (*)[2])modes, n);
             memset(&g_settings, 0, sizeof g_settings);
             memset(&g_video_rec, 0, sizeof g_video_rec);
             pc.game = test_game();
-            pc.integrated = igpu, pc.vram = (uint64_t)mb << 20, pc.nvidia = nvidia, pc.dlss = dlss, pc.dlss_file = file;
+            pc.integrated = igpu, pc.vram = (uint64_t)mb << 20;
             VideoRec *r = &g_video_rec;
             settings_video_pick(&pc, r);
             assert(r->known);
-            printf("%s|%dx%d|%d|%d|%d|", video_profile_name(r->profile, false), r->out_w, r->out_h, r->up, r->share, r->fps_any);
-            printf("%d|%d|", r->aniso16, r->dlss_missing);
+            printf("%s|%dx%d|%d|%d|", video_profile_name(r->profile, false), r->out_w, r->out_h, r->fps_any, r->aniso16);
             g_gpu_integrated = pc.integrated;
             settings_video_apply_recommended();
             assert(g_settings.res_mode == RES_MATCH && !g_settings.up_dynamic);  // (Render scale 100%, always)
+            // (neither upscaling nor frame generation)
+            assert(g_settings.upscaler != UPSCALE_DLSS && g_settings.taa == TAA_GAME && !g_settings.frame_generation && g_settings.aspect == ASPECT_AUTO);
             settings_window(r->w, r->h);
             assert(settings_video_matches_recommended(test_game() != -1));
             // (what the window with the question says is what is drawn)
             OutScale o;
             output_scale(r->w, r->h, true, 1, -1, -1, &o);
             const VideoSize z = settings_video_rec_size();
-            assert(z.pct == 100 && fabs(1920 * o.sx - z.w) <= 1 && fabs(1080 * o.sy - z.h) <= 1);
+            // (a reported size may be up to 2% off the display's shape, settings.c res_sizes: drawn in the display's)
+            assert(z.pct == 100 && fabs(1920 * o.sx - z.w) <= 1 + z.w * .02 && fabs(1080 * o.sy - z.h) <= 1);
             printf("%d|%d|%d", r->fps, g_settings.fps60, g_settings.fps_target);
             drawn(1280, 720), drawn(r->w, r->h);
             printf("\n");
@@ -120,13 +122,12 @@ int main(int argc, char **argv) {
         printf("\n");
         return 0;
     }
-    assert(argc == 7 && !strcmp(argv[1], "start"));
+    assert(argc == 6 && !strcmp(argv[1], "start"));
     settings_load();
     const char *gpu = getenv("TEST_GPU");
     const bool amd = gpu && strstr(gpu, "AMD");
     const VideoPc pc = {.vendor = amd ? 0x1002 : 0x10de, .gpu = gpu ? gpu : "NVIDIA GeForce RTX 4070", .vram = (amd ? 8ull : 12ull) << 30,
-                        .nvidia = !amd, .dlss = atoi(argv[3]) != 0, .dlss_known = !getenv("TEST_NGX_OFF"), .dlss_file = getenv("TEST_FILE") != NULL,
-                        .driver = getenv("TEST_DRIVER") ? atoi(getenv("TEST_DRIVER")) : 0, .w = atoi(argv[4]), .h = atoi(argv[5]), .hz = atoi(argv[6])};
+                        .w = atoi(argv[3]), .h = atoi(argv[4]), .hz = atoi(argv[5])};
     // (the game's window: the display in full screen, else the one it starts with)
     static const int sizes[][2] = {{5120, 2880}, {3840, 2160}, {2560, 1440}, {1920, 1080}, {1600, 900}, {1280, 720}, {2560, 1600}, {1920, 1200}, {1280, 800}};
     int modes[9][2], n = 0;
@@ -137,7 +138,7 @@ int main(int argc, char **argv) {
     const char *screen = getenv("TEST_SCREEN");
     const bool at_once = settings_fullscreen_start(screen != NULL);  // (device.c, where the window is made)
     if (at_once) settings_window(pc.w, pc.h); else settings_window(1280, 720);
-    settings_dlss_known(pc.dlss);  // (device.c: before the recommendation)
+    settings_dlss_known(!amd);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);
     if (!screen) settings_fullscreen_play();
     printf("full %d %d", at_once, g_settings.fullscreen && !g_settings.fullscreen_wait);
@@ -151,18 +152,20 @@ int main(int argc, char **argv) {
         settings_save();
     }
     printf(" %d\n", g_settings.fullscreen && !g_settings.fullscreen_wait);
-    // (what the window says of both: the player's own as it is drawn now, the recommended in full screen)
+    // (what the window says of both: the player's own as it is drawn now, the recommended in full screen with Aspect ratio Auto)
     int bw = pc.w, bh = pc.h;
     settings_native(&bw, &bh);
+    const bool upright = pc.h > pc.w;
+    if (!upright) assert(g_video_rec.w == pc.w && g_video_rec.h == pc.h);
     const VideoSize own = settings_video_size(RES_MATCH, false, false), best = settings_video_rec_size();
-    if (g_video_rec.out_h == 0) assert(fabs(best.w - bw) <= 1 && fabs(best.h - bh) <= 1 && best.out == OUT_NATIVE);
+    if (settings_video_now(true).up != VUP_OFF) assert(best.pct == 100 && best.h <= g_video_rec.h);  // (their Output resolution)
+    else if (g_video_rec.out_h == 0) assert(best.w == pc.w && fabs(best.h - (upright ? pc.w * 9 / 16 : pc.h)) <= 1 && best.out == OUT_NATIVE);
     else assert(best.out == OUT_SET && best.w == g_video_rec.out_w && best.h == g_video_rec.out_h);
     if (!g_settings.res_h) assert(g_settings.fullscreen ? fabs(own.h - bh) <= 1 : own.h <= 720);
     // (changed by the player before the version was known)
     const char *mine = getenv("TEST_MINE") ? getenv("TEST_MINE") : "";
     if (!strcmp(mine, "size")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)
     if (!strcmp(mine, "filter")) g_settings.aniso16 = false;
-    if (!strcmp(mine, "edges")) g_settings.antialias = AA_SMAA;
     if (!strcmp(mine, "limit")) g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 40;
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
     for (const char *a = getenv("TEST_ASPECT"); a && *a; a++) settings_aspect_set(*a - '0');  // (F1 > Aspect ratio, a digit each)
@@ -178,7 +181,7 @@ int main(int argc, char **argv) {
         g_settings.fullscreen = false;
         assert(settings_video_matches_recommended(atoi(argv[2]) != 0) && !settings_video_in_use() && !settings_video_unanswered());
         g_settings.fullscreen = true;
-        printf("applied %d\n", g_settings.antialias);
+        printf("applied\n");
         settings_video_answered(!getenv("TEST_NO"));
         assert(g_settings.video_rec == VREC_DONE);
         if (getenv("TEST_YES")) settings_save();

@@ -190,16 +190,16 @@ static int g_display_w, g_display_h;  // (0: not known)
 static int g_modes[MAX_DISPLAY_MODES][2], g_mode_n;
 // (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
 // one has a 16:9 box: widescreen_allowed_for)
-static void picture_fit(double *w, double *h) {
+static void picture_fit(int aspect, double *w, double *h) {
     static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
-    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : *h > *w ? 16.0 / 9 : 0;
+    const double shape = aspect > 0 && aspect < 5 ? shapes[aspect] : *h > *w ? 16.0 / 9 : 0;
     if (shape <= 0 || *w <= 0 || *h <= 0) return;
     if (*w > *h * shape * 1.02) *w = *h * shape;
     else if (*w * 1.02 < *h * shape) *h = *w / shape;
 }
-static void picture_box(int *w, int *h) {
+static void picture_box(int aspect, int *w, int *h) {
     double bw = *w, bh = *h;
-    picture_fit(&bw, &bh);
+    picture_fit(aspect, &bw, &bh);
     *w = (int)(bw + .5), *h = (int)(bh + .5);
 }
 
@@ -224,12 +224,14 @@ static bool usual_size(int mw, int mh) {
     return false;
 }
 
+static void rec_in_shape(int *rw, int *rh);
 static int res_sizes(int w, int h, int (*out)[2], int most, bool chosen) {
     int n = 0;
     const int dh = g_display_h > 0 ? g_display_h : h;
     // (chosen: the size recommended for this PC and the one set too, if they are usual ones - a slow card's 1600x900 on 4K.
     // It must go on being drawn, whatever a later version recommends)
-    const int extra[2][2] = {{g_video_rec.out_w, g_video_rec.out_h}, {g_settings.res_w, g_settings.res_h}};
+    int extra[2][2] = {{0, 0}, {g_settings.res_w, g_settings.res_h}};
+    if (chosen) rec_in_shape(&extra[0][0], &extra[0][1]);
     for (int i = chosen ? -2 : 0; i < g_mode_n; i++) {
         const int mw = i < 0 ? extra[i + 2][0] : g_modes[i][0], mh = i < 0 ? extra[i + 2][1] : g_modes[i][1];
         // (the same shape within 2%, as picture_box; smaller than Native; about half the display's height: 640x480 on 800)
@@ -265,7 +267,7 @@ bool settings_res_box(double w, double h, int *bw, int *bh) {
 bool settings_native(int *w, int *h) {
     if (g_display_w <= 0 || g_display_h <= 0) return false;
     *w = g_display_w, *h = g_display_h;
-    picture_box(w, h);
+    picture_box(g_settings.aspect, w, h);
     return true;
 }
 bool settings_aspect_offered(int aspect) {
@@ -315,7 +317,7 @@ static VideoSize size_in(double w, double h, int size, bool up, int rw, int rh, 
     int nw = 1920, nh = 1080;
     const bool display = settings_native(&nw, &nh);
     if (w <= 0 || h <= 0) w = nw, h = nh;
-    picture_fit(&w, &h);
+    picture_fit(g_settings.aspect, &w, &h);
     if (fabs(w / h / (16.0 / 9) - 1) <= 0.005) w = fmin(w, h * 16 / 9), h = w * 9 / 16;  // (output_scale: not reshaped)
     VideoSize s = {.pct = settings_render_pct(size), .out = OUT_NATIVE, .out_w = w, .out_h = h};
     const double shape = w / h;
@@ -337,8 +339,25 @@ VideoSize settings_video_size(int size, bool up, bool stopped) {
     const bool full = g_settings.fullscreen && g_display_w > 0;
     return size_in(full ? 0 : g_window_w, full ? 0 : g_window_h, size, up, g_settings.res_w, g_settings.res_h, stopped);
 }
+static VideoChoice choice_of(const Settings *s, bool any_rate);
+static bool own_upscaler(const Settings *s) { return choice_of(s, true).up != VUP_OFF; }
+// The width of a picture with that many lines in the shape of w x h: of a size that the display reports, else a usual one
+static int width_of(int lines, int w, int h) {
+    int list[64][2], width = 0;
+    const int n = settings_res_sizes(w, h, list, 64);
+    for (int i = 0; i < n; i++)
+        if (list[i][1] == lines) width = list[i][0];
+    return width ? width : usual_width(lines, w, h);
+}
 VideoSize settings_video_rec_size(void) {
-    return size_in(0, 0, RES_MATCH, false, g_video_rec.out_w, g_video_rec.out_h, false);
+    const VideoRec *r = &g_video_rec;  // (its Aspect ratio is Auto, whatever is in use)
+    int w = r->w, h = r->h, nw, nh, lines = r->out_h, width = r->out_w;
+    if (own_upscaler(&g_settings)) {  // (their Output resolution stays: apply_to)
+        if (!settings_native(&nw, &nh) || !settings_res_box(nw, nh, &width, &lines)) lines = 0;
+        else if (g_settings.aspect != ASPECT_AUTO) width = width_of(lines, w, h);
+    }
+    if (lines) w = width, h = lines;
+    return (VideoSize){.pct = 100, .out = lines ? OUT_SET : OUT_NATIVE, .w = w, .h = h, .out_w = w, .out_h = h};
 }
 void settings_render_set(int pct) {
     g_settings.res_mode = pct == 100 ? RES_MATCH : pct == 75 ? RES_Q75 : pct == 50 ? RES_Q50 : pct == 25 ? RES_Q25 : RES_PCT;
@@ -429,19 +448,20 @@ void settings_resolve_defaults(bool integrated) {
 
 // ---- recommended video settings (settings.h VideoRec)
 // The profile comes from the GPU first (integrated or dedicated, video memory, the model number in its name), then the
-// CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it. It is
-// a budget of drawn pixels and a frame rate:
-//   Light   1600x900, on a GPU in the processor 1280x720, 30 FPS, plain texture filtering, never an upscaler that rebuilds
-//   Medium  1920x1080 (the Switch's), 60 FPS, no such upscaler either
+// CPU's threads (the game code's speed is what 60 FPS needs) and the RAM (the game takes 6-8 GB) can only lower it, for
+// the frame rate alone. It is a budget of drawn pixels and a frame rate:
+//   Light   1600x900, on a GPU in the processor 1280x720, 30 FPS, plain texture filtering
+//   Medium  1920x1080 (the Switch's), 60 FPS
 //   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
-//   Ultra   2880x1620, the display's own rate, 60 at the least
+//           2560x1440 (3440x1440) where the card has room for it at that rate (card_step)
+//   Ultra   2880x1620, the display's own rate, 60 at the least. 3840x2160 up to 75 FPS, the fastest cards at any rate
 // (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
-// All of them in full screen: a new player's 1280x720 window has little to draw, and less with an upscaler.
-// Render scale is always 100%. With DLSS or FSR 3.1 the picture has the display's size and Upscaling mode draws the world
-// smaller until it fits the budget; without one Output resolution does (rec_picture). The limit is a ceiling: below it the
-// game keeps its pace down to 30 FPS, a PC that can't hold it only loses some evenness. High starts at the slowest cards that
-// held 60 in the players' logs (README.md, Measured performance: 6 cores / 12 threads with a GTX 1660 Super, RTX 2060, RTX
-// 3050, RTX 3050 Ti Laptop, RX 6600).
+// All of them in full screen: a new player's 1280x720 window has little to draw.
+// Aspect ratio is Auto and Render scale 100%; a display with more pixels than the budget gets a smaller Output resolution.
+// Upscaling and frame generation are the player's to turn on: the picture of whoever uses an upscaler stays as it is. The
+// limit is a ceiling: below it the game keeps its pace down to 30 FPS, a PC that can't hold it only loses some evenness. High
+// starts at the slowest cards that held 60 in the players' logs (README.md, Measured performance: 6 cores / 12 threads with
+// a GTX 1660 Super, RTX 2060, RTX 3050, RTX 3050 Ti Laptop, RX 6600).
 // LARECOMP_VIDEO_PROFILE=light/medium/high/ultra: that profile; LARECOMP_VIDEO_DISPLAY=<w>x<h>[@<hz>]: that display (tests).
 VideoRec g_video_rec;
 
@@ -491,6 +511,31 @@ static int gpu_profile(unsigned vendor, bool integrated, uint64_t vram, const ch
     return gb >= 8 ? VPROF_HIGH : VPROF_MEDIUM;  // (other dedicated GPUs: Intel Arc, unknown names)
 }
 
+// How much more than its profile's slowest card a GPU can draw: 0 nothing, 1 the bigger size up to 75 FPS, 2 at any rate.
+// Measured without upscaling, default graphics options, busy places: an RTX 4070 (Ultra, 1) has 99 to 112 FPS at 3840x2160 and
+// 198 at 2560x1440. The others by their speed next to it: 1440p at 60 FPS takes two fifths of it, at 120 two thirds; 2160p at 60
+// two thirds, at 144 one and a half times
+static int card_step(int profile, unsigned vendor, const char *name) {
+    int m = 0;
+    const bool ti = strstr(name, " Ti") != NULL;
+    if (vendor == 0x10DE && (m = model_after(name, "RTX "))) {
+        const int gen = m / 100, tier = m % 100;
+        const bool laptop = strstr(name, "Laptop") != NULL;
+        if (profile == VPROF_ULTRA && laptop) return gen >= 40 && tier >= 80;
+        if (profile == VPROF_ULTRA) return (gen >= 40 && tier >= 80) || (gen >= 50 && tier >= 70 && ti) ? 2 : 1;
+        return tier >= 70 || (gen >= 40 && tier >= 60) || (gen == 30 && tier == 60 && ti) ? 2 : tier >= 60 || (gen >= 40 && tier >= 50);
+    }
+    if (vendor == 0x10DE && (m = model_after(name, "GTX "))) return m == 1080 ? ti ? 2 : 1 : 0;
+    if (vendor == 0x1002 && (m = model_after(name, "RX "))) {
+        const char *p = strstr(name, "RX ") + 3;
+        const bool laptop = p[strspn(p, " 0123456789")] == 'M' || strstr(name, "XT M") || strstr(name, "XTM");  // (RX 6700M, 7600M XT)
+        if (profile == VPROF_ULTRA) return laptop ? m == 7900 : (m == 7900 && !strstr(name, "GRE")) || m == 9070 ? 2 : 1;
+        return !laptop && (m >= 7000 || m == 6650 || (m >= 6000 && m % 1000 >= 700)) ? 2 : 1;
+    }
+    // (Intel Arc: not the smaller laptop ones. Unknown names get the smaller size)
+    return profile == VPROF_ULTRA || (vendor == 0x8086 && (strstr(name, " A7") || strstr(name, " B5")));
+}
+
 // Above 60 FPS only where there is room for it: the 12 threads the logs' 60 FPS had
 static bool room_above_60(const VideoPc *pc) { return pc->threads >= 12; }
 
@@ -498,66 +543,51 @@ static bool room_above_60(const VideoPc *pc) { return pc->threads >= 12; }
 static int old_rate(int profile) { return profile == VPROF_HIGH || profile == VPROF_ULTRA ? 60 : 30; }
 
 // Output resolution for a budget in pixels: the size nearest to it that the display reports, from 75% to 115% of it, else a
-// usual one of its shape. None is that small (very wide displays): the smallest. lines: the largest with no more instead
-static void rec_output(VideoRec *r, double budget, int lines) {
+// usual one of its shape. None is that small (very wide displays): the smallest
+static void rec_output(double budget, int w, int h, int *rw, int *rh) {
     int list[64][2], best = -1;
-    int n = res_sizes(r->w, r->h, list, 64 - N_USUAL, false);
+    *rw = *rh = 0;
+    if ((double)w * h <= budget * 1.15) return;  // (Native)
+    int n = res_sizes(w, h, list, 64 - N_USUAL, false);
     for (int pass = 0; pass < 2 && best < 0; pass++) {
         for (int i = 0; pass && i < N_USUAL; i++)
-            if (usual_lines[i] < r->h) list[n][0] = usual_width(usual_lines[i], r->w, r->h), list[n++][1] = usual_lines[i];
+            if (usual_lines[i] < h) list[n][0] = usual_width(usual_lines[i], w, h), list[n++][1] = usual_lines[i];
         for (int i = 0; i < n; i++) {
             const double px = (double)list[i][0] * list[i][1], had = best < 0 ? 0 : (double)list[best][0] * list[best][1];
-            if (lines ? list[i][1] <= lines && px > had
-                      : px <= budget * 1.15 && (pass || px >= budget * .75) && (best < 0 || fabs(px - budget) < fabs(had - budget))) best = i;
+            if (px <= budget * 1.15 && (pass || px >= budget * .75) && (best < 0 || fabs(px - budget) < fabs(had - budget))) best = i;
         }
     }
     if (best < 0) best = n - 1;  // (the last usual one)
-    if (best >= 0) r->out_w = list[best][0], r->out_h = list[best][1];
+    if (best >= 0) *rw = list[best][0], *rh = list[best][1];
 }
-
-static void rec_picture(const VideoPc *pc, VideoRec *r) {
-    static const double budgets[VPROF_N] = {1600.0 * 900, 1920.0 * 1080, 1920.0 * 1080, 2880.0 * 1620};
-    const int p = r->profile, gb = (int)((pc->vram + (512ull << 20)) >> 30);
-    const double budget = p == VPROF_LIGHT && pc->integrated ? 1280.0 * 720 : budgets[p];
-    r->up = VUP_OFF, r->share = 100;
-    // DLSS where it runs right now, else FSR 3.1 where it is known to work: with NVIDIA's own driver. On AMD under Windows
-    // the HUD, the dialogs and the phone are gone with FSR 2 and 3.1 (#186, #364), and nobody knows yet why; nobody has
-    // tried AMD's bigger cards on Linux, Intel's, Mesa's driver for NVIDIA or DirectX 12
-    const int up = pc->dlss ? VUP_DLSS : pc->nvidia ? VUP_FSR3 : VUP_OFF;
-    // (not for Medium: what rebuilding the picture costs isn't measured on cards that slow, and below 30 FPS the game slows down)
-    if (up == VUP_OFF || p < VPROF_HIGH) {
-        if ((double)r->w * r->h > budget * 1.15) rec_output(r, budget, 0);
-        return;
-    }
-    // The display's own size, but no more than 4K, and 1440 lines with less than 8 GB of video memory: a picture rebuilt at
-    // 4K takes about 2 GB more of it than one at 1080p, and takes an RTX 4070 2 ms (FSR 3.1) or 3 ms (DLSS) - several times
-    // that on the cards that small
-    const int most = gb < 8 ? 1440 : 2160;
-    if (r->h > most) rec_output(r, 0, most);
-    const double w = r->out_w ? r->out_w : r->w, h = r->out_h ? r->out_h : r->h;
-    // The best quality that stays within the budget, or at most 15% above it. F1's own steps (menu_video.h) without Ultra
-    // Performance: too blurry to choose for somebody
-    const int pct[] = {100, 67, up == VUP_DLSS ? 58 : 59, 50};
-    int q = 0;
-    while (q < 3 && w * h * pct[q] * pct[q] / 1e4 > budget * 1.15) q++;
-    // (on a fast display the frames are worth more than the last bit of sharpness; at 1080p Quality draws too little)
-    if (!q && p == VPROF_ULTRA && pc->hz >= 72 && room_above_60(pc) && h > 1200) q = 1;
-    r->up = up, r->share = pct[q];
+// The recommended Output resolution in the shape in use: g_video_rec's is for Aspect ratio Auto. 0 x 0: Native
+static void rec_in_shape(int *rw, int *rh) {
+    const VideoRec *r = &g_video_rec;
+    int w, h;
+    *rw = r->out_w, *rh = r->out_h;
+    if (r->known && g_settings.aspect != ASPECT_AUTO && settings_native(&w, &h)) rec_output(r->budget, w, h, rw, rh);
+}
+static VideoRec rec_now(void) {
+    VideoRec r = g_video_rec;
+    rec_in_shape(&r.out_w, &r.out_h);
+    return r;
 }
 
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
+    static const double budgets[VPROF_N] = {1600.0 * 900, 1920.0 * 1080, 1920.0 * 1080, 2880.0 * 1620},
+                        bigger[VPROF_N] = {1600.0 * 900, 1920.0 * 1080, 3010.0 * 1440, 3840.0 * 2160};  // (3440x1440 is within 15%)
     memset(r, 0, sizeof *r);
     int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "", pc->game == -1);  // (not known yet: as 2.0.2)
+    int card = p;  // (the size goes by the card alone: a slow CPU isn't faster with a smaller picture)
     if (pc->threads < 8 && p > VPROF_MEDIUM) p = VPROF_MEDIUM;  // (60 FPS needs the game code's speed)
     if (pc->threads < 6 || pc->ram_gb < 12) p = VPROF_LIGHT;
     else if (pc->ram_gb < 16 && p > VPROF_HIGH) p = VPROF_HIGH;
     const char *e = getenv("LARECOMP_VIDEO_PROFILE");
     if (e && *e)
         for (int i = 0; i < VPROF_N; i++)
-            if (!strcasecmp(e, video_profile_name(i, false))) p = i;
+            if (!strcasecmp(e, video_profile_name(i, false))) p = card = i;
     r->profile = p;
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
-    rec_picture(pc, r);
     r->fps_any = p == VPROF_LIGHT ? 30 : 60;
     r->hz = pc->hz;
     const int hz = frame_rate_own(pc->hz);
@@ -568,32 +598,30 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
         for (int i = 0; i < 5 && p == VPROF_HIGH; i++)
             if (rates[i] <= hz) r->fps_any = rates[i];
     }
+    const int step = card_step(card, pc->vendor, pc->gpu ? pc->gpu : "");
+    // (fps_any: one size for all game versions, as the settings file has one)
+    r->budget = card == VPROF_LIGHT && pc->integrated ? 1280.0 * 720 : step == 2 || (step == 1 && r->fps_any <= 75) ? bigger[card] : budgets[card];
+    rec_output(r->budget, r->w, r->h, &r->out_w, &r->out_h);
     r->fps = pc->game == -1 ? old_rate(p) : r->fps_any;
     r->aniso16 = p != VPROF_LIGHT;
-    r->dlss_missing = r->up == VUP_FSR3 && !pc->dlss_file && pc->gpu && strstr(pc->gpu, "RTX");
     snprintf(r->gpu, sizeof r->gpu, "%s", pc->gpu ? pc->gpu : "");
     r->known = true;
 }
 
-static const char *up_name(int up) {
-    static const char *const n[] = {"off", "FSR 2", "FSR 3.1", "FSR 4", "DLSS", "XeSS"};
-    return up >= 0 && up <= VUP_XESS ? n[up] : "?";
-}
-
 // The recommendation this PC took, by itself at a first start or with a yes, and the size of the display it was for (the ini's
 // video_recommended_for). What of it is still set goes when another one takes its place: put_back
-enum { OWN_PICTURE = 1, OWN_EDGES = 2, OWN_FPS = 4, OWN_FILTER = 8 };
+enum { OWN_PICTURE = 1, OWN_FPS = 2, OWN_FILTER = 4 };
 static struct { int w, h, own; VideoRec rec; } g_taken;  // (own: what the player changed of it, own_groups)
 static int g_shown_w, g_shown_h;  // this start's display (g_pc has the picture's box in it)
 static void taken(void) {
     const bool known = g_shown_w > 0 && g_shown_h > 0;  // (else as settings_video_pick takes it)
-    g_taken.w = known ? g_shown_w : 1920, g_taken.h = known ? g_shown_h : 1080, g_taken.rec = g_video_rec;
+    g_taken.w = known ? g_shown_w : 1920, g_taken.h = known ? g_shown_h : 1080, g_taken.rec = rec_now();
 }
 
 static VideoPc g_pc;  // the PC of g_video_rec, to choose again once the game version is known
 static char g_pc_gpu[sizeof g_video_rec.gpu], g_pc_chosen[sizeof g_settings.gpu_name];  // (its name; F1's Graphics card then)
 
-static void put_back(void);
+static void put_back(void), apply_in(int aspect);
 // A first start's full screen comes with PLAY, also when that is some starts later: a file dialog of the start screen could end
 // up behind it. Not for whoever has Fullscreen on already. (At a first start itself this is asked before it is known)
 bool settings_fullscreen_start(bool start_screen) {
@@ -608,15 +636,11 @@ bool settings_fullscreen_play(void) {
 void settings_video_recommend(const VideoPc *gpu) {
     settings_load();
     VideoPc pc = *gpu;
-    // (NGX not started: it takes over a second, too long just for a row in F1 - dlaa.c vk_dlaa_wanted. The card, its driver
-    // and the file say it then, unless DLSS didn't run here with this very driver. NVIDIA's GTX cards have none)
-    const bool may = pc.dlss_file && pc.nvidia && pc.gpu && strstr(pc.gpu, "RTX");
-    if (!pc.dlss_known) pc.dlss = may && !(pc.driver && pc.driver == g_settings.video_dlss_no);
     pc.threads = SDL_GetNumLogicalCPUCores(), pc.ram_gb = (SDL_GetSystemRAM() + 512) / 1024;
     const char *e = getenv("LARECOMP_VIDEO_DISPLAY");
     if (e && *e) pc.hz = 60, sscanf(e, "%dx%d@%d", &pc.w, &pc.h, &pc.hz);
     g_shown_w = pc.w, g_shown_h = pc.h;
-    picture_box(&pc.w, &pc.h);
+    picture_box(ASPECT_AUTO, &pc.w, &pc.h);  // (the recommended Aspect ratio)
     VideoRec *r = &g_video_rec;
     settings_video_pick(&pc, r);
     g_pc = pc, g_pc.gpu = g_pc_gpu;
@@ -625,26 +649,16 @@ void settings_video_recommend(const VideoPc *gpu) {
     char out[24] = "native";
     if (r->out_w) snprintf(out, sizeof out, "%dx%d", r->out_w, r->out_h);
     LOG("[settings] recommended video: %s (%s, %llu GB video memory, %d threads, %d GB RAM, display %dx%d %d Hz): output "
-        "%s, upscaling %s %d%%, %d fps%s\n",
+        "%s, %d fps%s\n",
         video_profile_name(r->profile, false), r->gpu, (unsigned long long)((pc.vram + (512ull << 20)) >> 30), pc.threads,
-        pc.ram_gb, pc.w, pc.h, pc.hz, out, up_name(r->up), r->share, r->fps,
+        pc.ram_gb, pc.w, pc.h, pc.hz, out, r->fps,
         g_settings.video_rec == VREC_AUTO ? " - applied (first start)" :
         g_settings.video_rec == VREC_ASK ? " - offered" : "");
-    // A yes that took DLSS without knowing: this start knows, DLSS was chosen. Where it doesn't run, the picture recommended
-    // without it takes its place, unless the player has changed it since
-    const unsigned no = may && pc.dlss_known ? pc.dlss ? 0 : pc.driver : g_settings.video_dlss_no;
-    if (g_settings.video_dlss_try || no != g_settings.video_dlss_no) {
-        if (g_settings.video_dlss_try && pc.dlss_known && !pc.dlss) {
-            put_back();
-            LOG("[settings] recommended video: DLSS doesn't run here, %s %d%% in its place\n", up_name(settings_video_now(true).up), settings_video_now(true).share);
-        }
-        g_settings.video_dlss_try = false, g_settings.video_dlss_no = no;
-        settings_save();
-    }
     if (g_settings.video_rec == VREC_AUTO) {  // (the release's settings file: this PC's profile from the first start)
-        // (a window stays one where the file has that line. The release's own says 1: it was chosen on a launcher's page)
+        // (a window stays one where the file has that line. The release's own says 1: it was chosen on a launcher's page. An
+        // Aspect ratio other than Auto, the release's, was chosen as well)
         const bool window = g_windowed && !g_settings.fullscreen;
-        settings_video_apply_recommended();
+        apply_in(g_settings.aspect);
         if (window) g_settings.fullscreen = false;
         g_settings.fullscreen_wait = g_settings.fullscreen;
         g_settings.video_rec = VREC_DONE;
@@ -660,10 +674,9 @@ void settings_video_recommend(const VideoPc *gpu) {
     if (g_settings.video_wait && pc.game) settings_video_game(pc.game == 1);  // (known since before this start's device)
 }
 
-static VideoChoice choice_of(const Settings *s, bool any_rate);
 static void apply_to(Settings *s, const VideoRec *r);
 
-// What of g_taken the player has changed: the picture (size, upscaling), its edges, the frame limit, the texture filtering.
+// What of g_taken the player has changed: the picture (its size, or an upscaler), the frame limit, the texture filtering.
 // Theirs from then on, until they take a recommendation again: their 60 FPS are no less theirs after a start on a TV that
 // gets 60 anyway
 static int own_groups(void) {
@@ -672,29 +685,24 @@ static int own_groups(void) {
     Settings had = *s;
     int own = g_taken.own;
     apply_to(&had, r);
-    if (s->res_mode != had.res_mode || s->res_w != had.res_w || s->res_h != had.res_h || s->up_dynamic != had.up_dynamic ||
-        s->upscaler != had.upscaler || s->dlss_render != had.dlss_render || s->taa != had.taa || s->taa_render != had.taa_render ||
-        s->xess_render != had.xess_render) own |= OWN_PICTURE;
-    // (without upscaling there is no word about them: SMAA, unless it was switched off. Light takes either)
-    if (r->up != VUP_OFF ? s->antialias != AA_OFF : r->profile != VPROF_LIGHT && s->antialias == AA_OFF) own |= OWN_EDGES;
+    if (own_upscaler(s) || s->res_mode != had.res_mode || s->res_w != had.res_w || s->res_h != had.res_h || s->up_dynamic != had.up_dynamic) own |= OWN_PICTURE;
     if (s->fps60 != had.fps60 || s->fps60_lock != had.fps60_lock || s->fps_target != had.fps_target) own |= OWN_FPS;
     if (s->aniso16 != had.aniso16) own |= OWN_FILTER;
     return own;
 }
 
 // The settings g_video_rec has now in the place of those taken earlier: an older game version's after a first start that
-// didn't know the version and took 2.0.2's, those without DLSS where it turned out not to run, another display's. Not those
-// the player has changed (own_groups; the edges stay with a picture of theirs). Fullscreen stays
+// didn't know the version and took 2.0.2's, another display's. Not those the player has changed (own_groups). Fullscreen and
+// Aspect ratio stay
 static void put_back(void) {
     Settings *s = &g_settings, old = *s;
     if (!g_taken.rec.known) return;
     const int own = g_taken.own = own_groups();
-    apply_to(&old, &g_video_rec);
+    const VideoRec r = rec_now();
+    apply_to(&old, &r);
     if (!(own & OWN_PICTURE)) {
-        s->res_mode = old.res_mode, s->res_auto = old.res_auto, s->res_w = old.res_w, s->res_h = old.res_h, s->up_dynamic = old.up_dynamic;
-        s->upscaler = old.upscaler, s->upscaler_auto = old.upscaler_auto, s->dlss_render = old.dlss_render;
-        s->taa = old.taa, s->taa_render = old.taa_render, s->xess_render = old.xess_render;
-        if (!(own & OWN_EDGES)) s->antialias = old.antialias;
+        s->res_mode = old.res_mode, s->res_auto = old.res_auto, s->up_dynamic = old.up_dynamic;
+        s->res_w = old.res_w, s->res_h = old.res_h;
     }
     if (!(own & OWN_FPS)) s->fps60 = old.fps60, s->fps60_lock = old.fps60_lock, s->fps_target = old.fps_target;
     if (!(own & OWN_FILTER)) s->aniso16 = old.aniso16;
@@ -728,58 +736,47 @@ bool settings_video_unanswered(void) {
 
 static void apply_to(Settings *s, const VideoRec *r) {
     if (!r->known) return;
-    const bool had_up = choice_of(s, true).up != VUP_OFF;
     s->fullscreen = true;
-    s->up_dynamic = false;
     s->res_mode = RES_MATCH, s->res_auto = false;
-    s->res_w = r->out_w, s->res_h = r->out_h;
-    // (as F1 > Upscaling and its quality set them: menu_video.h rows_upscaling)
-    if (r->up == VUP_DLSS && r->share < 100) {
-        s->upscaler = UPSCALE_DLSS, s->upscaler_auto = false;
-        s->dlss_render = r->share, s->taa = TAA_GAME;
-    } else {
-        if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP, s->upscaler_auto = false;
-        s->taa = r->up == VUP_DLSS ? TAA_DLAA : r->up == VUP_FSR3 ? TAA_FSR3 : TAA_GAME;
-        if (r->up == VUP_FSR3) s->taa_render = r->share;
+    if (!own_upscaler(s)) {  // (else the player has chosen a picture: Output resolution and the upscaling stay)
+        s->up_dynamic = false;
+        s->res_w = r->out_w, s->res_h = r->out_h;
     }
-    if (r->up != VUP_OFF) s->antialias = AA_OFF;  // (DLSS and FSR 3.1 smooth the edges: SMAA after them only costs)
-    else if (had_up && r->profile != VPROF_LIGHT && s->antialias == AA_OFF) s->antialias = AA_SMAA;
     // (60 FPS on an older game version: "always", not the experimental fallback to 30. Those take fps60 and leave
     // fps_target alone, so both are set for whichever version is played: Medium's is 60 on 2.0.2 and 30 there)
     s->fps60 = s->fps60_lock = old_rate(r->profile) == 60;
     s->fps_target = r->fps_any == old_rate(r->profile) ? 0 : r->fps_any;
     s->aniso16 = r->aniso16;
 }
-void settings_video_apply_recommended(void) {
-    apply_to(&g_settings, &g_video_rec);
+static void apply_in(int aspect) {
+    settings_aspect_set(aspect);
+    const VideoRec r = rec_now();
+    apply_to(&g_settings, &r);
     taken(), g_taken.own = 0;
-    g_settings.video_dlss_try = g_video_rec.up == VUP_DLSS && !g_pc.dlss_known;
 }
+void settings_video_apply_recommended(void) { apply_in(ASPECT_AUTO); }
 
 void settings_aspect_set(int aspect) {
     static int left_w, left_h;  // (a size that doesn't fit the shape since the last change here)
     int w, h, bw, bh;
     const int rw = g_settings.res_w, rh = g_settings.res_h;
+    if (aspect == g_settings.aspect) return;
     const bool small = settings_native(&w, &h) && (settings_res_box(w, h, &bw, &bh) || (rh && rw == left_w && rh == left_h));
-    const bool rec = g_taken.rec.known && !(own_groups() & OWN_PICTURE);
+    const bool ours = g_taken.rec.known && !(own_groups() & OWN_PICTURE);
+    rec_in_shape(&bw, &bh);
+    const bool rec = ours && rw == bw && rh == bh;  // (still what is recommended: not after a change of the display's rate)
     g_settings.aspect = aspect;
-    if (small && settings_native(&w, &h)) {
-        // Output resolution's sizes have the picture's shape: 1280x720 becomes 960x720 at 4:3, or Native would be drawn. A size
-        // with as many lines that the display reports, else a usual one. None: kept for the next shape
-        int list[64][2], width = 0;
-        const int n = settings_res_sizes(w, h, list, 64);
-        for (int i = 0; i < n; i++)
-            if (list[i][1] == rh) width = list[i][0];
-        g_settings.res_w = width ? width : usual_width(rh, w, h);
+    if (rec) {  // (chosen anew for each shape)
+        rec_in_shape(&bw, &bh), left_w = left_h = 0;
+        g_settings.res_w = bw, g_settings.res_h = bh;
+    } else if (small && settings_native(&w, &h)) {
+        // Output resolution's sizes have the picture's shape: 1280x720 becomes 960x720 at 4:3, or Native would be drawn. None
+        // with as many lines: kept for the next shape
+        g_settings.res_w = width_of(rh, w, h);
         left_w = left_h = 0;
         if (!settings_res_box(w, h, &bw, &bh)) g_settings.res_w = left_w = rw, left_h = rh;
-        if (rec) g_taken.rec.out_w = g_settings.res_w;  // (the shape was changed, not the size: own_groups)
     }
-    if (g_pc.gpu) {  // (and this PC's recommendation is one for that shape)
-        g_pc.w = g_shown_w, g_pc.h = g_shown_h;
-        picture_box(&g_pc.w, &g_pc.h);
-        settings_video_pick(&g_pc, &g_video_rec);
-    }
+    if (ours) g_taken.rec.out_w = g_settings.res_w, g_taken.rec.out_h = g_settings.res_h;  // (the shape was changed, not the size)
 }
 
 static int fsr_of(int taa) {  // (TAA_* -> VUP_*, XeSS too: it is chosen as they are)
@@ -811,16 +808,22 @@ bool settings_video_matches_recommended(bool any_rate) {
     const VideoRec *r = &g_video_rec;
     const VideoChoice c = settings_video_now(any_rate);
     // (by what is drawn in full screen, where they belong: an older file's 2x is Native there at 4K. Nobody is asked for
-    // Fullscreen alone, nor again after leaving it: only F1's row has it, settings_video_in_use)
-    bool size = c.size == RES_MATCH && g_settings.res_w == r->out_w && g_settings.res_h == r->out_h;
-    if (!size && c.size != RES_DYNAMIC)
-        size = lround(size_in(0, 0, c.size, c.share != 100, g_settings.res_w, g_settings.res_h, false).h) == lround(settings_video_rec_size().h);
-    return r->known && size && c.up == r->up && c.share == r->share && c.fps == r->fps;
+    // Fullscreen alone, nor again after leaving it: only F1's row has it, settings_video_in_use.
+    // Nor for Aspect ratio: the size is compared in the shape in use. Whoever uses an upscaler keeps their Output
+    // resolution: with them only Render scale counts)
+    const bool up = c.up != VUP_OFF;
+    const int set = up ? g_settings.res_mode : c.size;
+    int rw = g_settings.res_w, rh = g_settings.res_h;
+    if (!up) rec_in_shape(&rw, &rh);
+    bool size = set == RES_MATCH && g_settings.res_w == rw && g_settings.res_h == rh;
+    if (!size && set != RES_DYNAMIC)
+        size = lround(size_in(0, 0, set, c.share != 100, g_settings.res_w, g_settings.res_h, false).h) == lround(size_in(0, 0, RES_MATCH, false, rw, rh, false).h);
+    return r->known && size && c.fps == r->fps;
 }
 bool settings_video_in_use(void) {
     const VideoRec *r = &g_video_rec;
-    return settings_video_matches_recommended(settings_video_any_rate()) && g_settings.fullscreen && g_settings.aniso16 == r->aniso16 &&
-           (r->up == VUP_OFF || g_settings.antialias == AA_OFF);
+    return settings_video_matches_recommended(settings_video_any_rate()) && g_settings.fullscreen && g_settings.aspect == ASPECT_AUTO &&
+           g_settings.aniso16 == r->aniso16;
 }
 
 // LARECOMP_FRAME_DT=0 / 1: a test override of the frame_dt setting. Applied to g_settings at load, so F1 shows (and can
@@ -1015,13 +1018,11 @@ void settings_load(void) {
         else if (!strcmp(key, "video_recommended"))
             g_settings.video_rec = !strcmp(val, "auto") ? VREC_AUTO : !strcmp(val, "done") ? VREC_DONE : VREC_ASK, video_key = true;
         else if (!strcmp(key, "video_recommended_note")) g_settings.video_note = atoi(val) != 0;
-        else if (!strcmp(key, "video_recommended_dlss")) g_settings.video_dlss_try = !strcmp(val, "try");
-        else if (!strcmp(key, "video_no_dlss_driver")) g_settings.video_dlss_no = (unsigned)strtoul(val, NULL, 10);
-        else if (!strcmp(key, "video_recommended_for")) {  // (display, Output resolution, upscaling, its quality, FPS, profile, OWN_* if any)
+        else if (!strcmp(key, "video_recommended_for")) {  // (display, Output resolution, FPS, profile, OWN_* if any)
             VideoRec r = {.known = true};
             int w, h, own = 0;
             char p[16];
-            if (sscanf(val, "%dx%d %dx%d %d %d %d %15s %d", &w, &h, &r.out_w, &r.out_h, &r.up, &r.share, &r.fps_any, p, &own) >= 8) {
+            if (sscanf(val, "%dx%d %dx%d %d %15s %d", &w, &h, &r.out_w, &r.out_h, &r.fps_any, p, &own) >= 6) {
                 for (r.profile = 0; r.profile < VPROF_N && strcasecmp(p, video_profile_name(r.profile, false)); r.profile++) {}
                 r.aniso16 = r.profile != VPROF_LIGHT;
                 if (r.profile < VPROF_N) g_taken.w = w, g_taken.h = h, g_taken.own = own, g_taken.rec = r;
@@ -1256,11 +1257,9 @@ void settings_save(void) {
     fprintf(f, "aspect_asked = %d\n", g_settings.aspect_asked);
     if (g_settings.video_wait) fprintf(f, "video_recommended_wait = 1\n");
     if (g_settings.video_note) fprintf(f, "video_recommended_note = 1\n");
-    if (g_settings.video_dlss_try) fprintf(f, "video_recommended_dlss = try\n");
-    if (g_settings.video_dlss_no) fprintf(f, "video_no_dlss_driver = %u\n", g_settings.video_dlss_no);
     if (g_taken.rec.known) {
         const VideoRec *r = &g_taken.rec;
-        fprintf(f, "video_recommended_for = %dx%d %dx%d %d %d %d %s", g_taken.w, g_taken.h, r->out_w, r->out_h, r->up, r->share, r->fps_any,
+        fprintf(f, "video_recommended_for = %dx%d %dx%d %d %s", g_taken.w, g_taken.h, r->out_w, r->out_h, r->fps_any,
                 video_profile_name(r->profile, false));
         if (g_taken.own) fprintf(f, " %d", g_taken.own);
         fprintf(f, "\n");

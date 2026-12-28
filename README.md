@@ -166,8 +166,9 @@ releases and updates; nothing else of it is ours. Before reporting a bug here, c
 
 A launcher that goes straight into the game skips our start screen. The video settings recommended for your PC are then
 used only if you have chosen none yet; **F1 > Display > Recommended settings** shows them next to yours and switches to them.
-They include Fullscreen (F11 leaves it) and always keep Render scale at 100%: what a slower card can't draw is saved by
-Upscaling or a smaller Output resolution.
+They include Fullscreen (F11 leaves it) and Aspect ratio Auto, and always keep Render scale at 100%: a card too slow for your
+display's size gets a smaller Output resolution. They turn on neither Upscaling nor Frame generation, and if you use
+Upscaling, it and your Output resolution stay as they are.
 On a display of another size later, a TV for example, whatever you left as recommended changes to what suits that one.
 
 ### Mega Dimension DLC
@@ -253,7 +254,7 @@ known problems: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x86-64).
 Press **F1** in game (or open **Settings** on the start screen) for the settings menu: frame rate, render scale,
 graphics options, controls, button icons and more. Settings are saved immediately to `larecomp.ini`.
 
-On its first start, ZA Recomp picks the render scale, upscaling and frame limit for your PC (from your GPU, CPU, RAM and display); an
+On its first start, ZA Recomp picks the output resolution and frame limit for your PC (from your GPU, CPU, RAM and display); an
 install from an earlier version is asked once on the start screen whether to use them. On game version 2.0.2 the limit
 is your display's own refresh rate with Ultra, up to 120 FPS with High, 60 with Medium and 30 with Light (above 60 only
 with 12 CPU threads or more); 1.0.0 and 2.0.0 get 60 with High and Ultra, 30 otherwise. **Frame limit** is

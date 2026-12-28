@@ -166,8 +166,9 @@ abrindo o `lasrecomp.exe` direto, e anexe os logs dessa execução (`logs/`).
 
 Um launcher que entra direto no jogo pula a nossa tela inicial. As configurações de vídeo recomendadas para o seu PC só são
 usadas então se você ainda não escolheu nenhuma; **F1 > Tela > Configurações recomendadas** mostra as duas lado a lado e troca.
-Elas incluem a Tela cheia (F11 sai dela) e sempre deixam a Escala de renderização em 100%: o que uma placa mais lenta não
-consegue desenhar é poupado pelo Upscaling ou por uma Resolução de saída menor.
+Elas incluem a Tela cheia (F11 sai dela) e a Proporção em Auto, e sempre deixam a Escala de renderização em 100%: uma placa
+lenta demais para o tamanho da sua tela recebe uma Resolução de saída menor. Elas não ligam o Upscaling nem a Geração de
+quadros, e se você usa Upscaling, ele e a sua Resolução de saída ficam como estão.
 Numa tela de outro tamanho depois, uma TV por exemplo, o que você deixou como recomendado muda para o que combina com ela.
 
 ### DLC Mega Dimension
@@ -253,7 +254,7 @@ problemas conhecidos: [docs/linux.md](docs/linux.md#za-recomp-on-linux-native-x8
 Aperte **F1** no jogo (ou abra **Configurações** na tela inicial) para o menu de configurações: fps, escala de renderização,
 opções gráficas, controles, ícones dos botões e mais. As configurações são salvas na hora no `larecomp.ini`.
 
-Na primeira vez que abre, o ZA Recomp escolhe a escala de renderização, o upscaling e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
+Na primeira vez que abre, o ZA Recomp escolhe a resolução de saída e o limite de quadros para o seu PC (pela placa de vídeo, CPU, RAM e tela); quem
 vem de uma versão anterior recebe uma pergunta única na tela inicial. Na versão 2.0.2 do jogo o limite é a taxa de
 atualização da sua tela no Ultra, até 120 FPS no Alto, 60 no Médio e 30 no Leve (acima de 60 só com 12 threads de CPU
 ou mais); 1.0.0 e 2.0.0 recebem 60 no Alto e no Ultra, 30 nos outros. O **Limite de quadros** é

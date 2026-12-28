@@ -2874,7 +2874,7 @@ static void display_sizes(void) {
 void vk_display_sizes(void) { display_sizes(); }  // (the start screen: the window loop doesn't run yet)
 
 // This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files, and
-// always in F1 > Display. After vk_dlaa_init: only then it is known whether DLSS runs
+// always in F1 > Display
 static void recommend_video(void) {
     VkPhysicalDeviceMemoryProperties mp;
     vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
@@ -2883,12 +2883,6 @@ static void recommend_video(void) {
     for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
         if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) pc.vram += mp.memoryHeaps[i].size;
     display_size(&pc.w, &pc.h, &pc.hz);
-    VkPhysicalDeviceDriverProperties d0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES};
-    VkPhysicalDeviceProperties2 p0 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &d0};
-    vkGetPhysicalDeviceProperties2(g_vk.phys, &p0);
-    pc.nvidia = d0.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
-    pc.dlss = vk_dlaa_available(), pc.dlss_known = vk_dlaa_wanted(), pc.dlss_file = vk_dlss_there();
-    pc.driver = g_vk.props.driverVersion;
     pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
     settings_video_recommend(&pc);
     extern int g_start_screen;  // (hle/warp.c)

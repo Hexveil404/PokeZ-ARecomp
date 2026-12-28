@@ -264,6 +264,16 @@ static int upscaling_now(void) {
          : g_settings.taa == TAA_XESS ? U_XESS : U_OFF;
 }
 
+// The Upscaling mode an upscaler starts in: Quality, or Performance for a 4K picture (1080 lines of it drawn). With
+// Dynamic resolution Quality, which goes down to Performance by itself. Not once the player has chosen a mode for it, or had
+// it on already: off and on again is the same picture
+static bool g_up_mode_chosen[3];  // (FSR's, DLSS's, XeSS's)
+static int up_slot(int k) { return k == U_DLSS ? 1 : k == U_XESS ? 2 : 0; }
+static int upscaling_start(bool in_game) {
+    double w, h;
+    return !g_settings.up_dynamic && base_size(in_game, &w, &h) && h * render_pct_now(in_game, g_settings.res_mode) / 100 >= 2100 ? 50 : 67;
+}
+
 static void rows_upscaling(bool in_game, bool la) {
     (void)in_game;
 #ifndef __APPLE__
@@ -304,13 +314,19 @@ static void rows_upscaling(bool in_game, bool la) {
                       XESS_HELP("O XeSS funciona em muitas placas mais novas de qualquer marca e precisa do libxess.dll da Intel ao "
                       "lado do lasrecomp.exe. ") "Desligado: a suavização do próprio jogo, mais "
                       "simples.\nEscolha o quanto em Modo do upscaling."))) {
-        const int k = kind[cur];
-        if (k == U_DLSS) g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
-        else {
+        const int k = kind[cur], start = upscaling_start(in_game);
+        if (now != U_OFF) g_up_mode_chosen[up_slot(now)] = true;
+        if (k == U_DLSS) {
+            g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false;
+            if (now != k && g_settings.dlss_render == 67 && !g_up_mode_chosen[1]) g_settings.dlss_render = start;
+        } else {
             if (g_settings.upscaler == UPSCALE_DLSS) g_settings.upscaler = UPSCALE_SHARP, g_settings.upscaler_auto = false;
-            if (now != k && (now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA)) && g_settings.taa_render == 100)
-                g_settings.taa_render = 67;  // (turned on for FPS: Quality, not Native AA)
-            if (k == U_XESS && now == U_OFF && g_settings.xess_render == 100) g_settings.xess_render = 59;
+            const bool fsr = k == U_FSR2 || k == U_FSR3 || k == U_FSR4;
+            const bool less = now == U_OFF || (now == U_DLSS && g_settings.taa != TAA_DLAA) || (now == U_XESS && g_settings.xess_render < 100);
+            if (fsr && now != k && less && g_settings.taa_render == 100 && !g_up_mode_chosen[0])
+                g_settings.taa_render = start;  // (turned on for FPS: not Native AA)
+            if (k == U_XESS && now != k && (g_settings.xess_render == 59 || (now == U_OFF && g_settings.xess_render == 100)) && !g_up_mode_chosen[2])
+                g_settings.xess_render = start == 50 ? 43 : 59;  // (Intel's Performance and Quality)
             g_settings.taa = k == U_FSR2 ? TAA_FSR2 : k == U_FSR3 ? TAA_FSR3 : k == U_FSR4 ? TAA_FSR4 : k == U_XESS ? TAA_XESS : TAA_GAME;
         }
     }
@@ -391,6 +407,7 @@ static void row_upscaling_quality(bool in_game, bool la) {
                       "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Qualidade é a mais nítida "
                       "que aumenta o FPS, Desempenho a mais rápida e borrada. AA nativo não desenha menor: só suaviza as "
                       "bordas, e custa FPS (no DLSS, é o DLAA)."), false)) {
+        g_up_mode_chosen[up_slot(k)] = true;
         if (xess) g_settings.xess_render = pct[q];
         else if (k != U_DLSS) g_settings.taa_render = pct[q];
         else {

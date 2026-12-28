@@ -210,12 +210,12 @@ static void row_recommended(void) {
     if (!g_video_rec.known) opt_disable_next();
     const bool used = settings_video_in_use();
     if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Not in use", "Fora de uso"),
-                   TR("Fullscreen, Output resolution, Render scale, Upscaling, Frame limit and Texture filtering, chosen for this PC's "
-                      "graphics card, processor and display. A window shows them next to yours before anything changes. You can still "
-                      "change each of them afterwards.",
-                      "Tela cheia, Resolução de saída, Escala de renderização, Upscaling, Limite de quadros e Filtragem de texturas, "
-                      "escolhidos para a placa de vídeo, o processador e a tela deste PC. Uma janela mostra tudo ao lado do que você usa antes de "
-                      "mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
+                   TR("Fullscreen, Aspect ratio, Output resolution, Render scale, Frame limit and Texture filtering, chosen for this PC's "
+                      "graphics card, processor and display. With upscaling on, your Output resolution stays. A window shows them next to yours "
+                      "before anything changes. You can still change each of them afterwards.",
+                      "Tela cheia, Proporção, Resolução de saída, Escala de renderização, Limite de quadros e Filtragem de texturas, "
+                      "escolhidos para a placa de vídeo, o processador e a tela deste PC. Com upscaling ligado, a sua Resolução de saída fica. Uma janela "
+                      "mostra tudo ao lado do que você usa antes de mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
         g_video_ask = true;
 #endif
 }

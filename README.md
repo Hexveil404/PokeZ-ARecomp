@@ -251,7 +251,7 @@ with 12 CPU threads or more); 1.0.0 and 2.0.0 get 60 with High and Ultra, 30 oth
 only a limit: when your PC makes fewer frames, the game still runs at its normal speed (from 30 fps up).
 
 A **Steam Deck** starts with its own preset (Settings > Graphics > Graphics preset): the screen's own resolution and a
-45 FPS limit on the OLED model, 30 on the LCD model. You can choose it on any PC, for example on another handheld.
+60 FPS limit (30 before game version 2.0.2). You can choose it on any PC, for example on another handheld.
 
 | Keyboard (default) | Switch |
 |---|---|

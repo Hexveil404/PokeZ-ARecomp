@@ -459,13 +459,13 @@ static void row_preset(bool in_game, bool la) {
     const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
                           "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
                           "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
-                          "resolution Native, Render scale 100% (720p for a Deck on a bigger screen), no upscaling, 45 FPS (30 on the Deck with an LCD screen), V-Sync On, Anti-aliasing and "
+                          "resolution Native, Render scale 100% (720p for a Deck on a bigger screen), no upscaling, 60 FPS (30 before game version 2.0.2), V-Sync On, Anti-aliasing and "
                           "Texture filtering.\n\n"
                           "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
                           "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
                           "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
                           "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
-                          "Resolução de saída Nativa, a Escala de renderização em 100% (720p para um Deck em uma tela maior), sem upscaling, 45 FPS (30 no Deck com tela LCD), V-Sync ligado, Anti-aliasing e "
+                          "Resolução de saída Nativa, a Escala de renderização em 100% (720p para um Deck em uma tela maior), sem upscaling, 60 FPS (30 antes da versão 2.0.2 do jogo), V-Sync ligado, Anti-aliasing e "
                           "Filtragem de texturas.\n\n"
                           "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
     if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;

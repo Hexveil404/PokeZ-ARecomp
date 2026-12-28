@@ -94,17 +94,17 @@ PCS = [
     ((NV, 'NVIDIA GeForce RTX 3060', 0, 12 * GB, 4, 16), FHD, NO_FILE, ('Light', '75%', OFF, 100, 30)),
     (RTX4070[:4] + (16, 8), FHD, RUNS, ('Light', '75%', OFF, 100, 30)),
     # a Steam Deck, by its model: its own settings, also with the RAM the graphics card leaves it
-    (DECK, (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),
-    (DECK, (1280, 800, 60), MESA, ('Steam Deck', 'match', OFF, 100, 30), LCD),
-    (DECK[:5] + (11,), (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),
+    (DECK, (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 60), OLED),
+    (DECK, (1280, 800, 60), MESA, ('Steam Deck', 'match', OFF, 100, 60), LCD),
+    (DECK[:5] + (11,), (1280, 800, 90), MESA, ('Steam Deck', 'match', OFF, 100, 60), OLED),
     # ... on a monitor or a TV: 1x, which is 1280x720 there, not two to eight times the pixels of its own screen
-    (DECK, (1920, 1080, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
-    (DECK, (1920, 1200, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
-    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
-    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1x', OFF, 100, 30), LCD),
-    (DECK, (1440, 900, 60), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),
-    (DECK, (1366, 768, 60), MESA, ('Steam Deck', 'match', OFF, 100, 45), OLED),  # (hardly more than its own)
-    (DECK, (0, 0, 0), MESA, ('Steam Deck', '1x', OFF, 100, 45), OLED),  # (not known: taken as 1920x1080)
+    (DECK, (1920, 1080, 60), MESA, ('Steam Deck', '1x', OFF, 100, 60), OLED),
+    (DECK, (1920, 1200, 60), MESA, ('Steam Deck', '1x', OFF, 100, 60), OLED),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1x', OFF, 100, 60), OLED),
+    (DECK, (3840, 2160, 60), MESA, ('Steam Deck', '1x', OFF, 100, 60), LCD),
+    (DECK, (1440, 900, 60), MESA, ('Steam Deck', '1x', OFF, 100, 60), OLED),
+    (DECK, (1366, 768, 60), MESA, ('Steam Deck', 'match', OFF, 100, 60), OLED),  # (hardly more than its own)
+    (DECK, (0, 0, 0), MESA, ('Steam Deck', '1x', OFF, 100, 60), OLED),  # (not known: taken as 1920x1080)
     # Ultra's limit is the display's own rate, whatever it is
     *[(RTX4070, (2560, 1440, hz), RUNS, ('Ultra', '1.5x', DLSS, 100 if hz < 72 else 67, fps))
       for hz, fps in ((59, 60), (60, 60), (75, 75), (143, 144), (144, 144), (164, 165), (165, 165), (170, 170), (239, 240), (240, 240), (360, 360))],
@@ -193,7 +193,7 @@ with tempfile.TemporaryDirectory() as directory:
 
     # the frame limit on game versions that know 30 and 60 only
     out = subprocess.run([str(exe), 'fps'], env=env, check=True, capture_output=True, text=True).stdout.splitlines()
-    assert out == ['30 30 30', '60 30 30', '120 60 60', '170 60 60', '45 30 30'], out
+    assert out == ['30 30 30', '60 30 30', '120 60 60', '170 60 60', '60 30 30'], out
     count += len(out)
 
     # F1 > Frame limit: the display's own rate too, where no step is within 1 of it
@@ -254,7 +254,7 @@ with tempfile.TemporaryDirectory() as directory:
     # each profile's frame limit, with the version known at the start (1: 2.0.2, 0: older), not yet (-1), or later
     # (fps60 is what older versions go by, fps_target what 2.0.2 does: both are there whichever is played first)
     for profile, want in [('ultra', ('1', '165')), ('high', ('1', '120')), ('medium', ('0', '60')), ('light', ('0', '0')),
-                          ('steam deck', ('0', '45'))]:
+                          ('steam deck', ('0', '60'))]:
         for first, any_rate in [(None, -1), (None, 0), (None, 1), (-1, 0), (-1, 1)]:
             pc = dict(LARECOMP_VIDEO_PROFILE=profile)
             if first is None:
@@ -282,8 +282,8 @@ with tempfile.TemporaryDirectory() as directory:
         *_, got, _ = start(release, any_rate, TEST_MINE='1', **deck)
         assert (got['draw_distance'], got['appear_distance']) == far and got['resolution'] == '75%', (any_rate, got)
 
-    # a player who answered: nothing changes, not a byte
-    for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
+    # a player who answered: nothing changes, not a byte (a Deck with the preset's earlier 45 keeps it)
+    for answered in ['fps60 = 0\nfps_target = 45\nvideo_recommended = done\n', old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
         rec, same, *_ = start(answered)
         assert rec == 2 and not same and ini.read_text() == answered
     # a file from before the question: asked (nothing written meanwhile), unless it already has the same picture

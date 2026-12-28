@@ -380,7 +380,7 @@ void settings_resolve_defaults(bool integrated) {
 //   High    1920x1080, 60 FPS, or on a faster display the highest of 72, 75, 90, 100 and 120 it shows
 //   Ultra   2880x1620, the display's own rate, 60 at the least
 // (above 60 only with 12 threads. Game versions 1.0.0 and 2.0.0 have 30 and 60: High and Ultra 60, all others 30)
-// A Steam Deck has its own, "Steam Deck" (deck_values): native resolution (1x on a TV), 45 FPS (LCD: 30) and the effects it has room for.
+// A Steam Deck has its own, "Steam Deck" (deck_values): native resolution (1x on a TV), 60 FPS and the effects it has room for.
 // By its GPU alone it was Light.
 // The picture has the fixed size nearest to the display's, and DLSS or FSR 3.1 draws the world smaller until it fits the
 // budget (rec_picture). The limit is a ceiling: below it the game keeps its pace down to 30 FPS, a PC that can't hold it only
@@ -485,10 +485,6 @@ static void rec_picture(const VideoPc *pc, VideoRec *r) {
     r->up = up, r->size = size, r->share = pct[q];
 }
 
-// 45 is half the OLED's 90 Hz, so with V-Sync On every frame stays for two refreshes. On the LCD's 60 Hz it would stay for
-// one, one and two: 30 there, two each.
-static int deck_rate(int deck) { return deck == DECK_LCD ? 30 : 45; }
-
 void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     memset(r, 0, sizeof *r);
     int p = gpu_profile(pc->vendor, pc->integrated, pc->vram, pc->gpu ? pc->gpu : "", pc->game == -1);  // (not known yet: as 2.0.2)
@@ -503,7 +499,7 @@ void settings_video_pick(const VideoPc *pc, VideoRec *r) {
     r->profile = p;
     r->w = pc->w > 0 && pc->h > 0 ? pc->w : 1920, r->h = pc->w > 0 && pc->h > 0 ? pc->h : 1080;
     rec_picture(pc, r);
-    r->fps_any = p == VPROF_DECK ? deck_rate(pc->deck) : p == VPROF_LIGHT ? 30 : 60;
+    r->fps_any = p == VPROF_LIGHT ? 30 : 60;
     r->hz = pc->hz;
     const int hz = frame_rate_own(pc->hz);
     if (room_above_60(pc) && hz > 60) {
@@ -1182,21 +1178,20 @@ static int deck_kind(void) {
     return kind;
 }
 bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
-static int deck_fps(void) { return deck_rate(deck_kind()); }
 
 // Measured on a Steam Deck OLED: native resolution at 45 fps. In a busy park and beside its water basin, the camera turning,
 // it holds but for a second now and then (43.6 at the least), and is 49 to 54 fps without the limit. A fight beside a canal is
 // the tight one: 45 on average, but one of three went down to 43 for seconds at a time. Medium ambient occlusion, the water's
 // depth and light patterns and the 1.5x Draw distance are in that; ambient occlusion costs the most of them. FSR's softer
 // picture gains nothing where the CPU is the limit. People and Pokémon appear from twice as far, no more of them at once than
-// the game's own 20 (hle/characters.c).
-// fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get the 30 it holds.
+// the game's own 20 (hle/characters.c). The limit is 60 now, on both models, because the speed went up since.
+// fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
     s->res_mode = g_video_rec.known && g_video_rec.profile == VPROF_DECK ? g_video_rec.size : RES_MATCH, s->game_drs = false;
     s->res_w = s->res_h = 0, s->up_dynamic = false;
     s->taa = TAA_GAME, s->antialias = AA_OFF;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
-    s->fps60 = s->fps60_lock = false, s->fps_target = deck_fps() == 30 ? 0 : deck_fps();
+    s->fps60 = s->fps60_lock = false, s->fps_target = 60;
     s->vsync = VSYNC_ON, s->frame_generation = 0;
     s->aniso16 = true, s->full_detail = false;
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = false, s->contact_shadows = true;
@@ -1211,16 +1206,20 @@ void settings_deck_apply(void) {
     g_settings.res_auto = settings_deck_model();  // (on a Deck "auto" goes with the display: deck_follow)
     g_deck_have = false;
 }
+// The frame limit those fields come to (as settings_video_now has it)
+static int frame_limit(const Settings *s) { return s->fps_target && g_game_202 ? s->fps_target : s->fps60 ? 60 : 30; }
 bool settings_deck_matches(void) {
     static Settings s;  // (the menu's thread only; static: large, and its padding is copied with it)
     memcpy(&s, &g_settings, sizeof s);
     deck_values(&s);
-    if (s.fps_target) s.fps60 = g_settings.fps60, s.fps60_lock = g_settings.fps60_lock;  // (45 chosen in Frame limit sets it)
+    // (the same limit chosen in Frame limit is stored another way)
+    if (frame_limit(&s) == frame_limit(&g_settings))
+        s.fps60 = g_settings.fps60, s.fps60_lock = g_settings.fps60_lock, s.fps_target = g_settings.fps_target;
     return !memcmp(&s, &g_settings, sizeof s);
 }
 
 // F1's Graphics preset steps from one to the next, Steam Deck among them, and it alone sets things that aren't the other
-// presets' to put right: 45 fps on a desktop that only went past it. What it replaced comes back when the row moves on.
+// presets' to put right: 60 fps on a desktop that only went past it. What it replaced comes back when the row moves on.
 // (Not after its first start, or in another session: then they are the player's settings, and stay)
 static Settings g_deck_before;
 void settings_deck_enter(void) {

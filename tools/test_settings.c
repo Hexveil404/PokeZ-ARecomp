@@ -39,11 +39,11 @@ int main(int argc, char **argv) {
         settings_load();
         const Settings was = g_settings;
         settings_video_recommend(&k_deck);
-        assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == (lcd ? 30 : 45));
+        assert(g_video_rec.profile == VPROF_DECK && g_video_rec.fps == 60);
         if (!strcmp(argv[2], "first") || lcd) {  // the first start: its own settings, saved
             assert(g_settings.video_rec == VREC_DONE && settings_deck_matches() && settings_video_matches_recommended(true));
             assert(g_settings.res_mode == RES_MATCH && g_settings.res_auto && g_settings.vsync == VSYNC_ON && !g_settings.fps60);
-            assert(g_settings.fps_target == (lcd ? 0 : 45));
+            assert(g_settings.fps_target == 60);
             assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)
             assert(settings_deck_matches());
@@ -130,7 +130,7 @@ int main(int argc, char **argv) {
         g_settings.res_auto = true;
         const Settings was = g_settings;
         settings_deck_enter();
-        assert(settings_deck_matches() && g_settings.fps_target == 45 && g_settings.upscaler != UPSCALE_DLSS && !g_settings.frame_generation);
+        assert(settings_deck_matches() && g_settings.fps_target == 60 && g_settings.upscaler != UPSCALE_DLSS && !g_settings.frame_generation);
         settings_deck_leave();
         g_settings.shadow_res = was.shadow_res, g_settings.soft_shadows = was.soft_shadows, g_settings.contact_shadows = was.contact_shadows;
         g_settings.gtao = was.gtao, g_settings.ssgi = was.ssgi, g_settings.water_ssr = was.water_ssr, g_settings.water_depth = was.water_depth;
@@ -152,6 +152,18 @@ int main(int argc, char **argv) {
         settings_deck_apply();
         settings_deck_leave();
         assert(g_settings.res_mode == RES_MATCH);
+        // 60 chosen in Frame limit is stored another way and still the preset's, 45 isn't
+        g_settings.fps60 = true, g_settings.fps_target = 0;
+        assert(settings_deck_matches());
+        g_settings.fps_target = 45;
+        assert(!settings_deck_matches());
+        settings_video_game(false);  // (30 and 60 only: the preset's is 30 there)
+        settings_deck_apply();
+        assert(!g_settings.fps60 && settings_video_now(false).fps == 30);
+        g_settings.fps_target = 0;
+        assert(settings_deck_matches());
+        g_settings.fps60 = true;
+        assert(!settings_deck_matches());
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "res-chosen")) {  // a saved resolution is kept on an integrated GPU

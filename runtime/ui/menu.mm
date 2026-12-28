@@ -50,6 +50,7 @@ extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 #include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
 extern "C" unsigned vk_present_modes(bool in_game);  // device.c: V-Sync's choices
 extern "C" int vk_present_runs(bool in_game);  // ... and the one that runs
+extern "C" bool vk_fast_waits(void);  // ... Fast as On, for frame generation on a display with a fixed refresh rate
 extern "C" double vk_display_hz(void);
 extern "C" double vk_fg_game_rate(double hz, bool waits);  // fg_present.c
 extern "C" int vk_hdr_state(void);  // device.c: 0 the display isn't in HDR mode, 1 it is, 2 HDR output on
@@ -940,7 +941,10 @@ static void row_vsync(bool in_game, bool la) {
         static const int order[] = {VSYNC_OFF, VSYNC_ON, VSYNC_FAST};
         const char *const names[] = {TR("Off", "Desligado"), TR("On", "Ligado"), TR("Fast", "Rápido")};
         const unsigned offered = vk_present_modes(in_game);
-        const int runs = vk_present_runs(in_game);
+        int runs = vk_present_runs(in_game);
+        // (Fast made to run as On by frame generation is still the player's Fast: only the help says so)
+        const bool as_on = runs == PM_FIFO && offered >> PM_MAILBOX & 1 && vk_fast_waits();
+        if (as_on) runs = PM_MAILBOX;
         const char *list[3], *running = "";
         int of[3], n = 0, cur = 0, def = 0;
         for (int i = 0; i < 3; i++) {
@@ -950,21 +954,26 @@ static void row_vsync(bool in_game, bool la) {
             if (mode == present_pick(offered, PM_MAILBOX)) def = n;
             of[n] = order[i], list[n++] = order[i] == VSYNC_FAST ? TR("Fast (default)", "Rápido (padrão)") : names[i];
         }
-        if (opt_choice("V-Sync", &cur, list, n, def,
-                       TR("Whether finished frames wait for your display. On shows every frame in turn. Fast shows the "
-                          "newest frame at each refresh and keeps the game at full speed while Windows is busy, for "
-                          "example with screen recording. Off shows each frame at once, for the least delay, but the "
-                          "picture can tear. Try On if the game sometimes stutters for a few seconds while the counter "
-                          "still shows 60 FPS. With G-SYNC or FreeSync, Fast is the better choice with frame generation, "
-                          "because the game then stays a little under the display's refresh rate by itself; with On it "
-                          "runs at exactly that rate.",
-                          "Se os quadros prontos esperam a tela. Ligado mostra todos os quadros, um de cada vez. Rápido "
-                          "mostra o quadro mais novo a cada atualização e mantém o jogo na velocidade total enquanto o "
-                          "Windows está ocupado, por exemplo gravando a tela. Desligado mostra cada quadro na hora, com "
-                          "o menor atraso, mas a imagem pode rasgar. Experimente Ligado se o jogo às vezes engasgar por "
-                          "alguns segundos com o contador ainda em 60 FPS. Com G-SYNC ou FreeSync, Rápido é a melhor "
-                          "escolha com geração de quadros, porque aí o jogo fica sozinho um pouco abaixo da taxa da "
-                          "tela; com Ligado ele roda exatamente nessa taxa.")))
+        static char help[1200];
+        snprintf(help, sizeof help, "%s%s",
+                 !as_on ? "" : TR("Runs as On right now: this display's refresh rate is fixed, and frame generation is on.\n\n",
+                                  "Agora funciona como Ligado: a taxa de atualização desta tela é fixa, e a geração de quadros "
+                                  "está ligada.\n\n"),
+                 TR("Whether finished frames wait for your display. On shows every frame in turn. Fast shows the "
+                    "newest frame at each refresh and keeps the game at full speed while Windows is busy, for "
+                    "example with screen recording. Off shows each frame at once, for the least delay, but the "
+                    "picture can tear. Try On if the game sometimes stutters for a few seconds while the counter "
+                    "still shows 60 FPS.\nWith frame generation, Fast runs as On if the display's refresh rate is fixed. With "
+                    "G-SYNC or FreeSync, Fast stays a little under the refresh rate, as it should. So does On, if the "
+                    "game can detect them.",
+                    "Se os quadros prontos esperam a tela. Ligado mostra todos os quadros, um de cada vez. Rápido "
+                    "mostra o quadro mais novo a cada atualização e mantém o jogo na velocidade total enquanto o "
+                    "Windows está ocupado, por exemplo gravando a tela. Desligado mostra cada quadro na hora, com "
+                    "o menor atraso, mas a imagem pode rasgar. Experimente Ligado se o jogo às vezes engasgar por "
+                    "alguns segundos com o contador ainda em 60 FPS.\nCom geração de quadros, Rápido funciona como "
+                    "Ligado se a taxa de atualização da tela é fixa. Com G-SYNC ou FreeSync, Rápido fica um pouco abaixo "
+                    "da taxa da tela, como deve ser. Ligado também, se o jogo consegue detectá-los."));
+        if (opt_choice("V-Sync", &cur, list, n, def, help))
             g_settings.vsync = of[cur];
         else if (runs != present_want(g_settings.vsync)) {
             static char note[200];

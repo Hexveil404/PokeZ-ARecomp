@@ -243,6 +243,16 @@ with tempfile.TemporaryDirectory() as directory:
     assert rec == 2 and same == 2 and got['video_recommended'] == 'done' and got['fullscreen'] == '1'
     assert [got[k] for k in picture] == ['match', 'match', 'fsr1', '67', 'game', '100', 'smaa', '1', '165', '1'], got
     assert got['render'] == 'native 100 match' and got['resolution_dynamic'] == '0' and got['frame_generation'] == '0', got
+    # a yes turns Dynamic off, which would draw less than Native; next to the player's upscaler it stays, as that does
+    done = ini.read_text()
+    for taa, pct, after in [('game', '100', '0'), ('fsr3', '50', '1')]:
+        text = done
+        for key, value in [('video_recommended', 'none'), ('resolution_dynamic', '1'), ('temporal_aa', taa), ('temporal_aa_render', pct), ('fps_target', '40')]:
+            text, n = re.subn(rf'^{key} = .*$', f'{key} = {value}', text, flags=re.M)
+            assert n == 1, key
+        assert start(text)[2]['resolution_dynamic'] == '1', taa
+        got = start(text, TEST_YES='1')[2]
+        assert (got['resolution_dynamic'], got['temporal_aa'], got['render'][:11], got['fps_target']) == (after, taa, 'native 100 ', '165'), got
     rec, same, got, _ = start(release, display=(2560, 1440, 144))
     assert [got[k] for k in picture] == ['match', 'match', 'fsr1', '67', 'game', '100', 'smaa', '1', '144', '1'], got
     rec, same, got, _ = start(release, display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='medium')

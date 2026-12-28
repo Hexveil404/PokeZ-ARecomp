@@ -937,7 +937,8 @@ void hdpack_rows(bool in_game) {
                          "CPU: nenhum. GPU: nenhum. Memória de vídeo: como sem pacote."))) ask_rm = true;
     if (no && !in_game) opt_note(no);
     if (in_game) return;  // (the questions are the start screen's)
-    const float s = ImGui::GetIO().DisplaySize.y / 720.0f;  // (as the start screen's own questions)
+    const ImVec2 ds = ImGui::GetIO().DisplaySize;
+    const float s = menu_page_scale(ds.x, ds.y) * 1.5f;  // (as the start screen's own questions, and the page's text around it)
     if (ask) ImGui::OpenPopup("##hdpack"), ask = false;
     if (ask_rm) ImGui::OpenPopup("##hdpackrm"), ask_rm = false;
     hdp_question(s);

@@ -27,8 +27,9 @@ static _Thread_local int g_cap;
 // pointer along an ellipse just inside the 16:9 screen, where it has no mark of a place left: taken for a piece of the HUD, it
 // jumped out and back as it went around. All of it stays where the game puts it.
 // And the story's paintings, which are shown whole (ui_panes.h).
-// And the results after a Battle Zone's night: as the player gets a Challenger's Ticket, three see-through plates of one colour
-// grow from its middle to past the screen's edges, half a second in all. Cut at the 16:9 box, they left a strip above and below.
+// And the results after a Battle Zone's night: as the player gets a Challenger's Ticket, the see-through outlines of three plates
+// (ui_half) grow from its middle to past the screen's edges, half a second in all. They were cut at the 16:9 box. (The plates'
+// plain insides are zero wide in the game's file)
 static uint32_t layout_kind(const Cpu *c) {
     static const struct { const char *name; uint32_t kind; } k[] = {
         {"transition_dim_", LAYOUT_WIPE}, {"transition_prebattle_", LAYOUT_WIPE}, {"transition_switch_", LAYOUT_WIPE}, {"field_action_help_", LAYOUT_WORLD}, {"onepicture_", LAYOUT_PAINTING},

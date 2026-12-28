@@ -9822,7 +9822,8 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             bool shade = edges && pr->fi->ntex && !(at_l || at_r || at_b || at_t);  // (one that only this rule takes)
             at_l |= (edges & UI_LEFT) != 0, at_r |= (edges & UI_RIGHT) != 0, at_b |= (edges & UI_BOTTOM) != 0, at_t |= (edges & UI_TOP) != 0;
-            bool past = fill && of_layout && (piece & LAYOUT_PAST);  // (goes on as it is: no edge of it is pulled anywhere)
+            // (these go on as they are: no edge of them is pulled anywhere)
+            bool past = za_pane && of_layout && (piece & LAYOUT_PAST) && (fill || (pr->fi->ntex && ui_half(b_lo, b_hi, tex_wh[1][0][0], tex_wh[1][0][1])));
             if (tilted || wipe || past) at_l = at_r = at_b = at_t = false;
             // F1 > HUD width: over the world (not a frame laid out whole)
             extern int widescreen_hud_width(void);  // widescreen.c
@@ -9831,7 +9832,7 @@ static void draw_(CmdRec *r, bool indexed) {
             // How far out a piece on the left / right side (a taller window: the lower / upper) goes, of half the extra width: the
             // draw's record says which side, worked out from its whole layout (runtime/hle/layouts.c).
             extern int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame);
-            int to = !hud || wipe ? 0 : of_layout ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
+            int to = !hud || wipe || past ? 0 : of_layout ? (int)(piece >> (taller ? 2 : 0) & 3) - 1
                      : widescreen_ui_own_side((const float *)(uintptr_t)st.ubuf[0][0].addr, st.ubuf[0][0].size, pr->fi->ntex, taller, fr);
             float side = (float)to * (float)hud_width / 100.0f;
             // (the backing of a battle's messages again, here in a wider window: it lies over play and its HUD)

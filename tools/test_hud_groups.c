@@ -65,6 +65,17 @@ static void fills(void) {
     // (a zone on the minimap and the map: a white image, a mask and a pattern; the strip beside a finished donut)
     if (ui_fill(2, 16, 16) || ui_fill(3, 16, 16) || ui_fill(2, 48, 48)) printf("a masked shape is taken for a plain fill\n"), bad++;
     if (ui_fill(1, 65, 16) || ui_fill(1, 288, 48)) printf("a picture is taken for a plain fill\n"), bad++;
+    // the outlines around a Challenger's Ticket, in the last frame each is seen: two halves that meet in the middle
+    static const struct { float x, low, high; unsigned w, h; } plates[] = {{1.34f, -2.20f, 2.33f, 350, 666}, {1.01f, -1.71f, 1.76f, 272, 524}, {0.67f, -1.11f, 1.16f, 217, 414}};
+    for (int i = 0; i < 3; i++)
+        for (int grown = 1; grown <= 10; grown++) {
+            float x = plates[i].x * (float)grown / 10, low = plates[i].low * (float)grown / 10, high = plates[i].high * (float)grown / 10;
+            if (!ui_half((float[2]){-x, low}, (float[2]){0, high}, plates[i].w, plates[i].h) || !ui_half((float[2]){0, low}, (float[2]){x, high}, plates[i].w, plates[i].h))
+                printf("plate %d at %d0 %%: a half of it isn't taken for one\n", i, grown), bad++;
+        }
+    if (ui_half((float[2]){-1, -1}, (float[2]){1, 1}, 1890, 108) || ui_half((float[2]){0, 0}, (float[2]){0.5f, 0.1f}, 288, 48) ||
+        ui_half((float[2]){0.2f, -1.4f}, (float[2]){0.6f, -1.1f}, 217, 414) || ui_half((float[2]){0, -0.5f}, (float[2]){0.5f, 0.5f}, 512, 512) || ui_half((float[2]){0, 0}, (float[2]){1, 1}, 0, 0))
+        printf("a backdrop, a line of text, a card or a glow is taken for half an outline\n"), bad++;
 }
 // ---- bands that don't make the screen one that is laid out whole (ui_panes.h)
 static void bands(void) {

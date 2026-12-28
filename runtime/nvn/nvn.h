@@ -137,7 +137,7 @@ typedef struct {
 #define LAYOUT_WORLD 16u  // (with it: it stands at a place in the world)
 #define LAYOUT_WIPE 32u   // (or it is part of a wipe, which covers the window)
 #define LAYOUT_PAINTING 64u  // (or it is a story's painting, shown whole)
-#define LAYOUT_PAST 128u     // (or its plain plates go on past the 16:9 box, as they are)
+#define LAYOUT_PAST 128u     // (or its plates' outlines go on past the 16:9 box, as they are)
 #define LAYOUT_BITS 255u
 
 enum {

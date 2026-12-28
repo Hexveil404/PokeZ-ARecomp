@@ -33,6 +33,12 @@ static int ui_panel_image(int edges, bool gpu_drawn) { return gpu_drawn ? 0 : ed
 // window's edge for a moment whenever its own edge came by the screen's.
 static bool ui_fill(int images, unsigned image_w, unsigned image_h) { return !images || (images == 1 && image_w <= 64 && image_h <= 64); }
 
+// Half of an outline that grows from the screen's middle: its image is a good deal higher than wide (350x666, 272x524, 217x414:
+// the three around a Challenger's Ticket as it comes), and it meets its other half there.
+static bool ui_half(const float lo[2], const float hi[2], unsigned image_w, unsigned image_h) {
+    return image_w && image_h * 2 >= image_w * 3 && (fabsf(lo[0]) < 0.01f || fabsf(hi[0]) < 0.01f);
+}
+
 // As large as the screen, for a pane that is as wide: as high too, or a band that covers nearly all of the width.
 static bool ui_backdrop(const float lo[2], const float hi[2]) {
     return hi[1] - lo[1] >= 1.95f || fminf(hi[0], 1) - fmaxf(lo[0], -1) >= 1.9f;

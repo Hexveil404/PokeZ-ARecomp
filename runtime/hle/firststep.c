@@ -1,4 +1,4 @@
-// Pokémon Z-A 2.0.2, Faster first step (first_step in larecomp.ini, off by default): the player's first step in the tick that reads the stick.
+// Pokémon Z-A 2.0.2, F1 > Controls > Reduce movement delay (first_step in larecomp.ini, off by default): the player's first step in the tick that reads the stick.
 // The game's own order makes it one tick later, on the console as here (33 ms at 30 fps, 17 ms at 60): a character is
 // moved by its animation, and an animator's tick is 1. its states (0x1debe60: the push starts the walk's clip, at its
 // first picture), 2. its clips sampled for the pose (0x1e5e8f0), 3. the movement added to the place (0x1dce0c0), and at

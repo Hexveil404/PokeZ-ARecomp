@@ -32,6 +32,7 @@ extern "C" bool effects_supported(void);  // runtime/hle/effects.c
 extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;
+extern "C" int vk_clouds_known(void);  // the same for the clouds: vulkan/exec.c sky_twin
 extern "C" int vk_soft_known(void);  // vulkan/exec.c: -1 this game's shader isn't one we know
 extern "C" void launcher_content_kick(void);  // F1 > Content
 extern "C" int launcher_content_state(void);
@@ -1487,6 +1488,22 @@ static void row_shadow_sharp(bool in_game, bool la) {
     }
 }
 
+static void row_clouds(bool in_game, bool la) {
+    (void)in_game;
+    if (la) return;  // (Pokémon Z-A's sky: vulkan/exec.c sky_twin)
+    const bool no = vk_clouds_known() < 0;
+    if (no) opt_disable_next();
+    opt_toggle(TR("Detailed clouds", "Nuvens detalhadas"), &g_settings.detailed_clouds, false,
+               no ? TR("Not available in this game version: its sky is drawn in a way this doesn't know.",
+                       "Não disponível nesta versão do jogo: o céu é desenhado de um jeito desconhecido.")
+                  : TR("Draws the clouds with smooth edges and finer wisps. The game's own are made for a small picture and "
+                       "look blurry on a large one. They stay in the same places and keep the colors of the hour and the weather.\n"
+                       "CPU: none. GPU: very low.",
+                       "Desenha as nuvens com bordas suaves e fiapos mais finos. As do jogo são feitas para uma imagem pequena e "
+                       "parecem borradas em uma grande. Elas ficam nos mesmos lugares e mantêm as cores da hora e do clima.\n"
+                       "CPU: nenhum. GPU: muito baixo."));
+}
+
 static void rows_shadow_kind(bool in_game, bool la) {
     (void)in_game, (void)la;
     {   // (vulkan/exec.c sun_twin)
@@ -1771,6 +1788,7 @@ static void page_graphics(bool in_game, bool la) {
     row_full_detail(in_game, la);
     row_texture_filter(in_game, la);
     row_textures(in_game, la);
+    row_clouds(in_game, la);
     opt_section(TR("Light and shadows", "Luz e sombras"));
     row_shadow_res(in_game, la);
     rows_shadow_kind(in_game, la);

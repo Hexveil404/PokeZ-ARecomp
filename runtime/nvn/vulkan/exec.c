@@ -2720,6 +2720,8 @@ typedef struct Prog {
     struct PrepPipe *prep_wait; // (shader preparation, under prep_lock) its records' pipelines, queued once it is built
     void *twin;                 // (render thread) the same program with a few lines of ours in its fragment shader (twin_of), a Prog
     bool twin_none;             // it has none: not a shader we know how to change
+    void *flat;                 // (render thread; the sun shadow mask) its other twin, without soft shadows (flat_twin), a Prog
+    bool flat_none;             // it has none
     uint8_t twin_kind;          // (a twin) which: TWIN_LIGHT's textures past fi's own are lit_view's
     int contact_mask;           // (the lighting) its fragment texture that is the game's half-size sun shadow mask; -1: not found
     bool refl_part;             // (the lighting) its twin knows its reflections (refl_patch)
@@ -8237,7 +8239,7 @@ static VkImageView contact_view;  // (contact_before_lighting: this lighting's c
 // What the lighting's twin reads besides the game's textures (lit_twin): the contact shadows, GTAO's image, how sure the
 // screen's reflections are, the half-size depths; and a row of numbers for each (lit_inputs), in the scale table's rows
 // after those of the game's textures
-enum { TWIN_NONE, TWIN_LIGHT, TWIN_SUN, TWIN_SKY };
+enum { TWIN_NONE, TWIN_LIGHT, TWIN_SUN, TWIN_SKY, TWIN_FLAT };
 #define LIT_TEX 4
 static VkImageView lit_view[LIT_TEX];
 static float lit_row[LIT_TEX][4];
@@ -10784,7 +10786,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (cp) pp = cp, pr = cp->k.prog;
     } else if (sun) {
         Pipe *cp = twin_pipe(pp, sun);
-        if (cp) sun_mark(pr), pp = cp, pr = cp->k.prog;
+        if (cp && sun->twin_kind == TWIN_SUN) sun_mark(pr);
+        if (cp) pp = cp, pr = cp->k.prog;
     } else if (sky) {
         Pipe *cp = twin_pipe(pp, sky);
         if (cp) pp = cp, pr = cp->k.prog;
@@ -13983,6 +13986,7 @@ static int ssgi_level(void) {  // (F1 > Indirect light; LARECOMP_SSGI=<0-3> over
 static bool ssgi_on(void) { return ssgi_level() > 0; }
 static bool water_on(void);  // (water reflections: below)
 static bool contact_on(void);  // (contact shadows: below)
+static int sun_edges_on(void);
 static bool light_alt(void);
 static bool mat4_inverse(const float *f, double r[4][4]);
 static int lit_known;  // (are the lighting's reflections ones lit_twin can change: 1 yes, -1 not, 0 none seen yet)
@@ -14003,7 +14007,7 @@ static NvnTexEntry *gtao_tex_entry(ShaderInfo *si, int i) {
 // depth texture (the scene depth, read twice) and a camera in constant buffer 2. Decided once per shader.
 static bool gtao_is_lighting(Prog *pr) {
     if (g_cur_fs_hash == GTAO_LIGHTING) return true;
-    if (!(gtao_on() || ssgi_on() || water_on() || contact_on() || taa_kind() != TAA_GAME) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
+    if (!(gtao_on() || ssgi_on() || water_on() || contact_on() || sun_edges_on() || taa_kind() != TAA_GAME) || !pr || !pr->fi || pr->fi->ntex < 10 || !st.program) return false;
     static uint64_t known[64]; static bool verdict[64]; static int nk;
     uint64_t fs = st.program->stages[1].code_addr;
     for (int i = 0; i < nk; i++) if (known[i] == fs) return verdict[i];
@@ -14547,14 +14551,64 @@ static Prog *twin_make(Prog *pr, int kind, char *src) {
 // The contact shadows' part: each of the four texels gathered from the sun shadow mask lowered to this pixel's own. *mask:
 // which texture the mask is (what is bound there is checked at each use, contact_before_lighting: the first lighting can
 // come with a stand-in)
+// Before that, the mask's own enlarging (sun_edges_on). The game weighs its four texels by bilinear / (difference in distance
+// + 0.0001), with the bilinear part (9, 3, 3 and 1 sixteenths) from whether its pixel's number is even or odd. Two faults make
+// blocks with teeth of the shadows' edges, others in every frame while the player moves:
+// - the number is one of the game's 1920x1080 pixels. Drawn at another size (the Steam Deck's 1280x800: 2 pixels for 3), even
+//   and odd come in the wrong order, and every few pixels the wrong texel counts most. Not on the console, nor at 1x; at 2x it is wrong too.
+// - on ground seen at a low angle the distance changes with every row, so the one texel nearest in distance wins.
+// edge_ takes the place in the mask from the pixel drawn, and compares with the depth the pixel's own surface has at the
+// texel (depth is linear on screen along a plane): all four count on the same ground, next to nothing from behind a silhouette. All
+// four texels become its result, which the game's weights then leave as it is.
+// (by itself on 2.0.2 only: never checked on the older versions' lighting and mask)
+static int sun_edges_on(void) {  // (LARECOMP_SUN_EDGES=0: the game's own way; 2: only the first fault corrected)
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_SUN_EDGES"); env = e ? atoi(e) : -1; }
+    return g_game_is_la ? 0 : env >= 0 ? env : game_is_202();
+}
+static const char edge_glsl[] =  // (%d: the mask, four times, then twice the half-size depth it was made from; rscale: a row for each texture, from 1)
+    "\nvec4 edge_(float mode, vec2 part) {\n"  // (part: how much of the images the lighting's viewport covers. Handheld, 1280x720 of 1920x1080)
+    "  vec2 half_ = floor(vec2(textureSize(t%d, 0)) * rscale[%d + 1].zw * part + 0.5), full = floor(vec2(textureSize(t1, 0)) * rscale[2].zw * part + 0.5);\n"  // (the picture's part of them)
+    // (two to one, always: the viewports aren't rounded, as the sizes are. 853 / 427 came out a pixel off at the far side)
+    "  vec2 k2 = vec2(2.0), hp = clamp(gl_FragCoord.xy / k2 - 0.5, vec2(0.0), half_ - 1.0), b = min(floor(hp), max(half_ - 2.0, 0.0)), fr = hp - b;\n"
+    "  vec4 m = textureGather(t%d, (b + 1.0) / vec2(textureSize(t%d, 0)), 0).wzxy;\n"  // (left and right, then the row below)
+    "  if (all(equal(m.xyz, m.yzw))) return m;\n"  // (most of the picture: in the sun or in the shadow all around)
+    "  vec4 h = textureGather(t%d, (b + 1.0) / vec2(textureSize(t%d, 0)), 0).wzxy;\n"
+    "  vec4 k = vec4((1.0 - fr.x) * (1.0 - fr.y), fr.x * (1.0 - fr.y), (1.0 - fr.x) * fr.y, fr.x * fr.y);\n"
+    "  ivec2 ip = ivec2(gl_FragCoord.xy), end = ivec2(full) - 1;\n"
+    "  float d = texelFetch(t1, ip, 0).r;\n"
+    "  if (mode > 1.5) k /= abs(as_f(cb5[11][2]) / (h + as_f(cb5[10][2])) - as_f(cb5[11][2]) / (d + as_f(cb5[10][2]))) + 1e-4;\n"
+    "  else {\n"
+    "    float l = d - texelFetch(t1, max(ip - ivec2(1, 0), ivec2(0)), 0).r, r = texelFetch(t1, min(ip + ivec2(1, 0), end), 0).r - d;\n"
+    "    float u = d - texelFetch(t1, max(ip - ivec2(0, 1), ivec2(0)), 0).r, v = texelFetch(t1, min(ip + ivec2(0, 1), end), 0).r - d;\n"
+    "    if (ip.x == 0) l = r; if (ip.x >= end.x) r = l; if (ip.y == 0) u = v; if (ip.y >= end.y) v = u;\n"  // (the picture's border)
+    "    vec2 g = vec2(abs(l) < abs(r) ? l : r, abs(u) < abs(v) ? u : v), o = (b + 0.5) * k2 - gl_FragCoord.xy;\n"  // (the side that changes less)
+    "    float tol = min(abs(g.x) + abs(g.y), 0.05 * d) + 0.005 * d + 1e-7;\n"
+    "    vec4 e = h - d - dot(g, o) - vec4(0.0, g.x * k2.x, g.y * k2.y, g.x * k2.x + g.y * k2.y);\n"
+    "    e = max(abs(e) / tol - 1.0, 0.0);\n"
+    "    k *= exp(-e) + 1e-4 / (1.0 + e);\n"  // (nothing fits, as just under the horizon: the nearest to it)
+    "  }\n"
+    "  return vec4(dot(k, m) / dot(k, vec4(1.0)));\n"
+    "}\n";
 static bool contact_patch(char **src, int *mask) {
     // the depth's gather, then the mask's: the only two the shader has
     char *g0 = strstr(*src, "textureGather(t"), *g1 = g0 ? strstr(g0 + 1, "textureGather(t") : NULL;
     if (!g1) return false;
-    int tm = atoi(g1 + 15);
+    int td = atoi(g0 + 15), tm = atoi(g1 + 15);
     char *end = strstr(g1, ", 0);"), *nl = strchr(g1, '\n');
     if (strstr(g1 + 1, "textureGather(") || !end || !nl || end > nl || strncmp(g1 - 9, "vec4 t = ", 9)) return false;
+    // (edge_ reads more of the shader than the contact shadows do: a variant without it keeps those)
+    char half_s[32], mask_s[32];
+    snprintf(half_s, sizeof half_s, "uniform sampler2D t%d;", td), snprintf(mask_s, sizeof mask_s, "uniform sampler2D t%d;", tm);
+    const bool edges = strstr(*src, half_s) && strstr(*src, mask_s) && strstr(*src, "uniform sampler2D t1;") && strstr(*src, "uvec4 cb5[32]");
     *src = splice(*src, end + 5, 0, " if (rscale[LIT_ROW].x > 0.0f) t = min(t, vec4(texelFetch(contact_, ivec2(gl_FragCoord.xy), 0).r));");
+    if (edges) {
+        char fn[sizeof edge_glsl + 32];
+        snprintf(fn, sizeof fn, edge_glsl, tm, tm, tm, tm, td, td);
+        g1 = strstr(strstr(strstr(*src, "textureGather(t") + 1, "textureGather(t"), ", 0);");
+        *src = splice(*src, g1 + 5, 0, " if (rscale[LIT_ROW].y > 0.0f) t = edge_(rscale[LIT_ROW].y, rscale[LIT_ROW].zw);");
+        *src = splice(*src, strstr(*src, "\nvoid main"), 0, fn);
+    }
     *mask = tm;
     return true;
 }
@@ -14736,9 +14790,11 @@ static Prog *lit_twin(Prog *pr) {
 static Pipe *twin_pipe(Pipe *pp, Prog *t) {
     if (!t) return NULL;
     Pipe *c = pp->twin;
+    while (c && c->k.prog != t) c = c->twin;  // (the sun shadow mask has two)
     if (!c) {
-        pp->twin = c = calloc(1, sizeof *c);
-        c->k = pp->k, c->k.prog = t;
+        c = calloc(1, sizeof *c);
+        c->k = pp->k, c->k.prog = t, c->twin = pp->twin;
+        pp->twin = c;
         run_job(build_pipeline, c, &c->state);
     }
     return atomic_load(&c->state) == 1 ? c : NULL;
@@ -14799,8 +14855,101 @@ static bool slice_reg(const char *from, const char *to, int r, char *out, size_t
     return true;
 }
 
+// The mask's edges on paving (sun_flat_on). Against self-shadowing the game looks a surface up in the shadow map from a
+// little off it, along its normal - the G-buffer's, bent by the normal map: the sides of every joint between two stones look
+// from another place than the stones, and near a shadow's edge that is the other side of it. Lit and dark specks along the
+// joints, others in every frame while the player moves (one pixel of each four is read). The normal of the surface itself,
+// from the half-size depth beside the mask, in its place, on what faces up to 45 degrees off the sky: streets, floors, steps. (On
+// walls the game's lookup is the better one: the edge of a pilaster in the sun went dark.) And only within 60 degrees of the
+// G-buffer's (leaves and hair have made-up ones: as they were; so are the steepest pixels of a joint, a speck here and there).
+// It goes back into the G-buffer's own form, so that the game's lines after the read stay as they are. LARECOMP_SUN_FLAT=0: the
+// game's normals.
+// (by itself on 2.0.2 only: never checked on the older versions)
+static bool sun_flat_on(void) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_SUN_FLAT"); env = e ? atoi(e) != 0 : -1; }
+    return !g_game_is_la && (env >= 0 ? env : game_is_202());
+}
+static const char flat_glsl[] =
+    "\nvec4 flat_c; vec2 flat_x;\n"  // (the pixel's clip position; how far x and y go to the next one: taken before any discard)
+    "vec4 flat_m(int i) { return vec4(as_f(cb5[i][0]), as_f(cb5[i][1]), as_f(cb5[i][2]), as_f(cb5[i][3])); }\n"  // (clip -> world)
+    "vec3 flat_(vec3 was) {\n"
+    "  ivec2 ip = ivec2(gl_FragCoord.xy), end = ivec2(floor(vec2(textureSize(t0, 0)) * rscale[1].zw + 0.5f)) - 1;\n"
+    "  float d = texelFetch(t0, ip, 0).r;\n"
+    "  float l = d - texelFetch(t0, max(ip - ivec2(1, 0), ivec2(0)), 0).r, r = texelFetch(t0, min(ip + ivec2(1, 0), end), 0).r - d;\n"
+    "  float u = d - texelFetch(t0, max(ip - ivec2(0, 1), ivec2(0)), 0).r, v = texelFetch(t0, min(ip + ivec2(0, 1), end), 0).r - d;\n"
+    "  bvec2 last = greaterThan(abs(flat_c.xy + flat_x), vec2(1.0f));\n"  // (the next pixel is outside the picture: handheld it ends before the image does)
+    "  if (ip.x == 0) l = r; if (ip.x >= end.x || last.x) r = l; if (ip.y == 0) u = v; if (ip.y >= end.y || last.y) v = u;\n"  // (the picture's border)
+    "  vec4 p = flat_c.x * flat_m(12) + flat_c.y * flat_m(13) + d * flat_m(14) + flat_m(15), z = flat_m(14);\n"
+    "  p.xyz /= p.w;\n"
+    "  vec4 h = flat_x.x * flat_m(12), k = flat_x.y * flat_m(13);\n"
+    "  vec3 zp = z.xyz - p.xyz * z.w, hp = h.xyz - p.xyz * h.w, kp = k.xyz - p.xyz * k.w;\n"
+    "  vec3 a[2] = vec3[2](normalize(hp + l * zp), normalize(hp + r * zp)), b[2] = vec3[2](normalize(kp + u * zp), normalize(kp + v * zp));\n"  // (the ways to the next pixels)
+    "  uvec3 q = uvec3(was * 255.0f + 0.5f);\n"  // (two numbers of 12 bits: the octahedron's)
+    "  vec2 e = vec2(float(q.r * 16u + (q.g >> 4)), float((q.g & 15u) * 256u + q.b)) / 4095.0f * 2.0f - 1.0f;\n"
+    "  vec3 o = vec3(e, 1.0f - abs(e.x) - abs(e.y));\n"
+    "  if (o.z < 0.0f) o.xy = (1.0f - abs(e.yx)) * vec2(e.x >= 0.0f ? 1.0f : -1.0f, e.y >= 0.0f ? 1.0f : -1.0f);\n"
+    "  o = normalize(o);\n"
+    // (four pairs of ways: along a step or a wall's foot some of them join two surfaces. The one nearest the G-buffer's)
+    "  vec3 n = vec3(0.0f);\n"
+    "  float c = 0.0f;\n"
+    "  for (int i = 0; i < 4; i++) {\n"
+    "    vec3 t = cross(a[i & 1], b[i >> 1]);\n"
+    "    float f = dot(t, o) / length(t);\n"
+    "    if (abs(f) > abs(c)) c = f, n = t;\n"
+    "  }\n"
+    "  if (!(abs(c) > 0.5f) || n.y * sign(c) < 0.7f * length(n)) return was;\n"  // (y: up)
+    "  n *= sign(c) / (abs(n.x) + abs(n.y) + abs(n.z));\n"
+    "  e = n.z < 0.0f ? (1.0f - abs(n.yx)) * vec2(n.x >= 0.0f ? 1.0f : -1.0f, n.y >= 0.0f ? 1.0f : -1.0f) : n.xy;\n"
+    "  uvec2 w = uvec2((clamp(e, -1.0f, 1.0f) * 0.5f + 0.5f) * 4095.0f + 0.5f);\n"
+    "  return vec3(uvec3(w.x >> 4, (w.x & 15u) << 4 | w.y >> 8, w.y & 255u)) / 255.0f;\n"
+    "}\n";
+// (into any of the mask's variants, known by their reads, the camera and the cascades; false: not one)
+static bool flat_patch(char **src) {
+    char *s = *src, *g = strstr(s, "{ vec4 t = texelFetch(t1, ivec2("), *map = strstr(s, "{ vec4 t = texture(t"), *ge = g ? strchr(g, '\n') : NULL;
+    if (!ge || !strstr(s, "sampler2DArray t") || !strstr(s, "uniform sampler2D t0;") || !strstr(s, "in vec4 v0;") || !strstr(s, "uvec4 cb5[32]") ||
+        !strstr(s, "uvec4 cb6[") || !strstr(s, "{ vec4 t = texture(t0,") ||  // (the cascades; the depth read at the pixel: not a light's volume)
+        !strstr(s, "cb5[12][3]") || !strstr(s, "cb5[15][3]") || !map || !strstr(s, "\nvoid main() {\n")) return false;
+    s = splice(s, ge, 0, " t.rgb = flat_(t.rgb);");
+    char *m = strstr(s, "\nvoid main() {\n");
+    s = splice(s, m + 15, 0, "  flat_c = v0 / v0.w; flat_x = vec2(dFdx(flat_c.x), dFdy(flat_c.y));\n");
+    *src = splice(s, strstr(s, "\nvoid main() {\n"), 0, flat_glsl);
+    return true;
+}
+static Prog *flat_twin(Prog *pr) {
+    if (pr->flat_none) return NULL;
+    Prog *t = pr->flat;
+    if (!t) {
+        char *m = pr->fi->msl && pr->fi->ntex < 60 ? strdup(pr->fi->msl) : NULL;
+        if (!m || !flat_patch(&m)) { free(m); pr->flat_none = true; return NULL; }
+        LOG("[sun] shadow mask fs %016llx: the surface's own normals\n", (unsigned long long)g_cur_fs_hash);
+        void *soft_one = pr->twin;  // (twin_make puts its own there)
+        t = twin_make(pr, TWIN_FLAT, m);
+        pr->flat = t, pr->twin = soft_one;
+    }
+    return atomic_load(&t->state) == 1 ? t : NULL;
+}
+
+// The mask has a quarter of the scene's pixels, and with upscaling the scene is drawn small itself: seen from the side, a
+// pixel far away on the ground covers more of it than the shadow of a wire is wide. The taps stayed within the wire's
+// width, and the line broke up into spots that crawled along it with every step. So the circle also covers what the pixel
+// does (soft_px_: its two sides on the surface, in the shadow map), the two added up as an ellipse.
+static const char soft_px_glsl[] =
+    "vec4 soft_m(int i) { return vec4(as_f(cb5[i][0]), as_f(cb5[i][1]), as_f(cb5[i][2]), as_f(cb5[i][3])); }\n"  // (clip -> world)
+    "mat2 soft_px_(vec3 n, vec3 ax, vec3 ay, float widest) {\n"
+    "  vec4 z = soft_m(14), p = soft_at.x * soft_m(12) + soft_at.y * soft_m(13) + texelFetch(t0, ivec2(gl_FragCoord.xy), 0).r * z + soft_m(15);\n"
+    "  p.xyz /= p.w;\n"
+    "  vec4 h = soft_px.x * soft_m(12), k = soft_px.y * soft_m(13);\n"
+    "  vec3 zp = z.xyz - p.xyz * z.w, hp = h.xyz - p.xyz * h.w, kp = k.xyz - p.xyz * k.w;\n"
+    "  float a = dot(n, zp), g = 0.06f * length(n) * length(zp);\n"  // (seen at 3.4 degrees or less: as if at that)
+    "  a = a < 0.0f ? min(a, -g) : max(a, g);\n"
+    "  hp = (hp - dot(n, hp) / a * zp) / p.w, kp = (kp - dot(n, kp) / a * zp) / p.w;\n"
+    "  mat2 m = mat2(dot(ax, hp), -dot(ay, hp), dot(ax, kp), -dot(ay, kp)) * 0.5f;\n"
+    "  return m * min(1.0f, widest / max(length(m[0]) + length(m[1]), 1e-9f));\n"
+    "}\n";
 static const char soft_glsl[] =
     "vec4 soft_rot; vec2 soft_c, soft_slope; vec3 soft_n;\n"  // (the turned and scaled circle; its centre; the surface's slope, depth per uv)
+    "vec4 soft_at; vec2 soft_px;\n"  // (the pixel's clip position; how far x and y go to the next one)
     "vec2 soft_p(int i) { return vec2(as_f(cb1[(i * 2 + 1) >> 2][(i * 2 + 1) & 3]), as_f(cb1[(i * 2 + 2) >> 2][(i * 2 + 2) & 3])); }\n"
     // a tap's depth as if the surface were flat towards the sun (nothing drawn there: stays 0, lit)
     "uint soft_d(uint t, vec2 uv) { float d = as_f(t); return d > 0.0f ? as_u(max(d - dot(uv - soft_c, soft_slope), 1e-6f)) : t; }\n"
@@ -14828,7 +14977,12 @@ static const char soft_glsl[] =
     "    if (up > 0.05f + 0.5f * length(o) / um) { sum += up; hits += 1.0f; }\n"
     "  }\n"
     "  float r = hits > 0.0f ? clamp(sum / hits * k.x * um, least, widest) : least;\n"
-    "  soft_rot = t * r / max(rad.xyxy, vec2(1e-9f).xyxy).xxyy;\n"
+    // (the sun almost along the surface: soft_slope ends at 3, and a wide circle would find the surface itself)
+    "  float low = max(abs(q.x), abs(q.y)) / max(abs(q.z), 1e-6f);\n"
+    "  mat2 f = SOFT_PX(n, ax, ay, min(k.y * um, 0.015f)) * k.w * clamp(4.0f - low, 0.0f, 1.0f);\n"
+    "  vec3 s = vec3(r * r + f[0].x * f[0].x + f[1].x * f[1].x, f[0].x * f[0].y + f[1].x * f[1].y, r * r + f[0].y * f[0].y + f[1].y * f[1].y);\n"
+    "  float su = sqrt(s.x), sv = s.y / su;\n"
+    "  soft_rot = vec4(su * t.xy, sv * t.xy + sqrt(max(s.z - sv * sv, 0.0f)) * t.zw) / max(rad.xxyy, vec4(1e-9f));\n"
     "}\n";
 
 static bool sun_patch(char **src) {
@@ -14914,14 +15068,20 @@ static Prog *sun_twin(Prog *pr) {
         const char *src = pr->fi->msl;
         if (!src || !strstr(src, "sampler2DArray t") || !strstr(src, "uvec4 cb6[") || !strstr(src, "uvec4 cb1[")) { pr->twin_none = true; return NULL; }
         char *m = pr->fi->ntex < 60 ? strdup(src) : NULL;
+        if (m && sun_flat_on()) flat_patch(&m);  // (first: the soft shadows' slope is of the same normal as the lookup's offset)
         bool ok = m && strstr(m, "\nvoid main") && sun_patch(&m);
         LOG("[soft] sun shadow mask fs %016llx: %s\n", (unsigned long long)g_cur_fs_hash, ok ? "soft shadows" : "not the filter it expects, no soft shadows with it");
         sun_known = ok ? 1 : sun_known ? sun_known : -1;
         if (!ok) { free(m); pr->twin_none = true; return NULL; }
-        char decl[80];
+        char decl[120];
         int tm = atoi(strstr(strstr(m, "soft_("), "{ vec4 t = texture(t") + 20);  // (the cascades: the first read after soft_)
-        snprintf(decl, sizeof decl, "\n#define SOFT_ROW %d\n#define SOFT_MAP t%d\n", 1 + pr->fi->ntex, tm);
+        // (the camera and the depth, as in flat_patch: the ground a pixel covers)
+        const bool px = strstr(m, "uniform sampler2D t0;") && strstr(m, "in vec4 v0;") && strstr(m, "uvec4 cb5[32]") && strstr(m, "{ vec4 t = texture(t0,") &&
+                        strstr(m, "cb5[12][3]") && strstr(m, "cb5[15][3]") && strstr(m, "\nvoid main() {\n");
+        snprintf(decl, sizeof decl, "\n#define SOFT_ROW %d\n#define SOFT_MAP t%d\n#define SOFT_PX(n, x, y, w) %s\n", 1 + pr->fi->ntex, tm, px ? "soft_px_(n, x, y, w)" : "mat2(0.0f)");
+        if (px) m = splice(m, strstr(m, "\nvoid main() {\n") + 15, 0, "  soft_at = v0 / v0.w; soft_px = vec2(dFdx(soft_at.x), dFdy(soft_at.y));\n");
         m = splice(m, strstr(m, "\nvoid main"), 0, soft_glsl);
+        if (px) m = splice(m, strstr(m, "void soft_("), 0, soft_px_glsl);
         m = splice(m, strstr(m, "vec4 soft_rot;"), 0, decl);
         t = twin_make(pr, TWIN_SUN, m);
     }
@@ -14929,7 +15089,7 @@ static Prog *sun_twin(Prog *pr) {
 }
 
 // F1 > Soft shadows. LARECOMP_SOFT=<0/1> overrides it, _SUN (metres of blur a metre behind the edge: 0.02; the real sun's
-// is 0.005), _MAX (the widest, metres: 0.8), _BLUR=0 (the noise left in)
+// is 0.005), _MAX (the widest, metres: 0.8), _BLUR=0 (the noise left in), _PIXEL (how much of the ground a pixel covers its taps do: 1; 0: none)
 static struct { NvnTexture *mask, *of; VkImageView depth; float fx, fy; } soft;  // (of: the depth's texture)
 static bool soft_on(void) {
     static int env = -2;  // (read once: asked on every draw)
@@ -14940,13 +15100,15 @@ int vk_soft_known(void) { return sun_known; }  // (F1)
 
 // The draw that fills the sun shadow mask, with its twin ready: the twin's program, or NULL
 static Prog *sun_draw(Prog *pr) {
-    if (!soft_on() || !st.rt.ncolor || !st.rt.color[0] || st.rt.color[0]->format != 0x01 || pr->twin_none || !pr->fi || !light_alt()) return NULL;
+    const bool soft_now = soft_on() && !pr->twin_none, flat_now = sun_flat_on() && !pr->flat_none;
+    if (!(soft_now || flat_now) || !st.rt.ncolor || !st.rt.color[0] || st.rt.color[0]->format != 0x01 || !pr->fi || !light_alt()) return NULL;
     for (int i = 1; i < st.rt.ncolor; i++) if (st.rt.color[i]) return NULL;  // (the game sets all eight, the rest empty)
-    Prog *t = sun_twin(pr);
-    if (!t) return NULL;
+    Prog *t = soft_now ? sun_twin(pr) : NULL;
+    if (!t) return flat_now ? flat_twin(pr) : NULL;
     soft_row[0] = gtao_env("LARECOMP_SOFT_SUN", 0.02f), soft_row[1] = gtao_env("LARECOMP_SOFT_MAX", 0.8f);
     float rays;
     ray_budget(1, 1, &rays, &soft_row[2]);
+    soft_row[3] = gtao_env("LARECOMP_SOFT_PIXEL", game_is_202());  // (never tried on the older versions)
     return t;
 }
 // (drawn: its noise is taken out when the pass ends)
@@ -15062,11 +15224,26 @@ static Prog *sky_draw(Prog *pr) {
     return t->twin_kind == TWIN_SKY && atomic_load(&t->state) == 1 && light_alt() ? t : NULL;
 }
 
+// The sun shadow mask of the lighting pr (lit_twin found which texture): one drawn for this scene, half its depth's size;
+// NULL: a stand-in, where the scene has no sun shadows
+static NvnTexEntry *sun_mask(Prog *pr) {
+    NvnTexEntry *de = gtao_tex_entry(pr->fi, 1), *me = gtao_tex_entry(pr->fi, pr->contact_mask);
+    return de && me && me->tex->format == 0x01 && me->tex->backend && ((TexBackend *)me->tex->backend)->scalable &&
+           me->tex->width * 2 == de->tex->width && me->tex->height * 2 == de->tex->height ? me : NULL;
+}
+
 // Before a lighting draw, after the passes: what its twin reads (lit_view, lit_row). false: nothing of ours for it
 static bool lit_inputs(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     memset(lit_view, 0, sizeof lit_view), memset(lit_row, 0, sizeof lit_row);
     lit_view[0] = contact_view, lit_row[0][0] = contact_view != VK_NULL_HANDLE;
+    if (sun_edges_on() && light_alt() && lit_twin(pr)) lit_row[0][1] = sun_mask(pr) ? (float)sun_edges_on() : 0;
+    if (lit_row[0][1] > 0) {
+        const NvnTexture *d = gtao_tex_entry(pr->fi, 1)->tex;
+        const float *vp = st.viewport[0];
+        lit_row[0][2] = vp[0] >= 0 && vp[2] > 0 ? fminf(1, (vp[0] + vp[2]) / (float)d->width) : 1;
+        lit_row[0][3] = vp[1] >= 0 && vp[3] > 0 ? fminf(1, (vp[1] + vp[3]) / (float)d->height) : 1;
+    }
     // the ambient occlusion and the reflections are of the frame's main view: not for another scene's lighting (its own depth or camera)
     static int occ = -1;  // (LARECOMP_REFL_OCC=0: the reflections as without occlusion)
     if (occ < 0) occ = !getenv("LARECOMP_REFL_OCC") || atoi(getenv("LARECOMP_REFL_OCC")) != 0;
@@ -15081,7 +15258,7 @@ static bool lit_inputs(Prog *pr) {
         a[0] = gtao.pc[24], a[1] = gtao.pc[25], a[2] = gtao.pc[21], a[3] = gtao.wide && gtao.albedo && pr->refl_albedo ? 2 : 1;
         memcpy(lit_row[3], gtao.texel, sizeof gtao.texel);
     }
-    return lit_view[0] || lit_view[3];
+    return lit_view[0] || lit_view[3] || lit_row[0][1] > 0;
 }
 
 // The inverse of a 4x4 matrix (Gauss-Jordan, in double: the world is kilometres wide); false: it has none
@@ -15124,9 +15301,8 @@ static void contact_before_lighting(Prog *pr) {
     memcpy(key, k, sizeof key), done = frame + 1;
     contact_view = VK_NULL_HANDLE;
     if (!ok || !lit_twin(pr)) return;
-    // the mask: one drawn for this scene (half the depth's size), not a stand-in where the scene has no sun shadows
-    NvnTexEntry *me = gtao_tex_entry(pr->fi, pr->contact_mask);
-    if (!me || me->tex->format != 0x01 || !me->tex->backend || !((TexBackend *)me->tex->backend)->scalable || me->tex->width * 2 != de->tex->width || me->tex->height * 2 != de->tex->height) return;
+    NvnTexEntry *me = sun_mask(pr);
+    if (!me) return;
     const float *l = k + 16, *col = (const float *)(uintptr_t)sun->addr + 4;
     float len = sqrtf(l[0] * l[0] + l[1] * l[1] + l[2] * l[2]), lum = 0;
     for (int i = 0; i < 6; i++) for (int c = 0; c < 3; c++) lum = fmaxf(lum, col[i * 4 + c]);  // (one colour a kind of material)

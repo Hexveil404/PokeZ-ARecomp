@@ -68,6 +68,9 @@ typedef struct {
     bool reset;
 } VkFgMotion;
 void vk_fg_motion(const VkFgMotion *m);
+// (exec.c) A pane of the HUD, drawn into the shown image in this frame: what it is (the same in every frame), where, in pixels, and
+// whether the game shows only that part of it (its scissor)
+void vk_fg_hud_pane(uint64_t frame, uint64_t what, const float at[4], bool cut);
 VkCommandBuffer vk_fg_cmd(void);    // (exec.c) a secondary command buffer for the engine, begun
 double vk_fg_gpu_ms(void);          // GPU time a frame of the game's takes with it, for all its made frames
 bool vk_fg_gpu_ok(void);            // the GPU can write the formats it needs

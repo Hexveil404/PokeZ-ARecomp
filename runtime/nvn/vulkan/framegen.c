@@ -89,6 +89,98 @@ bool vk_fg_gpu_ok(void) {
     return ok;
 }
 
+// ---- the HUD's panes that move. The new picture's HUD is laid over the made frames as it is, so a speech bubble or a name over
+// somebody's head stood still in every made frame while the world moved on behind it: it shook. The game's layouts are drawn pane
+// by pane, each with its place (exec.c vk_fg_hud_pane): a pane that is there in both frames, as large and somewhere else, is
+// put where it was in between. Only one that already moved much like that the frame before: a menu's highlight jumps from one
+// row to the next. LARECOMP_FG_HUD_MOVE=0: off, 2: logged
+enum { HUD_PANES = 256, HUD_RECTS = 7 };  // (as many as fit into the 128 bytes of push constants any device has)
+typedef struct { int32_t a[4]; uint32_t r[HUD_RECTS][4]; } HudPush;  // (r: x0 | y0 << 16, x1 | y1 << 16, the way back, x | y << 16, 1 moves / 2 stays)
+typedef struct { uint64_t what; float at[4], d[2]; bool cut, had; } HudPane;  // (d: from the last frame, where it had one)
+typedef struct { float at[4], d[2]; } HudMove;
+static struct { HudPane p[2][HUD_PANES]; int n[2], cur; uint64_t frame[2]; HudMove move[HUD_RECTS]; int moves; float stay[HUD_RECTS][4]; int stays; } hud;
+void vk_fg_hud_pane(uint64_t frame, uint64_t what, const float at[4], bool cut) {
+    if (hud.frame[hud.cur] != frame) hud.cur ^= 1, hud.frame[hud.cur] = frame, hud.n[hud.cur] = 0;
+    if (hud.n[hud.cur] == HUD_PANES || !(at[2] > at[0] && at[3] > at[1])) return;
+    HudPane *p = &hud.p[hud.cur][hud.n[hud.cur]++];
+    *p = (HudPane){.what = what, .at = {at[0], at[1], at[2], at[3]}, .cut = cut};
+}
+static bool overlap(const float a[4], const float b[4], float by) { return a[0] - by < b[2] && b[0] - by < a[2] && a[1] - by < b[3] && b[1] - by < a[3]; }
+static bool holds(const float a[4], const float b[4]) { return a[0] <= b[0] && a[1] <= b[1] && a[2] >= b[2] && a[3] >= b[3]; }
+static float apart(const HudPane *a, const HudPane *b) { return fabsf(a->at[0] - b->at[0]) + fabsf(a->at[1] - b->at[1]); }
+// Where pane c was in the last frame: the nearest of its kind that is as large; NULL also where two could be it (a list's
+// rows, all alike, that scroll by half a row)
+static const HudPane *hud_was(const HudPane *c, const HudPane *l, int nl, float px) {
+    const HudPane *at = NULL, *next = NULL;
+    for (int k = 0; k < nl; k++) {
+        const HudPane *o = &l[k];
+        if (o->cut || o->what != c->what || fabsf((c->at[2] - c->at[0]) - (o->at[2] - o->at[0])) > px ||
+            fabsf((c->at[3] - c->at[1]) - (o->at[3] - o->at[1])) > px) continue;
+        if (!at || apart(c, o) < apart(c, at)) next = at, at = o;
+        else if (!next || apart(c, o) < apart(c, next)) next = o;
+    }
+    return at && next && apart(c, next) < 2 * apart(c, at) && apart(at, next) > 8 * px ? NULL : at;
+}
+// What moved from the last frame to this one, in a picture of w x h: panes that moved alike and touch are one (a bubble, its
+// tail, its picture)
+static void hud_find(uint64_t frame, bool usable, uint32_t w, uint32_t h) {
+    static int on = -1;
+    if (on < 0) on = ENV("LARECOMP_FG_HUD_MOVE") ? atoi(ENV("LARECOMP_FG_HUD_MOVE")) : 1;
+    hud.moves = hud.stays = 0;
+    if (!on || hud.frame[hud.cur] != frame || hud.frame[hud.cur ^ 1] + 1 != frame) return;
+    HudPane *c = hud.p[hud.cur];
+    const HudPane *l = hud.p[hud.cur ^ 1];
+    const int nc = hud.n[hud.cur], nl = hud.n[hud.cur ^ 1];
+    const float px = fmaxf(1, (float)h / 1080), third = (float)w * (float)h / 3;
+    static bool stays[HUD_PANES];
+    for (int i = 0; i < nc; i++) {
+        // (cut off at a window of its own, as the map in the corner: that window stays where it is)
+        stays[i] = c[i].cut;
+        const HudPane *was = c[i].cut ? NULL : hud_was(&c[i], l, nl, px);
+        if (!was) continue;
+        const float *a = c[i].at, dx = a[0] - was->at[0], dy = a[1] - was->at[1];
+        c[i].had = true, c[i].d[0] = dx, c[i].d[1] = dy;
+        if (fabsf(dx) < 0.75f * px && fabsf(dy) < 0.75f * px) { stays[i] = true; continue; }
+        if (!usable || !was->had || hypotf(dx, dy) > 200 * px || hypotf(dx - was->d[0], dy - was->d[1]) > 0.5f * hypotf(dx, dy) + 2 * px) continue;
+        if ((a[2] - a[0]) * (a[3] - a[1]) > third) continue;  // (a whole menu that slides in, or something masked)
+        int m = -1;
+        for (int k = 0; k < hud.moves; k++)
+            if (fabsf(hud.move[k].d[0] - dx) < px && fabsf(hud.move[k].d[1] - dy) < px && overlap(hud.move[k].at, a, 4 * px)) { m = k; break; }
+        if (m >= 0) {
+            float *u = hud.move[m].at;
+            u[0] = fminf(u[0], a[0]), u[1] = fminf(u[1], a[1]), u[2] = fmaxf(u[2], a[2]), u[3] = fmaxf(u[3], a[3]);
+        } else if (a[2] - a[0] >= 4 * px && a[3] - a[1] >= 4 * px && hud.moves < HUD_RECTS) {
+            HudMove *n = &hud.move[hud.moves++];
+            memcpy(n->at, a, sizeof n->at), n->d[0] = dx, n->d[1] = dy;
+        }
+    }
+    // (what stands still and is in the way stays whole: the map in the corner with a name passing behind it. Not what a
+    // moving one lies on altogether)
+    for (int i = 0; i < nc && hud.moves && hud.moves + hud.stays < HUD_RECTS; i++) {
+        bool in_way = false, under = false;
+        for (int k = 0; k < hud.moves && stays[i]; k++) {
+            const HudMove *m = &hud.move[k];
+            if (holds(c[i].at, m->at)) under = true;
+            else if (!holds(m->at, c[i].at) && overlap(m->at, c[i].at, fmaxf(fabsf(m->d[0]), fabsf(m->d[1])))) in_way = true;
+        }
+        if (in_way && !under) memcpy(hud.stay[hud.stays++], c[i].at, sizeof hud.stay[0]);
+    }
+    if (on > 1 && hud.moves) {
+        LOG("[framegen] frame %llu: %d panes, %d that move, %d in their way:", (unsigned long long)frame, nc, hud.moves, hud.stays);
+        for (int k = 0; k < hud.moves; k++) LOG(" (%.1f %.1f %.1f %.1f by %.2f %.2f)", hud.move[k].at[0], hud.move[k].at[1], hud.move[k].at[2], hud.move[k].at[3], hud.move[k].d[0], hud.move[k].d[1]);
+        LOG("\n");
+    }
+}
+static uint32_t two(float x, float y) { return (uint32_t)(uint16_t)(int16_t)lroundf(x) | (uint32_t)(uint16_t)(int16_t)lroundf(y) << 16; }
+static void hud_rect(uint32_t r[4], const float at[4], float by) {  // (by: a pixel more for smoothed edges)
+    r[0] = two(fmaxf(at[0] - by, 0), fmaxf(at[1] - by, 0)), r[1] = two(fminf(at[2] + by, 32000), fminf(at[3] + by, 32000));
+}
+static void hud_moves(HudPush *p, float t) {  // t: when the made frame is, from the last picture (0) to the new one (1)
+    int n = 0;
+    for (int k = 0; k < hud.moves; k++, n++) hud_rect(p->r[n], hud.move[k].at, 1), p->r[n][2] = two(hud.move[k].d[0] * (1 - t), hud.move[k].d[1] * (1 - t)), p->r[n][3] = 1;
+    for (int k = 0; k < hud.stays; k++, n++) hud_rect(p->r[n], hud.stay[k], 0), p->r[n][3] = 2;
+}
+
 static bool init(void) {
     if (F.tried) return F.ok;
     F.tried = true;
@@ -98,7 +190,7 @@ static bool init(void) {
                                               VK_SHADER_STAGE_COMPUTE_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = N_IN + 1, .pBindings = b};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &di, NULL, &F.dsl));
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof(HudPush)};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &F.dsl,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &li, NULL, &F.layout));
@@ -202,7 +294,7 @@ static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[N_IN], Te
     rec_UpdateDescriptorSets(N_IN + 1, w);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.pipe[p]);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 1, &set, 0, NULL);
-    rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
+    rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p == P_HUD ? sizeof(HudPush) : 16, pc);
     rec_CmdDispatch(cb, (out->width + 7) / 8, (out->height + 7) / 8, 1);
     vk_full_barrier(cb);
 }
@@ -428,6 +520,7 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
     gpu_time_begin(cb);
     int count = 0;
     last.bare = false;
+    hud_find(frame, usable && scene, b->width, b->height);
     if (usable || vk_fg_dlss(n)) {
         FgJob j = {frame, usable ? ls : NULL, scene ? scene : b, test == 3 && scene ? b : NULL, b->width, b->height, n - 1, {0}};
         bool ok = true;
@@ -440,13 +533,14 @@ int vk_fg_make(NvnTexture *t, uint64_t frame, int n, TexBackend *made[FG_MAX - 1
                 made[k] = &F.gen[k];
                 if (scene && !(test == 3 && !other && now_is == FG_ENGINE_DLSS)) {
                     // (into the same picture: only the HUD's pixels are written, a few percent of 8 million at 4K)
-                    const int pc[4] = {0, 1, (int)j.w, (int)j.h};
+                    HudPush pc = {.a = {0, 1, (int)j.w, (int)j.h}};
+                    hud_moves(&pc, (float)(k + 1) / (float)n);
                     if (g_vk.hdr) {
                         vk_gpuprof_mark(cb, "frame generation: the made picture kept without the HUD");
                         last.bare = keep(cb, &F.gen[k], &F.bare[k]) && (!k || last.bare);
                         vk_full_barrier(cb);
                     }
-                    pass(cb, P_HUD, (TexBackend *[N_IN]){b, scene, lp, ls}, &F.gen[k], pc);
+                    pass(cb, P_HUD, (TexBackend *[N_IN]){b, scene, lp, ls}, &F.gen[k], &pc);
                 }
                 // (vk_present_draw: the part of the image that is drawn, as the game's)
                 made[k]->scalable = b->scalable, made[k]->sx = b->sx, made[k]->sy = b->sy, made[k]->ax = b->ax, made[k]->ay = b->ay;

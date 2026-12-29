@@ -538,6 +538,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     b->format = vf;
     b->width = tw; b->height = th; b->depth = depth; b->layers = layers; b->levels = levels; b->samples = samples;
     b->aspect = depthfmt ? aspect_of(t->format) : VK_IMAGE_ASPECT_COLOR_BIT;
+    nvn_slots_changed();
     b->base_type = type == VK_IMAGE_TYPE_1D ? (layers > 1 ? VK_IMAGE_VIEW_TYPE_1D_ARRAY : VK_IMAGE_VIEW_TYPE_1D)
                  : type == VK_IMAGE_TYPE_3D ? VK_IMAGE_VIEW_TYPE_3D
                  : t->target == 8 ? VK_IMAGE_VIEW_TYPE_CUBE : t->target == 9 ? VK_IMAGE_VIEW_TYPE_CUBE_ARRAY
@@ -663,6 +664,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
     b->shadow_k = tex_shadow_scale(t), b->shadow_of = g_shadow_res;
     create_image(t, b);
     t->backend = b;
+    nvn_slots_changed();
     live_add(t, b);
     return b;
 }
@@ -702,6 +704,7 @@ void backend_texture_destroyed(NvnTexture *t) {
         free(b);
     }
     t->backend = NULL;
+    nvn_slots_changed();
 }
 
 // Reboot (device.c backend_reset; GPU idle): every game texture and its views go. A backend whose texture no longer
@@ -983,6 +986,7 @@ static bool hd_apply(NvnTexture *t, TexBackend *b, uint64_t h, const HdData *d) 
     b->image = img, b->mem = mem, b->format = vf;
     b->width = w, b->height = hh, b->depth = 1, b->layers = 1, b->levels = levels, b->samples = 1;
     b->aspect = VK_IMAGE_ASPECT_COLOR_BIT, b->base_type = VK_IMAGE_VIEW_TYPE_2D, b->astc_bw = b->astc_bh = 0;
+    nvn_slots_changed();
     b->hd = true, b->sx = (float)w / (float)t->width, b->sy = (float)hh / (float)t->height;
     VkCommandBuffer cb = vk_upload_cmd();
     vk_image_init_layout(cb, img, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -1392,6 +1396,7 @@ static void lm_smooth(NvnTexture *t, TexBackend *b, uint64_t h) {
     vk_views_forget(&nb);  // (the pass's view of the new image: b makes its own)
     destroy_image(b);      // (the game's image: freed once the GPU is done with it, the pass above included)
     b->image = nb.image, b->mem = nb.mem, b->format = vf, b->levels = levels, b->astc_bw = b->astc_bh = 0;
+    nvn_slots_changed();
     b->hd = true, b->sx = 1.0f, b->sy = 1.0f;
     static int n;
     if (n++ < 20) LOG("[tex] lightmap %016llx smoothed (%ux%u)\n", (unsigned long long)h, w, hh);

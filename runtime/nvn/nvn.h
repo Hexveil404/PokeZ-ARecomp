@@ -69,6 +69,10 @@ typedef struct {
     bool has_view;
     uint32_t dead_format;  // the texture registered here was finalized (NVN format + 1; 0 = no): tex is NULL
 } NvnTexEntry;
+// Raised after a change to anything the kind of a texture pool slot comes from (vulkan/exec.c slot_kind): an entry of a
+// pool, a texture's backend, its image's format. (An NvnTexture's own format and mode never change once it exists.)
+extern uint32_t nvn_slot_gen;
+static inline void nvn_slots_changed(void) { __atomic_fetch_add(&nvn_slot_gen, 1, __ATOMIC_RELEASE); }
 
 // A draw named a texture pool slot whose texture was finalized (runtime/nvn/objects.c): logged, a few times
 void nvn_dead_slot_sampled(const NvnTexEntry *e, uint32_t slot);

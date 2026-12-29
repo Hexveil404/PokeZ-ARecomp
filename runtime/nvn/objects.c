@@ -760,6 +760,8 @@ NvnDescPool *g_texture_pools[64], *g_sampler_pools[64];
 static pthread_mutex_t g_pool_lock = PTHREAD_MUTEX_INITIALIZER;
 RT_ON_RESET(desc_pools_reset) { memset(g_texture_pools, 0, sizeof g_texture_pools); memset(g_sampler_pools, 0, sizeof g_sampler_pools); }
 
+uint32_t nvn_slot_gen = 1;  // (nvn.h)
+
 static NvnDescPool *desc_pool_init(uint64_t guest, uint64_t pool, uint64_t off, int count, size_t entry, NvnDescPool **reg) {
     NvnDescPool *d = calloc(1, sizeof *d);
     d->addr = HOST(NvnPool, pool)->storage + off;
@@ -772,6 +774,7 @@ static NvnDescPool *desc_pool_init(uint64_t guest, uint64_t pool, uint64_t off, 
     pthread_mutex_lock(&g_pool_lock);  // (pool_entries_forget walks the registry)
     for (int i = 0; i < 64; i++) if (!reg[i]) { reg[i] = d; break; }
     pthread_mutex_unlock(&g_pool_lock);
+    nvn_slots_changed();  // (a new pool may take a freed one's address)
     return d;
 }
 
@@ -802,6 +805,7 @@ static void pool_reg_apply(const PoolReg *r) {  // (g_pool_lock held)
     e->dead_format = 0;
     e->has_view = r->has_view;
     if (r->has_view) e->view = r->view;
+    nvn_slots_changed();
 }
 // rqueue.c enqueue: the registrations made so far, as one item ahead of the one being queued (NULL: none)
 void *nvn_pool_regs_take(void) {
@@ -874,6 +878,7 @@ static void pool_entries_forget(NvnTexture *t) {
                 n++;
             }
     }
+    if (n) nvn_slots_changed();
     pthread_mutex_unlock(&g_pool_lock);
     static int nlog;
     if (n && nlog++ < 8)

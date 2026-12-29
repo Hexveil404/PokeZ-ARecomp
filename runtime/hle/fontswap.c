@@ -147,12 +147,15 @@ static void forget_engine(uint64_t engine) {
     g_nfonts = k;
     pthread_mutex_unlock(&g_lock);
 }
+void textsharp_engine_gone(uint64_t engine);  // (textsharp.c: its cache's sharp letters)
 HLE_FUNC(SYM_INIT, fontswap_init) {
     forget_engine(c->x[0]);
+    textsharp_engine_gone(c->x[0]);
     CALL(SYM_INIT);
 }
 HLE_FUNC(SYM_FINI, fontswap_fini) {
     forget_engine(c->x[0]);
+    textsharp_engine_gone(c->x[0]);
     CALL(SYM_FINI);
 }
 

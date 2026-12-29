@@ -314,7 +314,7 @@ bool renderer_texture_presented(NvnTexture *t) {
 
 void renderer_texture_scale(NvnTexture *t, float *sx, float *sy) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
-    if (b && (b->scalable || b->hd || b->shadow_k > 1)) { *sx = b->sx; *sy = b->sy; }
+    if (b && (b->scalable || b->hd || b->shadow_k > 1 || b->text_k)) { *sx = b->sx; *sy = b->sy; }
     else { *sx = 1; *sy = 1; }
 }
 
@@ -394,6 +394,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         tw = (uint32_t)lroundf(tw * b->shadow_k); th = (uint32_t)lroundf(th * b->shadow_k);
         b->sx = b->sy = b->shadow_k;
     }
+    if (b->text_k) tw *= b->text_k, th *= b->text_k, b->sx = b->sy = b->text_k;  // (text_upload)
     VkImageType type = VK_IMAGE_TYPE_2D;
     uint32_t layers = 1, depth = 1;
     switch (t->target) {
@@ -405,7 +406,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     case 9: layers = t->depth ? t->depth : 6; break;
     default: break;
     }
-    uint32_t levels = t->levels ? t->levels : 1;
+    uint32_t levels = b->text_k ? 2 : t->levels ? t->levels : 1;
     {   // never more levels than the size allows (scaled targets, odd guest values)
         uint32_t m = 1, sz = tw > th ? tw : th;
         if (depth > sz) sz = depth;
@@ -500,6 +501,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         create_image(t, b);
         return;
     }
+    if (r != VK_SUCCESS && b->text_k) {  // (text_upload: the game's letters)
+        LOG("[text] no memory for a glyph cache of %ux%u (%d): the game's size\n", ci.extent.width, ci.extent.height, r);
+        b->text_k = 0;
+        create_image(t, b);
+        return;
+    }
     if (r != VK_SUCCESS) {
         // (the Vulkan side too: a driver can refuse a format / usage / tiling combination with "out of device memory",
         // issue #45 - a GTX 1060 failing a 1920x1080 image with plenty of memory free)
@@ -535,7 +542,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     // right edge, issue #205; every window resize reallocates these images). Copies into them write only the contents'
     // part, and with LARECOMP_NO_FRAME_CLEAR the per-frame clear is skipped. LARECOMP_NEW_TARGET_FILL=<r>,<g>,<b>,<a>
     // (test): that colour instead of zeros.
-    bool clear_color = !depthfmt && b->scalable && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    bool clear_color = !depthfmt && ((b->scalable && (ci.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) || b->text_k);
     if (depthfmt || clear_color) {
         VkCommandBuffer cb = vk_upload_cmd();
         VkImageSubresourceRange rg = {b->aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
@@ -1516,10 +1523,55 @@ void vk_tex_unpack_finish(void) {
 
 uint64_t prof_tex_checks, prof_tex_samples, prof_tex_full, prof_tex_full_bytes, prof_tex_dyn, prof_tex_watch_skips;
 uint64_t prof_tex_watch_written, prof_tex_watch_unknown, prof_tex_watch_gpu;  // (checks the page tracking couldn't skip: why)
+// A glyph cache's texture with its letters at k times the game's size (runtime/hle/textsharp.c): an image that much
+// larger, the parts that changed copied from there; the game's own bitmap memory isn't looked at. Its second level is
+// half that size, for text drawn small (names over people in the distance: half of the larger image's texels were
+// skipped there, and the letters would shimmer): vk_sampler_text.
+bool vk_sharp_text(void) { return true; }
+int textsharp_begin(uint64_t addr, uint32_t w, uint32_t h, void **cache);
+void textsharp_take(void *cache, bool all, void (*put)(void *, int, int, int, int, const uint8_t *, int), void *ctx);
+void textsharp_end(void);
+void textsharp_off(const char *why);
+static void text_put(void *ctx, int x, int y, int w, int h, const uint8_t *px, int row) {  // (all even)
+    TexBackend *b = ctx;
+    VkSpan s = vk_transient((uint64_t)w * (uint64_t)h * 5 / 4, 16);
+    uint8_t *o = s.ptr, *half = o + (size_t)w * (size_t)h;
+    for (int i = 0; i < h; i++) memcpy(o + (size_t)i * (size_t)w, px + (size_t)i * (size_t)row, (size_t)w);
+    for (int i = 0; i < h / 2; i++) {
+        const uint8_t *p = px + (size_t)(2 * i) * (size_t)row, *q = p + row;
+        uint8_t *d = half + (size_t)i * (size_t)(w / 2);
+        for (int j = 0; j < w / 2; j++) d[j] = (uint8_t)((p[2 * j] + p[2 * j + 1] + q[2 * j] + q[2 * j + 1] + 2) >> 2);
+    }
+    VkBufferImageCopy rg[2];
+    for (uint32_t lv = 0; lv < 2; lv++)
+        rg[lv] = (VkBufferImageCopy){.bufferOffset = s.off + (lv ? (uint64_t)w * (uint64_t)h : 0), .bufferRowLength = (uint32_t)w >> lv,
+                                     .bufferImageHeight = (uint32_t)h >> lv, .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, lv, 0, 1},
+                                     .imageOffset = {x >> lv, y >> lv, 0}, .imageExtent = {(uint32_t)w >> lv, (uint32_t)h >> lv, 1}};
+    rec_CmdCopyBufferToImage(vk_upload_cmd(), s.buf, b->image, VK_IMAGE_LAYOUT_GENERAL, 2, rg);
+}
+static bool text_upload(NvnTexture *t, TexBackend *b) {
+    if (!(t->flags & 0x10) || t->format != 1 || t->width < 256) return false;  // (linear, R8)
+    void *cache;
+    int k = textsharp_begin(t->addr, t->width, t->height, &cache);
+    bool fresh = b->text_k != k;
+    if (fresh) {
+        destroy_image(b);
+        b->text_k = (uint8_t)k;
+        create_image(t, b);
+        b->uploaded = false;  // (k 0: the game's bitmaps again, all of them)
+    }
+    if (!k) return false;
+    if (b->text_k) textsharp_take(cache, fresh, text_put, b);
+    else textsharp_off("no video memory");
+    textsharp_end();
+    return b->uploaded = b->text_k != 0;
+}
+
 static void upload_texture(NvnTexture *t, TexBackend *b) {
     if (!t->addr || t->target == 10) return;
     uint64_t frame = vk_frame_counter();
     if (b->uploaded && b->checked_frame == frame) return;
+    if (text_upload(t, b)) { b->checked_frame = frame; return; }
     // (a prefetched one: checked at its first use after that frame, not 1 frame in 8 - the game may have written its
     // data after registering it - and a change found then doesn't make it dynamic)
     if (b->uploaded && !b->dynamic && !b->prefetched && ((frame + ((uintptr_t)b >> 6)) & 7)) return;
@@ -1973,6 +2025,7 @@ VkImageView vk_view(NvnTexture *t, const NvnTextureView *v, bool has_view, bool 
     uint32_t nlv = v && (v->setmask & 1) && v->num_levels ? v->num_levels : b->levels - (lv0 < b->levels ? lv0 : 0);
     uint32_t ly0 = v && (v->setmask & 2) ? v->min_layer : 0;
     uint32_t nly = v && (v->setmask & 2) && v->num_layers ? v->num_layers : b->layers - (ly0 < b->layers ? ly0 : 0);
+    if (b->text_k) lv0 = 0, nlv = b->levels;  // (its second level isn't the game's: text_upload)
     if (lv0 >= b->levels) lv0 = b->levels - 1;
     if (lv0 + nlv > b->levels) nlv = b->levels - lv0;
     if (ly0 >= b->layers) ly0 = b->layers - 1;
@@ -2302,8 +2355,24 @@ static VkSampler sampler_make(const NvnSamplerDesc *d) {
     return s;
 }
 
+// A sampler made of the game's with something changed: n, cached by contents
+static VkSampler sampler_changed(const NvnSamplerDesc *n) {
+    static NvnSamplerDesc tab[256];
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    uint64_t h = 0xcbf29ce484222325ull;
+    for (size_t i = 0; i < offsetof(NvnSamplerDesc, backend); i++) { h ^= ((const uint8_t *)n)[i]; h *= 0x100000001B3ull; }
+    pthread_mutex_lock(&lock);
+    VkSampler s = VK_NULL_HANDLE;
+    for (uint32_t k = 0, i = (uint32_t)h & 255; k < 256; k++, i = (i + 1) & 255) {
+        if (!tab[i].backend) { tab[i] = *n; s = vk_sampler(&tab[i]); break; }
+        if (!memcmp(&tab[i], n, offsetof(NvnSamplerDesc, backend))) { s = vk_sampler(&tab[i]); break; }
+    }
+    pthread_mutex_unlock(&lock);
+    return s;
+}
+
 // The sampler for a texture with an integer format (exec.c texture_info): d with nearest filtering and no anisotropy -
-// Vulkan can't filter integer formats linearly (Maxwell fetches them unfiltered). Cached by contents.
+// Vulkan can't filter integer formats linearly (Maxwell fetches them unfiltered).
 VkSampler vk_sampler_nearest(const NvnSamplerDesc *d) {
     NvnSamplerDesc n = *d;
     n.backend = NULL;
@@ -2311,18 +2380,20 @@ VkSampler vk_sampler_nearest(const NvnSamplerDesc *d) {
     n.min_filter = d->min_filter <= 1 ? 0 : 2;  // (mipmapped: nearest level, as linear between levels is filtering too)
     n.max_aniso = 0;
     if (n.mag_filter == d->mag_filter && n.min_filter == d->min_filter && d->max_aniso <= 1) return vk_sampler((NvnSamplerDesc *)d);
-    static NvnSamplerDesc tab[256];
-    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    uint64_t h = 0xcbf29ce484222325ull;
-    for (size_t i = 0; i < offsetof(NvnSamplerDesc, backend); i++) { h ^= ((const uint8_t *)&n)[i]; h *= 0x100000001B3ull; }
-    pthread_mutex_lock(&lock);
-    VkSampler s = VK_NULL_HANDLE;
-    for (uint32_t k = 0, i = (uint32_t)h & 255; k < 256; k++, i = (i + 1) & 255) {
-        if (!tab[i].backend) { tab[i] = n; s = vk_sampler(&tab[i]); break; }
-        if (!memcmp(&tab[i], &n, offsetof(NvnSamplerDesc, backend))) { s = vk_sampler(&tab[i]); break; }
-    }
-    pthread_mutex_unlock(&lock);
+    VkSampler s = sampler_changed(&n);
     return s ? s : vk_default_sampler(false);  // (table full: hundreds of integer samplers - not seen)
+}
+
+// The sampler for a glyph cache's larger image (text_upload): the game's, which reads one level, moving on to the half
+// size level as the letters are drawn smaller than 3/5 of the larger image. Nearer than that a texel still counts.
+VkSampler vk_sampler_text(const NvnSamplerDesc *d) {
+    if (d->min_filter != 1) return vk_sampler((NvnSamplerDesc *)d);
+    NvnSamplerDesc n = *d;
+    n.backend = NULL;
+    n.min_filter = 5;  // (linear, linear between levels)
+    n.lod_min = 0, n.lod_max = 1, n.lod_bias = -0.75f;
+    VkSampler s = sampler_changed(&n);
+    return s ? s : vk_sampler((NvnSamplerDesc *)d);
 }
 
 // The numeric type of a sampled view of t (the format vk_view picks): 0 float / normalized, 1 unsigned integer, 2

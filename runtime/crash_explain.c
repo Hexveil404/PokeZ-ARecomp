@@ -180,8 +180,11 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                  "memory (the page file) is on, with its size left to Windows.");
     } else if (rt_gpu_bad_code < 0) {
         snprintf(head, sizeof head, "The graphics driver's shader compiler crashed");
-        snprintf(what, sizeof what, "It crashed on one of the game's shaders. %s now knows which one and will skip it, so one "
-                 "effect may be missing. Start the game again: nothing is lost, up to your last save or autosave.", app);
+        snprintf(what, sizeof what, rt_gpu_bad_code == -2
+                 ? "It crashed while the game's shaders were being prepared. %s now knows which one and won't prepare it again. "
+                   "Start the game again: nothing is lost, up to your last save or autosave."
+                 : "It crashed on one of the game's shaders. %s now knows which one and will skip it, so one "
+                   "effect may be missing. Start the game again: nothing is lost, up to your last save or autosave.", app);
     } else if (rt_gpu_bad_code) {  // (before the Vulkan messages: the device loss that follows says nothing useful)
         snprintf(head, sizeof head, "The graphics driver produced bad code for the GPU");
         snprintf(what, sizeof what, rt_gpu_bad_code == 1

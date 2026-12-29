@@ -5,7 +5,9 @@
 //  3. more shaders than the table holds: the ones it has no room for keep all their slots, never lose one;
 //  4. the shipped lists (runtime/nvn/shader_variants*.txt) hold no record twice, and few that differ only in their slots
 //     (x=): a shader that samples a stencil texture in one draw and another kind in the next has both, 3 in 100 records.
-//     A list with slots nobody samples has them for most shaders (37 in 100).
+//     A list with slots nobody samples has them for most shaders (37 in 100);
+//  5. a pipeline the driver's compiler crashed on (runtime/nvn/vulkan/bad_shaders.h): one that only the preparation tried
+//     keeps no draw from it, now and after a restart, and isn't in the file that versions from before that read.
 // Build: clang -std=gnu11 -O1 -pthread -Iruntime tools/test_shader_slots.c -o build/test-shader-slots (run it in the
 // repository's folder)
 #undef NDEBUG
@@ -14,6 +16,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "nvn/vulkan/bad_shaders.h"
 #include "nvn/vulkan/shader_slots.h"
 
 static void translated(uint64_t hash, const int *slots, int n, int bindless_slot) {
@@ -54,6 +57,37 @@ static void list_check(const char *path) {
     for (int i = 0; i < n; i++) free(line[i]);
 }
 
+static void restart(uint32_t driver) { for (int i = 0; i < 2; i++) bad_shaders_read(i, driver); }
+static int lines(const char *path) {
+    FILE *f = fopen(path, "r");
+    int n = 0, c;
+    while (f && (c = fgetc(f)) != EOF) n += c == '\n';
+    if (f) fclose(f);
+    return n;
+}
+static void bad_lists(void) {
+    bad_sh_file[BAD_DRAWN] = "build/test-bad-shaders", bad_sh_file[BAD_GUESS] = "build/test-bad-guesses";
+    for (int i = 0; i < 2; i++) remove(bad_sh_file[i]);
+    const uint32_t drv = 0x9B544000u;  // (NVIDIA's use all 32 bits)
+    assert(bad_shader_add(BAD_GUESS, drv, 0xA1, 0xB1) && bad_shader_add(BAD_DRAWN, drv, 0xA2, 0xB2));
+    assert(!bad_shader_add(BAD_GUESS, drv, 0xA1, 0xB1));  // (once in the file)
+    for (int round = 0; round < 2; round++, restart(drv)) {
+        assert(bad_shader_listed(BAD_GUESS, 0xA1, 0xB1) && !bad_shader_listed(BAD_DRAWN, 0xA1, 0xB1));
+        assert(bad_shader_listed(BAD_DRAWN, 0xA2, 0xB2) && !bad_shader_listed(BAD_GUESS, 0xA2, 0xB2));
+    }
+    assert(lines(bad_sh_file[BAD_DRAWN]) == 1 && lines(bad_sh_file[BAD_GUESS]) == 1);
+    assert(bad_shader_add(BAD_DRAWN, drv, 0xA1, 0xB1));  // the game's own draw crashes too: listed as ever
+    restart(drv);
+    assert(bad_shader_listed(BAD_DRAWN, 0xA1, 0xB1));
+    restart(drv + 1);  // (another driver starts clean)
+    assert(!nbad_sh[BAD_DRAWN] && !nbad_sh[BAD_GUESS]);
+    for (int i = 0; i < 2 * BAD_SHADERS_MAX; i++) bad_shader_add(BAD_GUESS, drv, 0x1000 + (uint64_t)i, 1);  // (more than fit)
+    restart(drv);
+    assert(nbad_sh[BAD_GUESS] == BAD_SHADERS_MAX && nbad_sh[BAD_DRAWN] == 2);  // (and take no room from the others)
+    for (int i = 0; i < 2; i++) remove(bad_sh_file[i]);
+    printf("compiler crashes: a guess is left out of the preparation only\n");
+}
+
 int main(void) {
     const uint32_t bound = 1u << 24 | 1u << 28;  // (the two stencil textures Pokémon Z-A leaves bound)
     // 1. not translated yet
@@ -70,7 +104,7 @@ int main(void) {
     assert(!memcmp(&a, &b, sizeof a) && !memcmp(&a, &c, sizeof a));  // (three draws, one program)
     printf("keys: only the slots a shader samples count\n");
     // 3. a full table
-    const int many = 40000;
+    const int many = 100000;  // (more than SLOT_TAB)
     for (int i = 1; i <= many; i++) translated((uint64_t)i * 0x9E3779B97F4A7C15ull, (const int[]){i & 31}, 1, -1);
     int known = 0;
     for (int i = 1; i <= many; i++) {
@@ -83,6 +117,7 @@ int main(void) {
     // 4. the shipped lists
     list_check("runtime/nvn/shader_variants.txt");
     list_check("runtime/nvn/shader_variants_za.txt");
+    bad_lists();
     printf("ok\n");
     return 0;
 }

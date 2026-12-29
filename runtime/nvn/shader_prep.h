@@ -45,6 +45,8 @@ typedef struct {
     uint32_t local[3];       // compute: local size
     uint32_t shared;         // compute: shared memory bytes (0: none, or a record from before it was kept)
     uint32_t fstencil, fsint;  // fragment texture slots sampled as stencil / unsigned, signed integer (ShaderKey's slots)
+    uint8_t xfb_count[4];    // transform feedback (no fragment shader, fs 0): each buffer's 32-bit components
+    uint16_t xfb_stride[4];  // and bytes per vertex (ShaderKey's)
 } ShaderRec;
 
 // The record's text form (one line, no newline) and back
@@ -94,6 +96,15 @@ typedef struct { uint64_t hash; uint32_t size, const_offset, const_size, pad; } 
 // once per game files (runtime/ui/launcher.mm shader_code_kick): a fresh install prepares them before its first play.
 #define SHADER_GAME_CODE_FILE "cache/shader_code_game.bin"
 const char *shader_prep_shipped_list_za(void);
+// The pipelines Pokémon Z-A's own files describe (shader_variants_za_files.txt, made by tools/za/shader_list.py: effects,
+// materials, 2D layouts; the shipped list holds what was met in play). Prepared once, after the other two lists, for the
+// caches alone: SHADER_FILES_DONE says how far, for this build, driver and list. LARECOMP_SHADER_FILES=0: not.
+#define SHADER_FILES_DONE "cache/shader_files.done"
+const char *shader_prep_files_list_za(void);
+// The game made a program (nvnProgramSetShaders): one of an effect or a 2D layout is drawn 30 ms to seconds later, and
+// its pipelines are taken out of the caches until then, on the build threads (kept from the start they would cost GBs).
+struct NvnProgram;
+void shader_prep_program(const struct NvnProgram *p);
 void shader_seen_code(uint64_t hash, const struct NvnShaderStage *s);
 bool shader_seen_shipped(const char *line);  // the record (its text form) is in the shipped list
 // (preparation) the file's text (NULL: none) and the game id in its header (0: none)
@@ -123,6 +134,17 @@ bool renderer_prepare_begin(void);
 bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vs, const ShaderBlob *fs);
 int renderer_prepare_pending(void);
 void renderer_prepare_all_cores(bool on) __attribute__((weak));  // (Vulkan) the builds may take every core: nothing else runs
+// (Vulkan) two shaders with every state they may be drawn with, n records: built for the driver's cache, not kept
+void renderer_prepare_pair(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
+void renderer_prepare_pairs_built(int *pipelines, int *failed) __attribute__((weak));
+float renderer_prepare_part(void) __attribute__((weak));  // (Vulkan) how much of the lists' work so far is done: 0 to 1
+bool renderer_prepare_no_mem(void) __attribute__((weak));  // a build failed for want of memory since the last call
+// (Vulkan) the preparation is cut short: what is queued isn't built; lists: nor is anything of the two lists kept
+void renderer_prepare_drop(bool lists) __attribute__((weak));
+// (Vulkan, in play, on a build thread) the same, kept for the draws to find; and: runs fn on a build thread
+void renderer_prepare_made(const ShaderRec *r, int n, const ShaderBlob *vs, const ShaderBlob *fs) __attribute__((weak));
+void renderer_prepare_job(void (*fn)(void *), void *arg) __attribute__((weak));
+void renderer_prepare_tag(char *out, size_t n) __attribute__((weak));  // this build, GPU and driver
 void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cache)
 
 // Prepares every record of the shipped list (LARECOMP_SHADER_LIST=<file>: that list instead) from the game files in
@@ -133,6 +155,7 @@ void renderer_prepare_end(void);  // all builds done (e.g. keep the pipeline cac
 bool shader_prep_run(const char *romfs, void (*progress)(int done, int total), const volatile int *cancel);
 // (LARECOMP_SHADER_PREP=1, tests) the same at game start, before the game's first frame: runtime/nvn/objects.c
 void shader_prep_boot(const char *romfs);
+void shader_prep_boot_stop(void);  // (the window was closed)
 
 // ---- the shader caches' tag (Metal binary archive, Vulkan pipeline cache): this build, the translator, the prepared
 // objects' format and the GPU / driver; a cache with another tag is discarded (rebuilt as the game runs)

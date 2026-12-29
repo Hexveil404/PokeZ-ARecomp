@@ -149,6 +149,10 @@ HD Graphics 520 / 530 (#291) e uma trava da GPU na Wild Zone 4 na Intel Iris Plu
 Os seus arquivos nunca são alterados. Se quiser, importe as fontes do seu console na tela inicial
 (**Configurações > Arquivos**) para o texto e os ícones de botões originais; sem elas, é usada uma fonte substituta.
 
+O primeiro início do jogo prepara os shaders uma vez, para que lugares e ataques novos não causem travadinhas. Pode levar vários
+minutos e mostra o progresso; segure **+** (a mensagem diz a tecla ou o botão) para jogar na hora, o resto fica para o
+próximo início.
+
 ### Launchers de terceiros
 
 O ZA Recomp é feito para ser aberto direto (`lasrecomp.exe`). **Launchers externos não têm suporte**, incluindo o

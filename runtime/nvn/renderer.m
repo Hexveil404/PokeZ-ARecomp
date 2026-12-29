@@ -4287,6 +4287,7 @@ bool renderer_prepare(const ShaderRec *r, const ShaderBlob *vsb, const ShaderBlo
         prep_run(^{ compile_compute(cp); });
         return true;
     }
+    if (!fsb->code) return false;  // (transform feedback: Vulkan's)
     // the keys the draw path makes for this state (draw)
     ShaderKey vkey = {0}, fkey = {0};
     vkey.flip_y = fkey.flip_y = (r->flags & SR_FLIP_Y) != 0;

@@ -248,7 +248,7 @@ static void writer_kick(void) {  // (q_lock held) something queued
 }
 
 void shader_seen_note(const ShaderRec *r) {
-    if (!shader_seen_on() || !r->vs || (r->kind == 'G' && !r->fs)) return;
+    if (!shader_seen_on() || !r->vs || (r->kind == 'G' && !r->fs && !r->xfb_count[0])) return;
     char line[2048];
     shader_rec_format(r, line, sizeof line);
     pthread_mutex_lock(&q_lock);

@@ -645,6 +645,10 @@ void rq_hang_watch_start(void) {
     uint64_t none = 0;  // (again after a reboot: rq_hang_reset stopped it)
     atomic_compare_exchange_strong(&hang_t_start, &none, plat_now_ns());
 }
+// The shader preparation takes minutes on a first start, with no frame of the game's: each step of it counts as one
+void rq_hang_watch_again(void) {
+    if (atomic_load(&hang_t_start)) atomic_store(&hang_t_start, plat_now_ns());
+}
 // "Return to the start screen": the game presents nothing while the start screen is up, and the check above went on
 // counting - a "presenting stopped" dump 30 s into every start screen after a reboot (#151's log). Off until the next
 // boot's GPU device setup.

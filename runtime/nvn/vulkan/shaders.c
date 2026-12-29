@@ -365,6 +365,16 @@ static const char *builtin_src(const char *name, int *stage) {
                "  uv = p;\n"
                "}\n";
     }
+    if (!strcmp(name, "depth_scale.frag")) {  // (exec.c depth_blit_draw) the texel under the middle of each pixel; between two: the left / upper one
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D t;\n"
+               "layout(push_constant) uniform P { ivec4 src, dst; } pc;\n"  // (x, y, w, h)
+               "void main() {\n"
+               "  ivec2 p = ivec2(gl_FragCoord.xy) - pc.dst.xy;\n"
+               "  gl_FragDepth = texelFetch(t, pc.src.xy + ((2 * p + 1) * pc.src.zw - 1) / (2 * pc.dst.zw), 0).r;\n"
+               "}\n";
+    }
     if (!strcmp(name, "nv12.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"

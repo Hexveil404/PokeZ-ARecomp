@@ -11000,7 +11000,8 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
 
 // Scaled depth copies (the game's depth pyramid) are blits, but a depth format needn't support being a blit destination:
 // Intel's drivers don't for D32_SFLOAT_S8_UINT (validation on a UHD 770; a suspect in the UHD 630's crash after a
-// depth pass, issues #8, #46). There the depth goes the long way round with transfers only: to a buffer, into an
+// depth pass, issues #8, #46), nor does AMD's on Linux (RADV) for any format with stencil. There the copy is a draw
+// (depth_blit_draw); where that can't be, the depth goes the long way round with transfers only: to a buffer, into an
 // unsigned-integer colour image with the same bits per texel, blitted (nearest: bits kept) into a second one at the
 // new size, back to the buffer, and into the depth image. The regions are copy_texture's, already cut to the
 // contents' extent (Dynamic resolution's sub-rect, issue #191's content_extent) and kept inside their levels.
@@ -11017,8 +11018,92 @@ static bool depth_blit_ok(VkFormat f) {
     vkGetPhysicalDeviceFormatProperties(g_vk.phys, f, &fp);
     bool r = (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT) && (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
     if (n < 8) { known[n] = f; ok[n++] = r; }
-    if (!r) LOG("[vk] depth format %d can't be blitted here: scaled depth copies go through a colour image\n", f);
+    if (!r) LOG("[vk] depth format %d can't be blitted here: scaled copies of it are drawn (LARECOMP_VK_DEPTH_BLIT_VIA_COLOR=1: through a colour image)\n", f);
     return r;
+}
+
+// In one draw that writes the depth (the stencil is attached, or a render pass would drop it, and stays as it is): depth_blit_via_color's
+// way is five transfers with a barrier between each, 0.3 to 0.4 ms a copy on a Steam Deck, and the game makes three a frame.
+// Where a pixel's middle lies between two texels, as at half size, the left / upper one. So does the blit there, but for some
+// columns at some sizes (47 of 512 at 1024x640, none at 1280x800). false: not for these images, or no pipeline.
+static bool depth_blit_draw(VkCommandBuffer cb, TexBackend *s, TexBackend *d, uint32_t slv, uint32_t sly, int sx, int sy,
+                            int sw, int sh, uint32_t dlv, uint32_t dly, int dx, int dy, int dw, int dh) {
+    if (s->samples != 1 || d->samples != 1 || s->image == d->image) return false;
+    static VkDescriptorSetLayout set_layout;
+    static VkPipelineLayout layout;
+    static struct { VkFormat f; VkPipeline p; } pipes[4];  // (.p none: it couldn't be built)
+    static int npipes;
+    if (!layout) {
+        VkDescriptorSetLayoutBinding b = {0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &set_layout));
+        VkPushConstantRange r = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+        VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &set_layout,
+                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &r};
+        VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &layout));
+    }
+    int k = 0;
+    while (k < npipes && pipes[k].f != d->format) k++;
+    if (k == npipes) {
+        if (k == 4) return false;
+        VkPipelineShaderStageCreateInfo stages[2] = {
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_VERTEX_BIT,
+             .module = vk_builtin_shader("post.vert"), .pName = "main"},
+            {.sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, .stage = VK_SHADER_STAGE_FRAGMENT_BIT,
+             .module = vk_builtin_shader("depth_scale.frag"), .pName = "main"}};
+        VkPipelineVertexInputStateCreateInfo vi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
+        VkPipelineInputAssemblyStateCreateInfo ia = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
+                                                     .topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST};
+        VkPipelineViewportStateCreateInfo vs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO, .viewportCount = 1, .scissorCount = 1};
+        VkPipelineRasterizationStateCreateInfo rs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO,
+                                                     .polygonMode = VK_POLYGON_MODE_FILL, .lineWidth = 1};
+        VkPipelineMultisampleStateCreateInfo ms = {.sType = VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO,
+                                                   .rasterizationSamples = VK_SAMPLE_COUNT_1_BIT};
+        VkPipelineDepthStencilStateCreateInfo ds = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .depthTestEnable = VK_TRUE,
+                                                    .depthWriteEnable = VK_TRUE, .depthCompareOp = VK_COMPARE_OP_ALWAYS};
+        VkPipelineColorBlendStateCreateInfo bs = {.sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
+        VkDynamicState dyn[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+        uint32_t ndyn = 2;
+        fullscreen_vertex_dyn(dyn, &ndyn, 3);
+        VkPipelineDynamicStateCreateInfo dys = {.sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = ndyn, .pDynamicStates = dyn};
+        VkPipelineRenderingCreateInfo ri = {.sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO, .depthAttachmentFormat = d->format,
+                                            .stencilAttachmentFormat = d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT ? d->format : VK_FORMAT_UNDEFINED};
+        VkGraphicsPipelineCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .pNext = &ri, .stageCount = 2,
+                                           .pStages = stages, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
+                                           .pRasterizationState = &rs, .pMultisampleState = &ms, .pDepthStencilState = &ds,
+                                           .pColorBlendState = &bs, .pDynamicState = &dys, .layout = layout};
+        VkResult r = vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &pi, NULL, &pipes[k].p);
+        if (r != VK_SUCCESS) pipes[k].p = VK_NULL_HANDLE, LOG("[vk] no pipeline to draw depth format %d with (%d): its scaled copies go through a colour image\n", d->format, r);
+        pipes[k].f = d->format;
+        npipes++;
+    }
+    if (!pipes[k].p) return false;
+    static const VkComponentMapping id = {0};
+    VkImageView from = vk_image_view(s, VK_IMAGE_VIEW_TYPE_2D, s->format, slv, 1, sly, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    VkImageView to = vk_image_view(d, VK_IMAGE_VIEW_TYPE_2D, d->format, dlv, 1, dly, 1, id, d->aspect);
+    VkRect2D area = {{dx, dy}, {(uint32_t)dw, (uint32_t)dh}};
+    VkRenderingAttachmentInfo da = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = to, .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = area, .layerCount = 1, .pDepthAttachment = &da,
+                          .pStencilAttachment = d->aspect & VK_IMAGE_ASPECT_STENCIL_BIT ? &da : NULL};
+    rec_CmdBeginRendering(cb, &ri);
+    VkDescriptorSet set = vk_alloc_set(set_layout);
+    VkDescriptorImageInfo ii = {vk_default_sampler(false), from, VK_IMAGE_LAYOUT_GENERAL};
+    VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .descriptorCount = 1,
+                              .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii};
+    rec_UpdateDescriptorSets(1, &w);
+    rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipes[k].p);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
+    VkViewport vp = {0, 0, (float)level_extent(d->width, dlv), (float)level_extent(d->height, dlv), 0, 1};
+    rec_CmdSetViewport(cb, 0, 1, &vp);
+    rec_CmdSetScissor(cb, 0, 1, &area);
+    const int32_t pc[8] = {sx, sy, sw, sh, dx, dy, dw, dh};
+    rec_CmdPushConstants(cb, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, pc);
+    fullscreen_vertex_bind(cb);
+    rec_CmdDraw(cb, 3, 1, 0, 0);
+    rec_CmdEndRendering(cb);
+    ss_forget();  // (its own pipeline and state: the next draw sets everything again)
+    return true;
 }
 
 typedef struct { VkImage img; VmaAllocation mem; uint32_t w, h; } ScratchImage;
@@ -11211,12 +11296,13 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     // scaled / converting copy: the game builds its depth pyramid this way (nearest), colour copies filter if asked
     bool depth = (sa | da) & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT);
     if (depth && s->format != d->format) return;
-    static int via_color = -1;  // LARECOMP_VK_DEPTH_BLIT_VIA_COLOR=1: always (tests on GPUs that can blit depth)
+    static int via_color = -1;  // LARECOMP_VK_DEPTH_BLIT_VIA_COLOR=1: through a colour image, =2: drawn, always (tests, on GPUs that can blit depth too)
     if (via_color < 0) via_color = getenv("LARECOMP_VK_DEPTH_BLIT_VIA_COLOR") ? atoi(getenv("LARECOMP_VK_DEPTH_BLIT_VIA_COLOR")) : 0;
     if (depth && (sa & da & VK_IMAGE_ASPECT_DEPTH_BIT) && (via_color || !depth_blit_ok(d->format) || !depth_blit_ok(s->format))) {
-        dl_note("  depth blit via colour %p lv%u (%d,%d %dx%d) -> %p lv%u (%d,%d %dx%d)", (void *)s->image, slv, sx0, sy0, sw, sh,
+        dl_note("  scaled depth copy %p lv%u (%d,%d %dx%d) -> %p lv%u (%d,%d %dx%d)", (void *)s->image, slv, sx0, sy0, sw, sh,
                 (void *)d->image, dlv, dx0, dy0, dw, dh);
-        depth_blit_via_color(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh);
+        if (via_color == 1 || !depth_blit_draw(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh))
+            depth_blit_via_color(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh);
         return;
     }
     VkImageBlit bl = {.srcSubresource = {depth ? (sa & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : sa) : sa, slv, sly, 1},

@@ -3947,18 +3947,13 @@ static NvnTexture *mv_depth;  // (mv_note_draw below)
 static uint64_t mv_frame[2];
 static float mv_vp[2][16];
 static float mv_fx = 1, mv_fy = 1;  // (the part of its targets the scene is drawn in: mv_note_draw)
-// (the part of the shown image the game's own copy fills with it: fsr2_copy. Handheld mode: the same, the window step cuts it out.
-// Docked: all of it, also when the scene is drawn in a part - 65% in the opening, or by the game's own dynamic resolution)
-static float mv_ox = 1, mv_oy = 1;
+// The last frame's scene was drawn in such a part, but not its picture: the game has stretched that to its whole image before the
+// copy into the shown one (fsr2_copy). Z-A does it in cutscenes, drawn at 65 or 80 %
+static bool mv_stretched;
 // (a part f of n texels)
 static uint32_t mv_part(uint32_t n, float f) {
     long v = lroundf((float)n * f);
     return f >= 1 ? n : v < 1 ? 1 : (uint32_t)v;
-}
-// The scene's part of n texels of b, drawn at scale sc of al: rounded once, as its viewport is scaled. Rounded twice it could be a
-// column or a row more, which nothing is drawn on
-static uint32_t scene_extent(uint32_t n, const TexBackend *b, float sc, float al, float part) {
-    return mv_part(n, b->scalable && al > 0 ? sc / al * part : part);
 }
 // ---- temporal anti-aliasing, AMD FSR 2 (fsr2_copy below): this frame's jitter, in the scene's pixels, while FSR 2
 // resolved the frame before (a frame it doesn't resolve is never shown jittered: at most the first one)
@@ -4057,19 +4052,12 @@ static void upscalers_idle(void) {
     if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
     if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
 }
-// *kx, *ky: the share of its images the scene is drawn at; *part: how much of the height shown the game itself draws it at (1: all).
-// A scene in a part that the game stretches is drawn larger by as much: the upscaler gets the size it was asked for, and DLSS
-// goes on with the feature it has
-static float share_fx = 1, share_fy = 1;  // (the part *kx and *ky are for)
 static uint64_t tiny_frame = ~0ull;  // (the last frame with only the menu's scene, mv_note_draw: the share stays for the scene after it)
-void vk_taa_render_share(float *kx, float *ky, float *part) {
+float vk_taa_render_share(void) {
     upscalers_idle();
     const float k = taa_share_wanted();
     const uint64_t at = fsr2_ok_frame == ~0ull ? ~0ull : tiny_frame != ~0ull && tiny_frame > fsr2_ok_frame ? tiny_frame : fsr2_ok_frame;
-    const bool on = taa_kind() != TAA_GAME && !fsr2_up_broken && at != ~0ull && at + 30 >= vk_frame_counter();
-    share_fx = on ? fminf(1, mv_fx / mv_ox) : 1, share_fy = on ? fminf(1, mv_fy / mv_oy) : 1;
-    *part = share_fy;
-    *kx = on && k < 1 ? fminf(1, k / share_fx) : 1, *ky = on && k < 1 ? fminf(1, k / share_fy) : 1;
+    return at == ~0ull || at + 30 < vk_frame_counter() || mv_stretched ? 1 : k;
 }
 static void fsr2_frame_jitter(void) {
     uint64_t f = vk_frame_counter();
@@ -4077,14 +4065,16 @@ static void fsr2_frame_jitter(void) {
     fsr2_jit_frame = f;
     fsr2_jx = fsr2_jy = 0;
     TexBackend *db = mv_depth ? mv_depth->backend : NULL;  // (the scene's depth: mv_note_draw, the frame before)
-    if (taa_kind() == TAA_GAME || !db || fsr2_ok_frame + 1 != f) return;
+    if (taa_kind() == TAA_GAME || !db || fsr2_ok_frame + 1 != f || mv_stretched) return;
     // this frame's render size: the scale device.c set for it (it can change between frames)
     void renderer_get_scale(float *sx, float *sy);
     float rx, ry;
     renderer_get_scale(&rx, &ry);
-    fsr2_scene_w = scene_extent(db->width, db, rx, db->ax, mv_fx), fsr2_scene_h = scene_extent(db->height, db, ry, db->ay, mv_fy);
+    fsr2_scene_w = (uint32_t)content_extent((int)db->width, db->scalable, rx, db->ax);
+    fsr2_scene_h = (uint32_t)content_extent((int)db->height, db->scalable, ry, db->ay);
+    fsr2_scene_w = mv_part(fsr2_scene_w, mv_fx), fsr2_scene_h = mv_part(fsr2_scene_h, mv_fy);
     static uint32_t index;
-    vk_fsr2_jitter(index++, fsr2_scene_w, mv_part(db->width, mv_ox), &fsr2_jx, &fsr2_jy);
+    vk_fsr2_jitter(index++, fsr2_scene_w, mv_part(db->width, mv_fx), &fsr2_jx, &fsr2_jy);
     // The jitter in (0, 1) pixel, not (-0.5, 0.5): the same sample positions over the sequence, but never changing
     // sign. Z-A fades objects near the camera with a dither pattern that rounds the pixel position at its centre, so
     // a jitter changing sign moved the pattern of one layer against another's: through a fading umbrella, how much of
@@ -11716,7 +11706,8 @@ static bool fsr2_copy(Prog *pr) {
     // unblended into the shown image afterwards, from a mipmapped picture whose blurred levels it reads, went through
     // FSR as a second "copy" and showed as a mosaic of mip 0's stale squares. A copy's source has one level)
     static uint64_t fg_frame = ~0ull;
-    const bool fg = vk_fg_wants_motion(), only = taa_kind() == TAA_GAME;  // (only: nothing but the motion for vk_fg_motion)
+    const bool fg = vk_fg_wants_motion();
+    bool only = taa_kind() == TAA_GAME;  // (nothing but the motion for vk_fg_motion)
     if ((only ? fg_frame : fsr2_ok_frame) == f) return false;
     if (!db || st.color_state[0] || !db->presented || mv_frame[0] != f || !mv_depth || !mv_depth->backend) return false;
     NvnTexture *src = frag_tex(pr, 0);
@@ -11733,23 +11724,18 @@ static bool fsr2_copy(Prog *pr) {
             fsr2_up_broken = true, LOG("[fsr2] picture %ux%u and depth drawn at different sizes: upscaling off\n", w, h);
         return false;
     }
-    const bool small = w < sb->width || h < sb->height;
-    w = scene_extent(sb->width, sb, sb->sx, sb->ax, mv_fx), h = scene_extent(sb->height, sb, sb->sy, sb->ay, mv_fy);  // (the picture's part of the images)
-    {   // where this copy draws it (from the corner, as the scene: mv_note_draw)
-        const float *vp = st.viewport[0], x = vp[2] / (float)dst->width, y = fabsf(vp[3]) / (float)dst->height;
-        const bool corner = vp[0] == 0 && (vp[1] == 0 || vp[1] == -vp[3]) && x > 0.2f && y > 0.2f;
-        mv_ox = !corner || x < mv_fx ? mv_fx : x < 0.99f ? x : 1, mv_oy = !corner || y < mv_fy ? mv_fy : y < 0.99f ? y : 1;
+    // How much of the shown image this copy fills. Handheld: the part the scene is drawn in, the window step cuts it out. More than
+    // that part: the picture was stretched already and no longer fits its depth. An upscaler given its top-left part showed only
+    // that; the game's own copy shows it all, with the scene drawn at its full share from the next frame on (vk_taa_render_share)
+    float ox = fminf(1, st.viewport[0][2] / (float)dst->width), oy = fminf(1, fabsf(st.viewport[0][3]) / (float)dst->height);
+    mv_stretched = ox > mv_fx + 0.01f && oy > mv_fy + 0.01f;
+    if (!mv_stretched) ox = mv_fx, oy = mv_fy;
+    else if (!only) {
+        fsr2_ok_frame = f, only = true;
+        if (!fg) return false;
     }
-    uint32_t ow = mv_part(db->width, mv_ox), oh = mv_part(db->height, mv_oy);
-    // (that part changed: this frame's size was still chosen for the old one, vk_taa_render_share. It is shown by the game's own
-    // copy: DLSS would make a feature for this frame only and another for the next, and FSR may get less than the third it takes)
-    if (!only && taa_share_wanted() < 1) {
-        const float off = fmaxf(fabsf(mv_fx / mv_ox - share_fx), fabsf(mv_fy / mv_oy - share_fy));
-        if (off > (taa_kind() == TAA_DLAA ? 0.004f : 0.1f)) {
-            fsr2_ok_frame = f;
-            return false;
-        }
-    }
+    w = mv_part(w, mv_fx), h = mv_part(h, mv_fy);  // (the scene's part of the images)
+    uint32_t ow = mv_part(db->width, ox), oh = mv_part(db->height, oy);
     // The first scene after 30 frames without one (the map, a menu, loading) is drawn whole, the next ones small
     // (vk_taa_render_share): that one is shown by the game's own copy. Resolved too, DLSS built a feature of the whole
     // size for it and another for the next frame, each time the map was closed. (Twice in a row at most: a scene that
@@ -11757,7 +11743,7 @@ static bool fsr2_copy(Prog *pr) {
     static int whole;
     bool jittered = fsr2_jit_frame == f && (fsr2_jx != 0 || fsr2_jy != 0);
     if (only) {
-    } else if (small) whole = 0;
+    } else if (w < ow || h < oh) whole = 0;
     else if (whole < 2 && !jittered && taa_share_wanted() < 1) {
         whole++, fsr2_ok_frame = f;
         return false;

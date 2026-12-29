@@ -416,6 +416,9 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
     }
 }
 
+static bool no_device;  // (the driver made no device with NGX's extensions)
+void vk_dlaa_no_device(void) { no_device = true; }
+
 // NGX's own log lines (LARECOMP_NGX_LOG=1)
 static void ngx_log(const char *msg, int level, int feature) {
     (void)level, (void)feature;
@@ -461,6 +464,7 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     }
     if (!ngx_wanted()) return;
     if (!core_load()) return;
+    if (no_device) { N.why = DLAA_WHY_REFUSED; return; }
 #ifdef _WIN32
     wchar_t wdir[MAX_PATH];
     DWORD len = GetModuleFileNameW(NULL, wdir, MAX_PATH);
@@ -840,6 +844,7 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
     (void)inst, (void)phys, (void)have, (void)nhave, (void)ext, (void)n, (void)max;
 }
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) { (void)inst, (void)phys, (void)dev; }
+void vk_dlaa_no_device(void) {}
 bool vk_dlaa_available(void) { return false; }
 bool vk_dlaa_stopped(void) { return false; }
 int vk_dlaa_why(unsigned *code, bool *driver_old) { *code = 0, *driver_old = false; return DLAA_WHY_NOT_STARTED; }

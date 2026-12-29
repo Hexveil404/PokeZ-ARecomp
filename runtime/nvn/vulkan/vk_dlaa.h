@@ -13,6 +13,8 @@ bool vk_dlaa_wanted(void);
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max);
 void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensionProperties *have, uint32_t nhave, const char **ext,
                          uint32_t *n, uint32_t max);
+// The driver made no device with them: NGX stays off
+void vk_dlaa_no_device(void);
 // After the device is made: NGX brought up on it (logged)
 void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev);
 // NGX is up and DLSS can run on this GPU

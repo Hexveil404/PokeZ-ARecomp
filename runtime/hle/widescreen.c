@@ -278,6 +278,8 @@ void widescreen_frame_end(uint64_t frame) {
     detail_frame();
     extern void cutscene_scale_frame(void);  // runtime/hle/cutscene_scale.c
     cutscene_scale_frame();
+    extern void ground_frame(void);  // runtime/hle/ground.c
+    ground_frame();
     extern void mouse_cam_frame(void);  // runtime/hle/mouse_cam.c
     mouse_cam_frame();
     extern void am_mode_frame(void);  // runtime/services/am.c

@@ -56,9 +56,10 @@ typedef struct {
     int aspect;          // ASPECT_*: auto = the window's own (wider/taller views), original = the game's 16:9, others; bars around it
     int hud_width;       // Pokémon Z-A wider than 16:9: % of the extra width the HUD's sides move out by (0: the 16:9 box)
     bool fullscreen;
+    bool fullscreen_wait;  // ... from the next PLAY on, the first since a first start switched it on (settings_fullscreen_start)
     // F1 > Output resolution and Render scale: the size drawn is the one times the other
-    int res_w, res_h;    // Resolution: a smaller size the display reports, 0 x 0: Native. Kept while this display or shape
-                         // doesn't have it (Native then: settings_res_box)
+    int res_w, res_h;    // Output resolution: a smaller size the display reports, or a usual one (settings_res_sizes), 0 x 0:
+                         // Native. Kept while this display or shape doesn't have it (Native then: settings_res_box)
     int res_mode;        // Render scale, the one size, with upscaling and without: RES_MATCH (100%), RES_Q75/50/25,
                          // RES_PCT (render_pct). From an older file 1..4 and RES_X15 too, N x the Switch's 1080p whatever
                          // Output resolution is, until a row is changed (RES_DYNAMIC: a word of the ini's only)
@@ -102,7 +103,6 @@ typedef struct {
     int fg_engine;       // ... and what makes them, FG_ENGINE_*
     int reflex;          // NVIDIA Reflex (vulkan/reflex.c): 0 off, 1 on, 2 on + boost
     int opmode;     // the mode the game is told it runs in, at once (runtime/services/am.c): 0 auto (handheld on a Steam Deck), 1 docked (1080p), 2 handheld (720p)
-    bool game_drs;  // Pokémon Z-A: its own dynamic resolution (else always full: runtime/nvn/vulkan/exec.c)
     int gtao;            // ambient occlusion (GTAO): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c)
     int gtao_range;      // how far it reaches: 0 near, 1 wide (vulkan/exec.c gtao_wide)
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
@@ -147,6 +147,8 @@ typedef struct {
     int chaos_letters;   // CHAOS_LETTERS_*: room-shuffle doorway letters on the dungeon map
     bool aspect_asked;   // the start screen's one-time "authentic 16:9 or unlocked?" question was answered
     int video_rec;       // VREC_*: the recommended video settings (settings_video_recommend) - applied, to apply, to offer
+    bool video_wait;     // ... applied before the game version was known (settings_video_game)
+    bool video_note;     // ... the note in the game that they are there was shown (menu.mm video_note)
     bool menu_tip_seen;  // the start screen's one-time "how to open the menu" note was shown (first PLAY ever)
     bool onedrive_kept;  // the start screen's OneDrive warning (Windows) was answered with Keep here
     // cheats (runtime/ui/cheats.mm), applied every frame while a save is loaded
@@ -237,31 +239,71 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
 
-// Recommended video settings for this PC (settings.c settings_video_recommend, from the GPU device setup): a profile
-// from the GPU (type, video memory, model), the CPU's threads and the RAM, setting the internal resolution, 60 fps and
-// texture filtering. larecomp.ini "video_recommended": auto (the release's file: applied at the first start), done
-// (applied or declined), none / the key missing (a settings file from before: the start screen offers it once).
+// Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
+// from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's rate it sets the frame limit and
+// texture filtering. For everyone Fullscreen, Aspect ratio Auto, Output resolution Native and Render scale 100%. It turns on
+// neither upscaling nor frame generation; a player who uses an upscaler keeps it. larecomp.ini "video_recommended":
+// auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
+// screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
+// of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
+// for which display. On another one that one's take the place of whatever of it is still set.
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
+typedef struct {         // the PC, as the rules see it
+    unsigned vendor;     // the GPU's PCI vendor
+    const char *gpu;     // ... its name
+    bool integrated;
+    uint64_t vram;       // bytes
+    int threads, ram_gb;
+    int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
+    int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
+} VideoPc;
+typedef struct { int size, up, share, fps; } VideoChoice;  // F1's Resolution (RES_*), Upscaling (VUP_*), its quality in
+                                                           // percent (100: Native AA, 0: Dynamic) and Frame limit
 typedef struct {
     bool known;          // computed (the GPU device is set up)
     int profile;         // VPROF_*
-    int res_mode;        // RES_*
-    bool fps60, aniso16;
+    int fps;             // the frame limit
+    int fps_any;         // ... with a game version that runs at any rate (settings_video_game)
+    bool aniso16;
+    int w, h, hz;        // the display's picture with Aspect ratio Auto (hz 0: not known)
     char gpu[96];        // the GPU's name, for the start screen's question
 } VideoRec;
 extern VideoRec g_video_rec;
 const char *video_profile_name(int profile, bool pt);
-void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, const char *gpu_name);
+void settings_video_pick(const VideoPc *pc, VideoRec *r);  // the rules alone (tools/test_video_recommend.py)
+void settings_video_recommend(const VideoPc *gpu);         // threads and ram_gb filled in here
+bool settings_fullscreen_start(bool start_screen);  // the window is made full screen (false: Fullscreen is off, or waits for PLAY)
+bool settings_fullscreen_play(void);          // PLAY, or a start without the start screen: it waits no longer (saved). true: it did
+void settings_video_game(bool any_rate);      // the game's version is known: 2.0.2 runs at any rate, older ones at 30 or 60
 void settings_video_apply_recommended(void);  // the recommended values into g_settings (not saved)
-bool settings_video_matches_recommended(void);
-bool settings_video_sets_size(void);  // the resolution is among them (not while upscaling)
+// F1 > Aspect ratio changed: Output resolution keeps its lines in the new shape, where there is such a size
+void settings_aspect_set(int aspect);
+VideoChoice settings_video_now(bool any_rate);  // what g_settings has
+// ... and what comes of it, with the saved size and quality where Dynamic moves them. dlss: DLSS runs, or starts with the
+// game (else FSR behind it does, if there is one); fsr: FSR isn't off after errors
+VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
+bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
+bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
+bool settings_video_in_use(void);             // matches, Fullscreen, Aspect ratio and texture filtering too: F1's row
+void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
+bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
 const char *settings_res_name(int res_mode);
 // The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at
 #define MAX_DISPLAY_MODES 256
 void settings_display(int w, int h, const int (*modes)[2], int n);
+// The game's window in pixels, or the picture's box in it: the start screen's, which the game goes on in, then the game's.
+// In full screen it is the display's size (0 x 0: not known, taken as that)
+void settings_window(double w, double h);
+// The picture in that window, as output_scale.c draws it: with upscaling (up) what the upscaler puts out. A Render scale
+// (RES_*) with the player's Output resolution (stopped: vk_taa_up_stopped), and the recommended one, in full screen
+enum { OUT_NATIVE, OUT_SET, OUT_FULLSCREEN };  // (Output resolution; the last: only there, this window is no larger)
+typedef struct { double w, h; int pct, out; double out_w, out_h; } VideoSize;  // (pct: as F1 > Render scale says it)
+VideoSize settings_video_size(int size, bool up, bool stopped);
+VideoSize settings_video_rec_size(void);
 // Resolution's sizes below Native for a picture of w x h (Native) on that display, largest first: of its shape, inside it,
-// not under about half the display's height
+// not under about half the display's height. Also the size set, where it is a usual one
 int settings_res_sizes(int w, int h, int (*out)[2], int most);
 // The chosen Resolution, if this display and shape have it, in a picture whose Native is w x h; else false (Native)
 bool settings_res_box(double w, double h, int *bw, int *bh);

@@ -1,0 +1,573 @@
+"""The recommended video settings (runtime/settings.c settings_video_pick): PCs, what each gets and how big the world is
+drawn then (runtime/nvn/output_scale.c), and that a player's file is only changed at a first start. No game files or
+player settings are used."""
+import itertools
+import json
+import os
+from pathlib import Path
+import re
+import shlex
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parent.parent
+NV, AMD, INTEL = '10de', '1002', '8086'
+FHD, QHD, UHD = (1920, 1080, 60), (2560, 1440, 144), (3840, 2160, 60)
+GB = 1024
+GTX1650 = (NV, 'NVIDIA GeForce GTX 1650', 0, 4 * GB, 12, 16)
+GTX1660 = (NV, 'NVIDIA GeForce GTX 1660 SUPER', 0, 6 * GB, 12, 16)
+RTX3060 = (NV, 'NVIDIA GeForce RTX 3060 Ti', 0, 8 * GB, 12, 16)
+RTX4070 = (NV, 'NVIDIA GeForce RTX 4070', 0, 12 * GB, 16, 32)
+RX6600 = (AMD, 'AMD Radeon RX 6600', 0, 8 * GB, 12, 16)
+GTX750 = (NV, 'NVIDIA GeForce GTX 750 Ti', 0, 2 * GB, 8, 16)
+UHD770 = (INTEL, 'Intel(R) UHD Graphics 770', 1, 16 * GB, 16, 32)
+
+# What displays report (each: those no larger than itself). And Wayland often nothing but the display's own
+MODES = [(5120, 2880), (5120, 1440), (3840, 2400), (3840, 2160), (3840, 1080), (3440, 1440), (3200, 1800), (2560, 1600), (2560, 1440),
+         (2560, 1080), (2048, 1152), (1920, 1200), (1920, 1080), (1680, 1050), (1600, 1200), (1600, 900), (1440, 900), (1366, 768),
+         (1280, 800), (1280, 720), (1024, 768)]
+
+
+def modes(display):
+    return ' '.join(f'{w}x{h}' for w, h in MODES if w <= display[0] and h <= display[1])
+
+
+# (vendor, name, integrated, video memory MB, threads, RAM GB), display ->
+# (profile, FPS). Output resolution is always Native, Render scale 100%, and there is never an upscaler (asserted in the .c)
+PCS = [
+    # 60 FPS: the slowest cards that held it in the players' logs (README.md), with 6 cores / 12 threads
+    (GTX1660, FHD, ('High', 60)),
+    ((NV, 'NVIDIA GeForce RTX 2060', 0, 6 * GB, 12, 16), FHD, ('High', 60)),
+    ((NV, 'NVIDIA GeForce RTX 3050', 0, 8 * GB, 12, 16), FHD, ('High', 60)),
+    ((NV, 'NVIDIA GeForce RTX 3050 6GB Laptop GPU', 0, 6 * GB, 12, 16), FHD, ('High', 60)),
+    ((NV, 'NVIDIA GeForce RTX 3050 Ti Laptop GPU', 0, 4 * GB, 12, 16), FHD, ('High', 60)),
+    ((AMD, 'AMD Radeon RX 6600', 0, 8 * GB, 12, 16), FHD, ('High', 60)),
+    ((AMD, 'AMD Radeon RX 7600', 0, 8 * GB, 12, 16), FHD, ('High', 60)),
+    # ... and the slower ones: 60 as a ceiling
+    ((NV, 'NVIDIA GeForce RTX 3050 Laptop GPU', 0, 4 * GB, 12, 16), FHD, ('Medium', 60)),
+    ((NV, 'NVIDIA GeForce GTX 1050 Ti', 0, 4 * GB, 12, 16), FHD, ('Medium', 60)),
+    (GTX1650, FHD, ('Medium', 60)),
+    ((NV, 'NVIDIA GeForce GTX 1060 6GB', 0, 6 * GB, 12, 16), (1920, 1200, 60), ('Medium', 60)),
+    ((AMD, 'Radeon RX 580 Series', 0, 8 * GB, 12, 16), FHD, ('Medium', 60)),
+    ((AMD, 'AMD Radeon RX 6500 XT', 0, 4 * GB, 12, 16), FHD, ('Medium', 60)),
+    (RTX4070[:4] + (6, 32), FHD, ('Medium', 60)),  # (6 threads)
+    # the same card on other displays
+    (RTX3060, (1366, 768, 60), ('High', 60)),
+    (RTX3060, (1920, 1200, 60), ('High', 60)),
+    (RTX3060, (2560, 1080, 60), ('High', 60)),
+    (RTX3060, QHD, ('High', 120)),
+    (RTX3060, (2560, 1600, 165), ('High', 120)),
+    (RTX3060, (3440, 1440, 100), ('High', 100)),
+    (RTX3060, (3840, 1600, 100), ('High', 100)),
+    (RTX3060, (5120, 1440, 120), ('High', 120)),
+    (RTX3060, UHD, ('High', 60)),
+    (RTX3060, (7680, 4320, 60), ('High', 60)),
+    (RTX4070, (5120, 2880, 60), ('Ultra', 60)),
+    (GTX1660, UHD, ('High', 60)),
+    (GTX1660, (2560, 1440, 60), ('High', 60)),
+    (GTX1650, QHD, ('Medium', 60)),
+    (GTX1650, UHD, ('Medium', 60)),
+    ((NV, 'NVIDIA GeForce RTX 3050 Laptop GPU', 0, 4 * GB, 12, 16), QHD, ('Medium', 60)),
+    # Ultra: the display's own rate, above 60 only with 12 threads
+    (RTX4070, FHD, ('Ultra', 60)),
+    (RTX4070, (1920, 1080, 144), ('Ultra', 144)),
+    (RTX4070, (2560, 1440, 60), ('Ultra', 60)),
+    (RTX4070, QHD, ('Ultra', 144)),
+    (RTX4070, (2560, 1440, 72), ('Ultra', 72)),
+    (RTX4070, (2560, 1440, 70), ('Ultra', 70)),
+    (RTX4070[:4] + (8, 32), (2560, 1440, 144), ('Ultra', 60)),
+    (RTX4070, (3440, 1440, 100), ('Ultra', 100)),
+    (RTX4070, (3840, 2160, 165), ('Ultra', 165)),
+    (RTX4070, (3840, 2160, 75), ('Ultra', 75)),
+    (RTX4070, (3840, 2160, 120), ('Ultra', 120)),
+    (RTX4070, (3840, 2160, 50), ('Ultra', 60)),
+    (RTX4070[:4] + (8, 32), (3840, 2160, 165), ('Ultra', 60)),
+    # (a slower CPU or less RAM: a lower limit)
+    (RTX4070[:4] + (16, 14), (3840, 2160, 165), ('High', 120)),
+    (RTX4070[:4] + (6, 32), UHD, ('Medium', 60)),
+    (RTX3060[:4] + (4, 16), QHD, ('Light', 30)),
+    ((NV, 'NVIDIA GeForce RTX 3080', 0, 10 * GB, 16, 32), UHD, ('Ultra', 60)),
+    # AMD, also on Linux; Intel; NVIDIA's cards with NVK
+    ((AMD, 'AMD Radeon RX 9070 XT', 0, 16 * GB, 16, 32), UHD, ('Ultra', 60)),
+    ((AMD, 'AMD Radeon RX 7900 XT (RADV NAVI31)', 0, 20 * GB, 16, 32), (3840, 2160, 144), ('Ultra', 144)),
+    ((AMD, 'AMD Radeon RX 9060 XT', 0, 16 * GB, 16, 32), FHD, ('High', 60)),
+    ((AMD, 'AMD Radeon RX 6700 XT', 0, 12 * GB, 16, 32), QHD, ('Ultra', 144)),
+    ((AMD, 'AMD Radeon RX 5600 XT', 0, 6 * GB, 12, 16), UHD, ('High', 60)),
+    ((INTEL, 'Intel(R) Arc(TM) A770 Graphics', 0, 16 * GB, 16, 32), QHD, ('High', 120)),
+    ((NV, 'NVIDIA GeForce RTX 4070 (NVK AD104)', 0, 12 * GB, 16, 32), QHD, ('Ultra', 144)),
+    # Light
+    ((AMD, 'AMD Custom GPU 0932 (RADV VANGOGH)', 1, 8 * GB, 8, 16), (1280, 800, 90), ('Light', 30)),
+    (UHD770, (1366, 768, 60), ('Light', 30)),
+    (UHD770, FHD, ('Light', 30)),
+    (UHD770, (1920, 1200, 60), ('Light', 30)),
+    (UHD770, QHD, ('Light', 30)),
+    (UHD770, UHD, ('Light', 30)),
+    (GTX750, FHD, ('Light', 30)),
+    (GTX750, QHD, ('Light', 30)),
+    (GTX750, UHD, ('Light', 30)),
+    ((NV, 'NVIDIA GeForce RTX 3060', 0, 12 * GB, 4, 16), FHD, ('Light', 30)),
+    (RTX4070[:4] + (16, 8), FHD, ('Light', 30)),
+    # Ultra's limit is the display's own rate, whatever it is
+    *[(RTX4070, (2560, 1440, hz), ('Ultra', fps))
+      for hz, fps in ((59, 60), (60, 60), (75, 75), (143, 144), (144, 144), (164, 165), (165, 165), (170, 170), (239, 240), (240, 240), (360, 360))],
+    # High's: the highest of 60, 72, 75, 90, 100 and 120 that the display shows
+    *[(RTX3060, (1920, 1080, hz), ('High', fps))
+      for hz, fps in ((60, 60), (90, 90), (100, 100), (119, 120), (144, 120), (165, 120))],
+    ((AMD, 'AMD Radeon RX 6600', 0, 8 * GB, 12, 16), (1920, 1080, 144), ('High', 120)),
+    # a display that isn't known: as 1080p at 60 Hz
+    (RTX4070, (0, 0, 0), ('Ultra', 60)),
+]
+def old_rate(profile):  # game versions 1.0.0 and 2.0.0
+    return 60 if profile in ('High', 'Ultra') else 30
+
+
+def written(profile, fps):  # (fps60, fps_target) for that limit
+    return str(int(old_rate(profile) == 60)), 0 if fps == old_rate(profile) else fps
+
+
+CARDS = [UHD770, GTX750, GTX1650, GTX1660, RX6600, RTX3060, RTX4070]
+
+
+def values(path):
+    return dict(line.split(' = ', 1) if ' = ' in line else (line.split(' =')[0], '')
+                for line in path.read_text(encoding='utf-8').splitlines() if ' =' in line)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    directory = Path(directory)
+    exe = directory / ('video-recommend.exe' if os.name == 'nt' else 'video-recommend')
+    subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
+                   ['-std=gnu11', '-Iruntime', *(['-I' + os.environ['DEPS'] + '/include'] if os.environ.get('DEPS') else []),
+                    'runtime/settings.c', 'runtime/cosmetic_colour.c', 'runtime/nvn/output_scale.c',
+                    'tools/test_video_recommend.c', '-o', str(exe), '-lm'], cwd=ROOT, check=True)
+    env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
+    lines = ''.join('|'.join(map(str, card + display)) + ' ' + modes(display) + '\n' for card, display, _ in PCS)
+    out = subprocess.run([str(exe), 'pick'], input=lines, env=env, check=True, capture_output=True, text=True).stdout.splitlines()
+    assert len(out) == len(PCS), out
+    for (card, display, want), line in zip(PCS, out):
+        profile, fps, aniso, now, fps60, target, *drawn = line.split('|')
+        case = (card[1], display, line)
+        assert (profile, int(fps)) == want, (case, want)
+        assert int(aniso) == (profile != 'Light'), case
+        assert int(now) == int(fps), case
+        assert (fps60, int(target)) == written(profile, int(fps)), case
+    count = len(PCS)
+
+    # every kind of card on every display, with the sizes it reports and without: the 3D world has the display's own size
+    for display in [(1280, 800), (1366, 768), (1920, 1080), (1920, 1200), (2560, 1440), (2560, 1600), (3440, 1440), (3840, 2160),
+                    (5120, 1440), (5120, 2880)]:
+        for hz, reported in [(60, True), (165, True), (60, False)]:
+            text = ''.join('|'.join(map(str, card + display + (hz,))) + ' ' + (modes(display) if reported else '') + '\n' for card in CARDS)
+            out = subprocess.run([str(exe), 'pick'], input=text, env=env, check=True, capture_output=True, text=True).stdout.splitlines()
+            for card, line in zip(CARDS, out, strict=True):
+                *_, window_w, window_h, w, h = line.split('|')
+                assert abs(int(w) - display[0]) <= 2 and abs(int(h) - display[1]) <= 2, (card, display, reported, line)
+                # in the window a new player starts with, all of it: never larger than the window
+                assert int(window_h) <= 720, (card, display, reported, line)
+                count += 1
+
+    # before 2.0.2: v0.1.34's cards alone get 60 (RTX 30xx xx60+ 8 GB, RX 6600+). Not known yet: as 2.0.2
+    out = subprocess.run([str(exe), 'pick'], input=lines, env=dict(env, TEST_GAME='0'), check=True,
+                         capture_output=True, text=True).stdout.splitlines()
+    assert [x.split('|')[0] for x in out] == [case[2][0] for case in PCS], out
+    count += len(out)
+    for game in ('-1',):
+        out = subprocess.run([str(exe), 'pick'], input=lines, env=dict(env, TEST_GAME=game), check=True,
+                             capture_output=True, text=True).stdout.splitlines()
+        for (card, _, want), line in zip(PCS, out):
+            vendor, name, vram = card[0], card[1], card[3]
+            model = next((int(w.rstrip('MS')) for w in name.split() if w.rstrip('MS').isdigit()), 0)
+            slow = (vendor == NV and ('GTX ' in name or 'RTX ' in name and (model < 3000 or model % 100 < 60 or vram < 8 * GB))
+                    or vendor == AMD and 'RX ' in name and (model < 6000 or model % 1000 < 600 or vram < 8 * GB))
+            expect = 'Medium' if slow and want[0] in ('High', 'Ultra') else want[0]
+            assert line.split('|')[0] == expect, (game, name, line, expect)
+            now, fps60, target = line.split('|')[3:6]
+            assert int(now) == old_rate(expect), (name, line)
+            assert (fps60, int(target)) == written(expect, int(line.split('|')[1])), (name, line)  # (2.0.2's rate, for later)
+        count += len(out)
+    for build, is_202 in [('b1f12fd919eae86a', '1'), ('7222e13ecf6adb32', '0'), ('8a1c86c437394b69', '0'),
+                          ('0123456789abcdef', '0'), ('0', '0')]:
+        out = subprocess.run([str(exe), 'build', build], env=env, check=True, capture_output=True, text=True).stdout
+        assert out.strip() == is_202, (build, out)
+        count += 1
+
+    # the frame limit on game versions that know 30 and 60 only
+    out = subprocess.run([str(exe), 'fps'], env=env, check=True, capture_output=True, text=True).stdout.splitlines()
+    assert out == ['30 30 30', '60 30 30', '120 60 60', '170 60 60'], out
+    count += len(out)
+
+    # F1 > Frame limit: the display's own rate too, where no step is within 1 of it
+    fixed = [30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240, 1000]
+    for hz, own in [(0, None), (50, None), (59, None), (60, None), (61, None), (62, 62), (85, 85), (143, None), (144, None),
+                    (170, 170), (180, 180), (200, 200), (241, None), (360, 360), (999, 998), (1000, 998)]:
+        out = subprocess.run([str(exe), 'steps', str(hz)], env=env, check=True, capture_output=True, text=True).stdout
+        assert [int(x) for x in out.split()] == sorted(fixed + ([own] if own else [])), (hz, out)
+        count += 1
+
+    ini = directory / 'test.ini'
+    old = 'resolution = 1.5x\nupscaler = fsr1\nantialias = smaa\nfps60 = 1\nfps60_lock = 1\nfps_target = 0\n'
+    picture = ['resolution', 'output_resolution', 'upscaler', 'dlss_render', 'temporal_aa', 'temporal_aa_render', 'antialias',
+               'fps60', 'fps_target', 'aniso16']
+
+    def start(text, any_rate=1, display=(3840, 2160, 165), **more):
+        global count
+        count += 1
+        ini.write_text(text)
+        r = subprocess.run([str(exe), 'start', str(any_rate), *map(str, display)],
+                           env=dict(env, LARECOMP_SETTINGS=str(ini), **more), check=True, capture_output=True, text=True)
+        out = r.stdout.partition('applied')[0]
+        global world
+        world = tuple(map(int, re.search(r'^drawn\|(\d+)\|(\d+)$', out, re.M).groups()))  # (the 3D world's size in full screen)
+        global filled
+        filled = re.search(r'^full (\d \d \d)$', out, re.M)[1]  # (full screen: the window as it is made, then, and at the end)
+        w, h, rec, same = map(int, out.split()[-4:])
+        return rec, same, values(ini), (w, h)
+
+    # a first start (the release's own file): applied and answered. Written for older versions too: fps60 for a game
+    # version without fps_target, and a resolution for a version that doesn't know output_resolution
+    release = (ROOT / 'tools/za/za-default.ini').read_text(encoding='utf-8')
+    rec, same, got, _ = start(release)
+    assert rec == 2 and same == 2 and got['video_recommended'] == 'done' and got['fullscreen'] == '1'
+    assert [got[k] for k in picture] == ['match', 'match', 'fsr1', '67', 'game', '100', 'smaa', '1', '165', '1'], got
+    assert got['render'] == 'native 100 match' and got['resolution_dynamic'] == '0' and got['frame_generation'] == '0', got
+    # a yes turns Dynamic off, which would draw less than Native; next to the player's upscaler it stays, as that does
+    done = ini.read_text()
+    for taa, pct, after in [('game', '100', '0'), ('fsr3', '50', '1')]:
+        text = done
+        for key, value in [('video_recommended', 'none'), ('resolution_dynamic', '1'), ('temporal_aa', taa), ('temporal_aa_render', pct), ('fps_target', '40')]:
+            text, n = re.subn(rf'^{key} = .*$', f'{key} = {value}', text, flags=re.M)
+            assert n == 1, key
+        assert start(text)[2]['resolution_dynamic'] == '1', taa
+        got = start(text, TEST_YES='1')[2]
+        assert (got['resolution_dynamic'], got['temporal_aa'], got['render'][:11], got['fps_target']) == (after, taa, 'native 100 ', '165'), got
+    rec, same, got, _ = start(release, display=(2560, 1440, 144))
+    assert [got[k] for k in picture] == ['match', 'match', 'fsr1', '67', 'game', '100', 'smaa', '1', '144', '1'], got
+    rec, same, got, _ = start(release, display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='medium')
+    assert [got[k] for k in picture] == ['match', 'match', 'fsr1', '67', 'game', '100', 'smaa', '0', '60', '1'], got
+    # Light: plain texture filtering, whatever the file had
+    rec, same, got, _ = start(release + 'aniso16 = 1\n', display=(1920, 1080, 60), LARECOMP_VIDEO_PROFILE='light')
+    assert [got[k] for k in picture] == ['match', 'match', 'fsr1', '67', 'game', '100', 'smaa', '0', '0', '0'], got
+    # Native for every profile on every display, at the next start too
+    for profile, display in itertools.product(('light', 'medium', 'high', 'ultra'), ((1280, 800, 60), (1920, 1080, 60), (3840, 2160, 60), (5120, 2880, 60))):
+        for text in (release, None):
+            rec, same, got, _ = start(text or ini.read_text(), display=display, LARECOMP_VIDEO_PROFILE=profile)
+            assert (got['resolution'], got['render']) == ('match', 'native 100 match') and same == 2 and world == display[:2], (profile, display, got, world, same)
+    # what is recommended is for Aspect ratio Auto, whatever is in use: all of the display, on an upright one a 16:9 picture
+    for aspect, display, box in [(a, d, b) for d, b in (((3440, 1440, 60), (3440, 1440)), ((3840, 2160, 60), (3840, 2160)), ((1440, 2560, 60), (1440, 810)))
+                                 for a in ('auto', 'original', '4:3', '16:10', '21:9')]:
+        rec, same, got, real = start(old + f'video_recommended = done\naspect = {aspect}\n', display=display)
+        assert real == box, (aspect, display, real)
+    # a first start before the game is there: 2.0.2's 60 FPS for an RTX 2060, and v0.1.34's 30 once it turns out older
+    slow = dict(display=(1920, 1080, 60), TEST_GPU='NVIDIA GeForce RTX 2060')
+    for any_rate, fps60, waits in [(-1, '1', True), (0, '0', False), (1, '1', False)]:
+        rec, same, got, _ = start(release, any_rate, **slow)
+        assert rec == 2 and got['fps60'] == fps60 and ('video_recommended_wait' in got) == waits, (any_rate, got)
+    # ... at the next start too, with the picture as a first start on that version gives it
+    for any_rate, display in [(0, (1920, 1080, 60)), (1, (1920, 1080, 60)), (0, (3840, 2160, 60)), (1, (3840, 2160, 60))]:
+        pc = dict(slow, display=display)
+        fresh = start(release, any_rate, **pc)[2]
+        start(release, -1, **pc)
+        got = start(ini.read_text(), any_rate, **pc)[2]
+        assert [got[k] for k in picture] == [fresh[k] for k in picture], (any_rate, display, got, fresh)
+    # each profile's frame limit, with the version known at the start (1: 2.0.2, 0: older), not yet (-1), or later
+    # (fps60 is what older versions go by, fps_target what 2.0.2 does: both are there whichever is played first)
+    for profile, want in [('ultra', ('1', '165')), ('high', ('1', '120')), ('medium', ('0', '60')), ('light', ('0', '0'))]:
+        for first, any_rate in [(None, -1), (None, 0), (None, 1), (-1, 0), (-1, 1)]:
+            pc = dict(LARECOMP_VIDEO_PROFILE=profile)
+            if first is None:
+                got = start(release, any_rate, **pc)[2]
+            else:
+                start(release, first, **pc)
+                got = start(ini.read_text(), any_rate, **pc)[2]
+            assert (got['fps60'], got['fps_target']) == want, (profile, first, any_rate, got)
+    # ... but never over what the player changed meanwhile: on 2.0.2 and on an older version it stays, and only the rest goes
+    # to that version's
+    for card in (slow, dict(display=(3840, 2160, 165))):
+        for any_rate in (1, 0):
+            fresh = start(release, any_rate, **card)[2]
+            for mine, own in [('size', {'resolution': '75%'}),
+                              ('filter', {'aniso16': '0'}),
+                              ('limit', {'fps60': '1', 'fps_target': '40'})]:
+                got = start(release, any_rate, TEST_MINE=mine, **card)[2]
+                want = {k: fresh[k] for k in picture}
+                if mine == 'size':
+                    want['output_resolution'] = got['output_resolution']
+                want.update(own)
+                assert {k: got[k] for k in picture} == want, (card, any_rate, mine, {k: got[k] for k in picture}, want)
+                assert 'video_recommended_wait' not in got, (card, any_rate, mine)
+
+    # another display at a later start, a laptop on a TV: what was taken goes, and that display's own come in its place. On the
+    # first one again: the first ones
+    def pictures(got):
+        return {k: got[k] for k in picture + ['render']}
+    fhd, laptop, qhd, tv, deck = (1920, 1080, 60), (2560, 1600, 165), (2560, 1440, 144), (3840, 2160, 60), (1280, 800, 60)
+    pcs = [dict(LARECOMP_VIDEO_PROFILE='light', TEST_GPU='AMD Radeon RX 550'), dict(LARECOMP_VIDEO_PROFILE='medium'),
+           dict(TEST_GPU='NVIDIA GeForce GTX 1660 SUPER'), dict(LARECOMP_VIDEO_PROFILE='high'), dict()]
+    for pc in pcs:
+        for here, there in [(a, b) for a in (fhd, laptop, qhd, tv, deck) for b in (fhd, laptop, qhd, tv, deck) if a != b]:
+            fresh = pictures(start(release, display=there, **pc)[2])
+            fresh_world = world
+            for any_rate in (1, -1):  # (-1: the game's version is only known later in that start)
+                first = pictures(start(release, display=here, **pc)[2])
+                first_world, had = world, ini.read_text()
+                rec, same, got, _ = start(had, any_rate, display=there, **pc)
+                assert rec == 2 and same == 2 and world == fresh_world and pictures(got) == fresh, (pc, here, there, got, fresh)
+                assert got['video_recommended_for'].startswith('%dx%d ' % there[:2]), got
+                rec, same, got, _ = start(ini.read_text(), display=here, **pc)
+                assert same == 2 and world == first_world and pictures(got) == first, (pc, here, there, got, first)
+                # ... and the same display again writes nothing
+                again = ini.read_text()
+                start(again, display=here, **pc)
+                assert ini.read_text() == again, (pc, here)
+    gtx = dict(TEST_GPU='NVIDIA GeForce GTX 1660 SUPER')
+    for here, there in [(fhd, tv), (laptop, tv), (tv, fhd)]:  # (Native on both)
+        start(release, display=here, **gtx)
+        assert world == here[:2], world
+        start(ini.read_text(), display=there, **gtx)
+        assert world == there[:2], world
+    # ... only what the player left alone: their picture, frame limit or filtering stays, on both
+    start(release, display=laptop, **gtx)
+    had = ini.read_text()
+    tv_own = start(release, display=tv, **gtx)[2]
+    for change, kept in [(('render = native 100 ', 'render = native 90 '), ['resolution', 'render']), (('fps_target = 120', 'fps_target = 40'), ['fps_target']),
+                         (('aniso16 = 1', 'aniso16 = 0'), ['aniso16'])]:
+        assert change[0] in had, (change, had)
+        mine = had.replace(*change)
+        got = start(mine, display=tv, **gtx)[2]
+        want = dict(pictures(tv_own), **{k: got[k] for k in kept})
+        assert change[1] in ini.read_text() and dict(pictures(got), output_resolution='') == dict(want, output_resolution=''), (change, got, want)
+        start(ini.read_text(), display=laptop, **gtx)
+        assert change[1] in ini.read_text(), change
+    # ... after a yes too. Nobody else's: "Keep mine", also after the recommendation was in use, and a file without the line
+    start(old, display=fhd, TEST_YES='1', **gtx)
+    yes_file = ini.read_text()
+    assert 'video_recommended_for = 1920x1080 60 High\n' in yes_file, yes_file
+    start(yes_file, display=tv, **gtx)
+    assert world == (3840, 2160), world
+    start(yes_file.replace('video_recommended = done', 'video_recommended = none').replace('resolution = match', 'resolution = 2x'), display=fhd, TEST_YES='1', TEST_NO='1', **gtx)
+    no_file = ini.read_text()
+    assert 'video_recommended_for' not in no_file and 'video_recommended = done' in no_file, no_file
+    for text in (no_file, had.replace(next(x for x in had.splitlines(True) if x.startswith('video_recommended_for')), ''),
+                 had.replace('video_recommended_for = 2560x1600 120', 'video_recommended_for = 2560x1600')):
+        start(text, display=tv, **gtx)
+        assert ini.read_text() == text
+    # What the player changed is theirs from then on, also where another display's recommendation has that very value: on all later
+    # displays, back and forth, until they take a recommendation again. The rest goes on following the display
+    by = lambda **profile: lambda display: dict(LARECOMP_VIDEO_PROFILE=profile['tv' if display == tv else 'other'])
+    ultra, amd, high = (lambda display: dict()), (lambda display: gtx), (lambda display: dict(LARECOMP_VIDEO_PROFILE='high'))
+    for pc, here, there, changes, kept in [
+            (ultra, laptop, tv, {'fps_target': '0'}, ['fps60', 'fps_target']), (amd, laptop, tv, {'fps_target': '0'}, ['fps60', 'fps_target']),
+            (ultra, tv, laptop, {'fps_target': '165'}, ['fps60', 'fps_target']),
+            (by(tv='light', other='medium'), fhd, tv, {'aniso16': '0'}, ['aniso16']), (by(tv='light', other='medium'), tv, fhd, {'aniso16': '1'}, ['aniso16'])]:
+        fresh = {d: pictures(start(release, display=d, **pc(d))[2]) for d in (fhd, laptop, qhd, tv, deck)}
+        def left(got, but=()):
+            return {k: v for k, v in pictures(got).items() if k not in but and not (k == 'output_resolution' and 'render' in but)}
+        for late in (1, -1):
+            for way in ([there, here], [there, here, there, here], [there, qhd, here, deck, there, laptop, tv, fhd, here]):
+                start(release, display=here, **pc(here))
+                text = ini.read_text()
+                for key, value in changes.items():
+                    assert fresh[here][key] != value, (here, key)
+                    text = re.sub(f'(?m)^{key} = .*$', f'{key} = {value}', text)
+                mine = {k: values(ini)[k] for k in kept} | {k: v for k, v in changes.items() if k in kept}
+                assert all(fresh[there][k] == v for k, v in changes.items()), (there, changes)
+                for d in way:
+                    got = start(text, late, display=d, **pc(d))[2]
+                    assert {k: got[k] for k in kept} == mine and left(got, kept) == left(fresh[d], kept), (here, way, d, late, changes, got)
+                    text = ini.read_text()
+                # (taken again: all of it follows the display again)
+                got = start(text, late, display=here, TEST_SCREEN='u', **pc(here))[2]
+                for d in (here, there, qhd, here):
+                    got = start(ini.read_text(), late, display=d, **pc(d))[2]
+                    assert pictures(got) == fresh[d] and len(got['video_recommended_for'].split()) == 3, (here, way, d, late, changes, got)
+    # ... an upscaler too. What follows the display is the rest
+    for on in ({'upscaler': 'dlss', 'dlss_render': '50'}, {'temporal_aa': 'fsr3', 'temporal_aa_render': '100'}):
+        start(release, display=laptop)
+        text = ini.read_text()
+        for key, value in on.items():
+            text = re.sub(f'(?m)^{key} = .*$', f'{key} = {value}', text)
+        first = {k: v for k, v in pictures(values(ini)).items() if k not in on} | on
+        for d, limit in ((tv, '0'), (laptop, '165'), (qhd, '144'), (laptop, '165')):
+            for late in (1, -1):
+                got = start(text, late, display=d)[2]
+                assert pictures(got) == dict(first, fps_target=limit), (on, d, late, got, first)
+                text = ini.read_text()
+        # (recommended settings taken with it on: it stays)
+        got = start(text, display=tv, TEST_SCREEN='u')[2]
+        assert pictures(got) == dict(first, fps_target='0'), (on, got, first)
+        # (switched off again and taken: the display's)
+        fresh = pictures(start(release, display=tv)[2])
+        for key in on:
+            text = re.sub(f'(?m)^{key} = .*$', f'{key} = {fresh[key]}', text)
+        assert pictures(start(text, display=tv, TEST_SCREEN='u')[2]) == fresh, on
+    # (a size of their own stays one on every display, with its lines in another shape)
+    start(release, display=tv, **gtx)
+    text = ini.read_text().replace('render = native 100 match', 'render = 1280x720 100 25%').replace('resolution = match', 'resolution = 25%')
+    start(text, display=tv, TEST_SCREEN='2', **gtx)
+    for d in (fhd, tv, fhd, tv):
+        assert start(ini.read_text(), display=d, **gtx)[2]['render'].startswith('960x720 '), (d, values(ini))
+
+    # ... on game versions before 2.0.2, also when the start learns the version late
+    for late in (0, -1):
+        start(release, 0, display=fhd, TEST_GPU='NVIDIA GeForce RTX 2060')
+        got = start(ini.read_text(), late, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
+        if late < 0:
+            got = start(ini.read_text(), 0, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
+        fresh = start(release, 0, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
+        assert pictures(got) == pictures(fresh), (late, got, fresh)
+
+    # F1 > Aspect ratio: Output resolution keeps its lines in the new shape, or Native would be drawn - and F1's row goes by that
+    shapes = {'auto': 0, 'original': 1, '4:3': 2, '16:10': 3, '21:9': 4}
+    done = 'video_recommended = done\n' + old
+    for size, steps in [('1280x720', [('4:3', (960, 720)), ('16:10', (1152, 720)), ('original', (1280, 720)), ('21:9', (1706, 720)), ('auto', (1280, 720))]),
+                        ('1600x900', [('4:3', (1200, 900)), ('21:9', (1920, 810)), ('auto', (1600, 900))]),  # (21:9 has 810 lines here: Native)
+                        ('native', [('4:3', (1440, 1080)), ('auto', (1920, 1080))])]:
+        text = done.replace('resolution = 1.5x', f'render = {size} 100 match\nresolution = match')
+        for i, (shape, want) in enumerate(steps):  # (one after the other, as the row goes through them)
+            start(text, display=fhd, TEST_ASPECT=''.join(str(shapes[x]) for x, _ in steps[:i + 1]), **gtx)
+            assert max(abs(world[0] - want[0]), abs(world[1] - want[1])) <= 1, (size, shape, world, want)
+            count += 1
+    # ... and Native stays Native. The recommended Aspect ratio is Auto: "In use" goes, but nobody is asked for that alone
+    for steps, want, use in [('', (1920, 1080), 2), ('2', (1440, 1080), 1), ('21', (1920, 1080), 1), ('20', (1920, 1080), 2)]:
+        same = start(release, display=fhd, TEST_ASPECT=steps, LARECOMP_VIDEO_PROFILE='light', **gtx)[1]
+        assert world == want and same == use, (steps, world, same)
+
+    # Recommended settings > Use: Aspect ratio Auto and Native, whatever was set. An Aspect ratio of a first start's file stays
+    for aspect in ('4:3', '21:9', 'original'):
+        for display, size in itertools.product((tv, fhd), ('native 100 match', '1280x720 100 match', '960x720 75 match', 'native 150 match')):
+            text = done.replace('resolution = 1.5x', f'render = {size}\nresolution = match')
+            got = start(text + f'aspect = {aspect}\n', display=display, TEST_SCREEN='u', **gtx)[2]
+            assert (got['aspect'], got['render']) == ('auto', 'native 100 match') and world == display[:2], (aspect, display, size, got)
+            assert start(release.replace('aspect = unlocked', f'aspect = {aspect}'), display=display, **gtx)[2]['aspect'] == aspect
+    # ... and nobody is asked for an Aspect ratio of their own at Native
+    assert start('fullscreen = 1\naspect = original\nresolution = match\nfps60 = 1\naniso16 = 1\n', display=(3840, 2400, 60), **gtx)[:2] == (1, 1)
+
+    # a player who answered: nothing changes, not a byte
+    for answered in [old + 'video_recommended = done\n', 'resolution = 1x\nfps60 = 0\nvideo_recommended = done\n']:
+        rec, same, *_ = start(answered)
+        assert rec == 2 and not same and ini.read_text() == answered
+    # a file that says nothing about the picture (a launcher's, which starts the game with --play): a first start too
+    said = ['resolution = 1.5x', 'resolution = auto', 'output_resolution = match', 'render = native 100 match', 'resolution_dynamic = 0',
+            'upscaling_dynamic = 0', 'upscaler = fsr1', 'upscaler = auto', 'temporal_aa = game', 'temporal_aa_render = 100',
+            'dlss_render = 67', 'antialias = off', 'aniso16 = 1', 'fps60 = 0', 'fps60_lock = 0', 'fps_target = 0']
+    for text in ['', 'fullscreen = 0\n', 'volume = 0.5\nfullscreen = 1\ndraw_distance = 150\nshadow_resolution = 2\n']:
+        rec, same, got, _ = start(text)
+        assert rec == 2 and same and got['video_recommended'] == 'done', (text, got)
+        # (in full screen. The line fullscreen = 0 was chosen: the release's own file, and RecompLauncher's default, say 1)
+        window = 'fullscreen = 0' in text
+        assert got['fullscreen'] == str(int(not window)) and same == (1 if window else 2), (text, got, same)
+        assert [got[k] for k in picture] == ['match', 'match', 'auto', '67', 'game', '100', 'off', '1', '165', '1'], (text, got)
+        # ... but with a single line of what it sets, or the question left open, nothing changes without a yes
+        for line in said + ['video_recommended = none']:
+            rec, same, *_ = start(text + line + '\n')
+            assert rec == 1 and ini.read_text() == text + line + '\n', (text, line, rec)
+    # RecompLauncher's page, on the release's file its setup has copied: what the player picks as Render scale or Frame rate is
+    # an answer. "Use them at the next start" applies them over it
+    entries = {e['id']: e for e in json.loads((ROOT / 'recomplauncher.json').read_text(encoding='utf-8'))['settings']}
+    def picked(text, id, label):
+        keys = next(c['set'] for c in entries[id]['choices'] if c['label'] == label)
+        return '\n'.join([x for x in text.splitlines() if x.split(' = ')[0] not in keys] + [f'{k} = {v}' for k, v in keys.items()]) + '\n'
+    for id in ('resolution', 'fps60'):
+        assert 'video_recommended' not in entries[id]['defaults']
+        for choice in entries[id]['choices']:
+            text = picked(release, id, choice['label'])
+            assert start(text)[0] == 2 and ini.read_text() == text, (id, choice)
+            assert start(picked(text, 'video_recommended', 'Use them at the next start'))[2]['render'] == 'native 100 match', (id, choice)
+    # ... and its Display mode: a window stays one, with all the rest applied. Asked for later it goes full screen with the rest
+    assert entries['fullscreen']['defaults'] == {'fullscreen': values(ROOT / 'tools/za/za-default.ini')['fullscreen']} == {'fullscreen': '1'}
+    for label, full in [('Windowed', '0'), ('Fullscreen', '1')]:
+        for env_more in (dict(), dict(LARECOMP_VIDEO_PROFILE='light', TEST_GAME='-1')):
+            got = start(picked(release, 'fullscreen', label), **env_more)[2]
+            assert (got['fullscreen'], got['render'], got['video_recommended']) == (full, pictures(start(release, **env_more)[2])['render'], 'done'), (label, got)
+    start(picked(release, 'fullscreen', 'Windowed'))
+    assert start(picked(ini.read_text(), 'video_recommended', 'Use them at the next start'))[2]['fullscreen'] == '1'
+    # (RecompLauncher in Steam's Big Picture: always full screen, runtime/settings.c settings_env_overrides)
+    assert start(picked(release, 'fullscreen', 'Windowed'), RECOMPLAUNCHER_MODE='bigpicture')[2]['fullscreen'] == '1'
+    # left with F11 or in F1: it stays off, at the next starts, on another display and with an older game version, and nobody asks
+    for pc in (dict(), gtx, slow):
+        for first, later in [(1, 1), (-1, 0), (-1, 1)]:
+            start(release, first, **pc)
+            window = ini.read_text().replace('fullscreen = 1', 'fullscreen = 0')
+            for display in ((3840, 2160, 165), (1920, 1080, 60)):
+                rec, same, got, _ = start(window, later, **dict(pc, display=display))
+                assert rec == 2 and same == 1 and got['fullscreen'] == '0', (pc, first, later, display, same, got)
+    # A first start's full screen comes with PLAY (or a start with --play), however often the start screen is closed before:
+    # (filled: the window as it is made, once the recommendation is there, and at the end)
+    def screen(text, does='', **more):
+        got = start(text, TEST_SCREEN=does, **more)[2]
+        assert 'fullscreen_from_play' not in got or filled[4] == '0', (text, does, filled, got)
+        return filled, 'fullscreen_from_play' in got, got['fullscreen'], ini.read_text()
+    for first in (release, '', 'fullscreen = 1\n'):
+        for closed in range(4):
+            *seen, waiting = screen(first)
+            assert seen == ['0 0 0', True, '1'], (first, seen)
+            for _ in range(closed):
+                *seen, again = screen(waiting)
+                assert seen == ['0 0 0', True, '1'] and again == waiting, (first, closed, seen)
+            *seen, played = screen(waiting, 'p')
+            assert seen == ['0 0 1', False, '1'], (first, closed, seen)
+            assert screen(played)[:3] == ('1 1 1', False, '1')
+            start(waiting)
+            assert filled == '1 1 1' and ini.read_text() == played, (first, closed, filled)  # (--play)
+    start('')
+    assert filled == '0 1 1' and 'fullscreen_from_play' not in values(ini)
+    # ... on another display, with other settings and with a yes in Settings meanwhile too
+    assert screen(waiting, display=(1920, 1080, 60))[:3] == screen(waiting, 'u')[:3] == screen(waiting, '2')[:3] == ('0 0 0', True, '1')
+    # ... unless the player sets the row Fullscreen, or picks a window on RecompLauncher's page
+    for does, seen in [('r', ('0 0 0', False, '0')), ('rp', ('0 0 0', False, '0')), ('rr', ('0 0 1', False, '1'))]:
+        *got, text = screen(waiting, does)
+        assert tuple(got) == seen and screen(text, 'p')[0] == ('1 1 1' if seen[2] == '1' else '0 0 0'), (does, got)
+    page = picked(waiting, 'fullscreen', 'Windowed')
+    assert screen(page)[0] == screen(page, 'p')[0] == '0 0 0' and screen(page, '0')[1:3] == (False, '0')
+    assert screen(picked(release, 'fullscreen', 'Windowed'), 'p')[:3] == ('0 0 0', False, '0')
+    # ... and it isn't for those who had full screen on already, or say yes later: at once, as before
+    for text in ('fullscreen = 1\n' + old, 'fullscreen = 1\n' + old + 'video_recommended = done\n'):
+        assert screen(text) == ('1 1 1', False, '1', text)
+    assert screen('fullscreen = 0\n' + old, 'u')[:3] == ('0 0 1', False, '1')
+
+    # F1's row: In use only in full screen, with Aspect ratio Auto and the texture filtering. The question before PLAY doesn't
+    # ask for those alone. Anti-aliasing and an upscaler are the player's
+    start(release)
+    done = ini.read_text()
+    for change, use in [(('', ''), 2), (('fullscreen = 1', 'fullscreen = 0'), 1), (('aniso16 = 1', 'aniso16 = 0'), 1), (('aspect = auto', 'aspect = original'), 1),
+                        (('antialias = smaa', 'antialias = off'), 2), (('upscaler = fsr1', 'upscaler = dlss'), 2),
+                        (('fps_target = 165', 'fps_target = 120'), 0), (('render = native', 'render = 1920x1080'), 0)]:
+        assert change[0] in done and start(done.replace(*change))[1] == use, change
+    # a file from before the question: asked (nothing written meanwhile), unless it already has the same picture
+    rec, same, *_ = start(old)
+    assert rec == 1 and not same and ini.read_text() == old
+    # a yes turns neither upscaling nor frame generation on, nor off
+    for had in ('', 'upscaler = dlss\ndlss_render = 50\nframe_generation = 2\n', 'temporal_aa = fsr3\ntemporal_aa_render = 67\n'):
+        for display in ((1920, 1080, 60), (3840, 2160, 165)):
+            start('fullscreen = 1\nresolution = 1.5x\nantialias = off\n' + had, 1, display=display, TEST_YES='1')
+            got = values(ini)
+            want = dict({'upscaler': 'auto', 'temporal_aa': 'game', 'frame_generation': '0'},
+                        **dict(x.split(' = ') for x in had.splitlines()), antialias='off')
+            assert {k: got[k] for k in want} == want and got['render'].split()[1] == '100', (had, display, got)
+    # with an upscaler: it stays, at Native and Render scale 100%
+    for render, aspect in [('native 150 match', 'auto'), ('native 100 match', 'auto'), ('native 100 match', '4:3'), ('1920x1080 75 50%', 'auto'),
+                           ('1920x1080 100 50%', 'auto'), ('1440x1080 100 50%', '4:3')]:
+        had = f'fullscreen = 1\naspect = {aspect}\nrender = {render}\nresolution = {render.split()[2]}\nupscaler = dlss\ndlss_render = 50\nfps60 = 1\nfps_target = 165\naniso16 = 1\n'
+        same = start(had, TEST_YES='1')[1]
+        got = values(ini)
+        assert same == (0 if not render.startswith('native 100') else 2 if aspect == 'auto' else 1), (render, same)
+        assert (got['render'], got['aspect'], got['upscaler'], got['dlss_render']) == ('native 100 match', 'auto', 'dlss', '50'), (render, got)
+    # compared by what is drawn in full screen, also in a window: nobody is asked for Fullscreen alone. An older file's 1x is Native at
+    # 1080p
+    base = 'fps60 = 1\nfps60_lock = 1\naniso16 = 1\n'
+    for word, full, equal in [('match', 0, 1), ('match', 1, 2), ('1x', 1, 2), ('1x', 0, 1), ('75%', 1, 0), ('75%', 0, 0), ('2x', 0, 0)]:
+        rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\n' + base, display=(1920, 1080, 60), TEST_GPU='NVIDIA GeForce GTX 1660 SUPER')
+        assert rec == 1 and same == equal, (word, full, same)
+    # ... and its 2x at 4K. A smaller Output resolution is not
+    for word, full, equal in [('match', 0, 1), ('match', 1, 2), ('2x', 1, 2), ('2x', 0, 1), ('50%', 1, 0), ('50%', 0, 0), ('1x', 1, 0), ('1x', 0, 0),
+                              ('50%\nrender = 1920x1080 100 50%', 0, 0), ('50%\nrender = 1920x1080 100 50%', 1, 0), ('75%', 1, 0)]:
+        rec, same, *_ = start(f'resolution = {word}\nfullscreen = {full}\n' + base, display=(3840, 2160, 60), TEST_GPU='NVIDIA GeForce GTX 1660 SUPER')
+        assert rec == 1 and same == equal, (word, full, same)
+    mine = 'fullscreen = 1\nresolution = 1x\noutput_resolution = {}\nupscaler = dlss\ndlss_render = 67\nfps60 = 1\nfps_target = {}\n'
+    # ... with an upscaler too: by what it puts out
+    for size, fps, any_rate, equal in [('2x', 165, 1, True), ('match', 165, 1, True), ('1x', 165, 1, False), ('2x', 0, 1, False),
+                                       ('2x', 0, 0, True), ('2x', 165, 0, True)]:  # (any_rate 0: a game version with 30 and 60)
+        rec, same, *_ = start(mine.format(size, fps), any_rate)
+        assert rec == 1 and bool(same) == equal, (size, fps, any_rate, same)
+
+    print(f'{count} recommended video settings cases passed')

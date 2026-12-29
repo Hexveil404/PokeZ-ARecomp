@@ -12,6 +12,7 @@
 #include "../../paths.h"
 #include "../../platform.h"
 #include "../../rt.h"  // (HEAP_MAX: lazy_heap_predicted)
+#include "../../game_addresses.h"
 #include "../../settings.h"
 #include "../../ui/menu.h"
 #include "../rqueue.h"
@@ -326,15 +327,6 @@ static void pick_device(void) {
             VK_API_VERSION_MINOR(g_vk.props.apiVersion), VK_API_VERSION_PATCH(g_vk.props.apiVersion));
     }
     settings_resolve_defaults(g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU);
-    {   // this PC's recommended video settings (settings.c): applied at the first start, offered to older settings files
-        VkPhysicalDeviceMemoryProperties mp;
-        vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
-        uint64_t vram = 0;
-        for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
-            if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) vram += mp.memoryHeaps[i].size;
-        settings_video_recommend(g_vk.props.vendorID, g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU, vram,
-                                 g_vk.props.deviceName);
-    }
     // On by default on integrated GPUs only: lean usage and the SMAA stencil measured faster on an Intel UHD 770 and
     // slightly slower on an RTX 3080 Ti; skipping the per-frame target clears saved 3.7 ms on the UHD 770 (2x) with
     // identical images. Lean usage on every AMD GPU: without the list of formats Mesa's driver leaves colour images
@@ -2920,6 +2912,22 @@ static void display_sizes(void) {
 
 void vk_display_sizes(void) { display_sizes(); }  // (the start screen: the window loop doesn't run yet)
 
+// This PC's recommended video settings (settings.c): applied at the first start, offered to older settings files, and
+// always in F1 > Display
+static void recommend_video(void) {
+    VkPhysicalDeviceMemoryProperties mp;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mp);
+    VideoPc pc = {.vendor = g_vk.props.vendorID, .gpu = g_vk.props.deviceName,
+                  .integrated = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU};
+    for (uint32_t i = 0; i < mp.memoryHeapCount; i++)
+        if (mp.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT) pc.vram += mp.memoryHeaps[i].size;
+    display_size(&pc.w, &pc.h, &pc.hz);
+    pc.game = !g_main_build_id[0] ? 0 : game_is_202() ? 1 : -1;  // (0: no game selected yet)
+    settings_video_recommend(&pc);
+    extern int g_start_screen;  // (hle/warp.c)
+    if (!g_start_screen) settings_fullscreen_play();  // (--play)
+}
+
 void ui_window_init(void) {
     if (window) return;
     atexit(quick_exit_handler);
@@ -2984,8 +2992,12 @@ void ui_window_init(void) {
         sscanf(ENV("LARECOMP_WINDOW_POS"), "%d,%d", &x, &y);
         SDL_SetWindowPosition(window, x, y);
     }
-    // the Fullscreen setting applies from the start screen on (not only once the game runs); test windows stay windows
-    if (g_settings.fullscreen && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
+    // the Fullscreen setting applies from the start screen on (not only once the game runs), a first start's from the first
+    // PLAY on (menu.mm menu_fullscreen_play). Test windows stay windows
+    extern int g_start_screen;  // (hle/warp.c)
+    const bool full = settings_fullscreen_start(g_start_screen);
+    if (g_settings.fullscreen && !full) LOG("[vk] Fullscreen waits for PLAY\n");
+    if (full && !ENV("LARECOMP_WINDOW") && !ENV("LARECOMP_HIDDEN")) SDL_SetWindowFullscreen(window, true);
     create_instance();
     if (!SDL_Vulkan_CreateSurface(window, g_vk.inst, NULL, &g_vk.surface)) FATAL("SDL_Vulkan_CreateSurface: %s\n", SDL_GetError());
     // A chosen Graphics card that fails to start (a FATAL, a driver crash) would fail every start, the start screen's
@@ -3001,6 +3013,7 @@ void ui_window_init(void) {
     vk_exec_init();
     vk_shaders_init();
     if (chosen[0] || dx12_chosen) settings_save();
+    recommend_video();
 #ifdef _WIN32
     {   // started again on Vulkan by create_device / create_swapchain above, in the run before this one: tell the player
         // why (the F1 setting now says Vulkan, which they didn't pick). Once: a later restart has nothing to say

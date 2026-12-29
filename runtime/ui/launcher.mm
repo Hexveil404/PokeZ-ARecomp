@@ -27,6 +27,7 @@
 #include "option_rows.h"
 #include "osk.h"
 #include "pad_nav.h"
+#include "video_recommend.h"
 #ifdef __APPLE__
 #include "imgui_impl_metal.h"
 #else
@@ -1875,6 +1876,16 @@ static std::string save_in_data(const std::string &rel) {  // (a log path for a 
     bool abs = !r.empty() && (r[0] == '/' || r[0] == '\\' || (r.size() > 1 && r[1] == ':'));
     return (abs ? r : std::string(rt_data_root()) + "/" + r) + "/" + rel;
 }
+#ifdef __linux__
+// ... as text for the player, whole: the settings give it from the data folder (Linux: ~/.local/share/zarecomp)
+static std::string save_place(void) {
+    std::string r = save_root();
+    if (r[0] != '/') r = std::string(rt_data_root()) + "/" + r;
+    const char *home = getenv("HOME");
+    const size_t n = home ? strlen(home) : 0;
+    return n > 1 && !r.compare(0, n, home) && r[n] == '/' ? "~" + r.substr(n) : r;
+}
+#endif
 static void save_root_make(void) {
     std::string r = save_root();
     for (size_t i = 1; i < r.size(); i++)
@@ -2471,7 +2482,7 @@ void menu_tabs_focus(bool first_tab);
 bool menu_tabs_left_up(void);  // Up was pressed on the tab bar
 extern bool g_in_launcher;
 extern int g_tab_request_ext;
-extern "C" void menu_apply_window_requests(void *sdl_window);
+extern "C" void menu_apply_window_requests(void *sdl_window), menu_fullscreen_play(void);
 // The Randomizer tab's Play / Play Now on the start screen (rando_tab.mm, Link's Awakening): start with that seed
 static bool g_play_pending;
 extern "C" void launcher_play_seed(const char *seed) {
@@ -2508,7 +2519,7 @@ static void panel(ImDrawList *dl, float x, float y, float w, float h, ImU32 fill
 
 // line icons, drawn (the fonts have none): size = the box's side in units, centred on cx, cy
 enum Icon { IC_NONE, IC_PLAY, IC_FOLDER, IC_UP_ARROW, IC_DOWN_ARROW, IC_CHECK, IC_CHEV_UP, IC_CHEV_DOWN, IC_TRASH,
-            IC_LAYERS, IC_SAVE, IC_RESTORE, IC_GLOBE, IC_PERSON };
+            IC_LAYERS, IC_SAVE, IC_RESTORE, IC_GLOBE, IC_PERSON, IC_DISPLAY };
 static void icon(ImDrawList *dl, int k, float cx, float cy, float size, ImU32 col) {
     float u = size / 24, t = 2.0f * u * g_s;
     auto Q = [&](float x, float y) { return P(cx + (x - 12) * u, cy + (y - 12) * u); };
@@ -2553,6 +2564,10 @@ static void icon(ImDrawList *dl, int k, float cx, float cy, float size, ImU32 co
         dl->AddCircle(Q(12, 8), 4 * u * g_s, col, 20, t);
         dl->PathArcTo(Q(12, 21), 8 * u * g_s, 3.14159f, 3.14159f * 2, 20);
         dl->PathStroke(col, 0, t);
+        break;
+    case IC_DISPLAY:  // (a screen on its foot: the picture settings)
+        dl->AddRect(Q(3, 4), Q(21, 16), col, 2 * u * g_s, 0, t);
+        L(12, 16, 12, 20), L(8, 20, 16, 20);
         break;
     }
 }
@@ -2735,7 +2750,7 @@ static bool aspect_prompt(float s) {
         ImGui::SameLine(0, gap);
         if (ImGui::Button(TR("Auto (fill the screen)", "Automática (tela toda)"), ImVec2(bw, 44 * s))) pick = ASPECT_AUTO;
         if (pick >= 0) {
-            g_settings.aspect = pick;
+            settings_aspect_set(pick);
             g_settings.aspect_asked = true;
             settings_save();
             ImGui::CloseCurrentPopup();
@@ -2745,70 +2760,9 @@ static bool aspect_prompt(float s) {
     }
     return done;
 }
-// ---- first PLAY with a settings file from before the recommendation: offer this PC's video settings (settings.c
-// settings_video_recommend). Either answer is kept (video_recommended = done): asked once.
-// "Render scale 150% (2880 x 1620)", as F1 > Display has it, for a size (RES_*); mine: with the player's Output resolution
-static std::string render_scale_text(int size, bool mine) {
-    int w = 0, h = 0, bw, bh;
-    const bool known = settings_native(&w, &h);
-    // (a fixed size: output_scale.c)
-    const int lines = size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, false, am_wants_handheld()) : 0;
-    const int pct = lines ? (int)lround(lines * 100.0 / (known ? h : 1080)) : settings_render_pct(size);
-    std::string t = std::string(TR("Render scale", "Escala de renderização")) + " " + std::to_string(pct) + "%";
-    if (!known) return t;
-    if (mine && settings_res_box(w, h, &bw, &bh)) w = bw, h = bh;
-    char b[48];
-    snprintf(b, sizeof b, " (%.0f x %.0f)", w * pct / 100.0, h * pct / 100.0);
-    return t + b;
-}
-static bool video_prompt(float s) {
-    bool done = false;
-    if (begin_question("##videorec", s)) {
-        const VideoRec *r = &g_video_rec;
-        ImGui::PushTextWrapPos(0);
-        ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, g_pt));
-        ImGui::Spacing();
-        auto fps_text = [](int fps) {
-            static char text[2][32];
-            static int at;
-            char *t = text[at ^= 1];
-            if (fps >= 1000) return TR("no frame rate cap", "sem limite de fps");
-            snprintf(t, sizeof text[0], "%d fps", fps);
-            return (const char *)t;
-        };
-        std::string rec, now;  // (Render scale: with upscaling it stays as it is)
-        if (settings_video_sets_size()) {
-            rec = render_scale_text(r->res_mode, false) + ", ";
-            now = render_scale_text(g_settings.res_mode, true) + (g_settings.up_dynamic ? TR(", Dynamic, ", ", Dinâmica, ") : ", ");
-        }
-        ImGui::Text("%s  %s%s", TR("Recommended:", "Recomendado:"), rec.c_str(), fps_text(r->fps60 ? 60 : 30));
-        ImGui::TextDisabled("%s  %s%s", TR("Now:", "Agora:"), now.c_str(),
-                            fps_text(g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30));
-        ImGui::Spacing();
-        ImGui::TextDisabled("%s", TR("You can change this any time in Settings.", "Dá para mudar quando quiser em Configurações."));
-        ImGui::PopTextWrapPos();
-        ImGui::Dummy(ImVec2(0, 14 * s));
-        float bw = 300 * s, gap = 20 * s;
-        ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 2 * bw - gap) * 0.5f);
-        int pick = -1;
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button(TR("Use the recommended", "Usar as recomendadas"), ImVec2(bw, 44 * s))) pick = 1;
-        ImGui::SameLine(0, gap);
-        if (ImGui::Button(TR("Keep mine", "Manter as minhas"), ImVec2(bw, 44 * s))) pick = 0;
-        if (pick >= 0) {
-            if (pick) settings_video_apply_recommended();
-            rt_launcher_log("[launcher] recommended video settings %s\n", pick ? "applied" : "declined");
-            g_settings.video_rec = VREC_DONE;
-            settings_save();
-            ImGui::CloseCurrentPopup();
-            done = true;
-        }
-        ImGui::EndPopup();
-    }
-    return done;
-}
+// ---- first PLAY with a settings file from before the recommendation: offer this PC's video settings (video_recommend.mm).
+// Either answer is kept (video_recommended = done): asked once.
+static bool game_any_rate(void) { return game_version(g_root) == "2.0.2"; }  // (older ones have 30 and 60 FPS)
 static bool menu_tip(float s) {
     bool go = false;
     if (begin_question("##menutip", s)) {
@@ -2827,8 +2781,10 @@ static bool menu_tip(float s) {
         ImGui::Dummy(ImVec2(0, 14 * s));
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
         ImGui::SetItemDefaultFocus();
-        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || ImGui::IsKeyPressed(ImGuiKey_Enter) ||
-            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown)) {
+        // (not the press that opened it, on PLAY or in the question before: it closed the note unseen)
+        const bool key = !ImGui::IsWindowAppearing() &&
+                         (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false));
+        if (ImGui::Button("OK", ImVec2(180 * s, 44 * s)) || key) {
             g_settings.menu_tip_seen = true;
             settings_save();
             ImGui::CloseCurrentPopup();
@@ -3059,6 +3015,44 @@ static float chip(ImDrawList *dl, float x, float y, int ic, const std::string &t
         icon(dl, ic, x + 22, y + h / 2, 16, accent ? accent : C_TEAL);
     text(dl, F_BODY, 14, x + 36, y + (h - text_size(F_BODY, 14, t.c_str()).y) / 2, C_TEXT, t.c_str());
     return w;
+}
+
+// The same as a button, for the picture settings. 0: it doesn't fit before `right`, so it isn't there
+static bool chip_button(const char *id, float x, float y, float right, int ic, const std::string &t) {
+    const float w = text_size(F_BODY, 14, t.c_str()).x + 30 + 22, h = 34;
+    if (x + w > right) return false;
+    ImGui::SetCursorScreenPos(P(x, y));
+    const bool pressed = ui_invisible_button(id, S(w, h), ImGuiButtonFlags_EnableNav), hot = item_hot();
+    if (hot && ImGui::IsItemHovered()) ImGui::SetMouseCursor(ImGuiMouseCursor_Hand);
+    ImDrawList *dl = ImGui::GetWindowDrawList();
+    chip(dl, x, y, ic, t, 0);
+    if (hot) dl->AddRectFilled(P(x, y), P(x + w, y + h), IM_COL32(255, 255, 255, 26), h / 2 * g_s);
+    return pressed;
+}
+// The picture settings in short: "4K, DLSS Performance, 165 FPS". Native has a size only in full screen: in a window it is
+// the window's
+static std::string video_summary(bool any_rate) {
+    const VideoChoice c = settings_video_now(any_rate);
+    const int mode = g_settings.res_mode;  // (c.size says Dynamic in its place)
+    int lines = video_size_lines(mode, video_drawn_whole(c.up, c.share));
+    // (Output resolution x Render scale, in lines where the size is known: in a window Native is the window's)
+    int w = g_video_rec.w, h = g_video_rec.h, bw, bh;
+    const bool known = settings_native(&w, &h) || g_video_rec.known;
+    const bool small = known && settings_res_box(w, h, &bw, &bh);
+    if (!lines && known && (small || g_settings.fullscreen)) lines = (small ? bh : h) * settings_render_pct(mode) / 100;
+    std::string size = lines ? lines == 2160 ? "4K" : lines == 4320 ? "8K" : std::to_string(lines) + "p"
+                     : mode == RES_MATCH ? TR("Native", "Nativa") : settings_res_name(mode);
+    if (g_settings.up_dynamic && c.share) size += TR(", Dynamic", ", Dinâmica");
+    return size + (c.up ? ", " + video_up_text(c.up, c.share) : "") + ", " +
+           (c.fps >= 1000 ? TR("no FPS limit", "sem limite de FPS") : video_fps_text(c.fps));
+}
+
+// The Settings page opened on one of its tabs (menu.mm tabs_body's ids; -1: Files), the cursor on that tab. The tab is
+// chosen from the page's second frame on, so the cursor waits for it
+static int g_focus_page;
+static void open_settings(int id) {
+    g_tab = TAB_SETTINGS, g_focus_page = 3;
+    if (id >= 0) g_tab_request_ext = id;
 }
 
 static int mods_on_count(void) {
@@ -3564,8 +3558,9 @@ extern "C" void launcher_run(const char *root) {
     g_mods_changed = true, g_save_scanned = false;
     bool play = false;
     // LARECOMP_LAUNCHER_SHOT=<frame>[:<page>] (test): save build/launcher.png at that frame and exit; page: mods /
-    // saves / about / settings[:<tab>] / askdelete / setup / extracting / fail<1-8> / tip / aspect; :pt or :en after it
-    // picks the language
+    // saves / about / settings[:<n>] (its tabs from the left: 0 Files, 1 Controls, 2 Display, 3 Graphics, 4 Advanced, 5 Audio,
+    // 6 Game, 7 Content) / askdelete / setup / extracting / fail<1-8> / ready / video / aspect / tip (the ready page and its
+    // questions, also without a built game library); :pt or :en after it picks the language
     long shot_at = getenv("LARECOMP_LAUNCHER_SHOT") ? atol(getenv("LARECOMP_LAUNCHER_SHOT")) : 0, frame = 0;
     bool test_busy = false;
     if (shot_at) {
@@ -3578,11 +3573,16 @@ extern "C" void launcher_run(const char *root) {
         if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
         if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
         if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
-        if (pg && (!strncmp(pg + 1, "settings", 8) || !strcmp(pg + 1, "askdelete"))) g_tab = TAB_SETTINGS, menu_tabs_focus(true);
-        if (pg && !strncmp(pg + 1, "settings", 8) && pg[9] == ':' && isdigit((unsigned char)pg[10])) g_tab_request_ext = atoi(pg + 10);
+        if (pg && !strcmp(pg + 1, "askdelete")) open_settings(-1);
+        if (pg && !strncmp(pg + 1, "settings", 8)) {
+            static const int ids[] = {-1, 8, 0, 13, 14, 1, 10, 12};  // (menu.mm tabs_body)
+            const int n = pg[9] == ':' && isdigit((unsigned char)pg[10]) ? atoi(pg + 10) : 0;
+            open_settings(n < 8 ? ids[n] : -1);
+        }
         if (pg && !strncmp(pg + 1, "setup", 5)) g_changing_folder = true;
         if (pg && !strncmp(pg + 1, "extracting", 10)) test_busy = true;
-        if (pg && !strncmp(pg + 1, "ready", 5)) status.clear();  // (the ready page without a built game library)
+        for (const char *k : {"ready", "video", "aspect", "tip"})
+            if (pg && !strncmp(pg + 1, k, strlen(k))) status.clear();  // (the ready page without a built game library)
         if (pg && !strncmp(pg + 1, "fail", 4)) g_changing_folder = true, set_failure(atoi(pg + 5));  // (the failure messages)
         if (pg && !strncmp(pg + 1, "tip", 3)) g_settings.menu_tip_seen = false, g_tip_test = true;
         if (pg && !strncmp(pg + 1, "aspect", 6)) g_settings.aspect_asked = g_settings.menu_tip_seen = false, g_tip_test = true;
@@ -3700,9 +3700,9 @@ extern "C" void launcher_run(const char *root) {
         // and setup go on in their threads; nothing to draw until the window is back
         if (SDL_GetWindowFlags(win) & SDL_WINDOW_MINIMIZED) { SDL_Delay(50); continue; }
 
-#ifdef __APPLE__
         int w, h;
-        SDL_GetWindowSizeInPixels(win, &w, &h);
+        if (SDL_GetWindowSizeInPixels(win, &w, &h)) settings_window(w, h);  // (the game goes on in it)
+#ifdef __APPLE__
         layer.drawableSize = CGSizeMake(w, h);
         @autoreleasepool {
             id<CAMetalDrawable> drawable = [layer nextDrawable];
@@ -3969,9 +3969,9 @@ extern "C" void launcher_run(const char *root) {
                              "o botão Código dele.")
                         : rebuild
                         ? TR("This version of ZA Recomp builds the game's code a little differently. Your game files "
-                             "are already here: only the code is compiled again (a few minutes).",
+                             "are already here: only the code is compiled again (10 to 30 minutes, depending on your CPU).",
                              "Esta versão do ZA Recomp compila o código do jogo de um jeito um pouco diferente. Os seus "
-                             "arquivos do jogo já estão aqui: só o código é compilado de novo (alguns minutos).")
+                             "arquivos do jogo já estão aqui: só o código é compilado de novo (de 10 a 30 minutos, dependendo da sua CPU).")
                         : TR("Choose the folder with your own copy of Pokémon Legends Z-A, either way:\n"
                              "· the game extracted (exefs and romfs folders, as an emulator or your Switch extracts them): "
                              "no keys needed;\n"
@@ -4055,7 +4055,10 @@ extern "C" void launcher_run(const char *root) {
                     char mods_t[64];
                     snprintf(mods_t, sizeof mods_t, on == 1 ? TR("1 mod on", "1 mod ativo") : TR("%d mods on", "%d mods ativos"), on);
                     cx += chip(dl, cx, ty, IC_LAYERS, mods_t) + 8;
-                    if (g_save_time) chip(dl, cx, ty, IC_SAVE, std::string(TR("Save from ", "Save de ")) + fmt_time(g_save_time));
+                    if (g_save_time) cx += chip(dl, cx, ty, IC_SAVE, std::string(TR("Save from ", "Save de ")) + fmt_time(g_save_time)) + 8;
+                    const bool any_rate = game_any_rate();
+                    settings_video_game(any_rate);
+                    if (chip_button("##video", cx, ty, W_ - x, IC_DISPLAY, video_summary(any_rate))) open_settings(0);  // (Display)
                     ty += 34 + 34;
                     bool pressed = button("##play", TR("PLAY", "JOGAR"), x, ty, 0, 68, BTN_PRIMARY, true, IC_PLAY, F_BTN, 26);
                     if (g_focus_play) ImGui::SetKeyboardFocusHere(-1), g_focus_play = false;
@@ -4100,13 +4103,13 @@ extern "C" void launcher_run(const char *root) {
                         pressed = false;
                     }
                     // (a settings file from before the recommendation that already holds it: nothing to offer)
-                    if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended())
+                    if (g_settings.video_rec == VREC_ASK && g_video_rec.known && settings_video_matches_recommended(any_rate))
                         g_settings.video_rec = VREC_DONE, settings_save();
                     bool offer_video = g_settings.video_rec == VREC_ASK && g_video_rec.known;
                     // (no aspect ratio question: "Auto", the default, fills an ultrawide screen and F1 > Aspect ratio
                     // changes it; LARECOMP_TIP_TEST=aspect still shows it)
                     if (pressed) {  // first PLAY ever: this PC's video settings, how to reach our menu
-                        if (offer_video) ImGui::OpenPopup("##videorec");
+                        if (offer_video) ImGui::OpenPopup(VIDEO_WINDOW);
                         else if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }
@@ -4127,8 +4130,8 @@ extern "C" void launcher_run(const char *root) {
                     damaged_prompt(s);  // (the game files' check found damaged packs: launcher_verify_kick)
                     program_prompt(s);  // (ZA Recomp's own files changed since the download: program_check_kick)
                     if (g_tip_test) ImGui::OpenPopup(g_settings.aspect_asked ? "##menutip" : "##aspect"), g_tip_test = false;
-                    if (g_video_test && g_video_rec.known) ImGui::OpenPopup("##videorec"), g_video_test = false;
-                    if (video_prompt(s)) {
+                    if (g_video_test && g_video_rec.known) ImGui::OpenPopup(VIDEO_WINDOW), g_video_test = false;
+                    if (video_window(s, 1.25f, true, false) != VIDEO_OPEN) {
                         if (!g_settings.menu_tip_seen) ImGui::OpenPopup("##menutip");
                         else play = true;
                     }
@@ -4406,12 +4409,21 @@ extern "C" void launcher_run(const char *root) {
                     ImGui::Dummy(ImVec2(1, 0));
                 }
                 ImGui::EndChild();
+#ifdef __linux__
+                {   // (in the data folder, not next to ZA Recomp: an AppImage is read-only)
+                    static std::string where;
+                    where = std::string(rt_profile()[0] ? TR("This profile's saves live in ", "Os saves deste perfil ficam em ")
+                                                        : TR("Saves live in ", "Os saves ficam em ")) + save_place();
+                    bar = {C_TEAL, where.c_str()};
+                }
+#else
                 if (rt_profile()[0]) {  // (another profile's: under profiles/, #371)
                     static std::string where;
                     where = std::string(TR("This profile's saves live in ", "Os saves deste perfil ficam em ")) + save_root();
                     bar = {C_TEAL, where.c_str()};
                 } else
                     bar = {C_TEAL, TR("Saves live in the save folder next to ZA Recomp", "Os saves ficam na pasta save, ao lado do ZA Recomp")};
+#endif
                 if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
             }
 
@@ -4427,6 +4439,7 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PopStyleVar(2);
                 ImGui::PopStyleColor();
                 ImGui::PushFont(g_font_small);
+                if (g_focus_page && !--g_focus_page) menu_tabs_focus(false);  // (open_settings)
                 menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
                 if (menu_tabs_left_up()) g_focus_top = true;
                 if (into_tabs) menu_tabs_focus(false);
@@ -4676,6 +4689,7 @@ extern "C" void launcher_run(const char *root) {
         }
     }
     // play: hand the window to the game
+    menu_fullscreen_play();
     hdp_stop_wait();  // (the HD texture pack being made: the game needs the graphics card; it goes on next time)
     hdp_frame();
     settings_save();

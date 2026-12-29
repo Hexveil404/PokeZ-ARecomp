@@ -225,7 +225,11 @@ static DWORD load_error;
 static const char *lacks_function;
 static HRESULT d3d12_put, d3d12_get;
 static int loads, objects;
-static char f_runtime, f_xess, f_d3d12;  // (the handles)
+static char f_runtime, f_xess, f_d3d12, f_trust, f_crypt;  // (the handles)
+// libxess.dll's Authenticode signature (xess.c intel_signed): Windows' answer, and the signer's name
+static LONG sig_result;
+static const wchar_t *sig_signer = L"Intel Corporation";
+static int sig_checks;
 static struct { char head[40]; VS_FIXEDFILEINFO info; } version = {.info.dwSignature = 0xFEEF04BD};
 static HMODULE WINAPI t_load(LPCWSTR name, HANDLE file, DWORD flags) {
     (void)file;
@@ -234,6 +238,10 @@ static HMODULE WINAPI t_load(LPCWSTR name, HANDLE file, DWORD flags) {
         return runtime ? (HMODULE)&f_runtime : NULL;
     }
     if (wcsstr(name, L"d3d12.dll")) return (HMODULE)&f_d3d12;
+    if (wcsstr(name, L"wintrust.dll") || wcsstr(name, L"crypt32.dll")) {
+        CHECK(flags == LOAD_LIBRARY_SEARCH_SYSTEM32, "Windows' own file from elsewhere than System32");
+        return wcsstr(name, L"wintrust.dll") ? (HMODULE)&f_trust : (HMODULE)&f_crypt;
+    }
     CHECK(wcsstr(name, L"libxess.dll") && runtime >= (14u << 16 | 40), "a file loaded that would crash");
     loads++;
     if (load_error) { SetLastError(load_error); return NULL; }
@@ -262,6 +270,27 @@ static HRESULT WINAPI t_deserializer(LPCVOID p, SIZE_T n, REFIID iid, void **o) 
     if (SUCCEEDED(d3d12_get)) *o = &d, objects++;
     return d3d12_get;
 }
+static CERT_CONTEXT sig_cert;
+static CRYPT_PROVIDER_CERT sig_chain = {.pCert = &sig_cert};
+static CRYPT_PROVIDER_SGNR sig_sgnr = {.csCertChain = 1, .pasCertChain = &sig_chain};
+static CRYPT_PROVIDER_DATA sig_data;
+static LONG WINAPI t_verify(HWND w, GUID *g, LPVOID d) {
+    (void)w, (void)g;
+    WINTRUST_DATA *wd = d;
+    CHECK(wd->dwUIChoice == WTD_UI_NONE && wd->fdwRevocationChecks == WTD_REVOKE_NONE, "a window, or the network");
+    if (wd->dwStateAction == WTD_STATEACTION_CLOSE) return 0;
+    sig_checks++;
+    CHECK(wcsstr(wd->pFile->pcwszFilePath, L"libxess.dll") != NULL, "another file checked");
+    wd->hWVTStateData = (HANDLE)&sig_data;
+    return sig_result;
+}
+static CRYPT_PROVIDER_DATA *WINAPI t_provdata(HANDLE h) { return (CRYPT_PROVIDER_DATA *)h; }
+static CRYPT_PROVIDER_SGNR *WINAPI t_signer(CRYPT_PROVIDER_DATA *d, DWORD i, BOOL c, DWORD k) { (void)d, (void)i, (void)c, (void)k; return &sig_sgnr; }
+static DWORD WINAPI t_certname(PCCERT_CONTEXT c, DWORD type, DWORD flags, void *p, LPWSTR out, DWORD n) {
+    (void)c, (void)type, (void)flags, (void)p;
+    wcsncpy(out, sig_signer, n - 1), out[n - 1] = 0;
+    return (DWORD)wcslen(out) + 1;
+}
 static FARPROC WINAPI t_proc(HMODULE m, LPCSTR name) {
 #define F(n, fn) if (m == (HMODULE)&f_xess && !strcmp(name, "xess" #n)) return lacks_function && !strcmp(name, lacks_function) ? NULL : (FARPROC)(void *)fn;
     F(GetVersion, l_version) F(VKGetRequiredInstanceExtensions, l_inst) F(VKGetRequiredDeviceExtensions, l_exts) F(VKGetRequiredDeviceFeatures, l_feats)
@@ -269,6 +298,10 @@ static FARPROC WINAPI t_proc(HMODULE m, LPCSTR name) {
     F(GetOptimalInputResolution, l_sizes)
     F(SetLoggingCallback, l_log) F(IsOptimalDriver, l_driver) F(DestroyContext, l_destroy)
 #undef F
+    if (m == (HMODULE)&f_trust && !strcmp(name, "WinVerifyTrust")) return (FARPROC)(void *)t_verify;
+    if (m == (HMODULE)&f_trust && !strcmp(name, "WTHelperProvDataFromStateData")) return (FARPROC)(void *)t_provdata;
+    if (m == (HMODULE)&f_trust && !strcmp(name, "WTHelperGetProvSignerFromChain")) return (FARPROC)(void *)t_signer;
+    if (m == (HMODULE)&f_crypt && !strcmp(name, "CertGetNameStringW")) return (FARPROC)(void *)t_certname;
     if (m == (HMODULE)&f_d3d12 && !strcmp(name, "D3D12SerializeRootSignature")) return (FARPROC)(void *)t_serialize;
     if (m == (HMODULE)&f_d3d12 && !strcmp(name, "D3D12CreateRootSignatureDeserializer")) return (FARPROC)(void *)t_deserializer;
     CHECK(0, "asked for %s", name);
@@ -450,7 +483,16 @@ static void library(void) {
     CHECK(why_now(&code) == XESS_WHY_RUNTIME && loads == 1 && code == ERROR_MOD_NOT_FOUND, "another file of the runtime missing: %d", vk_xess_why(&code));
     load_error = ERROR_BAD_EXE_FORMAT;
     CHECK(why_now(&code) == XESS_WHY_LOAD && code == ERROR_BAD_EXE_FORMAT, "a damaged file: %d", vk_xess_why(&code));
-    load_error = 0, lacks_function = "xessVKBuildPipelines";
+    // a file without Intel's signature, or with someone else's: checked before it is loaded, and not loaded
+    load_error = 0;
+    const int loaded = loads, checked = sig_checks;
+    sig_result = (LONG)TRUST_E_NOSIGNATURE;
+    CHECK(why_now(&code) == XESS_WHY_UNSIGNED && code == (int)TRUST_E_NOSIGNATURE && loads == loaded && sig_checks == checked + 1,
+          "an unsigned file: %d %x", vk_xess_why(&code), code);
+    sig_result = 0, sig_signer = L"Someone Else Ltd";
+    CHECK(why_now(&code) == XESS_WHY_UNSIGNED && code == -1 && loads == loaded, "another signer: %d %d", vk_xess_why(&code), code);
+    sig_signer = L"Intel Corporation";
+    lacks_function = "xessVKBuildPipelines";
     CHECK(why_now(&code) == XESS_WHY_OLD, "an old file: %d", vk_xess_why(&code));
     lacks_function = NULL;
     // the right one: but the device wasn't made for it. What the GPU lacks, no restart brings

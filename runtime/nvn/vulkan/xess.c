@@ -609,7 +609,7 @@ void vk_xess_frame(bool chosen) {
         X.state = XESS_READY;
     }
     if (!chosen) return;
-    const bool look = InterlockedExchange(&X.look, 0), files = X.why >= XESS_WHY_FILE && X.why <= XESS_WHY_D3D12;
+    const bool look = InterlockedExchange(&X.look, 0), files = (X.why >= XESS_WHY_FILE && X.why <= XESS_WHY_D3D12) || X.why == XESS_WHY_UNSIGNED;  // (a file put there since)
     if (X.key != vk_taa_settings_key() || (look && files)) {  // (another choice: another chance)
         X.key = vk_taa_settings_key(), X.bad = 0;
         if (X.state == XESS_FAILED) X.state = X.ctx ? XESS_READY : XESS_OFF, X.why = XESS_WHY_NONE, X.code = 0;

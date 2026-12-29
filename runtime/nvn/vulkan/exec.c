@@ -9642,6 +9642,24 @@ static void draw(CmdRec *r, bool indexed) {
     if ((g_vk.hdr || vk_fg_n() > 1) && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
         ((TexBackend *)st.rt.color[0]->backend)->presented)
         hdr_snapshot(st.rt.color[0]);  // (the game's picture in the image it shows, before the HUD over it)
+    else if (vk_fg_n() > 1 && !raster_discard && st.rt.color[0] && st.rt.color[0]->backend && ((TexBackend *)st.rt.color[0]->backend)->shown) {
+        extern bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float hi[2]);
+        const float *u = (const float *)(uintptr_t)st.ubuf[0][0].addr, *vp = st.viewport[0];
+        float lo[2], hi[2];
+        if (u && widescreen_ui_pane_bounds(u, st.ubuf[0][0].size, lo, hi)) {  // (where draw_ drew it: its viewport's scale and place)
+            const float x0 = (vp[0] + (lo[0] * 0.5f + 0.5f) * vp[2]) * vp_sx + vp_ox, x1 = (vp[0] + (hi[0] * 0.5f + 0.5f) * vp[2]) * vp_sx + vp_ox;
+            const float y0 = (vp[1] + (0.5f - lo[1] * 0.5f) * vp[3]) * vp_sy + vp_oy, y1 = (vp[1] + (0.5f - hi[1] * 0.5f) * vp[3]) * vp_sy + vp_oy;
+            const uint64_t w = ((const uint32_t *)u)[132], h = ((const uint32_t *)u)[133];
+            const VkRect2D sc = scissor_rect();
+            const float full[4] = {x0, fminf(y0, y1), x1, fmaxf(y0, y1)}, sx = (float)sc.offset.x, sy = (float)sc.offset.y;
+            const float seen[4] = {fmaxf(full[0], sx), fmaxf(full[1], sy), fminf(full[2], sx + (float)sc.extent.width), fminf(full[3], sy + (float)sc.extent.height)};
+            // (at the picture's own edge it isn't cut: a bubble on its way out)
+            const bool cut = seen[0] > fmaxf(full[0], 0) + 1 || seen[1] > fmaxf(full[1], 0) + 1 ||
+                             seen[2] < fminf(full[2], (float)pass_w) - 1 || seen[3] < fminf(full[3], (float)pass_h) - 1;
+            if (seen[2] > seen[0] && seen[3] > seen[1])
+                vk_fg_hud_pane(vk_frame_counter(), g_cur_fs_hash ^ (w << 32 | h) * 0x9e3779b97f4a7c15ull, cut ? seen : full, cut);
+        }
+    }
     PROF_ADD(prof_draw);
 }
 static uint64_t prof_tp_;

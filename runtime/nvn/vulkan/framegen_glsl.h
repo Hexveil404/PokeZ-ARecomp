@@ -554,7 +554,11 @@ static const char fg_hud_glsl[] =
     "layout(push_constant) uniform P {\n"
     "    ivec4 a;\n"  // x: 0 sRGB-encoded bytes, 1 PQ (HDR10), 2 linear (scRGB); y: the last frame's pictures are valid;
     // zw: size
+    "    uvec4 r[7];\n"  // the panes that move, and those in their way (framegen.c HudPush)
     "} p;\n"
+    "ivec2 two(uint v) { return ivec2(bitfieldExtract(int(v), 0, 16), bitfieldExtract(int(v), 16, 16)); }\n"
+    "bool in_(ivec2 q, uvec4 r) { return all(greaterThanEqual(q, two(r.x))) && all(lessThan(q, two(r.y))); }\n"
+    "bool stays(ivec2 q) { for (int i = 0; i < 7; i++) if (p.r[i].w == 2u && in_(q, p.r[i])) return true; return false; }\n"
     "vec3 lin(vec3 c) {\n"
     "    if (p.a.x == 0) return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), step(vec3(0.04045), c));\n"
     "    if (p.a.x == 1) {\n"  // PQ to linear, 1 = 100 nits (as SDR's white): the measure's threshold below means the same
@@ -576,8 +580,20 @@ static const char fg_hud_glsl[] =
     "    ivec2 px = ivec2(gl_GlobalInvocationID.xy);\n"
     "    ivec2 sz = p.a.zw;\n"
     "    if (px.x >= sz.x || px.y >= sz.y) return;\n"
-    "    vec4 fc4 = texelFetch(fCur, px, 0);\n"
-    "    vec3 sc = texelFetch(sCur, px, 0).rgb;\n"
+    // (at: where the HUD's pixel is in the new picture. A pane that moves comes from where it will be, and where it only will
+    // be there is none of it yet)
+    "    ivec2 at = px;\n"
+    "    bool moved = false, gone = false;\n"
+    "    if (p.r[0].w == 1u && !stays(px)) {\n"
+    "        for (int i = 0; i < 7 && p.r[i].w == 1u && !moved; i++) {\n"
+    "            ivec2 q = px + two(p.r[i].z);\n"
+    "            if (in_(q, p.r[i]) && all(lessThan(q, sz)) && !stays(q)) moved = true, at = q;\n"
+    "            else if (in_(px, p.r[i])) gone = true;\n"
+    "        }\n"
+    "        if (gone && !moved) return;\n"
+    "    }\n"
+    "    vec4 fc4 = texelFetch(fCur, at, 0);\n"
+    "    vec3 sc = texelFetch(sCur, at, 0).rgb;\n"
     // HUD here: the picture differs from the one without it by more than a quantisation step (in the encoded values)
     "    const float EPS = 1.5 / 255.0;\n"
     "    vec3 dc = abs(fc4.rgb - sc);\n"
@@ -587,7 +603,7 @@ static const char fg_hud_glsl[] =
     "    sc = lin(sc);\n"
     "    vec3 r = abs(fc - sc) / (max(fc, sc) + 0.02);\n"
     "    float k = 1.0 - smoothstep(0.0, 0.3, max(max(r.r, r.g), r.b));\n"
-    "    if (p.a.y != 0) {\n"
+    "    if (p.a.y != 0 && !moved) {\n"  // (a pane that moves: the HUD isn't the same in both frames there)
     "        ivec2 lo = ivec2(0), hi = sz - 1;\n"
     "        float num = 0.0, den = 0.0, all_ = 0.0;\n"
     "        for (int y = -1; y <= 1; y++)\n"

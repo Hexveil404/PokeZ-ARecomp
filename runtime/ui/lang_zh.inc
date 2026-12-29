@@ -583,6 +583,8 @@
 {"Contact shadows", "接触阴影"},
 {"Adds small sun shadows where things touch or nearly do: under feet, benches and railings, between leaves, and under hair and clothes. The game's own shadows are too coarse to show these.\nCPU: none. GPU: very low.", "在物体接触或几乎接触处添加细小的太阳阴影：脚下、长椅和栏杆下方、树叶之间，以及头发和衣服下面。游戏自带的阴影太粗糙，无法表现这些。\nCPU：无。GPU：极低。"},
 {"Low", "低"},
+{"Motion blur", "动态模糊"},
+{"Softens fast movement a little, so that turning the camera looks less jerky. The character you follow stays sharp, except for quick arms and legs. What moves slowly stays sharp too, and menus and text are never blurred. Higher settings blur more.\nCPU: low. GPU: low.", "让快速的移动稍微柔和一些，转动镜头时看起来不那么生硬。你操控的角色保持清晰，只有快速摆动的手脚除外。缓慢移动的东西也保持清晰，菜单和文字绝不会模糊。设置越高，模糊越强。\nCPU：低。GPU：低。"},
 {"Sharpening", "锐化"},
 {"Makes the finished picture crisper (AMD's sharpening from FSR 1). Auto: only when AMD FSR 1 (Scaling filter) enlarges the picture. Low, Medium and High: always, stronger with each step. Off: never. Try Low if the picture looks a little blurry.", "让最终画面更清晰（AMD FSR 1 的锐化）。自动：仅在 AMD FSR 1（缩放滤镜）放大画面时启用。低、中、高：始终启用，逐级增强。关：从不启用。如果画面略显模糊，请尝试低。"},
 {"Ambient occlusion", "环境光遮蔽"},

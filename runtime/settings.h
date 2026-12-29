@@ -119,6 +119,7 @@ typedef struct {
     int gtao_strength;   // its strength, percent (25-100; 100 the default look)
     int ssgi;            // indirect light (screen-space GI): 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c ssgi_apply)
     int ssgi_strength;   // its strength, percent (50-300; 100 one physical bounce)
+    int motion_blur;     // motion blur: 0 off, 1 low, 2 medium, 3 high (vulkan/exec.c mblur_ms)
     bool detailed_clouds;  // the clouds with finer detail than the game's textures of them have (vulkan/exec.c sky_twin)
     bool contact_shadows;  // contact shadows: small sun shadows where things touch (vulkan/exec.c contact_before_lighting)
     bool water_ssr;      // water reflections (vulkan/exec.c water_apply)

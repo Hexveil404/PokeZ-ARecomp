@@ -13300,6 +13300,7 @@ static void ssgi_apply(TexBackend *tb) {
 // same constants light the scene, so the ray can't go another way than the light (the moon at night: its own).
 // F1 > Contact shadows, off by default. Test switches: LARECOMP_CONTACT=0 / 1, _LENGTH (metres, 0.25), _THICKNESS (metres,
 // 0.05), _FULL (metres of the ray behind something for a full shadow, 0.035), _STEPS (the most a ray takes, 12),
+// _OWN (metres, the ray's length on people and Pokemon, 0: they get none, but still throw them on the ground),
 // _SHOT=<frame> (that frame's contact shadows alone -> build/contact.png).
 static bool contact_on(void) {  // (read once: asked on every draw)
     static int env = -2;
@@ -13845,8 +13846,10 @@ static void contact_before_lighting(Prog *pr) {
         if (e && e->tex->format == 0x25 && e->tex->width == de->tex->width && e->tex->height == de->tex->height)
             nv = vk_view(e->tex, &e->view, e->has_view, false, pr->fi->tex[i].type);
     }
-    if (!dv || !nv || !mv) return;
     TexBackend *db = de->tex->backend, *mb = me->tex->backend;
+    static const VkComponentMapping id = {0};
+    VkImageView sv = db->aspect & VK_IMAGE_ASPECT_STENCIL_BIT ? vk_image_view(db, VK_IMAGE_VIEW_TYPE_2D, db->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_STENCIL_BIT) : VK_NULL_HANDLE;
+    if (!dv || !nv || !mv || !sv) return;
     uint32_t cw, ch, mw, mh;
     // (gtao.fx / fy are put back: with two lit scenes in a frame, GTAO's and the water's are the first one's to the end)
     const float fx = gtao.fx, fy = gtao.fy;
@@ -13873,13 +13876,14 @@ static void contact_before_lighting(Prog *pr) {
     double up = sqrt(inv[0][1] * inv[0][1] + inv[1][1] * inv[1][1] + inv[2][1] * inv[2][1]);  // (clip y a metre up the picture)
     pc[27] = (float)(up * 0.5 * ch);
     ray_budget(1, 1, &rays, &pc[28]);
+    pc[29] = gtao_env("LARECOMP_CONTACT_OWN", 0.0f);
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     TexBackend *raw = post_image_f(13, db->width, db->height, VK_FORMAT_R8_UNORM), *out = post_image_f(14, db->width, db->height, VK_FORMAT_R8_UNORM);
-    VkImageView in[3] = {dv, nv, mv};
+    VkImageView in[6] = {dv, nv, mv, dv, dv, sv};
     post_pc_big = pc;
     post_area_w = cw, post_area_h = ch;
-    post_pass(cb, "contact.frag", in, 3, raw, NULL, false);
+    post_pass(cb, "contact.frag", in, 6, raw, NULL, false);
     post_pass(cb, "contact_blur.frag", (VkImageView[]){post_view(raw), dv}, 2, out, NULL, false);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;

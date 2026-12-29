@@ -1732,10 +1732,11 @@ static const char *builtin_src(const char *name, int *stage) {
     if (!strcmp(name, "contact.frag")) {
         *stage = STAGE_FRAGMENT;
         return "#version 450\n"
-               "layout(push_constant) uniform P { vec4 r0, r1, r2, dir, sun, sz, prm; float noise; } pc;\n"
+               "layout(push_constant) uniform P { vec4 r0, r1, r2, dir, sun, sz, prm; float noise, own; } pc;\n"
                "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
                "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
                "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+               "layout(set = 0, binding = 5) uniform usampler2D t5;\n"  // (the scene depth's stencil: a nearest sampler)
                "layout(location = 0) out vec4 o;\n"
                "float view_w(ivec2 p) { return 1.0 / (texelFetch(t0, p, 0).r * pc.r0.w + pc.r1.w); }\n"
                "float march(ivec2 ip, float w) {\n"
@@ -1757,6 +1758,10 @@ static const char *builtin_src(const char *name, int *stage) {
                "  float px = w / pc.prm.w;\n"  // (a pixel's size there, metres)
                "  vec3 c = vec3(ndc * w, w) + (n.x * pc.r0.xyz + n.y * pc.r1.xyz + n.z * pc.r2.xyz) * px * 1.5;\n"
                "  float len = pc.dir.w;\n"
+               // people and Pokemon (stencil 0x30-0x3F): only what is this near. The ray knows no more of a head than its
+               // front: what a jaw or a lock of hair hides from it came out as streaks and patches on necks and faces
+               "  if ((texelFetch(t5, ip, 0).r & 0xF0u) == 0x30u) len = min(len, pc.own);\n"
+               "  if (len <= 0.0) return 0.0;\n"
                "  if (pc.dir.z < 0.0) len = min(len, -0.5 * c.z / pc.dir.z);\n"  // (never past the camera)
                "  vec3 c1 = c + pc.dir.xyz * len;\n"
                "  float reach = length((c1.xy / c1.z - ndc) * half_px);\n"  // (the ray in pixels)

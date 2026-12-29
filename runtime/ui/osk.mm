@@ -77,7 +77,8 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
     // activated from the controller: A (ImGui's "activate", which leaves a text field alone), Y (its "input"), or a
     // focus request (SetKeyboardFocusHere) while the controller drives the menu. A mouse click types directly.
     bool by_nav = g.NavActivateId == id || (ImGui::IsItemActivated() && g.ActiveIdSource != ImGuiInputSource_Mouse);
-    if (by_nav && g.NavInputSource == ImGuiInputSource_Gamepad && !s.open && !(flags & ImGuiInputTextFlags_ReadOnly)) {
+    const bool by_pointer = !by_nav && ImGui::IsItemActivated() && ui_pad_pointer_clicked();  // (the right stick's click)
+    if (((by_nav && g.NavInputSource == ImGuiInputSource_Gamepad) || by_pointer) && !s.open && !(flags & ImGuiInputTextFlags_ReadOnly)) {
         if (g.ActiveId == id) ImGui::ClearActiveID();
         s.open = 1, s.appearing = true, s.done = 0;
         s.field = id, s.buf = buf, s.size = size, s.flags = flags;
@@ -90,7 +91,9 @@ bool ui_input_text(const char *label, char *buf, size_t size, ImGuiInputTextFlag
 
 int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale, ImFont *big, bool upper_first) {
     static bool upper = true;
-    if (appearing) upper = upper_first;
+    static bool chosen;  // (the player pressed abc / ABC: it stays as they left it)
+    if (appearing) upper = upper_first && !*text, chosen = false;
+    const int had = (int)strlen(text);
     ImGuiIO &io = ImGui::GetIO();
     // back (B / Circle) deletes: owning it keeps ImGui's nav cancel (which drops the cursor off the keys) from seeing it
     ImGuiID own = ImGui::GetID("##oskkeys");
@@ -133,7 +136,8 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     for (int row = 0; row < 4; row++) {
         for (int i = 0; rows[row][i]; i++) {
             if (i) ImGui::SameLine();
-            char lbl[8] = {rows[row][i], 0};
+            char lbl[24];  // (one id for both cases: the cursor stays on the key when they change)
+            snprintf(lbl, sizeof lbl, "%c###k%d_%d", rows[row][i], row, i);
             if (appearing && row == 0 && i == 0) {  // (cursor shown: else the first A only reveals it)
                 ImGui::SetKeyboardFocusHere();
                 ImGui::SetNavCursorVisible(true);
@@ -141,7 +145,7 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
             if (ImGui::Button(lbl, ImVec2(k, k))) add(rows[row][i]);
         }
     }
-    if (ImGui::Button(upper ? "abc" : "ABC", ImVec2(k * 2, k))) upper = !upper;
+    if (ImGui::Button(upper ? "abc###case" : "ABC###case", ImVec2(k * 2, k))) upper = !upper, chosen = true;
     ImGui::SameLine();
     if (ImGui::Button("Space", ImVec2(k * 3, k)) && len > 0) add(' ');
     ImGui::SameLine();
@@ -152,6 +156,8 @@ int osk_keys(char *text, size_t cap, int max_chars, bool appearing, float scale,
     if (ImGui::Button("OK", ImVec2(k * 2, k))) r = 1;
     ImGui::TextDisabled("%s  type      %s  delete      %s  OK      (%d / %d)", ui_pad_confirm_label(), ui_pad_back_label(),
                         ui_pad_start_label(), len, max_chars);
+    if (upper && !chosen && !had && len) upper = false;  // (a name: one capital, then small letters)
+    if (!chosen && had && !len) upper = upper_first;  // (all deleted: again)
     return r;
 }
 

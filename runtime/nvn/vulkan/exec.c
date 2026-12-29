@@ -4284,6 +4284,8 @@ static float taa_share_wanted(void) {
 // and Render scale (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
 bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
 bool vk_taa_dlss(void) { return taa_kind() == TAA_DLAA; }  // (DLSS draws the picture: device.c, the textures' mip bias)
+// The temporal pass smooths the edges already (FSR 2 and newer, DLSS, DLAA): SMAA is left out then, it would only blur
+bool vk_taa_smooths(void) { const int k = taa_kind(); return k != TAA_GAME && !(k == TAA_DLAA && vk_dlaa_stopped()) && !(k == TAA_FSR2 && vk_fsr2_stopped()); }
 // (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
 bool vk_taa_up_stopped(void) {  // (upscale_rules.h)
     static UpStop s;
@@ -15607,7 +15609,7 @@ static float post_crop_w = 1, post_crop_h = 1;
 // size in the window (its crop is drawn into the viewport).
 static VkImageView post_process(VkCommandBuffer cb, TexBackend *b, float fx, float fy, double ow_d, double oh_d, bool *upscaled) {
     VkImageView v = raw_view(b);
-    bool smaa = g_settings.antialias == AA_SMAA;
+    bool smaa = g_settings.antialias == AA_SMAA && !vk_taa_smooths();
     uint32_t ow = (uint32_t)lround(ow_d), oh = (uint32_t)lround(oh_d);
     if (ow > 16384) ow = 16384;
     if (oh > 16384) oh = 16384;

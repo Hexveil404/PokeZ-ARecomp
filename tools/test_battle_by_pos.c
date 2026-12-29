@@ -43,6 +43,7 @@ int bind_pad_default(int slot) {
 }
 bool menu_input_captured(void) { return false; }
 bool menu_cursor_needed(void) { return false; }
+bool ui_pad_pointer_active(void) { return false; }  // (runtime/ui/pad_nav.mm)
 bool mouse_cam_takes(void) { return false; }  // (runtime/hle/mouse_cam.c: the mouse is the right stick)
 bool bugrec_active(void) { return false; }
 int settings_on_steam_deck(void) { return 0; }  // (a Steam Deck: trackpads aren't keyboard and mouse, #398)

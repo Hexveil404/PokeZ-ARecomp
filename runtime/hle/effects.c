@@ -1,5 +1,7 @@
-// Pokémon Z-A 2.0.2, F1 > Depth of field, Bloom: the game's own switches for them, turned off on their way into the
-// passes that make them. Its passes take each camera's post-processing settings from one list (EFFECT_VIEWS: 0x240
+// Pokémon Z-A 2.0.2, F1 > Bloom, Menu & cutscene blur: the game's own switches for bloom and depth of field, turned off on
+// their way into the passes that make them. Depth of field is on in the few frames of which the main menu keeps one as its
+// background, and in some cutscenes (their light settings, .trlgt, have a DofEnable of 1 to 3). Not seen in normal play.
+// Its passes take each camera's post-processing settings from one list (EFFECT_VIEWS: 0x240
 // bytes a camera), the named ones through one lookup (EFFECT_LOOKUP: settings, name, where to write the value):
 //   "DofEnable"  0 off, 1 / 2 one or both sides blurred, 3 high. Read by the passes that prepare the blur
 //                (f_7000f2a730: 0, the camera is left out) and by the one that puts the picture together (f_7000f2fd50)

@@ -33,6 +33,7 @@ extern "C" int g_drawdist_pct;
 extern "C" bool detail_live(void);  // runtime/hle/detail.c: Full-detail models acts at once
 extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
+extern "C" bool launcher_game_la(void);   // runtime/ui/launcher.mm: the start screen's chosen game is Link's Awakening
 extern "C" void launcher_popin_kick(void);  // F1 > People & Pokémon distance, City detail distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;
@@ -1285,7 +1286,8 @@ static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two 
                 snprintf(numbers[i], sizeof numbers[i], "%d FPS", fps[i]);
                 rates[i] = fps[i] == 30 ? TR("30 FPS (Switch)", "30 FPS (Switch)") : fps[i] == 1000 ? TR("Uncapped", "Sem limite") : numbers[i];
             }
-            bool two = in_game && !g_za_any_rate;
+            // (Z-A 1.0.0 and 2.0.0 have 30 and 60 only: also on the start screen, once the chosen game is known to be one)
+            bool two = in_game ? !g_za_any_rate : launcher_game_202() == 0 && !launcher_game_la();
             int now = g_settings.fps_target && !two ? g_settings.fps_target : g_settings.fps60 ? 60 : 30, fr = 0;
             while (fr < nfps - 1 && fps[fr + 1] <= now) fr++;  // (another number in larecomp.ini: shown as the one below it)
             static const int fps_two[] = {30, 60};
@@ -1899,7 +1901,8 @@ static void row_ao_strength(bool in_game, bool la) {
 static void rows_game_effects(bool in_game, bool la) {
     (void)in_game, (void)la;
     if (!la) {  // the game's own effects (runtime/hle/effects.c)
-        bool can = !in_game || effects_supported();
+        // (start screen: also without a game yet, and with Link's Awakening, whose rows stay as they were)
+        bool can = in_game ? effects_supported() : launcher_game_202() != 0 || launcher_game_la();
         if (!can) opt_disable_next();
         opt_toggle(TR("Bloom", "Bloom"), &g_settings.bloom, true,
                    TR("The glow around bright lights and the sky. Turn it off for a plainer picture. This doesn't raise "

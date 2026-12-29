@@ -30,6 +30,7 @@ int game_in_play(void) { return 1; }
 bool world_on_screen(void) { return true; }
 const char *game_level_name(void) { return "Field"; }
 uint64_t game_camera_zone(void) { return zone; }
+void limited_frame(uint64_t now) { (void)now; }
 void slow_frame_present(uint64_t now, uint64_t gcpu) { (void)now, (void)gcpu; }
 
 // ---- cases

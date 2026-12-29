@@ -1078,7 +1078,7 @@ static void background_wait(void) {
 // The console presents once per `interval` vsyncs of its 60 Hz display (Pokémon Z-A: 2, 30 fps) and the game steps its
 // world a fixed amount per frame, so presenting at the host's pace (mailbox, a 75 / 144 Hz monitor) sped it up.
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
-static void present_pace(int interval) {
+static void present_pace_wait(int interval) {
     background_wait();
     static int forced = -2;
     static _Atomic uint64_t next;  // (present_pace_early: another thread's from then on)
@@ -1114,6 +1114,12 @@ static void present_pace(int interval) {
 // present: frames start by the same schedule, so their steps are the same too, but each is shown as soon as it is done
 // (framepace.c rt_za_frame_dt; vulkan/reflex.c). A present no frame start led to (a movie's) still waits here.
 static _Atomic int pace_interval = 1;
+static void present_pace(int interval) {
+    extern uint64_t g_limit_wait_ns;  // (limited.c)
+    uint64_t t0 = plat_now_ns();
+    present_pace_wait(interval);
+    __atomic_fetch_add(&g_limit_wait_ns, plat_now_ns() - t0, __ATOMIC_RELAXED);
+}
 void present_pace_early(void) { present_pace(pace_interval); }
 
 NVN(nvnQueuePresentTexture) {

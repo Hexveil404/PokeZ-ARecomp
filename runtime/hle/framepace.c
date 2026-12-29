@@ -184,6 +184,9 @@ int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and ob
 #endif
     return n;
 }
+bool za_fps_held(void) {               // (the display holds it below the chosen rate: nvn/limited.c)
+    return za_fps_target() < za_fps_chosen();
+}
 // fps_target is only the most: a PC that makes fewer frames runs the game at its normal speed all the same, each update as
 // long as the frame really took. rate_step keeps those steps even: exactly 1/fps_target s while the cap is reached, a late
 // frame caught up by the next ones coming sooner (za_pace_wait), and else the smoothed frame time. Steps that jump from

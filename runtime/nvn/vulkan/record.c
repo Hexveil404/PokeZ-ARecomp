@@ -666,6 +666,8 @@ VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     vk_rfx_unlock();
     return r;
 }
+static _Atomic uint64_t cpu_ns;
+uint64_t rec_cpu_ns(void) { return atomic_load_explicit(&cpu_ns, memory_order_relaxed); }  // (../limited.c)
 static void present_run(const void *p) {
     const FgPresent *a = p;
     if (vk_fg_n() > 1) {  // (frame generation: its thread presents it, when it is time)
@@ -674,6 +676,7 @@ static void present_run(const void *p) {
     } else rec_present_on(g_vk.queue, a, false);
     atomic_fetch_add_explicit(&presents_done, 1, memory_order_release);
     if (on > 0) {
+        atomic_store_explicit(&cpu_ns, plat_thread_cpu_ns(), memory_order_relaxed);
         pthread_mutex_lock(&mu);
         pthread_cond_broadcast(&cv_done);
         pthread_mutex_unlock(&mu);

@@ -413,6 +413,13 @@ extern "C" void controls_tab_draw(float scale) {
                       "permissão de Monitoramento de Entrada.")))
         input_apply_background();
 
+    if (!menu_la_rows())  // (runtime/hle/firststep.c: takes effect at once)
+        opt_toggle(TR("Reduce movement delay", "Reduzir atraso do movimento"), &g_settings.first_step, false,
+                   TR("Lower input latency for walking: you start to move one frame sooner after you push the stick, 33 ms at "
+                      "30 FPS and 17 ms at 60 FPS. The original game waits that one frame. Needs game version 2.0.2.",
+                      "Menos latência ao andar: você começa a se mover um quadro antes depois de mover o analógico, 33 ms a "
+                      "30 FPS e 17 ms a 60 FPS. O jogo original espera esse quadro. Precisa da versão 2.0.2 do jogo."));
+
     if (menu_la_rows()) {  // (Link's Awakening's movement hooks: runtime/hle/qol.c, nothing for Pokémon Z-A)
         opt_section("Movement");
         opt_toggle("D-pad moves Link", &g_settings.dpad_move, false, "The d-pad moves Link like the control stick.");
@@ -461,7 +468,6 @@ extern "C" void controls_tab_draw(float scale) {
         opt_choice(TR("Confirm button", "Botão de confirmar"), &g_settings.menu_confirm, names, 2, MENU_CONFIRM_CONTROLLER,
                    TR("Which button confirms in ZA Recomp's menus.", "Qual botão confirma nos menus do ZA Recomp."));
     }
-
     stick_mouse_rows();
     opt_end();
 }

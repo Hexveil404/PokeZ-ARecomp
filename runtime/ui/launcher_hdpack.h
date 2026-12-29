@@ -846,37 +846,27 @@ void hdpack_rows(bool in_game) {
     }
 #endif
     const char *no = hdp_blocked(in_game);
-    const char *cost = UI_TR("\nCPU: none. GPU: low. Video memory: about 150 MB more for menus, portraits and icons, 350 MB for everything.",
-                             "\nCPU: nenhum. GPU: baixo. Memória de vídeo: cerca de 150 MB a mais com menus, retratos e ícones, 350 MB com tudo.");
     const char *names[] = {UI_TR("Menus only", "Só os menus"), UI_TR("Everything", "Tudo")};
-    std::string d = std::string(UI_TR("What the HD texture pack holds.\n\n"
-                                      "Menus only: the portraits and icons too, clearly sharper on screens above 1080p. About 10 minutes, 2.4 GB.\n\n"
-                                      "Everything: the city and the characters too, where the difference is small. 10 to 40 minutes (see HD pack quality), 8 GB.\n\n"
-                                      "Changing this does not start anything.",
-                                      "O que o pacote de texturas HD contém.\n\n"
-                                      "Só os menus: também os retratos e ícones, bem mais nítidos em telas acima de 1080p. Cerca de 10 minutos, 2,4 GB.\n\n"
-                                      "Tudo: também a cidade e os personagens, onde a diferença é pequena. De 10 a 40 minutos (veja Qualidade do pacote), 8 GB.\n\n"
-                                      "Mudar isto não inicia nada.")) + cost;
+    std::string d = std::string(UI_TR("What the HD texture pack holds.\n\nMenus only: menus, portraits and "
+                                      "icons, 2.4 GB on the disk.\n\nEverything: the city and the characters "
+                                      "too, 8 GB.",
+                                      "O que o pacote de texturas HD contém.\n\nSó os menus: menus, retratos e "
+                                      "ícones, 2,4 GB no disco.\n\nTudo: também a cidade e os personagens, 8 "
+                                      "GB."));
     int w = g_hdp_want;
     if (no || busy) opt_disable_next();
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_LOW, RATE_LOW);
     if (opt_choice(UI_TR("HD pack contents", "Conteúdo do pacote"), &w, names, 2, 0, d.c_str())) g_hdp_want = w;
     if (no) opt_note(no);
 
     const char *hows[] = {UI_TR("Great", "Ótima"), UI_TR("Good (faster)", "Boa (mais rápida)")};
-    d = std::string(UI_TR("How the city in the HD pack is made. Only for a pack with everything: menus, portraits, icons and characters "
-                          "look the same with both.\n\n"
-                          "Great: stone, wood and soil get a finer grain. 30 to 40 minutes with a fast graphics card.\n\n"
-                          "Good: the edges are as sharp and signs as clear, but stone, wood and plaster look softer up close. 10 to 15 minutes.\n\n"
-                          "Great chosen after Good: what is made as Good is made again. Good chosen after Great: what is made as Great stays, only the "
-                          "rest is made as Good. Changing this does not start anything.",
-                          "Como a cidade do pacote HD é feita. Só para um pacote com tudo: menus, retratos, ícones e personagens "
-                          "ficam iguais com as duas.\n\n"
-                          "Ótima: pedra, madeira e terra ganham um grão mais fino. De 30 a 40 minutos com uma placa de vídeo rápida.\n\n"
-                          "Boa: contornos e placas ficam igualmente nítidos, mas pedra, madeira e reboco ficam mais suaves de perto. De 10 a 15 minutos.\n\n"
-                          "Ótima escolhida depois de Boa: o que foi feito como Boa é refeito. Boa escolhida depois de Ótima: o que foi feito como Ótima fica, só "
-                          "o resto é feito como Boa. Mudar isto não inicia nada.")) + cost;
+    d = std::string(UI_TR("How the city in the HD pack is made. Great gives stone, wood and soil a finer grain "
+                          "and takes longer to make. Good looks softer up close.",
+                          "Como a cidade do pacote HD é feita. Ótima dá um grão mais fino a pedra, madeira e "
+                          "terra e demora mais para fazer. Boa fica mais suave de perto."));
     int q = g_hdp_good;
     if (no || busy || !g_hdp_want) opt_disable_next();
+    opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
     if (opt_choice(UI_TR("HD pack quality", "Qualidade do pacote"), &q, hows, 2, 0, d.c_str())) g_hdp_good = q;
 
     const HdpfPlan plan = hdpf_plan(st, g_hdp_want, g_hdp_good, hdp_lang());
@@ -923,15 +913,13 @@ void hdpack_rows(bool in_game) {
                                     "batalhas e dos anéis no mapa. Isto refaz só essas, em cerca de um minuto. Antes, você confirma."), st.wrong);
         d = b;
     } else {
-        snprintf(b, sizeof b, UI_TR("Makes the pack on this PC, from your own game files: %s with a fast graphics card. You are asked first.",
-                                    "Faz o pacote neste PC, com seus próprios arquivos do jogo: %s com uma placa de vídeo rápida. Antes, você confirma."), hdp_time(g_hdp_want, g_hdp_good));
-        d = b;
+        d = UI_TR("Makes the pack on this PC from your own game files. You are asked first, and you can stop and resume at any time.",
+                  "Faz o pacote neste PC com os seus próprios arquivos do jogo. Antes, você confirma, e pode parar e continuar quando quiser.");
         if (plan.redo)
             d += UI_TR(" It resumes from what is made already, but what was made in good quality is made again in great quality.",
                        " Continua do que já foi feito, mas o que foi feito em qualidade boa é refeito em qualidade ótima.");
         else if (part) d += UI_TR(" What is made already stays: it resumes from there.", " O que já foi feito fica: continua daí.");
     }
-    d += cost;
     if (no || st.foreign || g_hdp_now == HDP_REMOVE || (have && !redo && !busy && bad.empty())) opt_disable_next();
     // (a row is known by its label: when that changes, the cursor would be on no row, and what is being done not be shown)
     static std::string last;
@@ -957,10 +945,10 @@ void hdpack_rows(bool in_game) {
 
     if (no || busy || !st.ours) opt_disable_next();
     if (opt_action(UI_TR("Remove the HD pack", "Remover o pacote HD"), "",
-                   UI_TR("Deletes the pack made here (" HDP_DIR ") and frees its space. Packs you put in textures/hd yourself stay.\n"
-                         "CPU: none. GPU: none. Video memory: as without a pack.",
-                         "Apaga o pacote feito aqui (" HDP_DIR ") e libera o espaço. Os pacotes que você mesmo pôs em textures/hd ficam.\n"
-                         "CPU: nenhum. GPU: nenhum. Memória de vídeo: como sem pacote."))) ask_rm = true;
+                   UI_TR("Deletes the pack made here and frees its disk space. Packs you added to textures/hd "
+                         "yourself stay.",
+                         "Apaga o pacote feito aqui e libera o espaço no disco. Os pacotes que você mesmo pôs "
+                         "em textures/hd ficam."))) ask_rm = true;
     if (no && !in_game) opt_note(no);
     if (in_game) return;  // (the questions are the start screen's)
     const ImVec2 ds = ImGui::GetIO().DisplaySize;

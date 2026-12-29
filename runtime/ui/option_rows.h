@@ -57,6 +57,9 @@ void opt_disable_next(void);
 // a note on the row just drawn (why it isn't doing anything yet, "Preparing..."): a gold mark by its label, the text
 // above its description. Not a line between the rows: those would all move when it comes and goes.
 void opt_note(const char *text);
+// what the next row's option costs at its highest, a line above its description. RATE_LESS: it saves work
+enum { RATE_UNSET = -2, RATE_LESS = -1, RATE_NONE, RATE_LOW, RATE_MEDIUM, RATE_HIGH };
+void opt_rate_next(int cpu, int gpu, int ram, int vram);
 // the next row is drawn as chosen (a dimmer gold border without the cursor: the list shown beside it)
 void opt_mark_next(void);
 // the next row's value in red (a problem: e.g. the same button bound twice)

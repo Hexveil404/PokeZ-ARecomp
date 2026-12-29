@@ -1,4 +1,7 @@
 // A small Horizon kernel: handles, threads, synchronization, memory, and the SVC dispatcher.
+#ifdef __linux__
+#define _GNU_SOURCE  // (PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP)
+#endif
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,7 +32,20 @@
 #define PSEUDO_PROCESS 0xFFFF8001u
 #define WAITERS_BIT 0x40000000u
 
+// Held for 1 to 3 us at a time, some 60,000 times a second, by every thread that waits or wakes another. A plain mutex
+// sends a thread that finds it taken to sleep at once, which takes longer than the lock is held - also the thread that
+// stayed awake for its wake (watch_wake: its waker still holds the lock, two times in three). glibc's adaptive kind tries
+// again for a moment first: a third less waiting for it in a busy street on a Steam Deck, frame times and watts the same.
+// Not with fewer than 8 CPUs (watch_ns holds back there too): with 2 cores and the camera turning, the slowest 1 % of the
+// frames took 1 ms longer (4 to 7: hardly measured). macOS, Windows and musl have no such kind.
+// LARECOMP_KLOCK_SPIN=0 / 1: never / always.
 pthread_mutex_t g_klock = PTHREAD_MUTEX_INITIALIZER;
+#ifdef PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP
+__attribute__((constructor(102))) static void klock_kind(void) {  // (102: before net.c's, whose thread can take it)
+    const char *e = getenv("LARECOMP_KLOCK_SPIN");
+    if (e && *e ? atoi(e) != 0 : plat_cpu_count() >= 8) g_klock = (pthread_mutex_t)PTHREAD_ADAPTIVE_MUTEX_INITIALIZER_NP;
+}
+#endif
 static __thread KThread *t_cur;
 
 // ------------------------------------------------------------------ handle table

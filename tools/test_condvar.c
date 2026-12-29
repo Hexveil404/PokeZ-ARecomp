@@ -1,5 +1,8 @@
 // Exercise the real Horizon condition-variable implementation. In particular,
 // the SDK reacquires its mutex after timeout, but not after a successful signal.
+#ifdef __linux__
+#define _GNU_SOURCE  // (before any header: kernel.c's adaptive g_klock)
+#endif
 #include "../runtime/hle.h"
 #undef RT_ON_RESET
 #define RT_ON_RESET(fn) static void fn(void)
@@ -136,6 +139,9 @@ static void *turns(void *arg) {
 }
 
 int main(void) {
+#ifdef __GLIBC__
+    assert(g_klock.__data.__kind == PTHREAD_MUTEX_ADAPTIVE_NP);  // (plat_cpu_count above: 8)
+#endif
     waiter.handle = 0x130;
     waiter.prio = 46;
     wake_init(&waiter);

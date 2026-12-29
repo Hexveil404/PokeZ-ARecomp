@@ -15,6 +15,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+int test_background;
+int background_fps(void) { return test_background; }
 #include "../runtime/hle/framepace.c"
 #include "za_sites.h"  // (some of tools/za_patches.py's sites, as the game code gets them)
 
@@ -192,6 +194,20 @@ int main(int argc, char **argv) {
                    want - 1);
             assert(fabs((double)ticks - want) <= 2);  // (before #368: 801 for 10 / 10 / 30 ms - a third too fast)
         }
+    } else if (which == 24) {  // in the background (F1 > Background limit): 30 fps at the game's speed, 5 fps at a sixth of it
+        static const int caps[] = {40, 60, 120, 1000};
+        for (int c = 0; c < 4; c++)
+            for (int fps = 30; fps > 0; fps -= 25) {
+                rate_start(caps[c]);
+                test_background = fps;
+                for (int i = 0; i < 300; i++) rate_frame(1000.0 / fps);
+                world_ns = 0;
+                for (int i = 0; i < 300; i++) rate_frame(1000.0 / fps);
+                double speed = world_ns / (300e9 / fps);
+                test_background = 0;
+                printf("cap %d, %d fps in the background: %.3f of the speed\n", caps[c], fps, speed);
+                assert(fps == 30 ? speed > 0.96 && speed < 1.01 : speed > 0.16 && speed < 0.17);
+            }
     } else if (which == 9) {  // every rate a PC holds: one step all along, the world and the action ticks on the clock
         static const int caps[] = {30, 40, 45, 50, 60, 72, 75, 90, 100, 120, 144, 165, 240, 400};
         for (size_t k = 0; k < sizeof caps / sizeof caps[0]; k++) {

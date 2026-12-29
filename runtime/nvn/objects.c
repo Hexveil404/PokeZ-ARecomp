@@ -1023,10 +1023,35 @@ NVN(nvnQueueAcquireTexture) {
     w->next = (w->next + 1) % (w->active ? w->active : 1);
     RET(0);
 }
+// F1 > Background limit: without the window's focus (minimised too) a frame every 1/30 or 1/5 s, waited for here as every
+// other pacing. The game's clock sees longer frames, as on a slow PC, and never steps more than 1/30 s at once (framepace.c
+// rate_step), so at 5 fps it runs at a sixth of its speed. What judges the PC by its frames asks background_fps first. The
+// wait ends as soon as the focus is back.
+// LARECOMP_BACKGROUND_TEST=<s>: counts as in the background for <s> seconds, then not for as long, and so on
+int background_fps(void) {
+    if (!g_settings.background_fps || g_game_is_la) return 0;
+    static int test = -1;
+    if (test < 0) test = ENV("LARECOMP_BACKGROUND_TEST") ? atoi(ENV("LARECOMP_BACKGROUND_TEST")) : 0;
+    extern bool ui_window_focused(void);
+    return (test > 0 ? plat_now_ns() / 1000000000ull / (uint64_t)test % 2 : !ui_window_focused()) ? g_settings.background_fps : 0;
+}
+static void background_wait(void) {
+    static _Atomic uint64_t last;
+    static bool was;
+    const int fps = background_fps();
+    if (was != (fps != 0)) { was = fps != 0; LOG("[pace] %s\n", was ? "in the background: limited" : "in front again"); }
+    if (fps) {
+        const uint64_t end = last + 1000000000ull / (uint64_t)fps;
+        for (uint64_t now; (now = plat_now_ns()) < end && background_fps();) plat_sleep_until_ns(end - now > 20000000 ? now + 20000000 : end);
+    }
+    last = plat_now_ns();
+}
+
 // The console presents once per `interval` vsyncs of its 60 Hz display (Pokémon Z-A: 2, 30 fps) and the game steps its
 // world a fixed amount per frame, so presenting at the host's pace (mailbox, a 75 / 144 Hz monitor) sped it up.
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
 static void present_pace(int interval) {
+    background_wait();
     static int forced = -2;
     static _Atomic uint64_t next;  // (present_pace_early: another thread's from then on)
     if (forced == -2) forced = ENV("LARECOMP_PRESENT_INTERVAL") ? atoi(ENV("LARECOMP_PRESENT_INTERVAL")) : -1;

@@ -90,10 +90,12 @@ static _Atomic uint64_t paced[16]; // ... and those that waited for the cap then
 static _Atomic uint64_t input_at[16];
 static _Atomic uint64_t n_sleeps, sleep_ns, n_late, n_no_present, n_pending, n_busy, n_failed;
 
+int background_fps(void);  // (../objects.c: the limit without the focus, 0: none now)
 static int wanted(void) {
     const char *e = ENV("LARECOMP_REFLEX");
     int m = e ? atoi(e) : g_settings.reflex;
     if (m < 1 && vk_fg_want() > 1) m = 1;  // (frame generation shows the game's frames later: Reflex comes with it)
+    if (m > 1 && background_fps()) m = 1;  // (Boost holds the GPU's clocks up: not in the background with a limit there)
     return m < 0 ? 0 : m > 2 ? 2 : m;
 }
 static double report_every(void) {  // (seconds; 0: no report)

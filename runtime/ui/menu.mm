@@ -1042,6 +1042,21 @@ static void row_frame_rate(bool in_game, bool la) {
     }
 }
 
+static void row_background(bool in_game, bool la) {  // (nvn/objects.c background_wait: at once)
+    (void)in_game;
+    if (la) return;
+    static const int fps[] = {0, 30, 5};
+    const char *names[] = {TR("Off", "Desligado"), "30 FPS", "5 FPS"};
+    int cur = 0;
+    for (int i = 1; i < 3; i++) if (g_settings.background_fps == fps[i]) cur = i;
+    if (opt_choice(TR("Background limit", "Limite em segundo plano"), &cur, names, 3, 0,
+                   TR("Lowers the frame rate while you use another window or the game is minimized, to save power. At 30 FPS the "
+                      "game goes on at its normal speed. At 5 FPS it runs much slower and saves the most.",
+                      "Baixa a taxa de quadros enquanto você usa outra janela ou o jogo está minimizado, para poupar energia. A "
+                      "30 FPS o jogo continua na velocidade normal. A 5 FPS ele fica bem mais lento e poupa mais.")))
+        g_settings.background_fps = fps[cur];
+}
+
 static void row_smooth_anim(bool in_game, bool la) {
     (void)in_game, (void)la;
     extern bool g_za_frame_hook, g_za_any_rate;
@@ -1760,6 +1775,7 @@ static void page_display(bool in_game, bool la) {
     opt_section(TR("Performance", "Desempenho"));
     rows_upscaling(in_game, la);
     row_frame_rate(in_game, la);
+    row_background(in_game, la);
     rows_frame_gen(in_game, la);
     row_reflex(in_game, la);
     row_show_fps(in_game, la);

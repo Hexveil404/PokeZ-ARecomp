@@ -21,6 +21,7 @@
 #include "vk_dlaa.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
+int background_fps(void);  // (../objects.c: the limit without the focus, 0: none now)
 #include "../output_scale.h"
 #include "../renderer.h"
 #include "../pace.h"
@@ -2426,10 +2427,11 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     // the frame's work goes to the GPU now, in a submission of its own: it starts while we wait for the window's image.
     // Its GPU time is counted, and the window image's submission's from after its wait (exec.c gpu_timer_add)
     renderer_submit();
-    // frame generation: the frames between the last one and this, in a submission of their own as well (framegen.c)
+    // frame generation: the frames between the last one and this, in a submission of their own as well (framegen.c). None in
+    // the background with a limit there
     int fg_n = vk_fg_n(), made = 0;
     TexBackend *between[FG_MAX - 1];
-    if (fg_n > 1 && (made = vk_fg_make(t, frame, fg_n, between))) renderer_submit();
+    if (fg_n > 1 && !background_fps() && (made = vk_fg_make(t, frame, fg_n, between))) renderer_submit();
     pp_mark(PP_SUBMIT);
     static const float black[4] = {0, 0, 0, 1};
     uint64_t t0 = SDL_GetTicksNS();

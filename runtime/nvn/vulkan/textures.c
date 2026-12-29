@@ -207,6 +207,18 @@ void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy) {
 }
 uint64_t renderer_present_count(void);
 
+// A render target of the screen's height but narrower than it, drawn with the screen's depth: Pokémon Z-A's outfit
+// and appearance previews (Outfit & Looks, boutiques, salon) draw the player into a 1600x1080 x 6 array with the
+// scene's 1920x1080 depth, a new game's character screens into 960x1080. Left at the game's size next to a scaled depth,
+// the pass's area was the smaller of the two - the depth's scaled size - so only the preview's top-left 960x540 (render
+// scale 0.5) or 1280x720 (0.667) was drawn and the rest showed old contents (issues #318, #344), and at 4K the player was
+// stretched to twice the size, jagged. Scaled like the depth, both have one size again.
+// The menu shows it after the scene was upscaled, or without one: with DLSS / FSR it is drawn whole, and takes no jitter
+// (exec.c pass_whole, fsr2_scene_pass).
+static bool tex_portrait(const NvnTexture *t) {
+    return (t->target == 1 || t->target == 4) && (t->height == 1080 || t->height == 720) && t->width * 9 >= t->height * 8 &&
+           t->width * 100ull <= t->height * 174ull;
+}
 static bool tex_scalable(const NvnTexture *t) {
     static int off = -1;  // (per texture lookup: cached)
     if (off < 0) off = getenv("LARECOMP_NO_SCALE") != NULL;
@@ -214,13 +226,7 @@ static bool tex_scalable(const NvnTexture *t) {
     if (t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     float a = (float)t->width / (float)t->height;
     if (t->target == 1 && a > 1.74f && a < 1.81f) return true;
-    // A render target of the screen's height but narrower than it, drawn with the screen's depth: Pokémon Z-A's outfit
-    // and appearance previews (Outfit & Looks, boutiques, salon) draw the player into a 1600x1080 x 6 array with the
-    // scene's 1920x1080 depth. Left at the game's size next to a scaled depth, the pass's area was the smaller of the
-    // two - the depth's scaled size - so only the preview's top-left 960x540 (render scale 0.5) or 1280x720 (0.667)
-    // was drawn and the rest showed old contents (issues #318, #344). Scaled like the depth, both have one size again.
-    if ((t->target == 1 || t->target == 4) && (t->height == 1080 || t->height == 720) && t->width >= t->height &&
-        a <= 1.74f) {
+    if (tex_portrait(t)) {
         static int nlog;
         if (nlog++ < 4) LOG("[vk] render target %ux%u (%u layers) scaled with the screen (its height)\n", t->width, t->height,
                             t->target == 4 ? t->depth : 1);
@@ -278,11 +284,16 @@ void vk_level_change_check(void) {
     }
 }
 
+// (would the next line's function say so? Without marking it)
+bool renderer_texture_frame_first(const TexBackend *b) {
+    extern uint64_t renderer_exec_frame(void);
+    return b->frame_cleared != renderer_exec_frame() + 1;
+}
 bool renderer_texture_frame_fresh(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     extern uint64_t renderer_exec_frame(void);
     uint64_t total_frames = renderer_exec_frame();  // (the frame being translated)
-    if (!b || !b->scalable || b->frame_cleared == total_frames + 1) return false;
+    if (!b || !b->scalable || b->kept || b->frame_cleared == total_frames + 1) return false;
     // LARECOMP_NO_FRAME_CLEAR skips the clear only while the contents cover the whole target: below 1x a frame draws
     // into part of it, and the rest would show what an earlier frame left there (issue #205: the upper part flickered)
     // (Dynamic: the contents cover the whole target only at the factor 1 - its render scale is the allocation's)
@@ -296,7 +307,7 @@ bool renderer_texture_level_fresh(NvnTexture *t) {
     static int keep = -1;
     if (keep < 0) keep = ENV("LARECOMP_KEEP_TARGETS") != NULL;
     if (!b || keep || b->level_gen == g_level_gen) return false;
-    if (!b->scalable) { b->level_gen = g_level_gen; return false; }
+    if (!b->scalable || b->kept) { b->level_gen = g_level_gen; return false; }
     bool fresh = b->level_gen != 0;
     b->level_gen = g_level_gen;
     return fresh;
@@ -623,7 +634,8 @@ int vk_textures_live(void) { return g_nlive; }
 static TexBackend *tex_backend(NvnTexture *t) {
     TexBackend *b = t->backend;
     if (b) {
-        if (b->scalable && (b->ax != g_al_x || b->ay != g_al_y)) {  // output resolution changed: reallocate
+        // output resolution changed: reallocate (not a menu's picture, copied once: it stays as it is until the next copy)
+        if (b->scalable && !b->kept && (b->ax != g_al_x || b->ay != g_al_y)) {
             destroy_image(b);
             create_image(t, b);
         }
@@ -640,12 +652,29 @@ static TexBackend *tex_backend(NvnTexture *t) {
     }
     vk_collect_dead();
     b = calloc(1, sizeof *b);
-    b->scalable = tex_scalable(t);
+    b->scalable = tex_scalable(t), b->portrait = b->scalable && tex_portrait(t);
     b->shadow_k = tex_shadow_scale(t), b->shadow_of = g_shadow_res;
     create_image(t, b);
     t->backend = b;
     live_add(t, b);
     return b;
+}
+
+// A texture that gets a whole copy of a scaled one is made at the scaled size from then on, until data is loaded into it
+// (exec.c copy_texture_gpu, copy_buffer_to_texture)
+static int g_kept;
+int renderer_textures_kept(void) { return g_kept; }
+void renderer_texture_keep(NvnTexture *t, bool on) {
+    TexBackend *b = tex_backend(t);
+    if (b->kept && on) {
+        if (b->ax == g_al_x && b->ay == g_al_y) return;  // (else made for another output resolution)
+    } else if (b->kept == on || (on && (b->scalable || b->hd || b->shadow_k > 1 || b->levels > 1 || b->layers > 1 || b->samples > 1 || t->target != 1 ||
+                                 (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT))))
+        return;
+    g_kept += (int)on - (int)b->kept;
+    b->kept = b->scalable = on;
+    destroy_image(b);
+    create_image(t, b);
 }
 
 static void hd_forget(NvnTexture *t);  // (HD texture packs, below)
@@ -658,6 +687,7 @@ void backend_texture_destroyed(NvnTexture *t) {
         vk_exec_texture_destroyed(t);
         extern void vk_device_texture_destroyed(NvnTexture *t);  // (device.c: the last presented texture)
         vk_device_texture_destroyed(t);
+        g_kept -= b->kept;
         hd_forget(t);
         live_remove(b);
         destroy_image(b);
@@ -1701,7 +1731,10 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     TexBackend *b = tex_backend(t);
-    if (b->pending_rgba) upload_pending(b);
+    if (b->pending_rgba) {
+        if (b->kept) renderer_texture_keep(t, false);  // (a picture of its own at the game's size)
+        upload_pending(b);
+    }
     if (for_render) b->gpu_owned = true;
     else if (!b->gpu_owned) {
         extern uint64_t prof_up_ns;
@@ -1729,7 +1762,7 @@ void backend_prefetch_texture(NvnTexture *t) {
 void renderer_mark_target(NvnTexture *t) {  // (a pass says itself which layers of a depth image it draws: exec.c depth_layers_drawn)
     TexBackend *b = tex_backend(t);
     b->gpu_owned = true;
-    if (b->scalable) { bool whole = g_present_full && b->shown; b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
+    if (b->scalable) { bool whole = b->kept || (g_present_full && (b->shown || b->portrait)); b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
 }
 void renderer_mark_gpu_owned(NvnTexture *t) {
     renderer_mark_target(t);

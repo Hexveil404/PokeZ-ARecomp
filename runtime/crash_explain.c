@@ -178,9 +178,8 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                    "just before it (one may be missing). Start the game again: it may run slower until you update your "
                    "graphics driver.", app);
     } else if (mod) {  // (its code crashed, or stopped by itself: often a check for the game's version, #555)
-        snprintf(head, sizeof head, "The mod \"%s\" stopped the game", mod);
-        snprintf(what, sizeof what, "Turn its Code switch off on the start screen's Mods page to play without it. It may be "
-                 "made for another version of the game: look for one that fits yours.");
+        snprintf(head, sizeof head, "\"%s\" crashed the game", mod);
+        snprintf(what, sizeof what, "It might be made for a different game version. Turn the mod off on the Mods page and try again.");
     } else if (!g_game_is_la && game_files_damaged(dmg, sizeof dmg)) {  // (any crash in the game: the likeliest cause)
         snprintf(head, sizeof head, "Your game files are damaged");
         snprintf(what, sizeof what, "The start screen found parts of your game files that differ from a good copy of "

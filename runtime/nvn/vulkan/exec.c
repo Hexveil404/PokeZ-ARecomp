@@ -4990,6 +4990,7 @@ static _Atomic bool mr_lost;      // the changes no longer fit: start again
 static uint8_t *mr_base;          // (published by mr_gen) what the copy started from
 static uint64_t mr_addr;          // (the same) the game's records
 static bool mr_due;               // (the render thread) this dispatch uses the copy
+static uint32_t mr_cpu[MR_SIZE / 4];  // (the render thread) the CPU's words in the copy as the next dispatch finds it (cull_wide_look)
 static uint64_t stat_mr_scans, stat_mr_ns, stat_mr_recs, stat_mr_starts;  // (cullwatch.h)
 static void mr_reset(void) { atomic_store(&mr_gen, 0); mr_addr = 0; }
 // The copy in video memory. The culling reads each batch's record several times and counts in it, every one of those a trip
@@ -7664,6 +7665,7 @@ static void build_compute(void *arg) {
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main",
                                                 .pSpecializationInfo = &spec},
                                       .layout = cp->p.layout};
+    if (cp->wide && !g_vk.dozen) ci.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;  // (cull_wide_dispatch)
     SLOW_FEEDBACK(ci);
     extern bool g_vk_no_opt;
     if (g_vk_no_opt) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
@@ -7726,16 +7728,43 @@ static uint32_t gfast_slots(const ShaderInfo *si) {
 // y is the turn a group begins with and n the turns it moves on by. n = 1 is the game's own loop, any n gives the same
 // lists but for the order within one, which depends on the invocations' timing as it is.
 // Where copies are blended their order shows, and it must not change from frame to frame: a batch of more than 64 that
-// a draw blends (cull_wide_draw) takes the dispatches back to the game's loop. (Lumiose: blended ones have 62 at most,
-// and up to 64 nothing changes.)
+// a draw blends gets one group and the game's loop, in a dispatch of its own ahead of the others' (cull_wide_dispatch;
+// up to 64 nothing changes). So does a new one in its first frames, until its draws have been seen (cull_wide_draw). One
+// such batch of 104 copies used to take all of them back to the game's loop: the three shaders 1.9 ms a frame in a busy
+// street, 1.5 without that (Steam Deck).
 // LARECOMP_CULL_WIDE=0: the game's loop, =<n>: always n groups a batch (default: by the largest batch, CW_MAX at most).
 #define CW_MAX 16u
 #define CW_ARGS 8192u                // the draws' parameters, 32 bytes each (storage 3)
 static uint64_t cw_args;             // where they are
-static uint32_t cw_blend[CW_ARGS];   // the frame each was last drawn with blending (+1; 0: never)
-static bool cw_blended(uint32_t first, uint32_t n, uint32_t frame) {
-    for (uint32_t i = first; n-- && i < CW_ARGS; i++) if (cw_blend[i] && frame + 1 - cw_blend[i] < 600) return true;
-    return false;
+// What is known of them, for each of the two cullings: the shadow maps' draws tell nothing of the camera's. The frame each was
+// last drawn in with blending, and without (+1; 0: never)
+static uint32_t cw_blend[2][CW_ARGS], cw_plain[2][CW_ARGS];
+static uint32_t cw_mesh[CW_ARGS];    // whose they were: with another mesh in the place nothing is known yet
+static uint32_t cw_since[CW_ARGS];   // (a batch's first draw) the frame its mesh came to the place
+static int cw_last;                  // the culling whose draws come now
+enum { CW_PLAIN, CW_NEW, CW_BLENDED };
+#define CW_FRESH 8  // frames
+// b: the batch, n: how many draws it has. A mesh has two records, side by side, for even and odd frames; its first object's
+// number (word 1) tells it from the next one to get them. New: some draws of a mesh that has just come weren't seen yet. Only for
+// CW_FRESH frames: the game leaves out the draws of a detail level no copy has now, and all of a mesh out of sight, so waiting for
+// every draw kept such batches (680 copies in a busy street) in one group each for good, the camera's culling twice as long on an
+// RTX 4070. A blended draw that shows later is in the game's order from its second frame on.
+// Blended: until it has been drawn without for 600 frames, however long it was out of sight.
+// (The shadow maps' culling knows no new ones: in a picture of depth alone no order shows)
+static int cw_state(int culling, const uint32_t *b, uint32_t n, uint32_t frame) {
+    const uint32_t mesh = (b[0] / 2 + 1) | b[1] << 11, first = b[2];
+    if (first >= CW_ARGS || n > CW_ARGS - first) return CW_NEW;
+    bool known = true, blended = false;
+    for (uint32_t i = first; i < first + n; i++) {
+        if (cw_mesh[i] != mesh) {
+            cw_mesh[i] = mesh, cw_since[i] = frame;
+            for (int c = 0; c < 2; c++) cw_blend[c][i] = cw_plain[c][i] = 0;
+        }
+        known &= cw_plain[culling][i] != 0;
+        blended |= cw_blend[culling][i] && (int32_t)(cw_plain[culling][i] - cw_blend[culling][i]) < 600;
+    }
+    if (blended) return CW_BLENDED;
+    return culling && !known && frame - cw_since[first] < CW_FRESH ? CW_NEW : CW_PLAIN;
 }
 int g_cull_wide = -2;  // (-1: by the largest batch)
 static int cull_wide(void) {
@@ -7900,47 +7929,69 @@ static void cull_records_patch(CsProg *cp) {  // (cp->records: the place in the 
     cp->si->msl = o;
     cp->records = own;
 }
-// (an indirect draw, its parameters at pa) one of the culled batches, with blending?
+// (an indirect draw, its parameters at pa) one of the culled batches: with blending or without?
 static void cull_wide_draw(uint64_t pa) {
-    if (!cw_args || pa < cw_args || pa - cw_args >= CW_ARGS * 32 || !(st.color_state[0] & 0xFF)) return;
+    if (!cw_args || pa < cw_args || pa - cw_args >= CW_ARGS * 32) return;
     extern uint64_t renderer_exec_frame(void);
-    cw_blend[(pa - cw_args) / 32] = (uint32_t)renderer_exec_frame() + 1;
+    (st.color_state[0] & 0xFF ? cw_blend : cw_plain)[cw_last][(pa - cw_args) / 32] = (uint32_t)renderer_exec_frame() + 1;
 }
-// (a dispatch) How many groups a batch gets: enough for the largest one's turns. Only the speed depends on it - a group's loop goes on
-// where the groups' turns end - so the CPU's look at the lists (storage 0: the batches, 1: their records) may be a
-// frame off, and one look a frame does for both.
-static uint32_t cull_wide_groups(uint32_t gx) {
-    static uint64_t frame = ~0ull, addr;
-    static uint32_t groups = 1;
+// (a dispatch) How many groups a batch gets: enough for the largest one's turns, only the speed depends on it - a group's
+// loop goes on where the groups' turns end. cw_own: the batches of more than 64 that are blended or new, which get one group.
+// Which batch that is has to be what the GPU will find: true under the overlap, where the list (storage 0) is a copy of ours
+// and mr_cpu has the records (storage 1) as this dispatch gets them. The game's own memory may be a frame ahead: there one group
+// for all if a batch is blended (a new one counts as not blended: it would keep them all back), as on Direct3D 12, where
+// vkCmdDispatchBase isn't tried.
+#define CW_OWN 64
+static uint32_t cw_own[CW_OWN], cw_nown;  // (in the list's order)
+static uint32_t cull_wide_look(const CsProg *cp, uint32_t gx) {
+    // (word 1 of a record: which of the cullings the mesh takes part in. The shaders leave the others at once)
+    const int culling = cp->hash == 0x4c5d6d7796545cefull ? 0 : 1;  // (shadow maps, camera)
+    const uint32_t part = culling ? 0x1800 : 0x400;
+    cw_last = culling, cw_nown = 0;
     int set = cull_wide();
     if (set >= 0) return set < 1 ? 1 : (uint32_t)set > CW_MAX ? CW_MAX : (uint32_t)set;
     extern uint64_t renderer_exec_frame(void);
     const Range *l = &sbufs(5)[0], *m = &st.sbuf[5][1];
-    uint64_t f = renderer_exec_frame();
-    if (f == frame && l->addr == addr) return groups;
-    frame = f, addr = l->addr, groups = 1;
-    if (st.sbuf[5][3].addr != cw_args) cw_args = st.sbuf[5][3].addr, memset(cw_blend, 0, sizeof cw_blend);
-    if (!l->addr || l->size < 64 || !m->addr || m->size < 128) return groups;
-    const uint32_t *list = (const uint32_t *)(uintptr_t)l->addr, *rec = (const uint32_t *)(uintptr_t)m->addr;
+    const uint32_t f = (uint32_t)renderer_exec_frame();
+    if (st.sbuf[5][3].addr != cw_args) cw_args = st.sbuf[5][3].addr, memset(cw_mesh, 0, sizeof cw_mesh);
+    if (!l->addr || l->size < 64 || !m->addr || m->size < 128) return 1;
+    const bool exact = mr_due && l->addr != st.sbuf[5][0].addr && !g_vk.dozen;
+    const uint32_t *list = (const uint32_t *)(uintptr_t)l->addr, *rec = mr_due ? mr_cpu : (const uint32_t *)(uintptr_t)m->addr;
     uint32_t n = list[0], most = 0, nl = (uint32_t)(l->size / 32) - 1, nm = (uint32_t)(m->size / 128);
     if (n > gx) n = gx;
     if (n > nl) n = nl;
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t *b = list + 8 + 8 * i, *r = b[0] < nm ? rec + b[0] * 32 : NULL;
-        if (!r || r[2] <= 64) continue;
-        if (r[2] > most) most = r[2];
-        if (cw_blended(b[2], r[3], (uint32_t)f)) {
-            static bool logged;
-            if (!logged) { logged = true; LOG("[compute] culling: a batch of %u copies is blended, in the game's own order from now on\n", r[2]); }
-            return groups;
-        }
+        if (!r) continue;
+        const int state = cw_state(culling, b, r[3], f);  // (small ones too: whose places they are)
+        if (r[2] <= 64 || !(r[1] & part)) continue;
+        if (state == CW_BLENDED || (state == CW_NEW && exact)) {
+            static bool logged, logged_all;
+            const bool all = !exact || cw_nown == CW_OWN;
+            if (state == CW_BLENDED && !logged) { logged = true; LOG("[compute] culling: a batch of %u copies is blended, in the game's own order\n", r[2]); }
+            if (all && !logged_all) { logged_all = true; LOG("[compute] culling: all batches in the game's own order for now (%s)\n", exact ? "too many blended or new ones" : "one is blended, no copy of the records"); }
+            if (all) { cw_nown = 0; return 1; }
+            cw_own[cw_nown++] = i;
+        } else if (r[2] > most) most = r[2];
     }
-    groups = most / 64 + (most % 64 != 0);
+    uint32_t groups = most / 64 + (most % 64 != 0);
     if (groups > CW_MAX) groups = CW_MAX;
     if (groups < 1) groups = 1;
     static uint32_t top = 1;
     if (groups > top) top = groups, LOG("[compute] culling: %u groups a batch now, the largest has %u copies\n", groups, most);
     return groups;
+}
+// The dispatch: every batch once. Those of their own first: they take the longest, and the rest runs beside them. What the
+// parts share are the counters they raise with atomics, as the groups of one dispatch do: no barrier between them.
+static void cull_wide_dispatch(VkCommandBuffer cb, const CsProg *cp, uint32_t gx) {
+    const uint32_t groups = cull_wide_look(cp, gx);
+    if (groups == 1 || !cw_nown) { rec_CmdDispatch(cb, gx, groups, 1); return; }
+    for (uint32_t i = 0; i < cw_nown; i++) rec_CmdDispatchBase(cb, cw_own[i], 0, 0, 1, 1, 1);
+    for (uint32_t i = 0, at = 0; i <= cw_nown; i++) {
+        const uint32_t end = i < cw_nown ? cw_own[i] : gx;
+        if (end > at) rec_CmdDispatchBase(cb, at, 0, 0, end - at, groups, 1);
+        at = end + 1;
+    }
 }
 
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint64_t addr) {
@@ -8650,6 +8701,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
         uint8_t **b = &base[++gen & 3];
         if (!*b && !(*b = malloc(MR_SIZE))) FATAL("out of memory for the mesh records\n");
         memcpy(*b, (const void *)(uintptr_t)game, MR_SIZE);
+        memcpy(mr_cpu, *b, MR_SIZE);
         VkSpan sp = vk_transient_copy(*b, MR_SIZE, 16);
         rg[n++] = (VkBufferCopy){sp.off, at, MR_SIZE};
         rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
@@ -8686,6 +8738,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
                 if (!(bits >> w & 1)) { w++; continue; }
                 uint32_t e = w + 1;
                 while (e < MR_REC / 4 && (bits >> e & 1)) e++;
+                memcpy(mr_cpu + m * (MR_REC / 4) + w, val[m] + w, (e - w) * 4);
                 if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
                 rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, at + m * MR_REC + w * 4, (e - w) * 4};
                 w = e;
@@ -8777,7 +8830,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     if (gc_shift && cp->si->uses_gmem) gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, GMEM_CHUNK_SET(STAGE_COMPUTE), 1u << STAGE_COMPUTE);
-    rec_CmdDispatch(cb, gx, cp->wide && gy == 1 && gz == 1 ? cull_wide_groups(gx) : gy, gz);
+    if (cp->wide && gy == 1 && gz == 1) cull_wide_dispatch(cb, cp, gx);
+    else rec_CmdDispatch(cb, gx, gy, gz);
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) snap_merge_back(cb), vc_mark_sbufs(5);
     stat_dispatches++;

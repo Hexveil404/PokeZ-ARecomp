@@ -254,6 +254,7 @@ typedef struct TexBackend {
     struct NvnTexture *owner;  // the texture it belongs to (the live list holds backends, not textures: #70)
     bool hd;  // replaced by an HD texture pack's image (textures.c): sx / sy = its size over the game's
     uint8_t shadow_of;  // the Shadow resolution shadow_k was taken for (textures.c tex_backend: another one, made anew)
+    uint8_t text_k;  // a glyph cache's texture with its letters at text_k times the game's size, two levels (textures.c text_upload); 0: as is
     float shadow_k;  // a shadow map drawn at shadow_k times the game's size (textures.c tex_shadow_scale): 0 / 1 = as is
     // (g_vk.lean_usage) the only formats views of this image may have: nview_fmt 0 = any compatible one
     VkFormat view_fmt[2];
@@ -293,6 +294,7 @@ VkSampler vk_sampler(NvnSamplerDesc *d);
 VkSampler vk_sampler_plain(NvnSamplerDesc *d);  // (without the upscaler's mip bias)
 VkSampler vk_default_sampler(bool linear);
 VkSampler vk_sampler_nearest(const NvnSamplerDesc *d);  // (integer formats: unfiltered)
+VkSampler vk_sampler_text(const NvnSamplerDesc *d);     // (a glyph cache's larger image: with its second level)
 int vk_view_int_kind(NvnTexture *t, const NvnTextureView *v, bool has_view);  // 0 float, 1 uint, 2 sint
 void vk_image_init_layout(VkCommandBuffer cb, VkImage img, VkImageAspectFlags aspect);
 // Destruction once every submission that may use the object has completed.

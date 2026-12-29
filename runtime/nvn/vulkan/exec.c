@@ -7707,7 +7707,9 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (h && st.spool && tsc < (uint32_t)st.spool->count) {
         NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
-        smp = st_->stencil || st_->sint ? vk_sampler_nearest(sd) : stage == 1 && drawn_over() ? vk_sampler_plain(sd) : vk_sampler(sd);  // (integer texels: unfiltered)
+        const TexBackend *tb = ent && ent->tex ? (const TexBackend *)ent->tex->backend : NULL;
+        smp = st_->stencil || st_->sint ? vk_sampler_nearest(sd)  // (integer texels: unfiltered)
+              : tb && tb->text_k ? vk_sampler_text(sd) : stage == 1 && drawn_over() ? vk_sampler_plain(sd) : vk_sampler(sd);
     }
     {   // (debug) LARECOMP_CS_DUMMY_TEX=<compute code hex>: that compute shader samples 1x1 black textures
         static uint64_t dummy_cs = ~0ull;
@@ -10116,9 +10118,11 @@ static void draw_(CmdRec *r, bool indexed) {
         for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
             if (tex_sc[1][i][0] == 1 && tex_sc[1][i][1] == 1) continue;
             // (an HD texture is bigger than the game's too, but it is no picture of the scene: a Pokemon's icon in the
-            // message for a new one filled the window's shape, squeezed at 4:3. Nor is a menu's picture of the player)
+            // message for a new one filled the window's shape, squeezed at 4:3. Nor is a menu's picture of the player, nor a
+            // glyph cache with larger letters: text left its place in windows that aren't 16:9)
             NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
-            if (t && t->backend && (((TexBackend *)t->backend)->hd || ((TexBackend *)t->backend)->portrait || ((TexBackend *)t->backend)->kept)) continue;
+            if (t && t->backend && (((TexBackend *)t->backend)->hd || ((TexBackend *)t->backend)->portrait || ((TexBackend *)t->backend)->kept ||
+                                    ((TexBackend *)t->backend)->text_k)) continue;
             if (i == 0) scaled0 = true;
             if (tex_wh[1][i][0] == st.rt.color[0]->width && tex_wh[1][i][1] == st.rt.color[0]->height) reads_scene = true;
         }

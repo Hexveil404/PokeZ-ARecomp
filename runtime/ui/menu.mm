@@ -1893,6 +1893,18 @@ static void rows_water(bool in_game, bool la) {
                   "are brightest in shallow, well-lit water.",
                   "Mostra desenhos de luz do sol em movimento no fundo da água, conforme as ondulações desviam a "
                   "luz. São mais fortes em água rasa e bem iluminada."));
+    {   // (vulkan/exec.c floor_before)
+        const char *fs[FLOOR_N] = {"Auto", TR("Low", "Baixo"), TR("High", "Alto"), TR("Full", "Máximo")};
+        opt_choice(TR("Underwater detail", "Detalhe debaixo d'água"), &g_settings.water_floor, fs, FLOOR_N, 0,
+                   TR("How sharp the floor under the water looks. Low: as on the Switch, a quarter of the picture's "
+                      "resolution. High: half of it. Full: all of it. Auto: High where the game draws up to 1200 lines (Render "
+                      "scale and Upscaling count), Low above that and with the other water options off. The Graphics presets leave it alone.\n"
+                      "CPU: none. GPU: low, medium on Full at 4K.",
+                      "O quão nítido o fundo aparece debaixo da água. Baixo: como no Switch, um quarto da resolução da "
+                      "imagem. Alto: metade dela. Máximo: toda. Auto: Alto quando o jogo desenha até 1200 linhas (a Escala de "
+                      "renderização e o Upscaling contam), Baixo acima disso e com as outras opções de água desligadas. As predefinições gráficas não mexem nela.\n"
+                      "CPU: nenhum. GPU: baixo, médio no Máximo em 4K."));
+    }
     opt_toggle(TR("Vivid water", "Água vívida"), &g_settings.water_vivid, false,
                TR("Makes water a little more turquoise and slightly glowing, so it stays easy to see in dark places. "
                   "This is a stylized look. Off: the game's own colors.",

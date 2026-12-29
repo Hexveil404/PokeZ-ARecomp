@@ -158,4 +158,12 @@ with tempfile.TemporaryDirectory() as directory:
         saved = ini.read_text()
         assert (f'rando_options = {value}\n' in saved) if value else 'rando_options' not in saved, saved
         count += 1
+    # Underwater detail: Auto without a line or with one it doesn't know
+    for line, level, saved in [('', 0, 'auto'), ('water_floor = auto', 0, 'auto'), ('water_floor = low', 1, 'low'), ('water_floor = high', 2, 'high'),
+                               ('water_floor = full', 3, 'full'), ('water_floor = 7', 0, 'auto')]:
+        ini = directory / 'test.ini'
+        ini.write_text(line + '\n')
+        subprocess.run([str(exe), 'floor', str(level)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+        assert f'\nwater_floor = {saved}\n' in ini.read_text(), (line, ini.read_text())
+        count += 1
     print(f'{count} parser, locale, upscaler / resolution default and roundtrip cases passed (LF/CRLF, empty/nonempty seeds)')

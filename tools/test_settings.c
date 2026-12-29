@@ -25,6 +25,20 @@ int main(int argc, char **argv) {
         settings_save();  // (still "auto")
         return 0;
     }
+    if (argc == 3 && !strcmp(argv[1], "floor")) {  // Underwater detail
+        settings_load();
+        assert(g_settings.water_floor == atoi(argv[2]));
+        const int f = g_settings.water_floor, fixed = f == FLOOR_FULL ? 1 : f == FLOOR_HIGH ? 2 : 0;
+        static const struct { int lines, part; } at[] = {{2160, 0}, {1201, 0}, {1200, 2}, {800, 2}, {1300, 2}, {1301, 0}, {1250, 0}, {1080, 2}};
+        for (int i = 0; i < 8; i++) {
+            const int part = settings_water_floor(at[i].lines, true);
+            assert(part == (f == FLOOR_AUTO ? at[i].part : fixed));
+        }
+        for (int lines = 800; lines <= 2160; lines += 680)  // (every other water option off)
+            assert(settings_water_floor(lines, false) == fixed);
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "res-auto")) {  // "resolution = auto" / none: Match display on every GPU (Dynamic is no default yet)
         settings_load();
         assert(g_settings.res_auto);

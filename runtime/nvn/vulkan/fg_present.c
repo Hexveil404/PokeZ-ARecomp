@@ -38,6 +38,7 @@
 #include "vk_dlaa.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
+#include "vrr.h"
 
 extern volatile uint32_t g_display_any_mhz;  // (device.c ui_run: the display's rate, waited for or not)
 extern volatile uint32_t g_display_mhz;      // (framepace.c: ... 0 when the frames don't wait for it)
@@ -93,8 +94,20 @@ bool vk_fg_stale(void) { return vk_fg_want() != vk_fg_n(); }
 uint64_t vk_fg_period(void) {
     int n = vk_fg_n();
     if (n < 2 || g_display_any_mhz < 1000) return 0;
-    double p = shown_time(n);  // (as it is, not a whole number of frames a second: 59 for 59.94 would repeat a frame every second)
-    return !g_display_mhz && p > 33333334 ? 33333334 : (uint64_t)ceil(p);
+    return vrr_period(g_display_any_mhz / 1000.0, n, g_display_mhz != 0, vrr_state());
+}
+
+// (F1's start screen, on a display of hz) The game's frames a second that vk_fg_period will come to; 0: no limit
+double vk_fg_game_rate(double hz, bool waits) {
+    int n = vk_fg_want();  // (no rate of its own yet: the setting, or DLSS's most)
+    if (n < 2 || hz < 1) return 0;
+    const int whole = (int)(hz + .5);
+    if (!waits) hz -= hz * hz / 3600;          // (shown_time)
+    while (n > 2 && 1e9 * n / hz > 33333400) n--;  // (vk_fg_most)
+    if (n == 2 && 2 * 30 > whole) return 0;
+    double p = 1e9 * n / hz;
+    if (!waits && p > 33333334) p = 33333334;
+    return 1e9 / ceil(p);
 }
 
 // One batch of window images waits to be shown, one is on the GPU, one is being recorded, and the display has one or two.

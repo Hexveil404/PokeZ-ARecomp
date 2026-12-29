@@ -22,7 +22,7 @@ static inline bool ui_invisible_button(const char *id, ImVec2 size, ImGuiButtonF
 
 void opt_begin(const char *id, float scale);
 void opt_section(const char *title);
-bool opt_toggle(const char *label, bool *v, bool def, const char *desc);
+bool opt_toggle(const char *label, bool *v, bool def, const char *desc, const char *on = nullptr);  // on: its own word for On
 // wrap: past the last value back to the first (and the other way); false: stops at the ends
 bool opt_choice(const char *label, int *v, const char *const *names, int n, int def, const char *desc, bool wrap = true);
 // steps of `step` between lo and hi; fmt formats the value (e.g. "%gx")
@@ -30,7 +30,8 @@ bool opt_slider(const char *label, float *v, float lo, float hi, float step, flo
 // whole numbers lo..hi in steps of `step` (holding left / right speeds up); fmt formats it (e.g. "%d rupees"), lo_name
 // (if given) is shown for lo instead (e.g. "Any")
 bool opt_int(const char *label, int *v, int lo, int hi, int step, int def, const char *fmt, const char *desc,
-             const char *lo_name = NULL);
+             const char *lo_name = NULL, const char *zero_name = NULL,
+             const char *hi_name = NULL);
 // a Cosmetics colour row (the shared palette, runtime/cosmetic_colour.h): Default, the named colours, Random, Custom;
 // with Custom, a row under it shows the colour and opens a colour picker. True when the colour changed.
 struct CosColour;

@@ -302,7 +302,7 @@ int main(int argc, char **argv) {
         for (int i = 0; i < 600; i++) rate_frame(50);
         printf("20 fps: a step of %d fps, world %.3f\n", (int)rt_za_rate_u(1), world_ns / (double)(now_ns - t0));
         assert(rt_za_rate_u(1) == 30 && fabs(world_ns / (double)(now_ns - t0) - 32.9 / 50) < 0.01);
-    } else if (which == 14) {  // Frame pacing Smooth: never above the display's rate; a display a little slower than its name
+    } else if (which == 14) {  // V-Sync On: never above the display's rate; a display a little slower than its name
         g_display_mhz = 59940;
         rate_start(1000);
         assert(rt_za_rate_u(1) == 60);

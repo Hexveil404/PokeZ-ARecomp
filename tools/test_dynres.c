@@ -5,6 +5,7 @@
 // frames waiting for the display (fifo, as on Windows' Intel driver) it lasts the next multiple of 16.7 ms, with
 // mailbox max(16.7, G + W). Cases from an Intel UHD 770 (Field, Dynamic): G and W as measured at the factor it sat at.
 #include <math.h>
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,10 +13,14 @@
 #include "../runtime/settings.h"
 #include "../runtime/nvn/output_scale.h"
 
-Settings g_settings = {.res_mode = RES_DYNAMIC};
+Settings g_settings = {.up_dynamic = true};
 bool g_gpu_integrated = true;
 void pace_hitch(const char *why) { (void)why; }  // (output_scale.c's render scale changes: nvn/pace.c)
 void pace_settings_changed(const char *what) { (void)what; }  // (output_scale.c's setting watch: nvn/pace.c)
+
+static bool g_deck;  // (the cases with a limit: each twice, on a PC that says it is a Steam Deck and on one that doesn't)
+int settings_on_steam_deck(void) { return g_deck; }
+volatile uint32_t g_display_mhz;  // (hle/framepace.c: the refresh rate of a display that the frames wait for)
 
 static unsigned g_rng = 1;
 static double rnd(void) { g_rng = g_rng * 1103515245u + 12345u; return ((g_rng >> 8) & 0xffff) / 65535.0; }
@@ -33,6 +38,23 @@ typedef struct {
     double clock_slow;  // > 0: the GPU clocks down while mostly idle (an iGPU): its times x up to this, at under 60% busy
     double resize_at, lines2;  // > 0: the window's height becomes lines2 then (fullscreen <-> windowed): G's scaling part
                                // and W follow the window's area
+    double limit;       // > 0: a frame limit (fps), the frames spaced by it, and a GPU that lowers its clock until it is 88% busy (a
+                        // Steam Deck: its times say "full" however light the load is, down to a third of its clock)
+    // Any PC (hz > 0): the display's rate; fifo: the frames wait for it, vrr: ... which waits for them (G-SYNC). limit 0: uncapped
+    double hz;
+    int vrr;
+    int holds;           // the GPU's times hold with a limit too; else they follow as above
+    double drops;        // > 0: ... or its clock falls by up to this share while it has little to do (a desktop card)
+    double cpu, cpu_until;  // ms of a frame's CPU work (until then, s; 0: always)
+    double outside;      // a limiter outside the game (fps)
+    double burst, burst_len, burst_every;  // the load times this for so many seconds (1 to burst_len), after 4 to burst_every
+    double up;           // > 0: an upscaler takes so many ms at any size (part of G)
+    double from;         // Dynamic starts there (0: at 1)
+    double lowest;       // (what is expected after 20 s) the mean factor at least
+    double end;          // ... and the factor at the end at least
+    double highest;      // ... and at most (0: 1)
+    double fps_min;      // ... frames per second at least, on the whole
+    double steps;        // ... size changes a minute at most
 } Case;
 
 typedef struct {
@@ -46,10 +68,19 @@ typedef struct {
     // the frame rate before the change in the next 5 s, steps down and holds ended in the next 15 s (a swing)
     double f_after;
     int changes_after, slow_after, downs_after;
+    double f_mean, fps_mean, steps_min;  // (after 20 s) the mean factor and frame rate, size changes a minute
 } Result;
 
 static int near30(double h) { return fabs(h - 30) < 0.5; }
-static Result run(const Case *c) {
+extern double g_out_frame_vsyncs;  // (output_scale.c: a frame limit, in 60ths of a second)
+static Result run(const Case *c, bool deck) {
+    // (without a limit in the case: 60, the game's own default, and a GPU whose times hold)
+    g_deck = deck;
+    g_out_frame_vsyncs = c->limit > 0 ? 60 / c->limit : 1;
+    if (c->hz > 0 && !(c->limit > 0 && c->limit < c->hz)) g_out_frame_vsyncs = 60 / c->hz;  // (nvn/objects.c: uncapped, the display's rate)
+    g_display_mhz = c->hz > 0 ? c->fifo ? (uint32_t)(c->hz * 1000) : 0 : c->fifo ? 60000 : 0;
+    double f_sum = 0, t_sum = 0, burst_from = 10, burst_to = 10;
+    int n_sum = 0;
     g_rng = 7;
     double now = 1.0, f = output_scale_dynamic_factor(), g_prev = -1, w_prev = -1;
     double frames_end = 0, t_end = 0, last_f = f, f_min = 1, f_max = 0, last_hold = 0, hold_t = 0;
@@ -94,23 +125,45 @@ static Result run(const Case *c) {
             walk += -walk / 3.0 * dt + c->wander * sqrt(2 / 3.0) * sqrt(dt) * gauss;
             scene *= exp(walk);
         }
+        if (c->burst > 0) {
+            if (now > burst_to) burst_from = now + 4 + rnd() * (c->burst_every - 4), burst_to = burst_from + 1 + rnd() * (c->burst_len - 1);
+            if (now >= burst_from) scene *= c->burst;
+        }
         double g = (c->a + c->b * f * f * area) * scene * (0.98 + 0.04 * rnd()) * clk, w = c->w * area * (0.99 + 0.02 * rnd()) * clk;
         double gw = g + w, p = c->fifo ? ceil(gw / 16.667 - 1e-9) * 16.667 : gw;
         if (c->clock_slow > 0) {  // under 60% busy: the clock drifts down (times up), over 80%: back up, over ~1 s
             double busy = gw / fmax(p, 16.667), target = busy < 0.6 ? c->clock_slow : busy > 0.8 ? 1.0 : clk;
             clk += (target - clk) * fmin(1.0, p / 1000.0);
         }
-        if (p < 16.667) p = 16.667;
+        if (c->hz > 0) {
+            const double R = 1000 / c->hz, up = c->up * clk;
+            g += up, gw += up;
+            p = fmax(gw / 0.97, c->cpu_until > 0 && now > c->cpu_until ? 0 : c->cpu * (0.97 + 0.06 * rnd()));
+            if (c->limit > 0) p = fmax(p, 1000 / c->limit);
+            if (c->outside > 0) p = fmax(p, 1000 / c->outside);
+            if (c->fifo) p = c->vrr ? fmax(p, R) : fmax(R, ceil((now * 1000 + p) / R - 0.02) * R - now * 1000);
+            double k = c->holds ? 1 : fmin(3.0, fmax(1.0, 0.88 * p / gw));
+            if (c->drops > 0) k = fmin(1 / (1 - c->drops), fmax(1.0, 0.9 * p / gw));
+            g *= k, w *= k;
+        } else if (c->limit > 0) {
+            double P = 1000 / c->limit, k = fmin(3.0, fmax(1.0, 0.88 * P / gw));
+            p = fmax(P, gw / 0.97), g *= k, w *= k;
+        }
+        if (p < 16.667 && c->limit <= 0 && c->hz <= 0) p = 16.667;
         if (c->resize_at > 0 && now > c->resize_at - 3 && now <= c->resize_at) p_before = fmax(p_before, p);
         if (resized && now < c->resize_at + 5 && p > p_before + 1) slow_after++;
         g_prev = g, w_prev = w;
+        if (now > 20) f_sum += f * p, t_sum += p, n_sum++;
         now += p / 1000;
         if (now > c->secs - 10) frames_end++, t_end += p / 1000;
     }
-    Result r = {f, frames_end / t_end, last_hold, changes, hold_changes, f_min, f_max, hold_t, settled, back30, f_after,
-                changes_after, slow_after, downs_after};
+    Result r = {.f_end = f, .fps_end = frames_end / t_end, .hold_end = last_hold, .changes_last60 = changes, .hold_changes = hold_changes,
+                .changes_settled = settled, .back30_t = back30, .f_min_last60 = f_min, .f_max_last60 = f_max, .hold_t = hold_t,
+                .f_mean = f_sum / t_sum, .fps_mean = n_sum * 1000 / t_sum, .steps_min = settled / (t_sum / 60000),
+                .f_after = f_after, .changes_after = changes_after, .slow_after = slow_after, .downs_after = downs_after};
     printf("\n  end: factor %.2f, %.1f fps over the last 10 s (holding %.0f), %d change%s in the last 60 s (%.2f-%.2f), %d after 20 s\n",
            r.f_end, r.fps_end, r.hold_end, changes, changes == 1 ? "" : "s", f_min, f_max, settled);
+    printf("  after 20 s: factor %.2f, %.1f fps on average, %.1f size changes a minute\n", r.f_mean, r.fps_mean, r.steps_min);
     if (c->resize_at > 0)
         printf("  window %.0f -> %.0f lines at %.0f s: factor %.2f 1.5 s later, %d change%s in 8 s, %d slower frame%s in 5 s, "
                "%d step%s down / hold%s ended in 15 s\n", c->lines > 0 ? c->lines : 2160, c->lines2, c->resize_at, f_after,
@@ -126,7 +179,36 @@ static void check(int ok, const char *what) {
     if (!ok) { printf("FAIL: %s\n\n", what); g_fail = 1; }
 }
 
+#include "test_dynres_any.h"
+// Dynamic's top end (F1 > Render scale, or the Upscaling mode): 1 of the factor is <pct> % of the Resolution. A GPU
+// whose time goes with the pixels drawn, too slow at the top from 10 s to 60 s. Writes the factor and the size drawn (of
+// the Resolution's 2160 lines) before, during and after, and the size the images are allocated at
+static bool g_upscaling;
+bool vk_taa_upscaling(void) { return g_upscaling; }
+bool vk_taa_dynamic(void) { return g_upscaling; }
+static double g_quality = 1;
+double vk_taa_top_share(void) { return g_quality; }
+static int top_end(int pct, bool up, int lowest) {
+    g_settings.res_mode = up ? RES_MATCH : RES_PCT, g_settings.render_pct = pct, g_settings.up_dynamic = true;
+    g_upscaling = up, g_quality = up ? pct / 100.0 : 1;
+    g_out_frame_vsyncs = 1, g_settings.dyn_lowest = lowest ? lowest : up && pct < 100 ? 33 : 0;  // (Auto stops at Performance)
+    double now = 1.0, gpu = -1, seen[3][2], alloc = 0;
+    while (now < 180) {
+        OutScale o;
+        output_scale(3840, 2160, false, now, gpu, gpu < 0 ? -1 : 0, &o);
+        const double share = up ? output_scale_up_share() : o.sy / 2;  // (of the Resolution: 2160 lines, o.sy of 1080)
+        gpu = (now > 10 && now < 60 ? 40.0 : 8.0) * share * share / (pct * pct / 1e4);
+        const int phase = now < 10 ? 0 : now < 60 ? 1 : 2;
+        seen[phase][0] = output_scale_dynamic_factor(), seen[phase][1] = share, alloc = o.ay / 2;
+        now += fmax(1000.0 / 60, gpu) / 1000;
+    }
+    printf("%.3f %.3f %.3f %.3f %.3f %.3f %.3f\n", seen[0][0], seen[0][1], seen[1][0], seen[1][1], seen[2][0], seen[2][1], alloc);
+    return 0;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 5 && !strcmp(argv[1], "top")) return top_end(atoi(argv[2]), atoi(argv[3]) != 0, atoi(argv[4]));
+    if (argc > 3 && !strcmp(argv[1], "any")) return any_run(argv[2], atoi(argv[3]));
     // (each case is its own process: the controller's state is static) argv[1]: the case's index
     static const Case cases[] = {
         // 4K window, bilinear: G 16.3 W 0.9 at 0.50 -> 30.6 fps (fifo halving)
@@ -186,11 +268,39 @@ int main(int argc, char **argv) {
         // 4K fullscreen at the floor (case 0) to a 1440-line window: the factor goes up to the same render height at
         // once (before: it stayed at 0.33 there for the raise wait, 720 lines of a 1440 window)
         {"4K at the floor to a 1440-line window at 90 s (fifo)", 4.1, 48.8, 0.9, 1, 0, 180, 0, 0, 0, 0, 0, 2160, 0, 90, 1440},
+        // frame limits on a GPU that lowers its clock (a Steam Deck, 800 lines, G at its full clock). A city walk that holds 45
+        // at the display's own resolution (13 ms of the 22): it went to 540 lines and stayed there
+        {.name = "limit 45, clock follows: fits at 1.00", .a = 2, .b = 11, .w = 0.1, .lines = 800, .limit = 45, .secs = 120, .wobble = 0.1},
+        // too heavy for the limit (27 ms): down until the frames are on time, and not hunting
+        {.name = "limit 45, clock follows: too heavy", .a = 4, .b = 23, .w = 0.1, .lines = 800, .limit = 45, .secs = 240, .wobble = 0.05},
+        // a heavy stretch (a battle, 20-50 s), then light again: back up at the display's own resolution soon after
+        {.name = "limit 45, clock follows: heavy from 20 s to 50 s", .a = 2, .b = 13, .w = 0.1, .lines = 800, .limit = 45, .secs = 120,
+         .heavy_at = 20, .heavy = 1.8, .heavy_until = 50},
+        {.name = "limit 60, clock follows: 48 fps at 1.00", .a = 3, .b = 17.5, .w = 0.1, .lines = 800, .limit = 60, .secs = 240, .wobble = 0.05},
+        {.name = "limit 90, clock follows: fits at 1.00", .a = 1, .b = 7, .w = 0.1, .lines = 800, .limit = 90, .secs = 120, .wobble = 0.1},
+        // at the edge, the load wandering
+        {.name = "limit 45, clock follows: edge, wandering +-12%", .a = 2, .b = 18, .w = 0.1, .lines = 800, .limit = 45, .secs = 360, .wander = 0.12},
+#include "test_dynres_pcs.h"
     };
     int n = sizeof cases / sizeof *cases;
-    if (argc < 2) { printf("%d\n", n); return 0; }
-    int i = atoi(argv[1]);
-    Result r = run(&cases[i]);
+    // (argv[1]: the case; a limit and a clock that follows: n + the case, on a Steam Deck)
+    if (argc < 2) {
+        for (int i = 0; i < n; i++) printf("%d ", i);
+        for (int i = 0; i < n; i++) if (cases[i].limit > 0 && !cases[i].holds && !(cases[i].drops > 0)) printf("%d ", n + i);
+        return 0;
+    }
+    int i = atoi(argv[1]) % n;
+    const Case *c = &cases[i];
+    if (atoi(argv[1]) >= n) printf("(Steam Deck) ");
+    if (c->from > 0) { static char e[40]; snprintf(e, sizeof e, "LARECOMP_DYN_START=%.2f", c->from); putenv(e); }
+    Result r = run(c, atoi(argv[1]) >= n);
+    if (c->hz > 0) {
+        check(r.f_mean >= c->lowest, "the size is as large as it could be");
+        check(r.f_end >= c->end - 1e-6, "the size is back up in the end");
+        check(r.f_mean <= (c->highest > 0 ? c->highest : 1), "the size goes down as far as it must");
+        check(r.fps_mean >= c->fps_min, "the frame rate");
+        check(r.steps_min <= c->steps, "few size changes");
+    }
     // (the floor is 1/3 since the game's scaler is off: the cases that held 30 at 0.50 reach 60 under it)
     switch (i) {
     // (the floor: 1/3 at 4K, 0.50 in a 1080p window - 540 lines)
@@ -223,6 +333,12 @@ int main(int argc, char **argv) {
     case 21: check(r.f_after <= 0.4 && r.slow_after <= 3 && r.fps_end > 58 && r.downs_after == 0,
                    "1080p window to 4K: the same render height, still 60"); break;
     case 22: check(r.f_after >= 0.5 && r.fps_end > 58, "4K floor to a 1440 window: the same render height at once"); break;
+    case 23: check(r.f_end == 1.0 && r.changes_settled == 0, "limit 45, fits: the display's own resolution"); break;
+    case 24: check(r.f_end >= 0.75 && r.f_end <= 0.95 && r.fps_end > 43.5 && r.changes_last60 <= 3, "limit 45, too heavy: one step under it, steady"); break;
+    case 25: check(r.f_end == 1.0 && r.changes_last60 == 0, "limit 45, after a heavy stretch: back at the display's own"); break;
+    case 26: check(r.f_end >= 0.75 && r.fps_end > 58 && r.changes_last60 <= 3, "limit 60 with 48 fps at 1.00: 60, no lower than needed"); break;
+    case 27: check(r.f_end == 1.0 && r.changes_settled == 0, "limit 90, fits: the display's own resolution"); break;
+    case 28: check(r.f_min_last60 >= 0.75 && r.fps_end > 43.5 && r.changes_last60 <= 4, "limit 45 at the edge: few steps"); break;
     }
     // a hold is real: the frames come at least at the rate it says
     if (r.hold_end > 0) check(r.fps_end >= 0.95 * r.hold_end, "the held frame rate is met");

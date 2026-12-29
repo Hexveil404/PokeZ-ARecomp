@@ -65,12 +65,13 @@ void vk_fsr2_jitter(uint32_t index, uint32_t render_w, uint32_t out_w, float *jx
 }
 
 bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f) {
-    bool sizes = f->ow != cur_ow || f->oh != cur_oh;
+    static bool cur_dynamic;
+    bool sizes = f->ow != cur_ow || f->oh != cur_oh || f->dynamic != cur_dynamic;
     if (sizes) bad = 0;
     if (vk_fsr2_stopped() && !sizes) return false;
     if (!have || sizes) {
         vk_fsr2_destroy(dev);
-        cur_ow = f->ow, cur_oh = f->oh;
+        cur_ow = f->ow, cur_oh = f->oh, cur_dynamic = f->dynamic;
         failed = true;
         size_t sz = ffxFsr2GetScratchMemorySizeVK(phys);
         free(scratch);
@@ -81,6 +82,7 @@ bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
             return false;
         }
         d.flags = FFX_FSR2_ENABLE_DEPTH_INVERTED | FFX_FSR2_ENABLE_DEPTH_INFINITE;
+        if (f->dynamic) d.flags |= FFX_FSR2_ENABLE_DYNAMIC_RESOLUTION;
         d.maxRenderSize = {f->ow, f->oh};
         d.displaySize = {f->ow, f->oh};
         d.device = ffxGetDeviceVK(dev);
@@ -94,8 +96,8 @@ bool vk_fsr2_record(VkPhysicalDevice phys, VkDevice dev, VkCommandBuffer cmd, co
     d.commandList = ffxGetCommandListVK(cmd);
     d.color = ffxGetTextureResourceVK(&ctx, f->color, f->color_view, f->cw, f->ch, f->color_format, L"FSR2_InputColor");
     d.depth = ffxGetTextureResourceVK(&ctx, f->depth, f->depth_view, f->cw, f->ch, f->depth_format, L"FSR2_InputDepth");
-    d.motionVectors = ffxGetTextureResourceVK(&ctx, f->mv, f->mv_view, f->w, f->h, VK_FORMAT_R16G16_SFLOAT, L"FSR2_InputMotionVectors");
-    d.reactive = ffxGetTextureResourceVK(&ctx, f->reactive, f->reactive_view, f->w, f->h, VK_FORMAT_R8_UNORM, L"FSR2_InputReactiveMap");
+    d.motionVectors = ffxGetTextureResourceVK(&ctx, f->mv, f->mv_view, f->iw, f->ih, VK_FORMAT_R16G16_SFLOAT, L"FSR2_InputMotionVectors");
+    d.reactive = ffxGetTextureResourceVK(&ctx, f->reactive, f->reactive_view, f->iw, f->ih, VK_FORMAT_R8_UNORM, L"FSR2_InputReactiveMap");
     d.output = ffxGetTextureResourceVK(&ctx, f->out, f->out_view, f->ow, f->oh, f->out_format, L"FSR2_OutputUpscaledColor",
                                        FFX_RESOURCE_STATE_UNORDERED_ACCESS);
     d.jitterOffset = {f->jx, f->jy};

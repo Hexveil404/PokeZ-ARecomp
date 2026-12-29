@@ -98,7 +98,7 @@ static bool init(void) {
                                               VK_SHADER_STAGE_COMPUTE_BIT, NULL};
     VkDescriptorSetLayoutCreateInfo di = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = N_IN + 1, .pBindings = b};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &di, NULL, &F.dsl));
-    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
+    VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 32};
     VkPipelineLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1, .pSetLayouts = &F.dsl,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &pr};
     VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &li, NULL, &F.layout));
@@ -134,6 +134,9 @@ static bool init(void) {
     F.bias = ENV("LARECOMP_FG_BIAS") ? (float)atof(ENV("LARECOMP_FG_BIAS")) : 0.003f;
     return F.ok = true;
 }
+
+// this frame's vk_fg_motion; its depth is F.depth. had: and the last one's; part: how much of F.motion's images each fills
+static struct { VkFgMotion m; float vp[16]; bool have, had; int at; float part[4]; } mo;
 
 // ================================================================== images, passes
 static bool image_for(TexBackend *d, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
@@ -177,9 +180,9 @@ static bool keep(VkCommandBuffer cb, TexBackend *from, TexBackend *to) {  // to:
     return true;
 }
 
-// One pass over out's pixels; in: the pictures it reads (0: not read)
+// One pass over out's pixels, or its top-left pw x ph; in: the pictures it reads (0: not read)
 void vk_gpuprof_mark(VkCommandBuffer cb, const char *what);  // (exec.c, LARECOMP_GPUPROF_AT)
-static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[N_IN], TexBackend *out, const void *pc) {
+static void pass_part(VkCommandBuffer cb, int p, const VkImageView in[N_IN], TexBackend *out, uint32_t pw, uint32_t ph, const void *pc) {
     static const char *const what[P_N] = {[P_LUMA] = "frame generation: luma", [P_COARSE] = "frame generation: coarse search",
                                           [P_FINE] = "frame generation: search", [P_FULL] = "frame generation: fine search",
                                           [P_MEDIAN] = "frame generation: median", [P_SPREAD] = "frame generation: spread",
@@ -203,8 +206,12 @@ static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[N_IN], Te
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.pipe[p]);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, F.layout, 0, 1, &set, 0, NULL);
     rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 16, pc);
-    rec_CmdDispatch(cb, (out->width + 7) / 8, (out->height + 7) / 8, 1);
+    rec_CmdPushConstants(cb, F.layout, VK_SHADER_STAGE_COMPUTE_BIT, 16, 16, mo.part);  // (the shaders' part)
+    rec_CmdDispatch(cb, (pw + 7) / 8, (ph + 7) / 8, 1);
     vk_full_barrier(cb);
+}
+static void pass_views(VkCommandBuffer cb, int p, const VkImageView in[N_IN], TexBackend *out, const void *pc) {
+    pass_part(cb, p, in, out, out->width, out->height, pc);
 }
 static void pass(VkCommandBuffer cb, int p, TexBackend *const in[N_IN], TexBackend *out, const void *pc) {
     VkImageView v[N_IN];
@@ -233,7 +240,6 @@ typedef struct {
     TexBackend *out[FG_MAX - 1];
 } FgJob;
 
-static struct { VkFgMotion m; float vp[16]; bool have, had; int at; } mo;  // (this frame's vk_fg_motion; its depth is F.depth; had: and the last one's)
 static bool only_engine(const char *name) { return !ENV("LARECOMP_FG_ENGINE") || !strcmp(ENV("LARECOMP_FG_ENGINE"), name); }
 bool vk_fg_dlss(int n) {
     return n > 1 && g_settings.fg_engine != FG_ENGINE_BUILTIN && n - 1 <= vk_dlssg_most() && only_engine("dlss");
@@ -245,15 +251,18 @@ bool vk_fg_wants_motion(void) {
 }
 
 void vk_fg_motion(const VkFgMotion *m) {
-    const bool had = mo.have && mo.m.frame + 1 == m->frame && mo.m.w == m->w && mo.m.h == m->h;
+    // (Dynamic resolution: the last frame may have been drawn at another size, in images as large as these)
+    const bool had = mo.have && mo.m.frame + 1 == m->frame && mo.m.iw == m->iw && mo.m.ih == m->ih && ((mo.m.w == m->w && mo.m.h == m->h) || m->dynamic);
+    const float part[4] = {(float)m->w, (float)m->h, had ? (float)mo.m.w : (float)m->w, had ? (float)mo.m.h : (float)m->h};
     mo.have = false, mo.at ^= 1;
-    if (!init() || !image(&F.depth, VK_FORMAT_R32_SFLOAT, m->w, m->h) || !image(&F.motion[mo.at], VK_FORMAT_R16G16B16A16_SFLOAT, m->w, m->h)) return;
+    if (!init() || !image(&F.depth, VK_FORMAT_R32_SFLOAT, m->iw, m->ih) || !image(&F.motion[mo.at], VK_FORMAT_R16G16B16A16_SFLOAT, m->iw, m->ih)) return;
+    memcpy(mo.part, part, sizeof mo.part);
     static const int none[4] = {0};
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
-    if (vk_fg_dlss(vk_fg_n())) pass_views(cb, P_DEPTH, (VkImageView[N_IN]){m->depth}, &F.depth, none);
+    if (vk_fg_dlss(vk_fg_n())) pass_part(cb, P_DEPTH, (VkImageView[N_IN]){m->depth}, &F.depth, m->w, m->h, none);
     const float to[4] = {(float)m->ow / (float)m->w * (had ? 1 : -1), (float)m->oh / (float)m->h, m->jx, m->jy};
-    pass_views(cb, P_MOTION, (VkImageView[N_IN]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], to);
+    pass_part(cb, P_MOTION, (VkImageView[N_IN]){view(m->mv), m->depth, had ? view(&F.motion[mo.at ^ 1]) : VK_NULL_HANDLE}, &F.motion[mo.at], m->w, m->h, to);
     mo.m = *m, memcpy(mo.vp, m->vp, sizeof mo.vp), mo.m.vp = mo.vp;
     mo.have = true, mo.had = had;
 }
@@ -266,7 +275,7 @@ static bool dlss_make(VkCommandBuffer cb, const FgJob *j) {
         raw(j->b->format) != VK_FORMAT_R8G8B8A8_UNORM)
         return false;
     VkDlssgFrame f = {.frame = j->frame, .shown = ngx(j->shown ? j->shown : j->b), .depth = ngx(&F.depth), .mv = ngx(m->mv_dlss), .count = j->count,
-                      .w = j->w, .h = j->h, .rw = m->w, .rh = m->h, .vp = m->vp, .to_prev = m->to_prev, .to_cur = m->to_cur, .jx = m->jx, .jy = m->jy,
+                      .w = j->w, .h = j->h, .rw = m->w, .rh = m->h, .iw = m->iw, .ih = m->ih, .dynamic = m->dynamic, .vp = m->vp, .to_prev = m->to_prev, .to_cur = m->to_cur, .jx = m->jx, .jy = m->jy,
                       .reset = m->reset || !j->a};
     if (j->shown) f.hudless = ngx(j->b);
     for (int k = 0; k < j->count; k++) f.out[k] = ngx(j->out[k]);
@@ -316,10 +325,10 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
     // (fg_carry numbers its blocks, four to a cell, with 21 bits: larger ones above 7680x4320)
     uint32_t wide = 1;
     while (own && (uint64_t)((mo.m.w + 8 * wide - 1) / (8 * wide)) * ((mo.m.h + 8 * wide - 1) / (8 * wide)) * 4 > 1u << 21) wide *= 2;
-    if (own && (!image_for(&F.carry, VK_FORMAT_R32_UINT, (mo.m.w + 8 * wide - 1) / (8 * wide), (mo.m.h + 8 * wide - 1) / (8 * wide),
-                           VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
-                !image(&F.near, VK_FORMAT_R16G16B16A16_SFLOAT, (mo.m.w + 7) / 8, (mo.m.h + 7) / 8)))
+    if (own && (!image_for(&F.carry, VK_FORMAT_R32_UINT, (mo.m.iw + 7) / 8, (mo.m.ih + 7) / 8, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT) ||
+                !image(&F.near, VK_FORMAT_R16G16B16A16_SFLOAT, (mo.m.iw + 7) / 8, (mo.m.ih + 7) / 8)))
         own = NULL;
+    const uint32_t cx = (mo.m.w + 7) / 8, cy = (mo.m.h + 7) / 8;
     for (int k = 0; k < j->count; k++) {
         // (0.12 and 0.08: the fewest wrong pixels against real frames; at 0.01 the paving again found stones that fit
         // better by chance, at 0.25 what the vectors don't know, as shadows, stayed behind)
@@ -333,8 +342,8 @@ static bool flow_make(VkCommandBuffer cb, const FgJob *j) {
             rec_CmdClearColorImage(cb, F.carry.image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &all);
             vk_full_barrier(cb);
             const float to[4] = {pc[0], (float)wide};
-            pass(cb, P_CARRY, (TexBackend *[N_IN]){own, j->b}, &F.carry, to);
-            pass(cb, P_NEAR, (TexBackend *[N_IN]){own, &F.carry}, &F.near, to);
+            pass_part(cb, P_CARRY, (VkImageView[N_IN]){view(own), view(j->b)}, &F.carry, (cx + wide - 1) / wide, (cy + wide - 1) / wide, to);
+            pass_part(cb, P_NEAR, (VkImageView[N_IN]){view(own), view(&F.carry)}, &F.near, cx, cy, to);
         }
         const float pc2[4] = {pc[0], pc[1], own && !mo.had ? -pc[2] : pc[2], pc[3]};
         pass(cb, P_SYNTH, (TexBackend *[N_IN]){j->a, j->b, &v[5], &F.pick, own, own ? &F.near : NULL, own && mo.had ? &F.motion[mo.at ^ 1] : NULL},

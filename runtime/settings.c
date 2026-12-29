@@ -175,10 +175,186 @@ bool g_gpu_integrated;
 static const char *res_name(int m) {
     static char n[8];
     if (m >= 1 && m <= 8) { snprintf(n, sizeof n, "%dx", m); return n; }
+    if (m == RES_PCT) { snprintf(n, sizeof n, "%d%%", g_settings.render_pct); return n; }
     return m == RES_X15 ? "1.5x" : m == RES_DYNAMIC ? "dynamic" : m == RES_Q75 ? "75%" : m == RES_Q50 ? "50%" : m == RES_Q25 ? "25%" : "match";
 }
 
 const char *settings_res_name(int m) { return res_name(m); }  // ("1.5x", "75%", "match"...: the ini's words)
+
+// ---- Resolution and Render scale (settings.h)
+static int g_display_w, g_display_h;  // (0: not known)
+static int g_modes[MAX_DISPLAY_MODES][2], g_mode_n;
+// (Aspect ratio other than Auto: the picture is a box of that shape in the display. Auto fills it, but an upright
+// one has a 16:9 box: widescreen_allowed_for)
+static void picture_box(int *w, int *h) {
+    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
+    const double shape = g_settings.aspect > 0 && g_settings.aspect < 5 ? shapes[g_settings.aspect] : *h > *w ? 16.0 / 9 : 0;
+    if (shape <= 0 || *w <= 0 || *h <= 0) return;
+    if (*w > *h * shape * 1.02) *w = (int)(*h * shape + .5);
+    else if (*w * 1.02 < *h * shape) *h = (int)(*w / shape + .5);
+}
+
+void settings_display(int w, int h, const int (*modes)[2], int n) {
+    g_display_w = w, g_display_h = h;
+    n = n < 0 ? 0 : n > MAX_DISPLAY_MODES ? MAX_DISPLAY_MODES : n;
+    if (n) memcpy(g_modes, modes, (size_t)n * sizeof *modes);  // (read by the render thread: the count last)
+    g_mode_n = n;
+}
+
+int settings_res_sizes(int w, int h, int (*out)[2], int most) {
+    int n = 0;
+    const int dh = g_display_h > 0 ? g_display_h : h;
+    for (int i = 0; i < g_mode_n; i++) {
+        const int mw = g_modes[i][0], mh = g_modes[i][1];
+        // (the same shape within 2%, as picture_box; smaller than Native; about half the display's height: 640x480 on 800)
+        if (mw <= 0 || mh <= 0 || mw > w || mh > h || (mw >= w - 2 && mh >= h - 2) || mh * 100 < dh * 47 ||
+            (double)mw * h > (double)mh * w * 1.02 || (double)mw * h * 1.02 < (double)mh * w)
+            continue;
+        int at = 0;
+        while (at < n && (out[at][1] > mh || (out[at][1] == mh && out[at][0] > mw))) at++;
+        if ((at < n && out[at][0] == mw && out[at][1] == mh) || at >= most) continue;  // (once, whatever the refresh rate)
+        if (n < most) n++;
+        memmove(out + at + 1, out + at, (size_t)(n - at - 1) * sizeof *out);
+        out[at][0] = mw, out[at][1] = mh;
+    }
+    return n;
+}
+
+bool settings_res_box(double w, double h, int *bw, int *bh) {
+    if (!g_settings.res_w || !g_settings.res_h) return false;
+    // (only a size of the picture's own shape inside it: in a window Native is the window)
+    int list[64][2];
+    if (g_display_w <= 0 || g_display_h <= 0) return false;
+    const int n = settings_res_sizes((int)(w + .5), (int)(h + .5), list, 64);
+    for (int i = 0; i < n; i++) {
+        if (list[i][0] != g_settings.res_w || list[i][1] != g_settings.res_h) continue;
+        *bw = list[i][0], *bh = list[i][1];
+        return true;
+    }
+    return false;
+}
+
+bool settings_native(int *w, int *h) {
+    if (g_display_w <= 0 || g_display_h <= 0) return false;
+    *w = g_display_w, *h = g_display_h;
+    picture_box(w, h);
+    return true;
+}
+bool settings_aspect_offered(int aspect) {
+    static const double shapes[] = {0, 16.0 / 9, 4.0 / 3, 1.6, 64.0 / 27};  // (ASPECT_*)
+    const int dw = g_display_w, dh = g_display_h;
+    if (aspect <= ASPECT_AUTO || aspect > ASPECT_21_9 || !g_mode_n || dw <= 0 || dh <= 0) return true;
+    for (int i = -1; i < g_mode_n; i++) {  // (-1: the display's own)
+        const int w = i < 0 ? dw : g_modes[i][0], h = i < 0 ? dh : g_modes[i][1];
+        if (w <= dw && h <= dh && h * 100 >= dh * 47 && fabs((double)w / h / shapes[aspect] - 1) <= 0.02) return true;
+    }
+    return false;
+}
+int settings_aspect_rows(int out[5], int *cur) {
+    static const int all[] = {ASPECT_AUTO, ASPECT_4_3, ASPECT_16_10, ASPECT_ORIGINAL, ASPECT_21_9};
+    int n = 0;
+    *cur = 0;
+    for (int i = 0; i < 5; i++) {
+        if (all[i] != g_settings.aspect && !settings_aspect_offered(all[i])) continue;
+        if (all[i] == g_settings.aspect) *cur = n;
+        out[n++] = all[i];
+    }
+    return n;
+}
+// FSR draws smaller than the picture (at 100%, Native AA, it doesn't)
+bool settings_temporal_upscaling(void) {
+    if (g_settings.taa == TAA_GAME || g_settings.taa == TAA_DLAA) return false;
+    return g_settings.taa_render < 100;
+}
+static int native_lines(void) {
+    int w, h;
+    return settings_native(&w, &h) ? h : 0;
+}
+int settings_res_most_lines(void) { return 2 * native_lines(); }
+// (output_scale.c: N times 720 lines in handheld mode, else 1080; without upscaling 1x is 720 on a GPU in the processor,
+// and 3x, 4x are 200% of the display at most)
+int settings_fixed_lines(int mode, bool up, bool handheld) {
+    const int one = handheld || (mode == 1 && g_gpu_integrated && !up) ? 720 : 1080, most = settings_res_most_lines();
+    const int lines = mode == RES_X15 ? one * 3 / 2 : mode * one;
+    return !up && mode >= 3 && mode <= 8 && most > 0 && lines > most ? most : lines;
+}
+
+int settings_render_pct(int m) {
+    return m == RES_Q75 ? 75 : m == RES_Q50 ? 50 : m == RES_Q25 ? 25 : m == RES_PCT ? g_settings.render_pct : 100;
+}
+void settings_render_set(int pct) {
+    g_settings.res_mode = pct == 100 ? RES_MATCH : pct == 75 ? RES_Q75 : pct == 50 ? RES_Q50 : pct == 25 ? RES_Q25 : RES_PCT;
+    g_settings.render_pct = pct;
+    g_settings.res_auto = false;
+}
+
+// The resolution lines as read with a `render` line: written back while the display isn't known (what they say depends
+// on it)
+static struct { int res_mode, res_w, res_h, render_pct; bool up_dynamic; char word[16], render[72]; } g_file;
+
+// An older file (no `render` line: v0.1.34 writes none, and drops one) had two sizes: `resolution`, and output_resolution
+// in its place while upscaling rebuilt the picture. One is taken, once. With DLSS chosen that is known only with the
+// device (settings_dlss_known); till then its lines are written back as read
+static struct { bool pending, res_auto; int res_mode, out_mode, dyn_key, shown[9]; char word[16], out_word[16]; } g_old;
+extern bool vk_dlss_there(void) __attribute__((weak));  // (nvn/vulkan/dlaa.c)
+
+// What the player can change on the start screen
+static void old_shown(int *v) {
+    const int now[9] = {g_settings.res_mode, g_settings.render_pct, g_settings.res_w, g_settings.res_h, g_settings.upscaler,
+                         g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.up_dynamic};
+    memcpy(v, now, sizeof now);
+}
+static bool old_untouched(void) {
+    int now[9];
+    old_shown(now);
+    return !memcmp(now, g_old.shown, sizeof now);
+}
+// (v0.1.34 has no FSR on macOS: a copied file's doesn't run there)
+static bool old_temporal(void) {
+#if defined(__APPLE__) || defined(LARECOMP_NO_TEMPORAL)  // (the second: tools/test_resolution.py)
+    return false;
+#else
+    return settings_temporal_upscaling();
+#endif
+}
+// As v0.1.34: upscaling rebuilds at output_resolution (Dynamic there by its own key), else `resolution` and its dynamic
+static void old_pick(bool up, bool dynamic) {
+    g_settings.res_mode = up ? g_old.out_mode : g_old.res_mode;
+    g_settings.res_auto = !up && g_old.res_auto;
+    g_settings.up_dynamic = dynamic || (up ? g_old.dyn_key > 0 : g_old.res_mode == RES_DYNAMIC);
+    if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
+}
+static bool s_dlss_no;  // DLSS was chosen and its file is there, but it doesn't run on this device (DirectX 12, another card)
+void settings_dlss_known(bool runs) {
+    s_dlss_no = !runs && g_settings.upscaler == UPSCALE_DLSS;
+    if (g_old.pending && old_untouched()) old_pick(runs || old_temporal(), false);  // (FSR behind DLSS runs in its place)
+    g_old.pending = false;
+}
+
+// The `resolution` line: one of the words older versions know, for the nearest picture to what Output resolution and Render
+// scale come to on this display (1080 lines where it isn't known). What they can't say goes in the `render` line
+static const char *older_word(void) {
+    const int m = g_settings.res_mode;
+    if (g_settings.up_dynamic && !settings_temporal_upscaling()) return "dynamic";  // (with DLSS chosen too: it may not run)
+    if (m != RES_PCT && !g_settings.res_w) return res_name(m);
+    const int nh = native_lines() > 0 ? native_lines() : 1080;
+    const double pct = (double)settings_render_pct(m) * (g_settings.res_h ? g_settings.res_h : nh) / nh;
+    if (pct <= 100) return pct < 37.5 ? "25%" : pct < 62.5 ? "50%" : pct < 87.5 ? "75%" : "match";
+    const double lines = pct * nh / 100;
+    return lines < 1350 ? "1x" : lines < 1890 ? "1.5x" : lines < 2700 ? "2x" : lines < 3780 ? "3x" : "4x";
+}
+// The output_resolution line, which v0.1.34 draws at while upscaling: the nearest of its sizes
+static const char *older_output(void) {
+    const int m = g_settings.res_mode;
+    if ((m >= 1 && m <= 8) || m == RES_X15) return res_name(m);
+    const int nh = native_lines() > 0 ? native_lines() : 1080;
+    const double lines = (double)settings_render_pct(m) * (g_settings.res_h ? g_settings.res_h : nh) / 100;
+    const int size[] = {nh, 1080, 1620, 2160, 3240, 4320}, mode[] = {RES_MATCH, 1, RES_X15, 2, 3, 4};
+    int best = 0;
+    for (int i = 1; i < 6; i++)
+        if (fabs(lines - size[i]) < fabs(lines - size[best])) best = i;
+    return res_name(mode[best]);
+}
 
 void settings_resolve_defaults(bool integrated) {
     const char *e = getenv("LARECOMP_INTEGRATED");
@@ -272,18 +448,35 @@ void settings_video_recommend(unsigned vendor, bool integrated, uint64_t vram, c
     }
 }
 
+// (upscaling, chosen by the player: its size stays theirs, what is recommended is one without it)
+bool settings_video_sets_size(void) {
+    return !settings_temporal_upscaling() && !(g_settings.upscaler == UPSCALE_DLSS && !s_dlss_no && vk_dlss_there && vk_dlss_there());
+}
+
 void settings_video_apply_recommended(void) {
     const VideoRec *r = &g_video_rec;
     if (!r->known) return;
-    g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
+    if (settings_video_sets_size()) {
+        g_settings.res_mode = r->res_mode, g_settings.res_auto = false;
+        g_settings.res_w = g_settings.res_h = 0, g_settings.up_dynamic = false;
+    }
     g_settings.fps60 = g_settings.fps60_lock = r->fps60;  // (60 fps: "always", not the experimental fallback)
     g_settings.fps_target = 0;
     g_settings.aniso16 = r->aniso16;
 }
 
+// The lines a size (RES_*) comes to on a display of h lines
+static int choice_lines(int size, bool up, int h) {
+    return size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, up, false) : (int)lround(h * settings_render_pct(size) / 100.0);
+}
 bool settings_video_matches_recommended(void) {
     const VideoRec *r = &g_video_rec;
-    return r->known && g_settings.res_mode == r->res_mode && g_settings.fps60 == r->fps60 && !g_settings.fps_target &&
+    const int h = native_lines();
+    // (50% of a 4K display and 1x are one picture in full screen; a window has its own size for a percentage)
+    const bool same = g_settings.res_mode == r->res_mode ||
+                      (g_settings.fullscreen && h > 0 && choice_lines(g_settings.res_mode, false, h) == choice_lines(r->res_mode, false, h));
+    const bool size = !settings_video_sets_size() || (same && !g_settings.res_w && !g_settings.up_dynamic);
+    return r->known && size && g_settings.fps60 == r->fps60 && !g_settings.fps_target &&
            g_settings.fps60_lock == r->fps60 && g_settings.aniso16 == r->aniso16;
 }
 
@@ -305,6 +498,13 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
+    // (the `render` line counts only beside the `resolution` it was written with: one changed by hand, by a script or by an
+    // older version wins)
+    char word[16] = "", with[16] = "", size[32] = "", scale[16] = "";
+    int dyn_key = -1;      // (resolution_dynamic; -1: not there)
+    bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
+    int out = RES_MATCH;   // (output_resolution)
+    char out_word[16] = "";
     bool tip_key = false, aspect_key = false, video_key = false, out_seen = false;
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
@@ -328,6 +528,7 @@ void settings_load(void) {
         if (!strcmp(key, "aspect")) {  // ("unlocked": Auto's name before)
             g_settings.aspect = ASPECT_AUTO;
             for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
+            if (!strcmp(val, "16:9")) g_settings.aspect = ASPECT_ORIGINAL;  // (as the menu names it)
         }
         else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0;
@@ -351,7 +552,7 @@ void settings_load(void) {
         else if (!strcmp(key, "hdr")) g_settings.hdr = atoi(val) != 0;
         else if (!strcmp(key, "hdr_peak_nits")) { int n = atoi(val); g_settings.hdr_peak = n < 200 ? 200 : n > 10000 ? 10000 : n; }
         else if (!strcmp(key, "hdr_paper_white_nits")) { int n = atoi(val); g_settings.hdr_paper = n < 80 ? 80 : n > 500 ? 500 : n; }
-        else if (!strcmp(key, "present_mode")) g_settings.present_fifo = !strcmp(val, "fifo");
+        else if (!strcmp(key, "present_mode")) g_settings.vsync = !strcmp(val, "fifo") ? VSYNC_ON : !strcmp(val, "immediate") ? VSYNC_OFF : VSYNC_FAST;
         else if (!strcmp(key, "frame_generation")) { int n = atoi(val); g_settings.frame_generation = n < 2 ? 0 : n > 4 ? 4 : n; }
         else if (!strcmp(key, "frame_generation_engine"))
             g_settings.fg_engine = !strcmp(val, "dlss") ? FG_ENGINE_DLSS : !strcmp(val, "builtin") ? FG_ENGINE_BUILTIN : FG_ENGINE_AUTO;
@@ -386,8 +587,10 @@ void settings_load(void) {
         else if (!strcmp(key, "water_caustics")) g_settings.water_caustics = atoi(val) != 0;
         else if (!strcmp(key, "water_vivid")) g_settings.water_vivid = atoi(val) != 0;
         else if (!strcmp(key, "tex_dump")) g_settings.tex_dump = atoi(val) != 0;
+        else if (!strcmp(key, "render")) sscanf(val, "%31s %15s %15s", size, scale, with);
         else if (!strcmp(key, "resolution")) {  // (auto: never chosen, the GPU's default)
             int n = atoi(val);
+            snprintf(word, sizeof word, "%.15s", val);
             g_settings.res_auto = !strcmp(val, "auto");
             if (g_settings.res_auto) { g_settings.res_mode = g_default_res_mode; continue; }
             g_settings.res_mode = !strcmp(val, "1.5x") ? RES_X15 :
@@ -397,7 +600,8 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "output_resolution")) {
             int n = atoi(val);
-            g_settings.out_mode = !strcmp(val, "1.5x") ? RES_X15 : n >= 1 && n <= 4 ? n : RES_MATCH, out_seen = true;
+            out = !strcmp(val, "1.5x") ? RES_X15 : n >= 1 && n <= 4 ? n : RES_MATCH, out_seen = true;
+            snprintf(out_word, sizeof out_word, "%.15s", val);
         }
         else if (!strcmp(key, "upscaler")) {  // (metalfx / fsr1: this OS's; auto: never chosen, the GPU's default)
             g_settings.upscaler_auto = !strcmp(val, "auto");
@@ -418,7 +622,10 @@ void settings_load(void) {
             for (int i = 0; i < TAA_N; i++) if (!strcmp(val, taa_names[i])) g_settings.taa = i;
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
-        else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 99 ? v : 67; }
+        else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 100 ? v : 67; }  // (100: Dynamic's top end)
+        else if (!strcmp(key, "resolution_dynamic")) dyn_key = atoi(val) != 0;
+        else if (!strcmp(key, "upscaling_dynamic")) dyn_old = atoi(val) != 0;
+        else if (!strcmp(key, "dynamic_lowest")) { int v = atoi(val); g_settings.dyn_lowest = v >= 33 && v <= 100 ? v : 0; }  // ("auto": 0)
         else if (!strcmp(key, "dlss_model"))
             g_settings.dlss_model = !strcmp(val, "auto") ? 0 : val[0] && !val[1] && strchr("fklm", val[0]) ? val[0] - 'a' + 1 : 11;
         else if (!strcmp(key, "inv_keys")) g_settings.inv_keys = atoi(val) != 0;
@@ -506,12 +713,44 @@ void settings_load(void) {
     for (int *p = &g_settings.appear_dist; p; p = p == &g_settings.appear_dist ? &g_settings.load_dist : NULL)
         if (*p != 150 && *p != 200 && *p != 300) *p = 100;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
-    // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
-    // output, 1x and the shares were what kept a 4K display at 1080p)
-    if (!out_seen && ((g_settings.res_mode >= 2 && g_settings.res_mode <= 4) || g_settings.res_mode == RES_X15) &&
-        (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa_render < 100))
-        g_settings.out_mode = g_settings.res_mode;
+    const bool dlss = g_settings.upscaler == UPSCALE_DLSS, temporal = g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA;
+    if (with[0] && !strcmp(with, word)) {  // this format: one size, one switch
+        int w = 0, h = 0;
+        if (sscanf(size, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200 && w <= 16384 && h <= 16384) g_settings.res_w = w, g_settings.res_h = h;
+        const int pct = atoi(scale);
+        if (strchr(scale, 'x')) g_settings.res_mode = !strcmp(scale, "1.5x") ? RES_X15 : pct >= 1 && pct <= 4 ? pct : RES_MATCH, g_settings.res_auto = false;
+        else if (pct >= 10 && pct <= 800) settings_render_set(pct);
+        g_settings.up_dynamic = dyn_key > 0;
+        if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
+    } else {
+        // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
+        // output, 1x and the shares were what kept a 4K display at 1080p)
+        if (!out_seen && ((g_settings.res_mode >= 2 && g_settings.res_mode <= 4) || g_settings.res_mode == RES_X15) &&
+            (dlss || g_settings.taa_render < 100))
+            out = g_settings.res_mode;
+        g_old.res_mode = g_settings.res_mode, g_old.res_auto = g_settings.res_auto, g_old.out_mode = out, g_old.dyn_key = dyn_key;
+        snprintf(g_old.word, sizeof g_old.word, "%s", word);
+        snprintf(g_old.out_word, sizeof g_old.out_word, "%s", out_word);
+        // (upscaling_dynamic, before the one switch: up to the whole picture, whatever the quality said)
+        const bool whole = dyn_key < 0 && dyn_old && (dlss || temporal);
+        if (whole && dlss) g_settings.dlss_render = 100;
+        else if (whole) g_settings.taa_render = 100;
+        if (whole) old_pick(true, true);
+        else if (!dlss) old_pick(old_temporal(), false);
+        else {
+            old_pick((vk_dlss_there && vk_dlss_there()) || old_temporal(), false);  // (what is shown till the device says)
+            old_shown(g_old.shown);
+            g_old.pending = true;
+        }
+    }
     settings_env_overrides();
+    g_file.render[0] = 0;
+    if (with[0] && !strcmp(with, word)) {
+        snprintf(g_file.render, sizeof g_file.render, "%s %s %s", size, scale, with);
+        snprintf(g_file.word, sizeof g_file.word, "%s", word);
+        g_file.res_mode = g_settings.res_mode, g_file.res_w = g_settings.res_w, g_file.res_h = g_settings.res_h;
+        g_file.render_pct = g_settings.render_pct, g_file.up_dynamic = g_settings.up_dynamic;
+    }
     LOG("[settings] loaded %s\n", SETTINGS_FILE);
     {   // F1 > Compatibility choices that aren't Auto, and a chosen graphics card: a report's log shows them (#288 had
         // robust access 2 on, which Auto keeps off on AMD GPUs, and nothing in its log said so)
@@ -554,7 +793,7 @@ void settings_save(void) {
     fprintf(f, "hdr = %d\n", g_settings.hdr);
     fprintf(f, "hdr_peak_nits = %d\n", g_settings.hdr_peak);
     fprintf(f, "hdr_paper_white_nits = %d\n", g_settings.hdr_paper);
-    fprintf(f, "present_mode = %s\n", g_settings.present_fifo ? "fifo" : "mailbox");
+    fprintf(f, "present_mode = %s\n", g_settings.vsync == VSYNC_ON ? "fifo" : g_settings.vsync == VSYNC_OFF ? "immediate" : "mailbox");
     fprintf(f, "frame_generation = %d\n", g_settings.frame_generation);
     fprintf(f, "frame_generation_engine = %s\n", g_settings.fg_engine == FG_ENGINE_DLSS ? "dlss" : g_settings.fg_engine == FG_ENGINE_BUILTIN ? "builtin" : "auto");
     fprintf(f, "reflex = %d\n", g_settings.reflex);
@@ -591,10 +830,35 @@ void settings_save(void) {
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
+    fprintf(f, "resolution_dynamic = %d\n", g_old.pending ? g_old.dyn_key > 0 : g_settings.up_dynamic);
+    if (g_settings.dyn_lowest) fprintf(f, "dynamic_lowest = %d\n", g_settings.dyn_lowest);
+    else fprintf(f, "dynamic_lowest = auto\n");
     if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
     else fprintf(f, "dlss_model = auto\n");
-    fprintf(f, "resolution = %s\n", g_settings.res_auto ? "auto" : res_name(g_settings.res_mode));
-    fprintf(f, "output_resolution = %s\n", res_name(g_settings.out_mode));
+    if (g_old.pending && !old_untouched()) g_old.pending = false;  // (changed: what is on the screen counts)
+    const bool dyn_word = g_settings.up_dynamic && !settings_temporal_upscaling();  // (never "auto" then)
+    const char *word = g_settings.res_auto && !dyn_word ? "auto" : older_word();
+    const bool keep = native_lines() <= 0 && g_file.render[0] && g_settings.res_mode == g_file.res_mode &&
+                      g_settings.res_w == g_file.res_w && g_settings.res_h == g_file.res_h &&
+                      g_settings.render_pct == g_file.render_pct && g_settings.up_dynamic == g_file.up_dynamic;
+    const int m = g_settings.res_mode;
+    if (g_old.pending) {  // (still the older file)
+        if (g_old.word[0]) fprintf(f, "resolution = %s\n", g_old.word);
+        if (g_old.out_word[0]) fprintf(f, "output_resolution = %s\n", g_old.out_word);
+    } else {
+        fprintf(f, "resolution = %s\n", keep ? g_file.word : word);
+        // the one size as it is, which the older lines can't always say
+        if (keep) fprintf(f, "render = %s\n", g_file.render);
+        else {
+            char size[32] = "native", scale[16] = "auto";
+            if (g_settings.res_w) snprintf(size, sizeof size, "%dx%d", g_settings.res_w, g_settings.res_h);
+            if (g_settings.res_auto && !dyn_word) {}
+            else if ((m >= 1 && m <= 8) || m == RES_X15) snprintf(scale, sizeof scale, "%s", res_name(m));
+            else snprintf(scale, sizeof scale, "%d", settings_render_pct(m));
+            fprintf(f, "render = %s %s %s\n", size, scale, word);
+        }
+        fprintf(f, "output_resolution = %s\n", older_output());
+    }
     fprintf(f, "inv_keys = %d\n", g_settings.inv_keys);
     fprintf(f, "dpad_move = %d\n", g_settings.dpad_move);
     fprintf(f, "battle_abxy_position = %d\n", g_settings.battle_abxy_position);

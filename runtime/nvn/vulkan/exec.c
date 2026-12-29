@@ -4000,6 +4000,7 @@ static float taa_share_wanted(void) {
 // The scene is meant to be drawn smaller and rebuilt by DLSS / FSR: its size comes from F1 > Output resolution
 // (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
 bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
+bool vk_taa_dlss(void) { return taa_kind() == TAA_DLAA; }  // (DLSS draws the picture: device.c, the textures' mip bias)
 // (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
 bool vk_taa_up_stopped(void) { return fsr2_up_broken || (taa_kind() == TAA_FSR2 && vk_fsr2_stopped()); }
 // Once a frame: what the upscalers not in use hold in video memory goes back - at 4K hundreds of MB each -, a while after

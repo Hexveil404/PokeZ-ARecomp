@@ -121,7 +121,14 @@ bool plat_reserve_guest(uint64_t lo, uint64_t hi) {
 }
 
 // Fresh zero pages over the whole window (the old ones are released at once). The new mapping is registered again.
+static uint64_t g_keep_lo, g_keep_hi;
+void plat_guest_keep(uint64_t lo, uint64_t hi) { g_keep_lo = lo, g_keep_hi = hi; }
 bool plat_reset_guest(uint64_t lo, uint64_t hi) {
+    if (g_keep_lo < hi && g_keep_hi > lo) {
+        uint64_t a = lo > g_keep_lo ? lo : g_keep_lo, b = hi < g_keep_hi ? hi : g_keep_hi;
+        memset((void *)(uintptr_t)a, 0, b - a);
+        return (lo >= a || plat_reset_guest(lo, a)) && (b >= hi || plat_reset_guest(b, hi));
+    }
     if (mmap((void *)(uintptr_t)lo, hi - lo, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE | MAP_FIXED,
              -1, 0) != (void *)(uintptr_t)lo)
         return false;

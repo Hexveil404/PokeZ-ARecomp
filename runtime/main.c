@@ -107,6 +107,9 @@ static void rtld_init_main(Cpu *c) {
         for (int i = 2; i < g_nmodules; i++) module_init(c, &g_modules[i]);
         hooks_capture();
     }
+    {   extern void load_default_hook(void);  // (hle/loaddefault.c)
+        load_default_hook();
+    }
     module_init(c, &g_modules[0]);
 }
 static void rtld_fini(Cpu *c) { (void)c; LOG("nnMain returned\n"); }

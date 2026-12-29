@@ -376,7 +376,7 @@ SI float simd_d2s(Cpu *c, double x) {
         return fv_s((uint32_t)(u >> 63) << 31 | 0x7fc00000u | (uint32_t)((u >> 29) & 0x3fffff));
     }
     x = fv_d(u);
-    if (__builtin_expect(c->fpcr & (FPCR_SLOW | FPCR_FZ_HOST), 0)) {
+    if (__builtin_expect((c->fpcr & (FPCR_SLOW | FPCR_FZ_HOST)) != 0, 0)) {
         if ((c->fpcr & FPCR_ANYFZ) && __builtin_fabs(x) < 0x1p-126 && x != 0) return fv_s((uint32_t)(u >> 63) << 31);
         if (c->fpcr & FPCR_SLOW) return simd_d2s_slow(c->fpcr, x);
     }

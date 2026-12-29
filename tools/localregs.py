@@ -15,6 +15,9 @@ what isn't used. The struct (`g`) is brought up to date where other code may loo
   follow, and around a call of the runtime's: everything, the flags too (the next piece of code may be a part of the
   same function; the runtime may look at any register, also through kernel_current_cpu).
 
+Of x0..x8, v0..v7, x29, x30 and sp the struct gets only what the function has written since the two last agreed (its
+entry, or the read after a call): the rest holds the same value there already (_stores). Half the writes before a call.
+
 A function with a jump table used to have a label on every instruction, in case the table's emulation missed a target:
 nothing could be optimised across them. Now the function has its real labels only, and an unknown target continues in
 a second copy of it (f_<addr>_any), as generated, with all the labels.
@@ -28,7 +31,8 @@ Checked by tools/test_localregs.py.
 import re
 
 _X = re.compile(r'c->x\[(\d+)\]')
-_XW = re.compile(r'(?:c->x\[(\d+)\]\s*=(?!=)|&c->x\[(\d+)\])')
+_ASSIGN = r'\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)'
+_XW = re.compile(rf'(?:c->x\[(\d+)\]{_ASSIGN}|&c->x\[(\d+)\])')
 _V = re.compile(r'c->v\[(\d+)\]|\bV(?:S\d+|SF\d+)\((\d+)\)|\bVREG\(\w+, (\d+)\)|\bVQ\(\w+, \d, (\d+)\)|\bVW\(\w+, \d, (\d+),'
                 r'|\bSV_FOP_[SD]\(\w+, \d, (\d+),|\bFP_SET[SD]\((\d+),')
 _VMACRO = re.compile(r'\b(V[A-Z0-9_]+|SV_\w+|FP_SET\w*)\(')
@@ -49,6 +53,14 @@ _TAKES = re.compile(r'\b(\w+)\(c\s*[,)]')
 _INLINE = re.compile(r'(?:COND|FLAG)_\w+|(?:ld|st)xp?\d+|(?:adds|subs|logic|adcs?|sbcs?)\d+|(?:sl|sv|fp|op|cmp|vcmp|simd|pair)_\w+|'
                      r'v?(?:toint|fromint|frint|rsqrte|recpe)_\w')
 _BARE = re.compile(r'(?<!\w\()\bc\b(?!->)|\bc->[xv]\b(?!\[)')
+# a register written in a way _XW doesn't see: `++c->x[0]`, `(c->x[0]) = 1`, `c->x[i] = 1`
+_UNSEEN = re.compile(r'(?:\+\+|--)[\s(]*c->|\(\s*c->(?:sp|[xv]\[\d+\])\s*\)\s*(?:(?:[-+*/%&|^]|<<|>>)?=(?!=)|\+\+|--)|c->[xv]\[(?!\d+\])')
+# a register's address is taken (an `and` has a space on both sides), and the two forms that are known: one lane of a vector
+# register, `((sa32 *)&c->v[24])[0]`, and a plain copy
+_ADDRESS = re.compile(r'(?<!&)&(?!&)(?:(?! )|(?<![\w\])] &)|(?<=\*\) &))(?=[\s(]*(?:c->(?:sp|[xv])\b|V[A-Z0-9_]+\(|\w+ \*\)\s*&))')
+_LANE = re.compile(r'\(\((?:sa64 \*\)&c->v\[\d+\]\)\[[01]|sa32 \*\)&c->v\[\d+\]\)\[[0-3]|sa16 \*\)&c->v\[\d+\]\)\[[0-7]|'
+                   r'uint8_t \*\)&c->v\[\d+\]\)\[(?:\d|1[0-5]))\]')
+_COPY = re.compile(r'(?<![a-z])mem(?:cpy|move|set)\((?:&c->([xv])\[\d+\], \w+|\w+, &c->([xv])\[\d+\]), (\d+)\)')
 _RET = re.compile(r'\breturn;')
 _END = '    __attribute__((musttail)) return rt_dispatch(c);'
 
@@ -94,6 +106,129 @@ def _runtime(s):
     return out + s[i:]
 
 
+def _handed_out(s):
+    """Whether a register's address is taken in any form but the known ones, a copy of no more than that register among them:
+    it may be kept, or reach the next registers, and no pattern sees such a write."""
+    known = len(_LANE.findall(s)) + sum(int(m[3]) <= (8 if 'x' in (m[1], m[2]) else 16) for m in _COPY.finditer(s))
+    return len(_ADDRESS.findall(s)) > known
+
+
+_GOTO = re.compile(r'\bgoto (\w+);')
+_LINE_LABEL = re.compile(r'(\w+):;')
+_SPW = re.compile(rf'\bc->sp{_ASSIGN}|&c->sp\b')
+_OUT = re.compile(r'\bOUT_(?:CALL|JUMP|RET)\b')
+_WHOLE = re.compile(r'\s*(?:OUT_RET)?')  # (a line that ends in none of ; { and } and is one all the same)
+_NOTE = re.compile(r'(?:\s*/\*(?:(?!\*/).)*\*/)+\s*$')
+_MAYBE = re.compile(r'\b(?:if|else|while|for|do|switch|case|goto)\b|[?]|&&|\|\|')
+_LEAVES = re.compile(r'\s*(?:goto \w+;|return;|\{ OUT_JUMP __attribute__\(\(musttail\)\) return [^;]*; \})$')
+_LOOP = re.compile(r'\b(?:for|while|do|goto)\b')
+_SP = 1 << 64
+_ALL = (1 << 65) - 1
+
+
+def _writes(ln, vec):
+    """The registers a line may write, as bits (x0.. from 0, v0.. from 32, sp 64). A vector register counts whenever the
+    line names it."""
+    w = 0
+    if 'c->x[' in ln:
+        for a, b in _XW.findall(ln):
+            w |= 1 << int(a or b)
+    if 'c->sp' in ln and _SPW.search(ln):
+        w |= _SP
+    if vec and ('V' in ln or 'v[' in ln or '(c, ' in ln or 'FP_' in ln):
+        for m in _V.findall(ln):
+            for n in m:
+                if n:
+                    w |= 1 << 32 + int(n)
+        if '(c, ' in ln:
+            for args in _HELPER.findall(ln):
+                for n in _NUM.findall(args):
+                    if int(n) < 32:
+                        for k in range(4):
+                            w |= 1 << 32 + (int(n) + k & 31)
+    return w
+
+
+def _stores(out, defs, vec, shared):
+    """Replaces the OUT_ macros in the lines of `out` by the writes that are needed there. shared: the registers (bits)
+    IN_CALL reads back. One of them that no path has written since the function's entry or the last call has the same value
+    in the struct, so its write is left out. Everything unclear counts as written: a line's own writes stand for before and
+    after its call, a call that may not run clears nothing, and inside a block of several lines every write is made. The
+    generator writes whole statements, one or more a line: with anything else every write stays."""
+    # runs of lines entered at the top only: [written since the start or the last call, a call passed, next run or None,
+    # labels it may go to]
+    runs, label, sites = [[0, False, None, ()]], {}, []
+    run, depth, open_ = runs[0], 0, False
+    for i, ln in enumerate(out):
+        code = _NOTE.sub('', ln) if ln.endswith('*/') else ln
+        if (code[-1:] not in ';{}' and not _WHOLE.fullmatch(code)) or ln.count('(') != ln.count(')') or '//' in ln:
+            return out
+        if not open_ and i or ':;' in ln and (m := _LINE_LABEL.match(ln)):
+            if open_ or not i:
+                run[2] = len(runs)
+            run = [0, False, None, ()]
+            runs.append(run)
+            if ':;' in ln and (m := _LINE_LABEL.match(ln)):
+                label[m.group(1)] = len(runs) - 1
+        open_ = True
+        inside = depth > 0
+        if '{' in ln or '}' in ln:
+            depth += ln.count('{') - ln.count('}')
+            inside = inside or depth > 0
+        w = _writes(ln, vec)
+        if 'OUT_' in ln:
+            # (a runtime call that isn't handed the registers: it may write the struct all the same, and isn't read back)
+            blind = ln.count('OUT_JUMP') > ln.count('IN_ALL') + ln.count('musttail')
+            if not inside and not (blind and (ln.count('OUT_') > 1 or _LOOP.search(ln))):
+                sites.append((i, len(runs) - 1, run[1], run[0] | w))
+            if blind or 'OUT_JUMP' in ln and 'IN_ALL' not in ln:
+                w = _ALL
+        if 'IN_' in ln and ('IN_CALL' in ln or 'IN_ALL' in ln) and not inside and not _MAYBE.search(ln):
+            run[0], run[1] = w, True
+        else:
+            run[0] |= w
+        if 'goto' in ln or 'return' in ln:
+            run[3] = _GOTO.findall(ln)
+            if ln.count('goto') != len(run[3]):
+                return out
+            if inside or not _LEAVES.match(ln):
+                run[2] = len(runs)
+            open_ = False
+    if depth or any(t not in label for r in runs for t in r[3]):
+        return out
+    dirty, work = [None] * (len(runs) + 1), [0]
+    dirty[0] = 0
+    while work:
+        r = work.pop()
+        if r == len(runs):
+            continue
+        w, called, after, to = runs[r]
+        d = w if called else dirty[r] | w
+        for j in [label[t] for t in to] + ([after] if after is not None else []):
+            if dirty[j] is None or d & ~dirty[j]:
+                dirty[j] = d | (dirty[j] or 0)
+                work.append(j)
+    puts = {}
+    for k in ('OUT_CALL', 'OUT_JUMP', 'OUT_RET'):
+        if k in defs:
+            puts[k] = [(_SP if m.group(3) else 1 << int(m.group(2)) + (32 if m.group(1) == 'v' else 0), t)
+                       if (m := _PUT.fullmatch(t)) else (0, t) for t in _STMT.findall(defs[k])]
+    for i, r, called, w in sites:
+        if dirty[r] is None:
+            continue
+        d = w if called else dirty[r] | w
+
+        def need(m):
+            keep = [t for b, t in puts[m.group(0)] if not b & shared or b & d]
+            return m.group(0) if len(keep) == len(puts[m.group(0)]) else ' '.join(keep)
+        out[i] = _OUT.sub(need, out[i])
+    return out
+
+
+_STMT = re.compile(r'[^; ][^;]*;')
+_PUT = re.compile(r'g->(?:(x|v)\[(\d+)\] = c->\1\[\2\]|(sp) = c->sp);')
+
+
 def promote(lines, name):
     """lines: a generated function, its first two lines `void f(Cpu *c) {` and FN_ENTER, its last `}`. Returns the
     function on a local register copy (with its _any twin before it when it has a dispatch switch), or None when it
@@ -105,7 +240,7 @@ def promote(lines, name):
     if any(not _INLINE.fullmatch(n) and not n.startswith(('f_', 'rt_', 'hle_')) for n in set(_TAKES.findall(text))):
         return None
     # (the struct reached some other way than by its fields or as a call's first argument: a patch's memset, a copy of c)
-    if _BARE.search(text):
+    if _BARE.search(text) or _UNSEEN.search(text) or '&' in text and _handed_out(text):
         return None
     vec = any(k in text for k in ('c->v[', 'V', 'FP_', 'fp_', 'sl_', 'sv_'))  # (most functions: none, nothing to look for)
     if vec and any(not _KNOWN.fullmatch(m) for m in _VMACRO.findall(text)):
@@ -187,6 +322,8 @@ def promote(lines, name):
         out += ['L_ret:;', '    OUT_RET', '    return;']
     if twin:
         out += ['L_any:;', f'    OUT_JUMP __attribute__((musttail)) return {name}_any(g);']
+    shared = sum(1 << n for n in call_x) | sum(1 << 32 + n for n in call_v) | (_SP if sp else 0)
+    out = _stores(out, defs, vec, shared)
     out = [lines[0], lines[1], '    Cpu l_, *const g = c;', '    { Cpu *const c = &l_;', '    IN_ALL'] + out + ['    }', '}']
     defs = {k: d for k, d in defs.items() if any(k in ln for ln in out)}
     out = [f'#define {k} {d}' for k, d in defs.items()] + out + [f'#undef {k}' for k in defs]

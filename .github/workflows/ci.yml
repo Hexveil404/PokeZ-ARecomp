@@ -171,6 +171,12 @@ jobs:
         run: |
           clang -std=gnu11 -O1 -mfma -pthread tools/test_simd_rounding.c -lm -o build/test-simd-rounding
           build/test-simd-rounding
+      - name: FP operations with flushed denormals (FPCR.FZ) and NaN lanes
+        run: |
+          clang -std=gnu11 -O2 -march=x86-64-v3 -DGUEST_VOLATILE -fno-strict-aliasing -w -Iruntime tools/test_flush.c -lm -o build/test-flush
+          build/test-flush
+          clang -std=gnu11 -O2 -march=x86-64-v3 -DGUEST_VOLATILE -fno-strict-aliasing -w -Iruntime tools/test_vec_nan.c -lm -o build/test-vec_nan
+          build/test-vec_nan
       - name: Game address table tests
         run: python3 tools/test_game_addresses.py
       - name: Randomizer Field region table
@@ -321,6 +327,12 @@ jobs:
         run: |
           clang -std=gnu11 -O1 -mfma -pthread tools/test_simd_rounding.c -o build/test-simd-rounding.exe
           build/test-simd-rounding.exe
+      - name: FP operations with flushed denormals (FPCR.FZ) and NaN lanes
+        run: |
+          clang -std=gnu11 -O2 -march=x86-64-v3 -DGUEST_VOLATILE -fno-strict-aliasing -w -Iruntime tools/test_flush.c -o build/test-flush.exe
+          build/test-flush.exe
+          clang -std=gnu11 -O2 -march=x86-64-v3 -DGUEST_VOLATILE -fno-strict-aliasing -w -Iruntime tools/test_vec_nan.c -o build/test-vec_nan.exe
+          build/test-vec_nan.exe
       # (the generator's flag fusion and x19..x28 promotion: every player's compiled game code goes through them; synthetic
       # functions compiled with runtime/cpu.h, no game files)
       - name: Generator passes (flag fusion, register promotion)

@@ -2567,7 +2567,7 @@ enum { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, BTN_DANGER };
 static bool button(const char *id, const char *label, float x, float y, float w, float h, int kind, bool enabled = true,
                    int ic = IC_NONE, ImFont *f = NULL, float fs = 15, bool default_focus = false) {
     if (!f) f = F_LABEL;
-    float isz = fs * 1.15f, pad = h * 0.42f, tw = text_size(f, fs, label).x, gap = ic ? isz * 0.55f : 0;
+    float isz = fs * 1.15f, pad = h * 0.42f, tw = text_size(f, fs, label).x, gap = ic && *label ? isz * 0.55f : 0;
     if (w <= 0) w = tw + 2 * pad + (ic ? isz + gap : 0);
     ImGui::SetCursorScreenPos(P(x, y));
     ImGui::BeginDisabled(!enabled);

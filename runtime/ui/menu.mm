@@ -2512,8 +2512,12 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     // (held down, ImGui repeats a little faster than IsKeyPressed: its moves between ours would be its spatial pick again)
     const ImGuiContext &nav = *ImGui::GetCurrentContext();
     if (nav_row >= 0 && !down && !up && nav.NavMoveSubmitted && (nav.NavMoveDir == ImGuiDir_Down || nav.NavMoveDir == ImGuiDir_Up) &&
-        !(nav.NavMoveFlags & (ImGuiNavMoveFlags_IsPageMove | ImGuiNavMoveFlags_ScrollToEdgeY)))  // (Page Up / Down, Home, End)
+        !(nav.NavMoveFlags & (ImGuiNavMoveFlags_IsPageMove | ImGuiNavMoveFlags_ScrollToEdgeY))) {  // (Page Up / Down, Home, End)
         ImGui::NavMoveRequestCancel();
+        // (a controller's move from a row that isn't all in view: ImGui has dropped its cursor for it already. Left so, the next
+        // Down found no row to go on from and ImGui took the page's first: a held d-pad went round at the end of the list)
+        if (!nav.NavId) opt_focus_row(nav_row);
+    }
     opt_frame_reset();
     // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
     // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
@@ -2523,7 +2527,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     static bool nav_in_page;  // (the frame before: the cursor on a control of the page - its child windows)
     if (nav_in_page && g.NavJustMovedToId && g.NavWindow == root && !any_popup) g_focus_tab = -100, g_focus_frames = 0;
     if (in_game) {  // options for the next start (RestartSnap): the question on closing (the bar: below the page)
-        if (g_rs_ask) { g_rs_ask = false; ImGui::OpenPopup("###restart_ask"); }
+        if (g_rs_ask) { g_rs_ask = false; opt_focus_row(-1); ImGui::OpenPopup("###restart_ask"); }  // (no row takes the cursor behind it)
         ImGui::SetNextWindowPos(ImGui::GetMainViewport()->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
         if (ImGui::BeginPopupModal(TR("Apply changes?###restart_ask", "Aplicar mudanças?###restart_ask"), NULL,
                                    ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
@@ -2796,13 +2800,21 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     ImGui::NewFrame();
 
     if (g_settings.show_fps) {
-        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale, 16 * scale), 0, ImVec2(1, 0));
+        // Up to 1080p as the rest. Above, it grows by less than a third as much: sized like the menu, its text was 68 px high at 4K
+        const float k = scale > 1 ? (1 + 0.3f * (scale - 1)) / scale : 1;
+        const ImGuiStyle &st = ImGui::GetStyle();
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(st.WindowPadding.x * k, st.WindowPadding.y * k));
+        ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x * k, st.ItemSpacing.y * k));
+        ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, st.WindowRounding * k);
+        ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale * k, 16 * scale * k), 0, ImVec2(1, 0));
         ImGui::SetNextWindowBgAlpha(0.5f);
         ImGui::Begin("##fps", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
+        ImGui::SetWindowFontScale(k);
         char ft[48];
         ImGui::TextUnformatted(fps_text(ft, sizeof ft));
         ImGui::End();
+        ImGui::PopStyleVar(3);
     }
 
     if (dt && devtools_draw) devtools_draw(io.DisplaySize.x, io.DisplaySize.y, scale);

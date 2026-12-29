@@ -19,6 +19,8 @@
 #ifdef _WIN32
 #define COBJMACROS
 #include <windows.h>
+#include <wintrust.h>
+#include <softpub.h>
 #include <d3d12.h>
 #include <math.h>
 #include <stddef.h>
@@ -224,6 +226,44 @@ static unsigned dll_version(const wchar_t *name) {
     return v;
 }
 
+// Whether the file at path carries a valid Authenticode signature whose signer is Intel Corporation. libxess.dll is the
+// player's own copy: any file of that name next to the exe would otherwise run once XeSS is chosen. Checked before it is
+// loaded (WinVerifyTrust reads the file, none of its code runs). wintrust.dll and crypt32.dll from System32 only, looked up
+// at run time: nothing more to link. signer: the name found (empty: none); the result: 0 Intel's, else Windows' error
+// (TRUST_E_NOSIGNATURE, a broken signature...) or -1 signed, but by someone else
+typedef LONG(WINAPI *WinVerifyTrustFn)(HWND, GUID *, LPVOID);
+typedef CRYPT_PROVIDER_DATA *(WINAPI *ProvDataFn)(HANDLE);
+typedef CRYPT_PROVIDER_SGNR *(WINAPI *ProvSignerFn)(CRYPT_PROVIDER_DATA *, DWORD, BOOL, DWORD);
+typedef DWORD(WINAPI *CertNameFn)(PCCERT_CONTEXT, DWORD, DWORD, void *, LPWSTR, DWORD);
+static long intel_signed(const wchar_t *path, char *signer, size_t cap) {
+    signer[0] = 0;
+    HMODULE wt = LoadLibraryExW(L"wintrust.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    HMODULE cr = LoadLibraryExW(L"crypt32.dll", NULL, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    WinVerifyTrustFn verify = wt ? (WinVerifyTrustFn)(void *)GetProcAddress(wt, "WinVerifyTrust") : NULL;
+    ProvDataFn prov = wt ? (ProvDataFn)(void *)GetProcAddress(wt, "WTHelperProvDataFromStateData") : NULL;
+    ProvSignerFn sgnr = wt ? (ProvSignerFn)(void *)GetProcAddress(wt, "WTHelperGetProvSignerFromChain") : NULL;
+    CertNameFn name = cr ? (CertNameFn)(void *)GetProcAddress(cr, "CertGetNameStringW") : NULL;
+    if (!verify || !prov || !sgnr || !name) return (long)GetLastError();
+    WINTRUST_FILE_INFO fi = {.cbStruct = sizeof fi, .pcwszFilePath = path};
+    WINTRUST_DATA wd = {.cbStruct = sizeof wd, .dwUIChoice = WTD_UI_NONE, .fdwRevocationChecks = WTD_REVOKE_NONE,
+                        .dwUnionChoice = WTD_CHOICE_FILE, .pFile = &fi, .dwStateAction = WTD_STATEACTION_VERIFY,
+                        .dwProvFlags = WTD_CACHE_ONLY_URL_RETRIEVAL};  // (no network: a certificate's revocation isn't fetched)
+    GUID action = WINTRUST_ACTION_GENERIC_VERIFY_V2;
+    long r = verify((HWND)INVALID_HANDLE_VALUE, &action, &wd);
+    if (r == 0) {
+        CRYPT_PROVIDER_DATA *pd = prov(wd.hWVTStateData);
+        CRYPT_PROVIDER_SGNR *s = pd ? sgnr(pd, 0, FALSE, 0) : NULL;
+        wchar_t w[256] = {0};
+        if (s && s->csCertChain && s->pasCertChain && s->pasCertChain[0].pCert)
+            name(s->pasCertChain[0].pCert, CERT_NAME_SIMPLE_DISPLAY_TYPE, 0, NULL, w, 256);
+        WideCharToMultiByte(CP_UTF8, 0, w, -1, signer, (int)cap, NULL, NULL);
+        if (wcscmp(w, L"Intel Corporation")) r = -1;
+    }
+    wd.dwStateAction = WTD_STATEACTION_CLOSE;
+    verify((HWND)INVALID_HANDLE_VALUE, &action, &wd);
+    return r;
+}
+
 static bool load(void) {
     if (X.lib) return true;
     unsigned e = dll_check("libxess.dll");
@@ -242,6 +282,14 @@ static bool load(void) {
     wchar_t path[1400];
     snprintf(u, sizeof u, "%s\\libxess.dll", dll_folder());
     if (!MultiByteToWideChar(CP_UTF8, 0, u, -1, path, 1400)) return fail(XESS_WHY_LOAD, (int)GetLastError());
+    char who[256];
+    const long sig = intel_signed(path, who, sizeof who);
+    if (sig) {
+        if (sig == -1) LOG("[xess] %s is signed by \"%s\", not Intel Corporation: not loaded\n", u, who);
+        else LOG("[xess] %s has no valid signature of Intel's (error %08lx): not loaded\n", u, (unsigned long)sig);
+        return fail(XESS_WHY_UNSIGNED, (int)sig);
+    }
+    LOG("[xess] %s is signed by Intel Corporation\n", u);
     uint64_t t0 = plat_now_ns();
     HMODULE m = LoadLibraryExW(path, NULL, LOAD_WITH_ALTERED_SEARCH_PATH);
     if (!m) {  // (126: one of the DLLs it needs itself is missing - the other files of that runtime)

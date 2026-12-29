@@ -38,7 +38,8 @@ bool vk_xess_record(VkCommandBuffer cmd, const VkFsr2Frame *f, int pct);
 enum { XESS_WHY_NONE, XESS_WHY_SYSTEM /* not Windows */, XESS_WHY_NEVER /* LARECOMP_XESS=0 */, XESS_WHY_DX12, XESS_WHY_FILE /* missing, damaged */,
        XESS_WHY_RUNTIME /* Microsoft's Visual C++ runtime missing or older than it needs */, XESS_WHY_LOAD, XESS_WHY_OLD /* the library */,
        XESS_WHY_D3D12 /* our D3D12Core.dll */, XESS_WHY_RESTART, XESS_WHY_CARD,
-       XESS_WHY_UNKNOWN /* the library asks for something this program doesn't know */, XESS_WHY_START /* refused */, XESS_WHY_STOPPED /* after errors */ };
+       XESS_WHY_UNKNOWN /* the library asks for something this program doesn't know */, XESS_WHY_START /* refused */, XESS_WHY_STOPPED /* after errors */,
+       XESS_WHY_UNSIGNED /* libxess.dll without a valid signature of Intel's */ };
 int vk_xess_why(int *code);   // XESS_WHY_*; code: Windows' or the library's error number (0: none)
 void vk_xess_look_again(void);  // (F1 was opened: files that weren't right are looked at again)
 

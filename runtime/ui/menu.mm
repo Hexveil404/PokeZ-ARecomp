@@ -1595,12 +1595,6 @@ static void rows_game_effects(bool in_game, bool la) {
     if (!la) {  // the game's own effects (runtime/hle/effects.c)
         bool can = !in_game || effects_supported();
         if (!can) opt_disable_next();
-        opt_toggle(TR("Depth of field", "Profundidade de campo"), &g_settings.dof, true,
-                   TR("Blurs what is in front of and behind the point the camera focuses on, for example when you talk "
-                      "to someone. Off: everything stays sharp. Game version 2.0.2 only.",
-                      "Desfoca o que está na frente e atrás do ponto em que a câmera foca, por exemplo quando você "
-                      "fala com alguém. Desligado: tudo fica nítido. Só na versão 2.0.2 do jogo."));
-        if (!can) opt_disable_next();
         opt_toggle(TR("Bloom", "Bloom"), &g_settings.bloom, true,
                    TR("The glow around bright lights and the sky. Turn it off for a plainer picture. This doesn't raise "
                       "the FPS. Game version 2.0.2 only.\n"
@@ -1608,6 +1602,12 @@ static void rows_game_effects(bool in_game, bool la) {
                       "O brilho em volta de luzes fortes e do céu. Desligue para uma imagem mais limpa. Isso não "
                       "aumenta o FPS. Só na versão 2.0.2 do jogo.\n"
                       "CPU: nenhum. GPU: nenhum."));
+        if (!can) opt_disable_next();
+        opt_toggle(TR("Menu & cutscene blur", "Desfoque em menus e cenas"), &g_settings.dof, true,
+                   TR("Blurs the scene behind the game's main menu, and what is out of focus in some cutscenes. Normal play "
+                      "doesn't use it. Off: everything stays sharp. Needs game version 2.0.2.",
+                      "Desfoca a cena atrás do menu principal do jogo e o que está fora de foco em algumas cenas do jogo. O "
+                      "jogo normal não o usa. Desligado: tudo fica nítido. Precisa da versão 2.0.2 do jogo."));
     }
 }
 

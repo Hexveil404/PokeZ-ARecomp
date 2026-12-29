@@ -78,6 +78,8 @@ jobs:
         run: |
           clang -O2 -pthread tools/test_condvar.c -o build/test-condvar
           build/test-condvar
+      - name: Which barriers are needed
+        run: python3 tools/test_lean_barriers.py
       - name: Build threads (a waiting draw's build off the render thread; a compiler crash there survived, #251)
         run: |
           clang -std=gnu11 -O1 -pthread -Iruntime tools/test_build_threads.c -o build/test-build-threads

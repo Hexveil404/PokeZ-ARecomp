@@ -10,6 +10,7 @@
 #include <string.h>
 
 #include "vk.h"
+#include "record.h"
 #undef vkCreateImageView
 #undef vkDestroyImageView
 #undef vmaCreateImage
@@ -93,7 +94,7 @@ static bool view_info(VkImageView v, VkFormat *f, VkSampleCountFlagBits *s) {
 _Atomic uint64_t vkc_views_made, vkc_views_freed;  // (counts: Dozen's descriptor slots go one a view)
 VkResult vkc_CreateImageView(VkDevice dev, const VkImageViewCreateInfo *ci, const VkAllocationCallbacks *al, VkImageView *v) {
     VkResult r = vkCreateImageView(dev, ci, al, v);
-    if (r == VK_SUCCESS) atomic_fetch_add(&vkc_views_made, 1);
+    if (r == VK_SUCCESS) atomic_fetch_add(&vkc_views_made, 1), rec_view_made(*v, ci->image);
     if (r != VK_SUCCESS || !g_vkc.render_pass) return r;
     pthread_mutex_lock(&rp_lock);
     uint64_t k = (uint64_t)*v;

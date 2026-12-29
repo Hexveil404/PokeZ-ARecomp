@@ -507,10 +507,13 @@ static void begin_cb(VkCommandBuffer *cb, bool *begun) {
 
 static void gp_mark(VkCommandBuffer cb, const char *fmt, ...);
 static void ia_refresh(VkCommandBuffer cb);  // (the GPU-filled indirect parameters' private records, below)
+static bool ia_fresh(void);
+static void ia_cpu_wrote(uint64_t a, uint64_t n);  // (for every write of the render thread's to guest memory)
 VkCommandBuffer vk_cmd(void) {
     Sub *s = sub();
     if (!s->main_begun) {
         begin_cb(&s->main, &s->main_begun);
+        rec_main_begun(s->main, s->upload_begun);
         ss_forget();  // (a new command buffer starts with no state)
         if (vk_counter_mode() == 2) {  // this slot's timing counter queries (reset outside any render pass)
             CounterQ *q = &cq[cur_sub];
@@ -531,7 +534,7 @@ VkCommandBuffer vk_cmd(void) {
             rec_CmdWriteTimestamp2(s->main, VK_PIPELINE_STAGE_2_NONE, prof_qp, (uint32_t)cur_sub * 3);
             s->ts = true;
         }
-        ia_refresh(s->main);  // (the CPU's parameter writes before this submission; under the overlap only)
+        if (!ia_fresh()) ia_refresh(s->main);  // (the CPU's parameter writes before this submission; under the overlap only)
     }
     return s->main;
 }
@@ -556,13 +559,9 @@ VkCommandBuffer vk_upload_cmd(void) {
     return s->upload;
 }
 
-void vk_full_barrier(VkCommandBuffer cb) {
-    VkMemoryBarrier2 mb = {.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2, .srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                           .srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT, .dstStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
-                           .dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT};
-    VkDependencyInfo di = {.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO, .memoryBarrierCount = 1, .pMemoryBarriers = &mb};
-    rec_CmdPipelineBarrier2(cb, &di);
-}
+void vk_full_barrier(VkCommandBuffer cb) { rec_barrier(cb, false); }
+// ... for the rec_* commands after it only: recorded just before the first of them that needs it, if any does (record.c)
+void vk_barrier_if_needed(VkCommandBuffer cb) { rec_barrier(cb, true); }
 
 static void ring_retire(void);
 void vc_flush(void);
@@ -793,7 +792,8 @@ void vk_submit_extra(VkSemaphore wait, VkSemaphore signal, VkCommandBuffer extra
     gmir_upload();  // (... and the CPU's, into it: first in the submission, before vc_flush's copies read it)
     vc_flush();
     if (s->upload_begun) {
-        vk_full_barrier(s->upload);  // uploads complete before anything in the main buffer reads them
+        // uploads complete before anything in the main buffer reads them
+        if (!s->main_begun || !rec_main_covers_uploads(s->main)) vk_full_barrier(s->upload);
         rec_EndCommandBuffer(s->upload);
         cbs[n++] = (VkCommandBufferSubmitInfo){.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = s->upload};
     }
@@ -2234,7 +2234,7 @@ static void begin_pass(void) {
     st.rt_dirty = false;
     pass_reads = reads;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);  // passes, copies and dispatches see each other's results
+    vk_barrier_if_needed(cb);  // passes, copies and dispatches see each other's results
     {
         NvnTexture *t0n = st.rt.ncolor ? st.rt.color[0] : NULL;
         dl_note("pass %d color %ux%u fmt %#x depth %p", st.rt.ncolor, t0n ? t0n->width : 0, t0n ? t0n->height : 0, t0n ? t0n->format : 0,
@@ -2660,6 +2660,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     pc[4] = dval;
     rec_CmdPushConstants(cb, pc_layout(), VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
     fullscreen_vertex_bind(cb);
+    rec_draw_reads(0, NULL);
     rec_CmdDraw(cb, 3, 1, 0, 0);
 }
 
@@ -4072,7 +4073,7 @@ static void alias_copy(CopyAlias *a, VkImageAspectFlags aspects, const char *why
     vk_end_pass();
     st.rt_dirty = true;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);
+    vk_barrier_if_needed(cb);
     gp_mark(cb, "copy texture (deferred, %s%s) %ux%u", why, aspects == d->aspect ? "" : ", stencil only", a->dst->width, a->dst->height);
     VkImageCopy c = {.srcSubresource = {aspects, 0, 0, 1}, .dstSubresource = {aspects, 0, 0, 1}, .extent = {d->width, d->height, 1}};
     rec_CmdCopyImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -4612,7 +4613,7 @@ static void resolve_feedback(Prog *pr) {
             vk_end_pass();
             TexBackend *dst = snapshot_image(t, src);
             VkCommandBuffer cb = vk_cmd();
-            vk_full_barrier(cb);
+            vk_barrier_if_needed(cb);
             // The area copied: only as far as the game has drawn into it (LARECOMP_SNAP_REGION=0: the whole texture).
             // Pokémon Z-A in handheld mode draws 1280x720 into targets made 1920x1080 (its docked size): a depth +
             // stencil snapshot of the whole target took 7 ms of a 16 ms frame on the Steam Deck (RADV, [gpuprof]).
@@ -7762,6 +7763,11 @@ static VkImageView lit_view[LIT_TEX];
 static float lit_row[LIT_TEX][4];
 static float soft_row[4];  // (the sun shadow mask's twin: its row, after the game's textures' - soft_glsl)
 
+// the views draw_'s sets take, for rec_draw_reads; -1 while nobody wants them
+static VkImageView set_views[128];
+static int nset_views = -1;
+static bool set_stores;  // they have something the draw may write
+
 static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t set, int stage, ShaderInfo *si, const float *rscale_row0,
                                  const float tint[RECOLOUR_TINT_FLOATS], uint32_t gx, uint32_t gy, uint32_t gz, const VkDescriptorImageInfo *pre_ii,
                                  uint32_t *dyn, uint32_t *ndyn) {
@@ -7795,6 +7801,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         if (b->set != set) continue;
         w[n] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstBinding = b->binding,
                                       .descriptorCount = 1, .descriptorType = b->type};
+        // (a new kind of binding counts as one that is written; the storage buffer is guest memory: uses_gmem_store)
+        set_stores |= b->type != VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && !is_ubo(b->type) && b->type != VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
         if (b->type == VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER && b->binding >= 32) {
             int ti = (int)b->binding - 32;
             float sc[2], fr[2]; uint32_t wh[2];
@@ -7814,6 +7822,7 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                 tex_wh[sg][ti][0] = wh[0]; tex_wh[sg][ti][1] = wh[1];
                 tex_fr[sg][ti][0] = fr[0]; tex_fr[sg][ti][1] = fr[1];
             }
+            if (nset_views >= 0 && nset_views < 128) set_views[nset_views++] = ii[n].imageView;
             w[n].pImageInfo = &ii[n];
         } else if (is_ubo(b->type) && b->binding < 17) {
             bi[n] = cbuf_info(stage, si, (int)b->binding, gx, gy, gz);
@@ -9813,6 +9822,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     keep_through(pr);
     begin_pass();
+    nset_views = rec_draws_watched() ? 0 : -1, set_stores = false;
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
     if (pass_deep) depth_layers_drawn();
     VkCommandBuffer cb = vk_cmd();
@@ -10418,6 +10428,12 @@ static void draw_(CmdRec *r, bool indexed) {
         fxmv_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
     if (nruns == 1 && !raster_discard)  // (the characters' draws, kept to be drawn again into the motion vectors)
         objmv_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, nv_dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
+    // What it samples, for the barriers (rec_draw_reads). Whatever else a draw comes to write has to be in `stores`. (A shader
+    // that reads guest memory also counts its reads outside the import)
+    const bool stores = set_stores || xfb_on || pr->vi->uses_gmem_store || pr->fi->uses_gmem_store;
+    const int nreads = stores ? REC_READS_UNSAID : pr->vi->uses_gmem || pr->fi->uses_gmem ? REC_COUNTS_READS
+                     : nset_views < 0 || nset_views == 128 ? REC_READS_ANY : nset_views;
+    nset_views = -1;
     for (int ri = 0; ri < nruns; ri++) {
         if (nruns > 1 || run_gold[0]) {  // this run's tint: a fragment set of its own
             float rtint[RECOLOUR_TINT_FLOATS] = {0};
@@ -10433,6 +10449,7 @@ static void draw_(CmdRec *r, bool indexed) {
             rec_CmdSetScissor(cb, 0, 1, &none);
             ss.known &= ~SS_SC;
         }
+        rec_draw_reads(nreads, set_views);
         if (g_ind_gpu && ind_ok && nruns == 1) {  // (indirect: instance count etc. written by the GPU - culling)
             rec_CmdDrawIndirect(cb, g_ind_buf ? g_ind_buf : gmem_buf, g_ind_off, 1, g_ind_stride, indexed);
         } else if (!use_index) rec_CmdDraw(cb, count, run_n[ri], first, base_inst + run_at[ri]);
@@ -11069,6 +11086,27 @@ static void ia_check_window(void) {
     ia_lo = gmem_lo;
 }
 
+// Is there nothing new for the records at a submission's start? One list of the game's runs in a dozen submissions, and each
+// refreshed them all, with a barrier on both sides. What they are made of changes with the list (its snapshot), a new block or
+// new caps, and where the list writes: commands of the GPU's (rec_buffer_writes) or the CPU (ia_cpu_wrote). Without any of
+// those a refresh finds what it found, or what the game has written there meanwhile for its next frame
+static bool ia_new_caps;
+static uint32_t ia_caps[IA_CAP];           // the instances' (ia_ptr is slow to read)
+static uint64_t ia_item, ia_writes;        // the last refresh's list and rec_buffer_writes
+static uint64_t ia_first = ~0ull, ia_end;  // the blocks lie in here
+static uint64_t stat_ia_skip;
+// Every place where the render thread writes guest memory for a list has to call this. tools/test_lean_barriers.py finds
+// those by memcpy, memmove, memset or a pointer to plain numbers, but not one through a struct or a function elsewhere
+static void ia_cpu_wrote(uint64_t a, uint64_t n) { if (a < ia_end && a + n > ia_first) ia_item = 0; }
+static bool ia_fresh(void) {
+    extern uint64_t rq_current_item(void);
+    uint64_t n, q = rq_current_item();
+    if (!rec_buffer_writes(&n) || !ia_n || !overlap_on()) return false;  // (no overlap: cq_resolve writes too, at any time)
+    if (!q || q != ia_item || n != ia_writes || ia_new_caps || ia_ready != ia_n || gmir_on || ia_gm != gmem_buf || ia_lo != gmem_lo) return false;
+    stat_ia_skip++;
+    return true;
+}
+
 // Fill every known slot from the heap now (outside a pass: after a dispatch, at a submission's start)
 static void ia_refresh(VkCommandBuffer cb) {
     if (!ia_n || !ia_on() || in_pass) return;
@@ -11097,13 +11135,16 @@ static void ia_refresh(VkCommandBuffer cb) {
     vk_full_barrier(cb);  // (the records before the draws read them as indirect parameters)
     ss_forget();          // (a compute pipeline and set bound: the next draw sets its own again)
     ia_ready = ia_n;
+    ia_new_caps = false, ia_item = rq_current_item();
+    (void)rec_buffer_writes(&ia_writes);
     stat_ia_refresh++;
     static uint64_t next_log;
     uint64_t now = SDL_GetTicksNS();
     if (now >= next_log) {
         if (next_log) {
-            LOG("[vk] indirect private records: %u blocks, %llu refreshes, %llu draws from them, %llu in place (first use), frame %llu\n",
-                ia_n, (unsigned long long)stat_ia_refresh, (unsigned long long)stat_ia_hits, (unsigned long long)stat_ia_place,
+            LOG("[vk] indirect private records: %u blocks, %llu refreshes (%llu left out), %llu draws from them, %llu in place "
+                "(first use), frame %llu\n", ia_n, (unsigned long long)stat_ia_refresh, (unsigned long long)stat_ia_skip,
+                (unsigned long long)stat_ia_hits, (unsigned long long)stat_ia_place,
                 (unsigned long long)renderer_present_count());
             vmaInvalidateAllocation(g_vk.vma, ia_mem, (uint64_t)IA_CAP * 32, 64);
             volatile uint32_t *dg = ia_ptr + IA_CAP * 8;  // (the GPU's counts: approximate, the GPU may be adding)
@@ -11118,7 +11159,7 @@ static void ia_refresh(VkCommandBuffer cb) {
             memset(stat_ts_diff, 0, sizeof stat_ts_diff);
             stat_ts_n = stat_ts_miss = stat_lag_max = stat_lag_sum = stat_lag_n = 0;
         }
-        stat_ia_refresh = stat_ia_hits = stat_ia_place = 0;
+        stat_ia_refresh = stat_ia_skip = stat_ia_hits = stat_ia_place = 0;
         next_log = now + 10000000000ull;
     }
 }
@@ -11147,6 +11188,8 @@ static bool ia_claim(uint64_t pa) {
         ia_key[h] = pa;
         ia_val[h] = k;
         ia_ptr[IA_CAP * 5 + k] = (uint32_t)(GM_OFF(pa) / 4);
+        if (pa < ia_first) ia_first = pa;
+        if (pa + 20 > ia_end) ia_end = pa + 20;
         if (k < IS_SLOTS) { ia_pa[k] = pa; atomic_store_explicit(&ia_npub, k + 1, memory_order_release); }
     }
     uint64_t icap = 1u << 20;
@@ -11159,6 +11202,7 @@ static bool ia_claim(uint64_t pa) {
     }
     ia_ptr[IA_CAP * 6 + k * 2] = 1u << 22;
     ia_ptr[IA_CAP * 6 + k * 2 + 1] = (uint32_t)(icap ? icap : 1);
+    if (ia_caps[k] != (uint32_t)icap) ia_caps[k] = (uint32_t)icap, ia_new_caps = true;
     if (k >= ia_ready) { stat_ia_place++; return false; }
     g_ind_buf = ia_buf;
     g_ind_off = (VkDeviceSize)k * 20;
@@ -11390,6 +11434,7 @@ static void copy_texture_to_buffer(const TexRefRec *src, uint64_t dst) {
     wait_why = "texture -> buffer readback";
     renderer_flush();  // the CPU may read the result right after the fence
     memcpy((void *)(uintptr_t)dst, out.ptr, total);
+    ia_cpu_wrote(dst, total);
     if (small_mem) vmaDestroyImage(g_vk.vma, srcimg, small_mem);
 }
 
@@ -11680,7 +11725,7 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     if (ph) sh = dh = ph;
     if (naliases) s = alias_read(st_)->backend;
     VkCommandBuffer cb = vk_cmd();
-    vk_full_barrier(cb);
+    vk_barrier_if_needed(cb);
     VkImageAspectFlags sa = s->aspect, da = d->aspect;
     if (s->samples > 1 && d->samples == 1 && sw == dw && sh == dh && s->format == d->format && !(sa & VK_IMAGE_ASPECT_DEPTH_BIT)) {
         VkImageResolve rv = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},
@@ -12691,7 +12736,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     VkPipeline pipe = post_pipeline_kind(fs, kind, sten ? sten->format : VK_FORMAT_UNDEFINED,
                                          dst->format == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : dst->format);
-    vk_full_barrier(cb);
+    vk_barrier_if_needed(cb);
     if (g_gpuprof_frame) gp_mark(cb, "post %s %ux%u of %ux%u", fs, aw, ah, dst->width, dst->height);
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
@@ -12730,6 +12775,7 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     if (post_pc_big) rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, post_pc_big);
     else rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
     fullscreen_vertex_bind(cb);
+    rec_draw_reads(n, srcs);
     rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
 }
@@ -14070,9 +14116,9 @@ static void water_before(void) {
     TexBackend *db = st.rt.depth->backend, *cb = gtao.target->backend;
     if (!db || !cb || !db->image || !cb->image || db->levels < 1) return;
     vk_end_pass();
-    vk_full_barrier(vk_cmd());
+    vk_barrier_if_needed(vk_cmd());
     if (!water_copy(&water.dsnap, db, VK_IMAGE_ASPECT_DEPTH_BIT) || !water_copy(&water.csnap, cb, VK_IMAGE_ASPECT_COLOR_BIT)) return;
-    vk_full_barrier(vk_cmd());
+    vk_barrier_if_needed(vk_cmd());
     water.pending = true, water.target = gtao.target, water.depth = st.rt.depth;
 }
 
@@ -16176,6 +16222,7 @@ static void exec_list(uint64_t handle, int depth) {
                 if (fl) { wait_why = "UpdateUniformBuffer (test)"; renderer_flush(); }
             }
             memcpy((void *)(uintptr_t)(r->x[0] + r->x[2]), x, r->x[3]);
+            ia_cpu_wrote(r->x[0] + r->x[2], r->x[3]);
             guest_copy_flush();  // (cbuf copies shared within the submission are stale now)
             break;
         case CMD_FENCE_SYNC: {
@@ -16201,6 +16248,7 @@ static void exec_list(uint64_t handle, int depth) {
             if (!out) break;
             gw_note("report counter", (uint64_t)(uintptr_t)out, 16, type);
             out[0] = 0;
+            ia_cpu_wrote((uint64_t)(uintptr_t)out, 16);
             // SAMPLES_PASSED (occlusion queries: Pokémon Z-A tests its objects with point draws and skips those that
             // pass no samples): no occlusion queries here, so a count that always grows - every object visible
             static uint64_t samples;
@@ -16243,6 +16291,7 @@ static void exec_list(uint64_t handle, int depth) {
             renderer_flush();
             gw_note("buffer copy (CPU, at translation)", r->x[1], r->x[2], r->x[0]);
             memmove((void *)(uintptr_t)r->x[1], (void *)(uintptr_t)r->x[0], r->x[2]);
+            ia_cpu_wrote(r->x[1], r->x[2]);
             args_trace("copy", r->x[0]);
             break;
         default: break;

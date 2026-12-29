@@ -49,6 +49,8 @@ NVN(nvnDeviceInitialize) {
     extern void shader_prep_boot(const char *romfs);
     shader_prep_boot(g_romfs_dir);  // (once, and again after a reboot that cut it short. LARECOMP_SHADER_PREP=1, tests: what the start screen's setup does)
     LOG("[nvn] device initialized\n");
+    extern void distances_boot(void);
+    distances_boot();  // (Pokémon Z-A: more memory for models, before the game makes its pools)
     RET(1);
 }
 NVN(nvnDeviceFinalize) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnDeviceFinalize\n"); }
@@ -288,7 +290,8 @@ NVN(nvnMemoryPoolBuilderGetFlags) { RET(G(uint32_t, A(0), 8)); }
 NVN(nvnMemoryPoolBuilderGetMemory) { RET(G(uint64_t, A(0), 0x10)); }
 NVN(nvnMemoryPoolBuilderGetSize) { RET(G(uint64_t, A(0), 0x18)); }
 
-static NvnPool pools[256];
+enum { POOLS = 256, BIG = 8 << 20 };
+static NvnPool pools[POOLS];
 static int npools;
 NVN(nvnMemoryPoolInitialize) {
     NvnPool *p = calloc(1, sizeof *p);
@@ -302,7 +305,14 @@ NVN(nvnMemoryPoolInitialize) {
     }
     SET_HOST(A(0), p);
     if (getenv("LARECOMP_LOG_BINDS")) LOG("[pool] %llx + %llu KB flags %#x\n", (unsigned long long)p->storage, (unsigned long long)(p->size >> 10), p->flags);
-    if (npools < 256) pools[npools++] = *p;  // (debug: nvn_pool_flags_at)
+    // (nvn_pool_flags_at; full after the first scene: a big pool the shaders may read, as those of distances.c more_make,
+    // takes the smallest one's place)
+    if (npools == POOLS && p->size >= BIG) {
+        int k = 0;
+        for (int i = 1; i < POOLS; i++) if (pools[i].size < pools[k].size) k = i;
+        memmove(&pools[k], &pools[k + 1], (size_t)(POOLS - 1 - k) * sizeof *pools);
+        pools[POOLS - 1] = *p;
+    } else if (npools < POOLS) pools[npools++] = *p;
     RET(1);
 }
 // (debug) the flags of the pool holding a guest address (-1: none): CPU_NO_ACCESS 1, CPU_UNCACHED 2, CPU_CACHED 4,
@@ -312,7 +322,13 @@ int nvn_pool_flags_at(uint64_t addr) {
         if (addr >= pools[i].storage && addr < pools[i].storage + pools[i].size) return (int)pools[i].flags;
     return -1;
 }
-NVN(nvnMemoryPoolFinalize) { free(HOST(NvnPool, A(0))); SET_HOST(A(0), 0); }
+NVN(nvnMemoryPoolFinalize) {
+    NvnPool *p = HOST(NvnPool, A(0));
+    for (int i = 0; p && p->size >= BIG && i < npools; i++)  // (its memory is somebody else's now)
+        if (pools[i].storage == p->storage && pools[i].size == p->size) pools[i].size = 0;
+    free(p);
+    SET_HOST(A(0), 0);
+}
 NVN(nvnMemoryPoolSetDebugLabel) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnMemoryPoolSetDebugLabel\n"); }
 NVN(nvnMemoryPoolMap) { RET(HOST(NvnPool, A(0))->storage); }
 NVN(nvnMemoryPoolGetBufferAddress) { RET(HOST(NvnPool, A(0))->storage); }  // GPU address == CPU address

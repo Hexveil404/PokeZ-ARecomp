@@ -11,11 +11,13 @@
 // Log: LARECOMP_LOG_DISTANCES=1 (each spawner, group and block once, with its own numbers and the factor).
 #include "../hle.h"
 #include "../game_addresses.h"
+#include "../kernel.h"
 #include "../settings.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 enum { SPAWNER_UPDATE = 0x29c7df0, GROUP_UPDATE = 0x1141620, BLOCKS_UPDATE = 0x107a180 };
 enum { TRIGGER_FIND = 0x3b59e0, SHAPE_OF = 0x339fe4 };  // (a spawner's trigger, the trigger's shape)
@@ -30,7 +32,7 @@ enum { B_AREAS = 0x208, B_END = 0x210, B_BOX = 0x260, AREA_SIZE = 0xb0, A_IN = 0
 enum { LEVELS_A = 0x1090470, LEVELS_B = 0x109017c, CULLING = 0x1090d3c, NO_LEVELS = 0x3ed1928, NO_CULLING = 0x3ed1938 };
 #define AT(type, a) (*(type *)(uintptr_t)(a))
 
-static GuestFn g_spawner, g_group, g_blocks, g_levels_a, g_levels_b, g_culling;  // (their bodies: codehooks_entry)
+static GuestFn g_spawner, g_group, g_blocks, g_levels_a, g_levels_b, g_culling, g_pools, g_take;  // (their bodies: codehooks_entry)
 static bool g_tried, g_live;
 extern int g_popin_appear, g_popin_load, g_drawdist_pct;  // (runtime/services/fs.c: what this session's files hold)
 static float appear_factor(void) { return (float)g_settings.appear_dist / g_popin_appear; }
@@ -71,7 +73,7 @@ static Known g_known[8192];
 static _Atomic uint32_t g_now;  // (frames)
 enum { LONG_AGO = 1800, ASK_AGAIN = 30 };
 RT_ON_RESET(distances_reset) {
-    g_spawner = g_group = g_blocks = g_levels_a = g_levels_b = g_culling = NULL, g_tried = g_live = false;
+    g_spawner = g_group = g_blocks = g_levels_a = g_levels_b = g_culling = g_pools = g_take = NULL, g_tried = g_live = false;
     memset(g_known, 0, sizeof g_known);
 }
 
@@ -275,6 +277,136 @@ bool distances_live(void) {
 }
 // The appear distance people are played with now (runtime/hle/characters.c)
 int distances_appear(void) { return g_live ? g_settings.appear_dist : g_popin_appear; }
+
+// ---- Memory for models ----
+// All models (vertices, indices, skinned vertices, the culling's tables) lie in one pool of 245 MB, made at the game's start.
+// At the canal by Wild Zone 20 126 MB of it are in use at the game's own distances, 245 with all three at 3x. A buffer that no
+// longer fits gets a pool of its own from the game's general memory (0x74...), which the renderer's window onto the guest memory
+// doesn't cover: models draw broken over the whole picture, or not at all, and the shadows take 30 ms and more (#499). So the
+// pool gets 512 MB from the start, whatever the distances are then: they can be turned up while playing. A second pool, 36 MB
+// that neither side caches, needs 42 MB at one place at 3x (23 to 28 at others): 96 MB. The third, for textures, keeps its
+// 490 MB: 359 in use at most.
+// Not where the renderer's window is just large enough for all three pools as they are (gmem_holds_pools): there a full one
+// only gets one more (pool_take, below).
+// The three sizes (models, textures, uncached) are the first words of the settings the function gets.
+// LARECOMP_MODEL_MEMORY=<MB>: another size for models, 0: the game's own sizes (tests: a small one makes it overflow).
+enum { POOLS_MAKE = 0x18a1590, MODEL_MEMORY = 245 << 20, MODEL_MEMORY_MB = 512, UNCACHED_MEMORY = 36 << 20, UNCACHED_MEMORY_MB = 96 };
+static const uint32_t g_pools_code[5] = {0xd10143ff, 0xa9027bfd, 0xa90357f6, 0xa9044ff4, 0x910083fd};
+static uint64_t model_memory(void) {
+    const char *e = ENV("LARECOMP_MODEL_MEMORY");
+    long mb = e ? atol(e) : MODEL_MEMORY_MB;
+    return mb > 0 && mb <= 1024 ? (uint64_t)mb << 20 : 0;
+}
+#ifndef __APPLE__
+extern bool gmem_holds_pools(void);  // (runtime/nvn/vulkan/exec.c)
+#else
+static bool gmem_holds_pools(void) { return false; }
+#endif
+static void pools_make(Cpu *c) {
+    uint64_t *size = &AT(uint64_t, c->x[1]), want = model_memory();
+    if (size[0] != MODEL_MEMORY || size[2] != UNCACHED_MEMORY || !want || gmem_holds_pools()) { g_pools(c); return; }
+    LOG("[distances] memory for models: %llu MB instead of %d, uncached: %d instead of %d\n", (unsigned long long)(want >> 20),
+        MODEL_MEMORY >> 20, UNCACHED_MEMORY_MB, UNCACHED_MEMORY >> 20);
+    size[0] = want, size[2] = (uint64_t)UNCACHED_MEMORY_MB << 20;
+    g_pools(c);
+    size[0] = MODEL_MEMORY, size[2] = UNCACHED_MEMORY;
+}
+// A pool can still run full. The game then makes a small pool for every buffer that no longer fits, 9000 of them at the canal
+// with 190 MB for models, nearly all in memory shaders can't reach (0x74...): characters' skinned vertices, written by the
+// GPU, never arrived there, and what drew them read whatever lay in that memory - the flat walls. So such a buffer goes
+// into one more pool like the full one, made when the first one needs it. It comes from the same general memory: a piece
+// that big lies where the three pools do. Models and the uncached pool only: textures are read by the CPU, wherever they are.
+// Without room for one more: the game's small pool, as before (the renderer copes: runtime/nvn/vulkan/exec.c xw_prepare).
+enum { POOL_TAKE = 0x18b05b0, POOL_GIVE = 0x18b0260, POOL_MAKE = 0x18a1c80, GRAPHICS = 0x3eca320, G_MEMORY = 8, G_POOLS = 0x10,
+       V_GET = 0x10, V_FREE = 0x18, V_TAKE = 0x28, P_DEVICE = 0x218, P_STORAGE = 0xf8, P_OWN_STORAGE = 0x58, V_DESTROY = 0x10, MORE_MAX = 16, MORE_MB = 64 };
+static const uint32_t g_take_code[5] = {0xd101c3ff, 0xa9037bfd, 0xa9045ff8, 0xa90557f6, 0xa9064ff4};
+typedef struct { uint64_t block, pool; int64_t at; uint64_t size; } Taken;  // (at < 0: no room)
+static struct { uint64_t pool[MORE_MAX]; _Atomic int n; uint32_t retry; } g_more[2];  // (models, uncached; kept until the next boot)
+// (one thread makes a pool at a time. Not a mutex: a restart takes the thread out of the game's code in between, and nobody
+// would give it back. The others leave from here then)
+static _Atomic bool g_making;
+RT_ON_RESET(pools_reset) { memset(g_more, 0, sizeof g_more), atomic_store(&g_making, false); }
+static bool in_games_memory(uint64_t a) {  // (the big region the renderer's window lies in)
+    uint64_t at = 0, size = kernel_phys_largest(&at);
+    return a - at < size;
+}
+static bool more_take(Cpu *c, int kind, int from, uint64_t size, uint64_t align, Taken *t) {
+    for (int i = from, n = atomic_load(&g_more[kind].n); i < n; i++) {
+        uint64_t pool = g_more[kind].pool[i];
+        c->x[8] = (uintptr_t)t, c->x[0] = pool, c->x[1] = size, c->x[2] = align;
+        guest_call(c, AT(uint64_t, AT(uint64_t, pool) + V_TAKE));
+        if (t->at >= 0) return true;
+    }
+    return false;
+}
+// One more pool with the full one's device and flags, of 64 MB or what there is room for
+static bool more_make(Cpu *c, int kind, uint64_t graphics, uint64_t full, uint64_t need) {
+    int n = atomic_load(&g_more[kind].n);
+    if (2 * need > (uint64_t)MORE_MB << 20) return false;  // (a pool of its own is a big piece then, too)
+    if (n == MORE_MAX || (g_more[kind].retry && (int32_t)(atomic_load(&g_now) - g_more[kind].retry) < 0)) return false;
+    uint64_t from = AT(uint64_t, graphics + G_MEMORY);
+    for (uint64_t size = (uint64_t)MORE_MB << 20; size >= 8 << 20 && size >= 2 * need; size /= 2) {
+        // (asked for first: the game stops when a pool gets no memory)
+        c->x[0] = from, c->x[1] = size, c->x[2] = 0x1000;
+        guest_call(c, AT(uint64_t, AT(uint64_t, from) + V_GET));
+        uint64_t piece = c->x[0];
+        if (!piece) continue;
+        c->x[0] = from, c->x[1] = piece, c->x[2] = size, c->x[3] = 0x1000;
+        guest_call(c, AT(uint64_t, AT(uint64_t, from) + V_FREE));
+        if (!in_games_memory(piece)) continue;
+        // (the pool's own piece can still come from elsewhere: kept while two more are tried, then given back)
+        uint64_t pool = 0, astray[3], at = 0;
+        int k = 0;
+        for (; k < 3; k++) {
+            c->x[8] = (uintptr_t)&pool, c->x[0] = from, c->x[1] = (uintptr_t)&from, c->x[2] = (uintptr_t)&size, c->x[3] = full + P_DEVICE;
+            guest_call(c, g_modules[0].base + POOL_MAKE);
+            if (in_games_memory(at = AT(uint64_t, pool + P_STORAGE))) break;
+            astray[k] = pool;
+        }
+        bool ok = k < 3;
+        while (k) c->x[0] = astray[--k], guest_call(c, AT(uint64_t, AT(uint64_t, astray[k]) + V_DESTROY));
+        if (!ok) break;
+        LOG("[distances] the pool for %s is full: %llu MB more at %llx\n", kind ? "uncached data" : "models", (unsigned long long)(size >> 20), (unsigned long long)at);
+        g_more[kind].pool[n] = pool;
+        atomic_store(&g_more[kind].n, n + 1);
+        return true;
+    }
+    LOG("[distances] the pool for %s is full, and there is no room for one more\n", kind ? "uncached data" : "models");
+    g_more[kind].retry = (atomic_load(&g_now) + 1800) | 1;
+    return false;
+}
+// Memory for a buffer: its place (x8) in pool x1 of the pools x0, for x2 bytes at a multiple of x3
+static void pool_take(Cpu *c) {
+    uint64_t pools = c->x[0], size = c->x[2], align = c->x[3];
+    uint32_t kind = (uint32_t)c->x[1];
+    Taken *out = &AT(Taken, c->x[8]);
+    g_take(c);
+    if (kind > 1 || !out->pool || out->pool == AT(uint64_t, pools + 8 * kind) || in_games_memory(AT(uint64_t, out->pool + P_OWN_STORAGE))) return;
+    uint64_t graphics = AT(uint64_t, AT(uint64_t, g_modules[0].base + GRAPHICS));
+    if (pools != AT(uint64_t, graphics + G_POOLS)) return;  // (somebody's own pools)
+    Taken t = {0, 0, -1, 0}, own = *out;
+    int n = atomic_load(&g_more[kind].n);
+    bool ok = more_take(c, kind, 0, size, align, &t);
+    if (!ok) {
+        while (atomic_exchange(&g_making, true)) rt_unwind_point(), usleep(100);
+        ok = more_take(c, kind, n, size, align, &t) || (more_make(c, kind, graphics, AT(uint64_t, pools + 8 * kind), size + align) &&
+                                                       more_take(c, kind, atomic_load(&g_more[kind].n) - 1, size, align, &t));
+        atomic_store(&g_making, false);
+    }
+    if (!ok) return;
+    *out = t;
+    c->x[0] = (uintptr_t)&own;  // (the small pool goes)
+    guest_call(c, g_modules[0].base + POOL_GIVE);
+}
+// At the graphics device's start (runtime/nvn/objects.c), before the game makes its pools: once a boot
+void distances_boot(void) {
+    extern bool effects_supported(void), codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
+    if (g_take || !effects_supported()) return;
+    uint64_t make = g_modules[0].base + POOLS_MAKE, take = g_modules[0].base + POOL_TAKE;
+    if (memcmp((const void *)(uintptr_t)make, g_pools_code, sizeof g_pools_code) || memcmp((const void *)(uintptr_t)take, g_take_code, sizeof g_take_code)) return;
+    if (model_memory() && !codehooks_entry_body(make, pools_make, &g_pools)) LOG("[distances] memory for models: not hooked\n");
+    if (!codehooks_entry_body(take, pool_take, &g_take)) LOG("[distances] a full pool: not hooked\n");
+}
 
 // Each frame (runtime/hle/widescreen.c, the present): hooked the first time it is needed, until the next boot
 void distances_frame(void) {

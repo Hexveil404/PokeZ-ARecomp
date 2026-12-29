@@ -2859,11 +2859,9 @@ static void gwin_pick(void) {
         else if (sz >= (64ull << 20)) {
             gwin_ = (GWin){a, sz < HEAP_MAX ? sz : HEAP_MAX, 0, true};
             uint64_t roff = (gwin_.max + 0xFFFF) & ~0xFFFFull;  // (minImportedHostPointerAlignment: 64 KB at most)
-            // (reserved unless the overlap or the copies are turned off: overlap_on would look at the page tables,
-            // which ask the window - this. Unused, it costs only addresses the game never maps)
-            const char *e = getenv("LARECOMP_OVERLAP_SNAP"), *ov = getenv("LARECOMP_GPU_OVERLAP");
-            if (sz <= HEAP_MAX && (!e || atoi(e) != 0) && (!ov || atoi(ov) != 0) && roff + GWIN_RING <= HEAP_MAX &&
-                kernel_phys_ring(a + roff, GWIN_RING))
+            // (always, also with the overlap or its copies off: the particles' copies are made in it too, copy_ring_on and
+            // below_prepare. Unused, it costs only addresses the game never maps)
+            if (sz <= HEAP_MAX && roff + GWIN_RING <= HEAP_MAX && kernel_phys_ring(a + roff, GWIN_RING))
                 gwin_.ring = roff, gwin_.max = roff + GWIN_RING;
             LOG("[vk] guest memory window: physical memory %llx +%llx (no heap)%s\n", (unsigned long long)a,
                 (unsigned long long)sz, gwin_.ring ? ", the storage copies' ring right after it" : "");
@@ -5058,6 +5056,14 @@ static bool ind_pages_hit(uint64_t addr, uint64_t size) {
     return false;
 }
 
+static bool below_window(uint64_t a, uint64_t n);  // (with below_prepare)
+// The size of each of the particles' buffers, for a dispatch that moves particles (particles_size), else 0. Such a buffer holds what
+// the last frame's dispatch left in it, and the CPU puts new particles in between. A snapshot made by the CPU can't be right then:
+// with the GPU a frame behind it still holds the particles of a step before. The step made from it is one the original has had by
+// the time it is written back, so it is dropped: every second step was lost (Pokémon Z-A's rain reached half its speed and
+// was gone 40 % of the way down). The GPU makes the copies of these itself, at the dispatch (below_prepare).
+static uint64_t cs_particles;
+static uint8_t rs_drawn[4096];  // (by the hash of address and size: a draw has read such a range as storage)
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
     if (!snap_on() || !addr || !size || addr < gwin_base || addr - gwin_base + size > snap_base) return addr;
@@ -5114,16 +5120,22 @@ static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
         return at;
     }
     RangeState *e = NULL;
+    uint32_t h12 = (uint32_t)(((addr >> 4) ^ (size * 0x9E3779B1u)) * 0x9E3779B97F4A7C15ull >> 52) & 4095;
+    if (!cs_slot) rs_drawn[h12] = 1;
+    // (a dispatch's range below the import, or the particles': copied by the GPU, below_prepare. But not one that a draw reads as
+    // storage too: those two share a snapshot)
+    const bool by_gpu = cs_slot && (size == cs_particles || below_window(addr, size));
+    if (by_gpu && !rs_drawn[h12]) return addr;
     {   // (a direct-mapped cache of the last index per address and size, checked - entries move when one is dropped)
         static int16_t rs_cache[4096];
-        uint32_t h = (uint32_t)(((addr >> 4) ^ (size * 0x9E3779B1u)) * 0x9E3779B97F4A7C15ull >> 52) & 4095;
-        int c = rs_cache[h] - 1;
+        int c = rs_cache[h12] - 1;
         if (c >= 0 && c < nrs && rs_tab[c].addr == addr && rs_tab[c].size == size) e = &rs_tab[c];
         else {
             for (int i = 0; i < nrs; i++) if (rs_tab[i].addr == addr && rs_tab[i].size == size) { e = &rs_tab[i]; break; }
-            if (e) rs_cache[h] = (int16_t)(e - rs_tab + 1);
+            if (e) rs_cache[h12] = (int16_t)(e - rs_tab + 1);
         }
     }
+    if (by_gpu && !(e && e->draw_bound)) return addr;
     uint64_t c;
     if (!e) {
         int k = nrs;
@@ -5448,13 +5460,18 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         // A compute shader reads its uniform buffers through the table below with global memory loads, which reach
         // only the guest memory window: one outside it read zero (Pokémon Z-A: the rain's particle update read its
         // gravity and drag from 0x745... as 0 - every drop stopped after one step). Those get a copy in the ring, made
-        // now (its contents at this dispatch: no table shared with an earlier dispatch then).
+        // now (its contents at this dispatch: no table shared with an earlier dispatch then). The same for what lies in
+        // the game's memory below an import that is only its top (gmem_window: the place and size of the particles'
+        // emitters read as 0 on a Steam Deck).
         uint16_t ucopy = 0;
-        if (stage == 5 && si->uses_gmem)
+        if (stage == 5 && si->uses_gmem) {
+            uint64_t wl_, wn_;
+            gmem_window_get(&wl_, &wn_);
             for (int i = 0; i < 16; i++) {
                 uint64_t a = st.ubuf[5][i].addr, sz = st.ubuf[5][i].size;
-                if (a && sz && sz <= 0x10000 && (a < gwin_base || a + sz > gwin_base + gwin_max)) ucopy |= 1u << i;
+                if (a && sz && sz <= 0x10000 && (a < gwin_base + wl_ || a + sz > gwin_base + wl_ + wn_)) ucopy |= 1u << i;
             }
+        }
         if (ucopy && !copy_ring_on()) {
             static int nlog;
             if (nlog++ < 4) LOG("[vk] compute uniform buffers outside the gmem window (mask %#x, program %llx): no ring for copies, read as zero\n",
@@ -5547,6 +5564,7 @@ static uint64_t gmem_size;
 // revalidated by amdgpu at every submit: 1.75 ms x 75 submits a frame, 87 % of the render thread (6.7 fps; 21 fps without the import). Z-A's compute
 // storage buffers all sit in an 8 MB spot near the heap's end. gmem_lo: heap offset of the import's first byte (0: the whole heap).
 static uint64_t gmem_lo, gmem_window;
+static bool gmem_all_pools;  // (gmem_window holds all of Pokémon Z-A's pools, but no larger ones: gmem_holds_pools)
 #define GM_IN(a, sz) (gmem_buf && (a) >= gwin_base + gmem_lo && (a) + (sz) <= gwin_base + gmem_lo + gmem_size)
 #define GM_OFF(a) ((a) - gwin_base - gmem_lo)
 // The window is anchored at the end of the physical region (gwin_max: constant for the session, so shaders may bake it): [lo, gwin_max).
@@ -5580,11 +5598,12 @@ static void gmem_window_init(void) {
         small = false, s2 = true;
 #endif
     bool far = g_settings.draw_dist > 100 || g_settings.appear_dist > 100 || g_settings.load_dist > 100;
+    gmem_all_pools = s2;
     gmem_window = w ? strtoull(w, NULL, 10) << 20 : s2 ? 1024ull << 20 : !small ? 0 : far ? 512ull << 20 : 384ull << 20;
 }
+static pthread_once_t gmem_window_once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
 static void gmem_window_get(uint64_t *lo, uint64_t *len) {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;  // (the translator and the render thread - run_queued_now - both ask)
-    pthread_once(&once, gmem_window_init);
+    pthread_once(&gmem_window_once, gmem_window_init);
     if (!gmem_window || !gwin()->phys || gwin_max <= gmem_window) { *lo = 0; *len = gwin_max; return; }
     // (the window is the game's top <MB> plus the storage copies' ring above it: anchored at the window's end, the
     // 64 MB ring pushed 48 MB of game memory out of the import - read as zero: the player character missing, vertex
@@ -5592,6 +5611,12 @@ static void gmem_window_get(uint64_t *lo, uint64_t *len) {
     uint64_t top = gwin()->ring ? gwin_.ring : gwin_max;
     *lo = top > gmem_window ? (top - gmem_window) & ~0xFFFFFull : 0;
     *len = gwin_max - *lo;
+}
+// The Switch 2 Edition's window (above) is there for all of the game's pools, textures too: they end 873 MB below the top. With
+// more memory for models (runtime/hle/distances.c) it would be 1200, and what lies below the window reads as zero
+bool gmem_holds_pools(void) {
+    pthread_once(&gmem_window_once, gmem_window_init);  // (not gmem_window_get: the game's memory isn't there yet)
+    return gmem_all_pools;
 }
 
 // Host memory [host, host + size) as a buffer (VK_EXT_external_memory_host; page-aligned). The allocation's result:
@@ -6790,6 +6815,13 @@ static VkPipelineLayout gmerge_layout;
 static VkDescriptorSetLayout gmerge_set_layout;
 static int gmerge_on = -1;
 static bool gfast_stores;  // (set before gfast_prepare: the dispatch stores to global memory)
+static bool gfast_particles;  // (likewise: a dispatch that moves particles, particles_fast)
+// (on an integrated GPU the heap import is not across PCIe: the copy and the table search only cost, 234 -> 97 ms on a Steam Deck)
+static bool gfast_on(void) {
+    static _Atomic int on = -1;
+    if (on < 0) { const char *e = getenv("LARECOMP_VK_GMEM_FAST"); on = e ? atoi(e) != 0 : g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
+    return on;
+}
 
 static bool gmerge_init(void) {
     if (gmerge_on < 0) gmerge_on = !ENV("LARECOMP_VK_GFAST_MERGE") || atoi(ENV("LARECOMP_VK_GFAST_MERGE")) != 0;
@@ -6984,6 +7016,92 @@ static bool xm_prepare(void) {
     return true;
 }
 
+// ---- transform feedback outside the import. On an integrated GPU, and an AMD one on Linux, the import is only the top of
+// the game's memory (gmem_window); with a lot loaded the characters' buffers can lie below it. Shaders reach nothing
+// there, and what was never written was drawn all the same: triangles across the whole picture (#499). So each buffer
+// such a session writes gets an import of its own, the 128 MB it lies in (256 across a border): for transform feedback's
+// writes and for the vertex and index buffers there (guest_direct), which don't go by the address shaders have built in.
+// One that grew over everything in between took the Steam Deck 0.2 to 0.3 s each time. A session is bound to one import
+// at a time: with buffers in several, or in the window too, its draw is done once for each, and each writes its own.
+// Memory that can't be imported (the game's small pools at 0x74...: runtime/hle/distances.c pool_take) is cleared
+// instead: every vertex in one place draws nothing, so a character is missing at worst.
+// The particles' buffers there (below_prepare) get the 16 MB they lie in: they are small, and amdgpu checks every page of an
+// import at each submission. Transform feedback doesn't go into those: its own take their place.
+#define XW_STEP (128ull << 20)
+#define XW_SMALL (16ull << 20)
+#define XW_MAX 32
+static struct { VkBuffer buf; VkDeviceMemory mem; uint64_t lo, size; bool small; } xw[XW_MAX];  // (window offsets, as gmem_lo)
+static int xw_n;
+static bool xw_off;  // refused by the driver
+static bool xw_cross_off;  // (one that reaches into the import window)
+static uint32_t xw_more;  // (bit i: xw[i] takes some of this draw's buffers too: drawn once more for each)
+static int xw_draw = -1;  // the one this draw's transform feedback goes to (-1: the import or the mirror)
+static int xw_find(uint64_t lo, uint64_t hi, bool small) {  // (window offsets; small: one of the particles' will do)
+    for (int i = 0; i < xw_n; i++) if (lo >= xw[i].lo && hi <= xw[i].lo + xw[i].size && (small || !xw[i].small)) return i;
+    return -1;
+}
+static int xw_import(uint64_t lo, uint64_t hi, bool small) {
+    // (it ends where the import window begins, which the driver may have made itself: such memory can't be imported. A
+    // buffer across the border has to reach in; refused, only those are given up)
+    const bool below = hi <= gmem_lo;
+    uint64_t end = below ? gmem_lo : gmem_lo + gmem_size, step = small ? XW_SMALL : XW_STEP;
+    lo &= ~(step - 1), hi = (hi + step - 1) & ~(step - 1);
+    if (hi > end) hi = end;
+    int stay = 0;
+    for (int i = 0; i < xw_n; i++) stay += xw[i].lo < lo || xw[i].lo + xw[i].size > hi;
+    if (stay == XW_MAX) return -1;
+    VkBuffer buf;
+    VkDeviceMemory mem;
+    if ((below ? xw_off : xw_cross_off) || gmir_on || hi - lo > g_vk.props.limits.maxStorageBufferRange) return -1;
+    if (host_import_ptr((void *)(uintptr_t)(gwin_base + lo), hi - lo, &buf, &mem, false) != VK_SUCCESS) {
+        LOG("[vk] memory below the import window: no import of its own (%llu MB)\n", (unsigned long long)((hi - lo) >> 20));
+        if (below) xw_off = true;
+        else xw_cross_off = true;
+        return -1;
+    }
+    for (int i = 0; i < xw_n;)  // (what it covers goes)
+        if (xw[i].lo >= lo && xw[i].lo + xw[i].size <= hi) vk_defer_buffer(xw[i].buf, xw[i].mem), xw[i] = xw[--xw_n];
+        else i++;
+    LOG("[vk] memory below the import window: an import of its own, %llu MB from %llx\n", (unsigned long long)((hi - lo) >> 20),
+        (unsigned long long)(gwin_base + lo));
+    xw[xw_n].buf = buf, xw[xw_n].mem = mem, xw[xw_n].lo = lo, xw[xw_n].size = hi - lo, xw[xw_n].small = small;
+    return xw_n++;
+}
+// Before a transform feedback draw that doesn't go to the mirror: its import, if it needs one of its own (else -1)
+static int xw_prepare(void) {
+    if (gc_lazy || !gwin()->phys) return -1;
+    if (!gmem_buf) gmem_info();  // (the import, made on first use)
+    if (!gmem_buf) return -1;
+    xw_more = 0;
+    bool in = false, out = false, all = true;
+    uint32_t ok = 0;
+    for (int b = 0; b < 4; b++) {
+        uint64_t a = xfb_addr[b], n = xfb_size[b];
+        if (!a || !n) continue;
+        if (GM_IN(a, n)) { in = true; continue; }
+        out = true;
+        bool reach = gmem_lo && a >= gwin_base && a + n <= gwin_base + gmem_lo + gmem_size && !(a & 3);
+        if (reach && (xw_find(a - gwin_base, a - gwin_base + n, false) >= 0 || xw_import(a - gwin_base, a - gwin_base + n, false) >= 0)) ok |= 1u << b;
+        else all = false;
+    }
+    if (!out) return -1;
+    if (!all) ok = 0;  // (one that can't be written: none of those outside, or the character comes out in parts)
+    for (int b = 0; b < 4; b++)  // (after the imports: a new one takes the place of what it covers)
+        if (ok >> b & 1) xw_more |= 1u << xw_find(xfb_addr[b] - gwin_base, xfb_addr[b] - gwin_base + xfb_size[b], false);
+    if (!raster_discard && (in || (xw_more & (xw_more - 1)))) xw_more = 0, ok = 0;  // (drawn once only: not with pixels)
+    static int nlog;
+    for (int b = 0; b < 4; b++) {
+        uint64_t a = xfb_addr[b], n = xfb_size[b];
+        if (!a || !n || GM_IN(a, n) || (ok >> b & 1) || !kernel_mapped(a, n)) continue;
+        if (nlog++ < 8) LOG("[vk] transform feedback buffer %llx+%llx outside the import: cleared, not written\n", (unsigned long long)a, (unsigned long long)n);
+        memset((void *)(uintptr_t)a, 0, n);
+    }
+    if (in || !xw_more) return -1;
+    int i = __builtin_ctz(xw_more);
+    xw_more &= xw_more - 1;
+    return i;
+}
+
 // a vertex stream inside the mirror's transform feedback output: read there
 static bool xm_lookup(uint64_t a, uint64_t n, VkBuffer *buf, VkDeviceSize *off) {
     if (!xm_buf || !xm_all_written(a, n)) return false;
@@ -7086,14 +7204,11 @@ static void xm_follow(const ShaderInfo *vi, uint64_t index, uint64_t index_n) {
 // outside the copied ranges read and write the heap, as they always could. LARECOMP_GFAST_ALL=1: every bound slot.
 static uint32_t gfast_mask = 0xFFFF;
 static void gfast_prepare(VkCommandBuffer cb) {
-    static int on = -1;
-    // (on an integrated GPU the heap import is not across PCIe: the copy and the table search only cost, 234 -> 97 ms on a Steam Deck)
-    if (on < 0) { const char *e = ENV("LARECOMP_VK_GMEM_FAST"); on = e ? atoi(e) != 0 : g_vk.props.deviceType != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU; }
     memset(gmap_tab, 0, sizeof gmap_tab);
     gfast_n = 0;
     if (!gc_lazy) gmem_info();  // (the heap import, made on first use)
     gfast_info();
-    if (!on || (!gmem_buf && !gc_lazy) || gmem_lo) return;  // (gmem_lo: a windowed import - its offsets are not the heap's)
+    if (!gfast_on() || (!gmem_buf && !gc_lazy) || gmem_lo) return;  // (gmem_lo: a windowed import - its offsets are not the heap's)
     struct { uint64_t lo, hi; } r[16];
     int n = 0;
     for (int i = 0; i < 16; i++) {  // window offsets of the bound storage buffers, 256-aligned
@@ -7156,10 +7271,17 @@ static void gfast_prepare(VkCommandBuffer cb) {
     }
 }
 
+// The descriptor of [at, at+size) alone, and where it starts in there, in words (an offset is a multiple of 256 at most). Not the whole
+// import: on some GPUs one storage buffer doesn't reach that far (gmem_chunk_decide: AMD's reads and writes go wrong past 2 GB).
+static VkDescriptorBufferInfo reach_info(VkBuffer buf, uint64_t at, uint64_t size, uint32_t *word) {
+    uint64_t lo = at & ~255ull;
+    *word = (uint32_t)((at - lo) / 4);
+    return (VkDescriptorBufferInfo){buf, lo, at - lo + size};
+}
 // After a storing dispatch: its ranges back to the heap (before anything else reads them: draws, the CPU after the fence).
 static void gfast_finish(VkCommandBuffer cb) {
     if (!gfast_n) return;
-    if (gfast_back_n) atomic_store(&store_seq, submit_seq + 1);  // (the pending submission: renderer_wait_seq)
+    if (gfast_back_n && !gfast_particles) atomic_store(&store_seq, submit_seq + 1);  // (the pending submission: renderer_wait_seq)
     for (int i = 0; i < gfast_back_n; i++)
         gw_note("compute copy back", gwin_base + gfast_back[i].dstOffset, gfast_back[i].size, st.program ? st.program->stages[5].code_addr : 0);
     vk_full_barrier(cb);
@@ -7167,23 +7289,24 @@ static void gfast_finish(VkCommandBuffer cb) {
     if (!gc_lazy && gfast_back_n && gmerge_init()) {  // (chunks: the plain copy, gmem_copy)
         merged = true;
         for (int i = 0; i < gfast_back_n; i++)
-            if ((gfast_back[i].srcOffset | gfast_back[i].dstOffset | gfast_back[i].size) & 3 || gfast_back[i].dstOffset / 4 > 0xFFFFFFFFull)
+            if ((gfast_back[i].srcOffset | gfast_back[i].dstOffset | gfast_back[i].size) & 3)
                 merged = false;  // (not word-aligned: the plain copy)
     }
     if (merged) {
-        VkDescriptorSet set = vk_alloc_set(gmerge_set_layout);
-        VkDescriptorBufferInfo bi[3] = {gmem_info(), {gfast_buf, 0, GFAST_SIZE}, {gorig_buf, 0, GFAST_SIZE}};
-        VkWriteDescriptorSet w[3];  // (one descriptor a write: record.c)
-        for (uint32_t k = 0; k < 3; k++)
-            w[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = k,
-                                          .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[k]};
-        rec_UpdateDescriptorSets(3, w);
         rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gmerge_pipe);
-        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gmerge_layout, 0, 1, &set, 0, NULL);
         for (int i = 0; i < gfast_back_n; i++) {
+            uint32_t dst;
+            VkDescriptorSet set = vk_alloc_set(gmerge_set_layout);
+            VkDescriptorBufferInfo bi[3] = {reach_info(gmem_buf, gfast_back[i].dstOffset, gfast_back[i].size, &dst), {gfast_buf, 0, GFAST_SIZE}, {gorig_buf, 0, GFAST_SIZE}};
+            VkWriteDescriptorSet w[3];  // (one descriptor a write: record.c)
+            for (uint32_t k = 0; k < 3; k++)
+                w[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = k,
+                                              .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[k]};
+            rec_UpdateDescriptorSets(3, w);
+            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, gmerge_layout, 0, 1, &set, 0, NULL);
             static int cpu_wins = -1;  // (gfast_merge.comp: a word both rewrote keeps the CPU's; LARECOMP_VK_GFAST_CPU_WINS=0: the dispatch's)
             if (cpu_wins < 0) cpu_wins = !ENV("LARECOMP_VK_GFAST_CPU_WINS") || atoi(ENV("LARECOMP_VK_GFAST_CPU_WINS")) != 0;
-            uint32_t pc[4] = {(uint32_t)(gfast_back[i].srcOffset / 4), (uint32_t)(gfast_back[i].dstOffset / 4), (uint32_t)(gfast_back[i].size / 4),
+            uint32_t pc[4] = {(uint32_t)(gfast_back[i].srcOffset / 4), dst, (uint32_t)(gfast_back[i].size / 4),
                               (uint32_t)cpu_wins};
             rec_CmdPushConstants(cb, gmerge_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
             rec_CmdDispatch(cb, (pc[2] + 255) / 256, 1, 1);
@@ -7522,7 +7645,14 @@ static bool guest_direct(int kind, uint64_t addr, uint64_t size, VkBuffer *buf, 
     // a Steam Deck) reached this first and served index buffers from stale mirror bytes - with the mirror forced on
     // there (LARECOMP_VK_XFB_MIRROR=1, off by default on AMD), characters' triangles stretched into spikes (2026-10-30)
     if (gmem_lo && kind == 0 && xm_lookup(addr, size, buf, off)) { stat_vtx_cached += size; return true; }
-    if (!GM_IN(addr, size)) return false;
+    if (!GM_IN(addr, size)) {
+        int i = xw_n ? xw_find(addr - gwin_base, addr - gwin_base + size, true) : -1;  // (what was imported of the memory below)
+        if (i < 0) return false;
+        stat_vtx_host += size;
+        *buf = xw[i].buf;
+        *off = addr - gwin_base - xw[i].lo;
+        return true;
+    }
     if (vcache_lookup(addr, size, buf, off)) { stat_vtx_cached += size; return true; }
     if (kind == 0 && xm_lookup(addr, size, buf, off)) { stat_vtx_cached += size; return true; }
     stat_vtx_host += size;
@@ -7562,6 +7692,8 @@ void vk_exec_reset(void) {
     }
     gmem_size = gmem_tried = 0;
     gmem_lo = 0;
+    for (int i = 0; i < xw_n; i++) vkDestroyBuffer(g_vk.dev, xw[i].buf, NULL), vkFreeMemory(g_vk.dev, xw[i].mem, NULL);
+    xw_n = 0, xw_draw = -1, xw_off = xw_cross_off = false;
     xm_lo = 0, xm_back_n = 0, xm_moves++;  // (the transform feedback mirror: placed again, nothing written yet)
     memset(xm_written, 0, sizeof xm_written);
     for (int k = 0; k < gc_n; k++) {  // (lazy chunks: their pages are replaced too)
@@ -7820,8 +7952,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
         for (int b = 0; b < 4; b++) {
             uint64_t a = xfb_addr[b];
             if (!a || a < gwin_base || a - gwin_base + xfb_size[b] > gwin_max || (a & 3)) continue;
-            uint64_t base = xm_draw ? xm_lo : gwin_base + gmem_lo;  // (the transform feedback mirror's offsets, or the import's)
-            if (a < base) continue;
+            uint64_t base = xm_draw ? xm_lo : gwin_base + (xw_draw >= 0 ? xw[xw_draw].lo : gmem_lo);  // (the transform feedback mirror's offsets, or the import's)
+            if (a < base || (!xm_draw && a + xfb_size[b] > base + (xw_draw >= 0 ? xw[xw_draw].size : gmem_size))) continue;
             uint32_t u[4] = {(uint32_t)((a - base) >> 2), (uint32_t)(xfb_size[b] >> 2), 1, 0};  // (offset, size in words)
             memcpy(rs[66 + b], u, 16);
         }
@@ -7858,7 +7990,8 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
             w[n].pBufferInfo = &bi[n];
         } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_BUFFER) {
             bi[n] = b->binding == GFAST_BUFFER_INDEX ? stage == 5 && mr_cs ? mr_info() : gfast_info()
-                  : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, XM_SIZE} : gmem_info();
+                  : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, XM_SIZE}
+                  : b->binding == XFB_BUFFER_INDEX && xw_draw >= 0 ? (VkDescriptorBufferInfo){xw[xw_draw].buf, 0, xw[xw_draw].size} : gmem_info();
             w[n].pBufferInfo = &bi[n];
         } else {
             continue;  // rscale / tint: written below, once the textures (and their scales) are known
@@ -8319,6 +8452,10 @@ static void cull_wide_dispatch(VkCommandBuffer cb, const CsProg *cp, uint32_t gx
     }
 }
 
+// (by its code: one that may move particles, 32 a group. particles_size: whether a dispatch does)
+static bool particles_prog(const CsProg *cp) {
+    return cp->si->uses_gmem_store && cp->local[0] == 32 && cp->local[1] == 1 && cp->local[2] == 1;
+}
 static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint64_t addr) {
     ShaderKey k = {0};
     k.glsl = 1;
@@ -8334,7 +8471,8 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
     // Nothing of its buffers is ever copied to video memory (gfast_slots): built again without the search for a copy at
     // every access. Pokemon Z-A's three culling shaders in a street: 0.83 -> 0.70 ms a frame, 129 -> 131 fps (RTX, 4K DLSS).
-    if (cp->si->uses_gmem_map && !maxwell_cs_no_gfast && !gfast_slots(cp->si)) {
+    // (But the programs that move particles may get copies: particles_fast.)
+    if (cp->si->uses_gmem_map && !maxwell_cs_no_gfast && !gfast_slots(cp->si) && !(particles_prog(cp) && gfast_on())) {
         maxwell_free(cp->si);
         maxwell_cs_no_gfast = true;
         cp->si = maxwell_translate(code, max, STAGE_COMPUTE, &k);
@@ -9079,7 +9217,10 @@ static void args_trace(const char *what, uint64_t code) {
 // new drops into, and the drops were drawn where they were spawned, a sheet hanging ~10 m up). snap_merge.comp writes
 // back the words the dispatch changed (copy vs pristine image) where the CPU hasn't rewritten the original since, the
 // rule rs_copy_make's remake follows. The original's pages are then the GPU's (vc_mark_gpu: draws read them in place).
-// LARECOMP_VK_SNAP_MERGE=0: off (the writes stay in the copy, as before).
+// With only the top of the game's memory imported the original may lie below that: written through an import of its own
+// (xw_import), as what below_prepare copied. A probe's copy stays out of it there: without write tracking (the Steam
+// Deck) the probe looks at the original, and would take the GPU's writes for the CPU's.
+// LARECOMP_VK_SNAP_MERGE=0: off (the writes stay in the copy, as before; below the import nothing is copied).
 static VkPipeline smerge_pipe;
 static VkPipelineLayout smerge_layout;
 static VkDescriptorSetLayout smerge_set_layout;
@@ -9087,9 +9228,10 @@ static bool smerge_init(void) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_VK_SNAP_MERGE") || atoi(ENV("LARECOMP_VK_SNAP_MERGE")) != 0;
     if (!on || smerge_pipe) return on && smerge_pipe;
-    VkDescriptorSetLayoutBinding b = {.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
-                                      .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT};
-    VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 1, .pBindings = &b};
+    VkDescriptorSetLayoutBinding b[2] = {{.binding = 0, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1,
+                                          .stageFlags = VK_SHADER_STAGE_COMPUTE_BIT}};
+    b[1] = b[0], b[1].binding = 1;
+    VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = b};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &smerge_set_layout));
     VkPushConstantRange pr = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 16};
     VkPipelineLayoutCreateInfo pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 1,
@@ -9102,38 +9244,161 @@ static bool smerge_init(void) {
     VK_CHECK(vkCreateComputePipelines(g_vk.dev, VK_NULL_HANDLE, 1, &ci, NULL, &smerge_pipe));
     return true;
 }
+static int xw_below(uint64_t lo, uint64_t hi) {  // (half of the places stay free for transform feedback: large ones cover the small)
+    int i = xw_find(lo, hi, true);
+    return i >= 0 ? i : xw_import(lo, hi, xw_n < XW_MAX / 2);
+}
+// One range: what the dispatch changed in its copy, to the game's memory at `at`. *begun: not the first one here
+static void smerge_range(VkCommandBuffer cb, bool *begun, uint64_t copy, uint64_t pristine, uint64_t at, uint64_t size) {
+    uint64_t lo = at - gwin_base, off = lo - gmem_lo;
+    int x = -1;
+    if (!GM_IN(at, size)) {
+        if ((x = xw_below(lo, lo + size)) < 0) return;
+        off = lo - xw[x].lo;
+    }
+    if (!*begun) {
+        vk_full_barrier(cb);
+        rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_pipe);
+        *begun = true;
+    }
+    // (the copy and its image, both in the ring, through one descriptor, the original through the other)
+    uint64_t c = GM_OFF(copy), o = GM_OFF(pristine), first = c < o ? c : o, last = c < o ? o : c;
+    uint32_t word, dst;
+    VkDescriptorSet set = vk_alloc_set(smerge_set_layout);
+    VkDescriptorBufferInfo bi[2] = {reach_info(gmem_buf, first, last - first + size, &word), reach_info(x < 0 ? gmem_buf : xw[x].buf, off, size, &dst)};
+    VkWriteDescriptorSet w[2];
+    for (uint32_t i = 0; i < 2; i++)
+        w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = i,
+                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi[i]};
+    rec_UpdateDescriptorSets(2, w);
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_layout, 0, 1, &set, 0, NULL);
+    uint32_t pc[4] = {word + (uint32_t)((c - first) / 4), word + (uint32_t)((o - first) / 4), dst, (uint32_t)(size / 4)};
+    rec_CmdPushConstants(cb, smerge_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
+    rec_CmdDispatch(cb, (pc[3] + 255) / 256, 1, 1);
+    vc_mark_gpu(lo, lo + size);
+}
+
+// ---- a dispatch's storage buffers below the import. Where only the top of the game's memory is imported (gmem_window: the
+// Steam Deck, other integrated GPUs, AMD on Linux) shaders read zero below it and their writes are lost: Pokémon Z-A's
+// particles are there, 1.1 GB below the end, and stood still where they were spawned. Shaders can't be given another
+// address than the window's, so each such range gets a copy in the ring for the one dispatch, with an image of what it
+// was, and what the dispatch changed goes back (smerge_range) to where the draws read it (guest_direct). The GPU makes the
+// copy, not the CPU: what the last frame's dispatch wrote may not be there yet while this one is recorded. All of a
+// dispatch's ranges or none: where one can't be had, they stay as they were, unreachable.
+#define BELOW_MAX (4ull << 20)  // (a dispatch's, together: the particles' take up to 1.6 MB. The culling's lie inside the import)
+static struct { uint64_t lo, hi, copy, pristine; } below[16];  // (guest addresses)
+static int nbelow;
+static bool below_window(uint64_t a, uint64_t n) {
+    return gmem_lo && !(a + n <= gwin_base + gmem_lo ? xw_off : xw_cross_off) && !gmir_on && a >= gwin_base && a < gwin_base + gmem_lo && a + n <= gwin_base + gmem_lo + gmem_size;
+}
+// The particles' buffers get the same copies wherever they lie, with the overlap on (cs_particles). Not in place: the GPU, a frame
+// behind, would write over a particle the CPU puts in meanwhile.
+static uint64_t particles_size(const CsProg *cp, uint32_t gx, uint32_t gy, uint32_t gz) {
+    // (Z-A's particle programs: 32 particles a group, and in storage 0 to 3 a buffer each with 16 bytes a particle)
+    const Range *b = st.sbuf[5];
+    if (!particles_prog(cp) || gy != 1 || gz != 1) return 0;
+    if (!b[0].addr || !b[0].size || b[0].size & 15 || (b[0].size / 16 + 31) / 32 != gx) return 0;
+    for (int i = 1; i < 4; i++) if (!b[i].addr || b[i].size != b[0].size) return 0;
+    return b[0].size;
+}
+// On a discrete GPU with all of the game's memory imported their copies are in video memory (gfast_prepare): the ring is across PCIe
+// as the game's memory is, and the dispatch, its two copies and the merge all went through there. The merge is the same (gfast_merge.comp:
+// what the dispatch changed and the CPU didn't). Rain, uncapped, 720p, RTX 4070: 76 FPS with the copies in the ring, 164 with these.
+static bool particles_fast(const CsProg *cp) {
+    return cs_particles && cp->si->uses_gmem_map && gfast_on() && gmem_buf && !gmem_lo && !gc_lazy && !gmir_on && gmerge_init();
+}
+// (the slots of such a dispatch that get one: all that are in place, small parameters too, but no large range another dispatch left bound)
+static uint32_t particles_slots(void) {
+    uint32_t m = 0;
+    for (int i = 0; i < 16; i++) {
+        const Range *b = &st.sbuf[5][i];
+        if (b->addr && b->size && b->size <= (cs_particles > 65536 ? cs_particles : 65536) && sbufs(5)[i].addr == b->addr) m |= 1u << i;
+    }
+    return m;
+}
+static void below_prepare(VkCommandBuffer cb, bool stores) {  // (after the dispatch's first barrier)
+    nbelow = 0;
+    const uint64_t own = cs_particles && !gfast_particles && snap_on() && !gc_lazy && !gmir_on ? cs_particles : 0;
+    if ((!gmem_lo && !own) || !gmem_buf) return;
+    int n = 0;
+    for (int i = 0; i < 16; i++) {
+        uint64_t a = sbufs(5)[i].addr, sz = sbufs(5)[i].size;
+        if (!a || !sz || !(below_window(a, sz) || (sz == own && a == st.sbuf[5][i].addr && GM_IN(a, sz)))) continue;
+        uint64_t lo = a & ~3ull, hi = (a + sz + 3) & ~3ull;
+        for (int k = 0; k < n;)  // (ranges that meet share a copy: a slot sees what the dispatch writes through another)
+            if (lo <= below[k].hi && hi >= below[k].lo) {
+                if (below[k].lo < lo) lo = below[k].lo;
+                if (below[k].hi > hi) hi = below[k].hi;
+                below[k] = below[--n], k = 0;
+            } else k++;
+        below[n].lo = lo, below[n++].hi = hi;
+    }
+    if (!n) return;
+    uint64_t need = 0, at;
+    const char *why = NULL;
+    for (int k = 0; k < n; k++) need += ((below[k].hi - below[k].lo + 511) & ~255ull) * (stores ? 2 : 1);
+    if (need > BELOW_MAX) why = "too large";
+    else if ((stores && !smerge_init()) || !copy_ring_on()) why = "no ring for copies";
+    for (int k = 0; k < n && !why; k++) {
+        uint64_t lo = below[k].lo - gwin_base, hi = below[k].hi - gwin_base;
+        if (!GM_IN(below[k].lo, hi - lo) && xw_below(lo, hi) < 0) why = "no import for them";
+    }
+    if (!why && !(at = ring_take(need))) why = "the ring's other half is still in flight";
+    static int nlog;
+    if (nlog < 8 && (why || !nlog)) {
+        nlog++;
+        LOG("[vk] compute storage buffers%s: %s%s (program %llx, %d ranges, %llu KB)\n", own ? " of particles" : " below the import window",
+            why ? "no copies, " : "copied for each dispatch", why ? why : "", (unsigned long long)st.program->stages[5].code_addr, n, (unsigned long long)(need >> 10));
+    }
+    if (why) return;
+    VkBufferCopy img[16];
+    for (int k = 0; k < n; k++) {  // (the address keeps its last 8 bits)
+        uint64_t sz = below[k].hi - below[k].lo, room = (sz + 511) & ~255ull, in = below[k].lo & 255;
+        int x = GM_IN(below[k].lo, sz) ? -1 : xw_find(below[k].lo - gwin_base, below[k].hi - gwin_base, true);
+        below[k].copy = at + in, at += room;
+        if (stores) below[k].pristine = at + in, at += room;
+        // (the game's bytes are read once, into the image: the CPU may be writing there)
+        VkBufferCopy c = {x < 0 ? GM_OFF(below[k].lo) : below[k].lo - gwin_base - xw[x].lo, GM_OFF(stores ? below[k].pristine : below[k].copy), sz};
+        rec_CmdCopyBuffer(cb, x < 0 ? gmem_buf : xw[x].buf, gmem_buf, 1, &c);
+        img[k] = (VkBufferCopy){c.dstOffset, GM_OFF(below[k].copy), sz};
+    }
+    vk_full_barrier(cb);
+    if (stores) {
+        rec_CmdCopyBuffer(cb, gmem_buf, gmem_buf, (uint32_t)n, img);
+        vk_full_barrier(cb);
+    }
+    if (!sb_eff_on) memcpy(sb_eff[5], st.sbuf[5], sizeof sb_eff[5]), sb_eff_on = true;  // (no snapshots: until the next snap_apply)
+    for (int i = 0; i < 16; i++)
+        for (int k = 0; k < n; k++) {
+            uint64_t a = sb_eff[5][i].addr;
+            if (a && sb_eff[5][i].size && a >= below[k].lo && a + sb_eff[5][i].size <= below[k].hi) { sb_eff[5][i].addr = below[k].copy + (a - below[k].lo); break; }
+        }
+    if (stores) nbelow = n;
+}
+
 static void snap_merge_back(VkCommandBuffer cb) {
-    if (!sb_eff_on || gc_lazy || gmem_lo || !gmem_buf) return;  // (the import's offsets must be the window's)
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (!sb_eff_on || gc_lazy || !gmem_buf) return;
+    bool begun = false;
     for (int i = 0; i < 16; i++) {
         const Range *o = &st.sbuf[5][i];
         uint64_t c = sb_eff[5][i].addr;
         if (!o->addr || !o->size || c == o->addr) continue;
+        bool mine = false;
+        for (int k = 0; k < nbelow && !mine; k++) mine = c >= below[k].copy && c < below[k].copy + (below[k].hi - below[k].lo);
+        if (mine) continue;  // (below_prepare's copy: after these)
         const RangeState *e = NULL;
         for (int k = 0; k < nrs && !e; k++) if (rs_tab[k].addr == o->addr && rs_tab[k].size == o->size) e = &rs_tab[k];
         if (!e || e->copy != c || !e->pristine) continue;  // (a copy without an image: not a compute slot's)
-        uint64_t lo = o->addr - gwin_base;
-        if ((o->addr | c | e->pristine | o->size) & 3 || o->addr < gwin_base || lo + o->size > gmem_size ||
-            c < gwin_base || e->pristine - gwin_base + o->size > gmem_size)
+        if (gmem_lo && e->mode == RS_PROBE) continue;
+        if ((o->addr | c | e->pristine | o->size) & 3 || !(GM_IN(o->addr, o->size) || below_window(o->addr, o->size)) || !GM_IN(c, o->size) ||
+            !GM_IN(e->pristine, o->size))
             continue;
-        if (!set) {
-            if (!smerge_init()) return;
-            vk_full_barrier(cb);
-            set = vk_alloc_set(smerge_set_layout);
-            VkDescriptorBufferInfo bi = gmem_info();
-            VkWriteDescriptorSet w = {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = 0,
-                                      .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .pBufferInfo = &bi};
-            rec_UpdateDescriptorSets(1, &w);
-            rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_pipe);
-            rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, smerge_layout, 0, 1, &set, 0, NULL);
-        }
-        uint32_t pc[4] = {(uint32_t)((c - gwin_base) / 4), (uint32_t)((e->pristine - gwin_base) / 4), (uint32_t)(lo / 4),
-                          (uint32_t)(o->size / 4)};
-        rec_CmdPushConstants(cb, smerge_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
-        rec_CmdDispatch(cb, (pc[3] + 255) / 256, 1, 1);
-        vc_mark_gpu(lo, lo + o->size);
+        if (!smerge_init()) return;
+        smerge_range(cb, &begun, c, e->pristine, o->addr, o->size);
     }
-    if (set) vk_full_barrier(cb);
+    for (int k = 0; k < nbelow; k++) smerge_range(cb, &begun, below[k].copy, below[k].pristine, below[k].lo, below[k].hi - below[k].lo);
+    nbelow = 0;
+    if (begun) vk_full_barrier(cb);
 }
 
 // (snap_apply) a dispatch with these records bound: its storage 1 is the copy from here on. (Not over chunks of the window: the overlap
@@ -9273,10 +9538,13 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
             LOG("\n");
         }
     }
+    cs_particles = particles_size(cp, gx, gy, gz);
     snap_apply(5, 0xFFFF);  // (overlap) every bound slot: the probe / copy decision per range, before gfast and the sets read the table
     vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
+    gfast_particles = particles_fast(cp);
+    if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
     mr_cs = cp->records != 0;
     mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
@@ -9310,7 +9578,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
         }
     }
     gfast_stores = cp->si->uses_gmem_store;
-    gfast_mask = gfast_slots(cp->si);
+    gfast_mask = gfast_particles ? particles_slots() : gfast_slots(cp->si);
     if (cp->si->uses_gmem_map) gfast_prepare(cb);
     VkDescriptorSet ds = stage_set(&cp->p, cp->p.set_layout[0], 0, 5, cp->si, NULL, NULL, gx, gy, gz, NULL, NULL, NULL);
     if (!atomic_load_explicit(&cp->used, memory_order_relaxed)) first_use(&cp->used, cp->gh, 0x6373);
@@ -9819,6 +10087,10 @@ static void draw(CmdRec *r, bool indexed) {
                 vc_mark_gpu(xfb_addr[b] - gwin_base, xfb_addr[b] - gwin_base + xfb_size[b]);
         if (xm_before && xm_clash()) xm_end_shared(xm_back_n);
         xm_draw = xm_prepare();
+        xw_more = 0;
+        // (buffers below the import get imports of their own on 2.0.2 only. Where the other versions put the characters'
+        // buffers was never checked: their transform feedback stays as in v0.1.34)
+        xw_draw = xm_draw || !game_is_202() ? -1 : xw_prepare();
         if (!xm_draw && xm_back_n) xm_end_shared(xm_back_n);  // (this one writes to the heap itself)
         static int nlog;
         if (nlog++ < 24)
@@ -9827,6 +10099,7 @@ static void draw(CmdRec *r, bool indexed) {
                 (unsigned long long)xfb_size[0], (unsigned long long)xfb_addr[1], (unsigned long long)xfb_size[1],
                 (unsigned long long)xfb_addr[2], (unsigned long long)xfb_size[2]);
     }
+    for (; xfb_on && xw_more; xw_more &= xw_more - 1) draw_(r, indexed), xw_draw = __builtin_ctz(xw_more);  // (once for each of its memory pieces)
     draw_(r, indexed);
     // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
     // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
@@ -10584,7 +10857,7 @@ static void draw_(CmdRec *r, bool indexed) {
             }
             else need = (uint64_t)max_index * stride + 256;
             if (v.size && need > v.size) need = v.size;
-            {   // No stream is this big (the game's whole mesh pool is 245 MB): the size came from indirect parameters holding
+            {   // No stream is this big (the game's whole mesh pool is 512 MB at most): the size came from indirect parameters holding
                 // other data. The draw is left out, as ind_args_bad does (LARECOMP_IB_GUARD=0: copied)
                 enum { STREAM_COPY_MAX = 512 << 20 };
                 if (need > STREAM_COPY_MAX && ib_guard_on()) {
@@ -11104,8 +11377,9 @@ static bool ib_overrun(CmdRec *r, const uint32_t *p, uint64_t pa) {
     uint32_t restart = st.prim_restart ? st.restart_index : 0xFFFFFFFFu, mx = 0;
     // (the first index is the block's, and a block holding other data gave one far past the guest memory window: this
     // scan read unmapped memory and the render thread crashed - #122, Iris Xe, 0x78a841c5a4 against a window ending
-    // at 0x7740000000. The GPU can't read there either: skipped)
-    if (ib + first * isz < gwin_base || ib + (first + count) * isz > gwin_base + gwin_max) {
+    // at 0x7740000000. The GPU can't read there either: skipped. Not when it is the game's memory all the same - an index
+    // buffer in a small pool of its own, when the pool for models was full, #499: draw_ copies those)
+    if ((ib + first * isz < gwin_base || ib + (first + count) * isz > gwin_base + gwin_max) && !kernel_mapped(ib, (first + count) * isz + 4)) {
         static int nlog;
         if (nlog++ < 20)
             LOG("[ibguard] frame %llu: skipped draw: indices %llx+%llu (first %u) outside guest memory %llx+%llx, args %llx\n",

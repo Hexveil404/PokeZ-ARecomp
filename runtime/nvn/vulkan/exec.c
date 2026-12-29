@@ -4242,6 +4242,7 @@ static float taa_share_wanted(void) {
 // The scene is meant to be drawn smaller and rebuilt by DLSS / FSR: its size comes from F1 > Output resolution
 // and Render scale (output_scale.c). Also while one is loading or a menu has no scene to rebuild, or the size would change with each
 bool vk_taa_upscaling(void) { return taa_share_wanted() < 1 && !(taa_kind() == TAA_DLAA && vk_dlaa_stopped()); }
+bool vk_taa_dlss(void) { return taa_kind() == TAA_DLAA; }  // (DLSS draws the picture: device.c, the textures' mip bias)
 // (F1's note: upscaling is chosen, but off after picture and depth of different sizes, or FSR 2 after errors)
 bool vk_taa_up_stopped(void) {  // (upscale_rules.h)
     static UpStop s;
@@ -7554,6 +7555,18 @@ static void shadow_slot_check(int stage, const ShaderTexture *st_, int i, uint64
     *view = vk_dummy_depth_view(st_->type);
 }
 
+// Is this draw only laid over the lit scene - blended into it, tested against its depth but not in it? Glows, sparks, the
+// green walls round Pokémon Z-A's wild zones. The upscaler knows no motion or depth of such a thing, so it can't settle what
+// is finer than its pixels there: with the mip bias the rest of the scene gets (device.c), the walls' thin lines jumped
+// from frame to frame. These draws' textures are read without it. LARECOMP_OVERLAY_BIAS=1: with it, as before
+static bool drawn_over(void) {
+    static int keep = -1;
+    if (keep < 0) keep = ENV("LARECOMP_OVERLAY_BIAS") && atoi(ENV("LARECOMP_OVERLAY_BIAS"));
+    if (keep || (st.color_state[0] & 0xFF) != 1 || !st.rt.color[0] || !st.rt.depth || !st.ds[0] || st.ds[1]) return false;
+    int f = st.rt.color[0]->format;
+    return f == 0x3F || f == 0x29;  // (the lit scene's: R11G11B10F, RGBA16F; not a decal in the G-buffer)
+}
+
 // F1 > Shadow sharpness for a shadow map drawn bigger: how many times narrower than the game's its blur is (1 to the
 // map's own scale)
 static float shadow_narrow(const TexBackend *b) {
@@ -7641,7 +7654,7 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (h && st.spool && tsc < (uint32_t)st.spool->count) {
         NvnSamplerDesc *sd = &((NvnSamplerDesc *)st.spool->entries)[tsc];
-        smp = st_->stencil || st_->sint ? vk_sampler_nearest(sd) : vk_sampler(sd);  // (integer texels: unfiltered)
+        smp = st_->stencil || st_->sint ? vk_sampler_nearest(sd) : stage == 1 && drawn_over() ? vk_sampler_plain(sd) : vk_sampler(sd);  // (integer texels: unfiltered)
     }
     {   // (debug) LARECOMP_CS_DUMMY_TEX=<compute code hex>: that compute shader samples 1x1 black textures
         static uint64_t dummy_cs = ~0ull;
@@ -11888,7 +11901,7 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F; 11, its march's
-// packed half-size colour + depth: RGBA32F; 12, GTAO's half-size depth: R32F; 13, 14, contact shadows: R8)
+// packed half-size colour + depth: RGBA32F; 12, 23, GTAO's half-size depth: R32F; 21, 22, its AO over the frames: RGBA16F; 13, 14, contact shadows: R8)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     static TexBackend img[24];
     TexBackend *d = &img[i];
@@ -12667,13 +12680,15 @@ static void gtao_content(const TexBackend *tb, uint32_t *w, uint32_t *h) {
 // turns them (prm.w). While DLSS or FSR resolves the scene - an average of its last frames -, half the slices (2 of 3), turned
 // on another pattern each frame: the same rays over two frames, at half the cost. Otherwise all of them, always on the
 // same pattern (one that changes, with nothing averaging it, flickered). LARECOMP_GTAO_TEMPORAL=0: always so
-static void ray_budget(int slices, int steps, float *rays, float *pattern) {
+static bool frames_averaged(void) {
     static int on = -1;
     if (on < 0) on = !getenv("LARECOMP_GTAO_TEMPORAL") || atoi(getenv("LARECOMP_GTAO_TEMPORAL")) != 0;
-    uint64_t f = vk_frame_counter();
-    bool avg = on && fsr2_hist_frame != ~0ull && fsr2_hist_frame + 2 > f;
+    return on && fsr2_hist_frame != ~0ull && fsr2_hist_frame + 2 > vk_frame_counter();
+}
+static void ray_budget(int slices, int steps, float *rays, float *pattern) {
+    bool avg = frames_averaged();
     *rays = (float)(avg ? (slices + 1) / 2 : slices) + steps / 100.0f;
-    *pattern = avg ? (float)(f & 63) : 0;
+    *pattern = avg ? (float)(vk_frame_counter() & 63) : 0;
 }
 
 // This frame's jitter as a share of the picture's width and height; false: none
@@ -12804,6 +12819,9 @@ static void lighting_region(const NvnTexEntry *de, uint32_t *cw, uint32_t *ch) {
 
 // Before the frame's first lighting draw (outside any pass): GTAO and its filter into post images 6 / 7.
 static int g_gtao_half = -1;  // (LARECOMP_GTAO_HALF, below; -1 not read yet)
+static int gtao_hslot = 12;   // the post image with this frame's half-size depth: 12, or 23 in turn with it (gtao_fin reads the last frame's too)
+static TexBackend *gtao_odep;  // (that one; NULL: none, or written over)
+static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep, uint32_t w, uint32_t h);
 static void gtao_before_lighting(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
@@ -12828,6 +12846,11 @@ static void gtao_before_lighting(Prog *pr) {
     memcpy(pc, c + 12 * 4, 16 * sizeof(float));  // m0..m3
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
     gtao.half_depth = false;
+    if (gtao_hslot == 12 && frames_averaged()) gtao_hslot = 23;
+    else {
+        if (gtao_hslot == 12) gtao_odep = NULL;
+        gtao_hslot = 12;
+    }
     uint32_t cw, ch;
     lighting_region(de, &cw, &ch);
     // (iw x ih: the passes' images, made for the whole depth so that a changing render scale doesn't make them again;
@@ -12902,9 +12925,10 @@ static void gtao_before_lighting(Prog *pr) {
     // (ssgi_apply). A half-size copy of the depth (gtao_down, R32F; t2) for them - the point and its normal still read
     // the full size. LARECOMP_GTAO_HALF=0: full-size taps
     if (g_gtao_half < 0) g_gtao_half = !ENV("LARECOMP_GTAO_HALF") || atoi(ENV("LARECOMP_GTAO_HALF")) != 0;
+    TexBackend *hd = NULL, *fin = NULL;
     if (g_gtao_half) {
         bool pyr = pyr_on();
-        TexBackend *hd = pyr_image(12, iw, ih, VK_FORMAT_R32_SFLOAT);
+        hd = pyr_image(gtao_hslot, iw, ih, VK_FORMAT_R32_SFLOAT);
         if (pyr) pyr_area(aw, ah);
         post_pass(cb, pyr ? "gtao_pyr.frag" : "gtao_down.frag", in, 1, hd, NULL, false);
         post_area_w = aw, post_area_h = ah;
@@ -12929,18 +12953,62 @@ static void gtao_before_lighting(Prog *pr) {
     // a second pass of the filter (back into the raw image): the few steps of a wide radius leave blotches a single
     // 5x5 pass doesn't smooth (LARECOMP_GTAO_BLUR2=0: one pass)
     bool blur2 = gtao_env("LARECOMP_GTAO_BLUR2", 1) != 0 && pc[30] < 2;
-    if (blur2) {
+    if (blur2 && lean && frames_averaged()) fin = gtao_fin(cb, filt, hd, cw, ch);
+    if (blur2 && !fin) {
         VkImageView bin2[2] = {post_view(filt), bin[1]};
         post_pass(cb, blur, bin2, 2, raw, NULL, false);
     }
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
-    gtao.ao = pc[30] >= 2 || blur2 ? post_view(raw) : post_view(filt);  // (debug views 2 / 3: unfiltered)
+    gtao.ao = fin ? post_view(fin) : pc[30] >= 2 || blur2 ? post_view(raw) : post_view(filt);  // (debug views 2 / 3: unfiltered)
     static int nlog;
     static uint32_t lw, lh;
     if (nlog < 12 && (cw != lw || ch != lh))
         nlog++, lw = cw, lh = ch, LOG("[gtao] on: depth %ux%u of %ux%u, AO %ux%u, radius %.2f m, camera (%.1f, %.1f, %.1f)\n", cw, ch, db->width,
                                       db->height, aw, ah, pc[20], pc[16], pc[17], pc[18]);
+}
+
+// The AO's second filter pass and the mix with the last frames' (shaders.c gtao_fin.frag), while DLSS or FSR resolves the scene:
+// the rays are turned another way each frame then and the picture is drawn up to a pixel off, and where that changes the AO
+// a lot - over leaves, along a hedge, on a kerb under one - they don't average it out: it flickered in soft blotches.
+// ao: filtered once; dep: this frame's half-size depth. NULL: not possible here, or LARECOMP_GTAO_HIST=1 (how much of a
+// frame's own AO goes in, 0.1)
+static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep, uint32_t w, uint32_t h) {
+    extern uint64_t renderer_exec_frame(void);
+    static double last[4][4];  // (the last frame's clip space from the world)
+    static uint64_t frame;
+    static uint32_t lw, lh;
+    static int cur;
+    static VkImage from, from_dep;
+    static float share = -1;
+    if (share < 0) share = fabsf(gtao_env("LARECOMP_GTAO_HIST", 0.1f));
+    double inv[4][4];
+    if (share >= 1 || !mat4_inverse(gtao.pc, inv)) return NULL;
+    uint64_t now = renderer_exec_frame();
+    TexBackend *old = post_image_f(21 + cur, ao->width, ao->height, VK_FORMAT_R16G16B16A16_SFLOAT), *out = post_image_f(22 - cur, ao->width, ao->height, VK_FORMAT_R16G16B16A16_SFLOAT);
+    bool have = now - frame <= 2 && old->image == from && gtao_odep && gtao_odep != dep && gtao_odep->image == from_dep;
+    float v[32];
+    memcpy(v, gtao.view, sizeof v);
+    static const int xyw[3] = {0, 1, 3};
+    for (int i = 0; i < 3; i++) {
+        double o = last[3][xyw[i]];
+        for (int r = 0; r < 3; r++) o += (double)gtao.pc[16 + r] * last[r][xyw[i]];
+        v[20 + i] = (float)o;
+        for (int k = 0; k < 3; k++) {
+            double s = 0;
+            for (int r = 0; r < 3; r++) s += (double)gtao.view[k * 4 + r] * last[r][xyw[i]];
+            v[k * 4 + i] = (float)s;
+        }
+    }
+    v[23] = have ? share : 1;
+    v[24] = gtao.pc[22], v[25] = (float)(have ? lw : w), v[26] = (float)(have ? lh : h);
+    const float *pc = post_pc_big;
+    post_pc_big = v;
+    post_pass(cb, "gtao_fin.frag", (VkImageView[]){post_view(ao), post_view(old), post_view(dep), post_view(have ? gtao_odep : dep)}, 4, out, NULL, false);
+    post_pc_big = pc;
+    memcpy(last, inv, sizeof last);
+    frame = now, lw = w, lh = h, cur = 1 - cur, from = out->image, gtao_odep = dep, from_dep = dep->image;
+    return out;
 }
 
 // The lighting pass has begun drawing into target: its contents are multiplied when it ends
@@ -13092,7 +13160,7 @@ static void ssgi_apply(TexBackend *tb) {
     if (g_ssgi_half < 0) g_ssgi_half = !ENV("LARECOMP_SSGI_HALF") || atoi(ENV("LARECOMP_SSGI_HALF")) != 0;
     if (g_ssgi_half) {
         bool pyr = pyr_on();
-        TexBackend *hd = pyr_image(12, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = pyr_image(11, iw, ih, fx_lean(FX_LIT11) && tb->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? tb->format : VK_FORMAT_R16G16B16A16_SFLOAT);  // (the lit image's own format, half the bytes)
+        TexBackend *hd = pyr_image(gtao_hslot, iw, ih, VK_FORMAT_R32_SFLOAT), *hc = pyr_image(11, iw, ih, fx_lean(FX_LIT11) && tb->format == VK_FORMAT_B10G11R11_UFLOAT_PACK32 ? tb->format : VK_FORMAT_R16G16B16A16_SFLOAT);  // (the lit image's own format, half the bytes)
         if (pyr) pyr_area(hw, hh);
         if (!gtao.half_depth) post_pass(cb, pyr ? "gtao_pyr.frag" : "gtao_down.frag", in, 1, hd, NULL, false), gtao.half_depth = true;
         post_pass(cb, pyr ? "ssgi_pyr.frag" : "ssgi_down.frag", in, 2, hc, NULL, false);

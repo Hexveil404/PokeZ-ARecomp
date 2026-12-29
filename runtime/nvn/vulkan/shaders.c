@@ -1035,6 +1035,55 @@ static const char *builtin_src(const char *name, int *stage) {
             "}\n";
         return src ? src : (src = view_shader(body));
     }
+    // gtao_vblur.frag's second time round, mixed into the last frames' AO where those saw the same spot (exec.c gtao_fin): t0
+    // the AO filtered once, t1 the last frame's, t2 the half-size depth, t3 the last frame's; x, y, z, m.xyz: where a point was
+    // in the last picture, m.w how much of this frame's goes in, n: ndc y's sign, the last picture's size. The old
+    // value counts as far as what is around the pixel now goes, and a little more: nothing trails behind what moves
+    if (!strcmp(name, "gtao_fin.frag")) {
+        *stage = STAGE_FRAGMENT;
+        static char *src;
+        static const char body[] =
+            "layout(set = 0, binding = 0) uniform sampler2D t0;\n"
+            "layout(set = 0, binding = 1) uniform sampler2D t1;\n"
+            "layout(set = 0, binding = 2) uniform sampler2D t2;\n"
+            "layout(set = 0, binding = 3) uniform sampler2D t3;\n"
+            "void main() {\n"
+            "  ivec2 ip = ivec2(gl_FragCoord.xy), last = ivec2(pc.sz.zw) - 1;\n"
+            "  float d = texelFetch(t2, ip, 0).r, w = view_w(d);\n"
+            "  vec3 ray = ray_at(vec2(ip) * 2.0 + 0.5);\n"
+            "  float far = length(ray), lim = -far / (0.03 * w * far + 0.01), n = 0.0;\n"
+            "  vec4 lo = vec4(1.0), hi = vec4(0.0);\n"
+            "  o = vec4(0.0);\n"
+            "  for (int y = -2; y <= 2; y++) for (int x = -2; x <= 2; x++) {\n"
+            "    ivec2 q = clamp(ip + ivec2(x, y), ivec2(0), last);\n"
+            "    float a = exp(abs(view_w(texelFetch(t2, q, 0).r) - w) * lim) / (1.0 + float(x * x + y * y) * 0.25);\n"
+            "    vec4 v = texelFetch(t0, q, 0);\n"
+            "    lo = min(lo, v); hi = max(hi, v);\n"
+            "    o += v * a; n += a;\n"
+            "  }\n"
+            "  o /= n;\n"
+            "  if (d <= 0.0 || pc.m.w >= 1.0) return;\n"
+            "  vec3 c = (ray.x * pc.x.xyz + ray.y * pc.y.xyz + pc.z.xyz) * w + pc.m.xyz;\n"
+            "  if (c.z <= 0.0) return;\n"
+            "  vec2 h = (c.xy / c.z * vec2(1.0, pc.n.x) * 0.5 + 0.5) * pc.n.yz;\n"
+            "  if (any(lessThan(h, vec2(0.0))) || any(greaterThanEqual(h, pc.n.yz))) return;\n"
+            "  h = (h - 0.5) * 0.5;\n"
+            "  last = (ivec2(pc.n.yz) + 1) / 2 - 1;\n"
+            "  vec2 b = floor(h), f = h - b;\n"
+            "  vec4 old = vec4(0.0);\n"
+            "  n = 0.0;\n"
+            "  for (int i = 0; i < 4; i++) {\n"
+            "    ivec2 o2 = ivec2(i & 1, i >> 1), at = ivec2(b) + o2;\n"
+            "    if (any(lessThan(at, ivec2(0))) || any(greaterThan(at, last))) continue;\n"
+            "    float k = (o2.x == 1 ? f.x : 1.0 - f.x) * (o2.y == 1 ? f.y : 1.0 - f.y) * step(abs(view_w(texelFetch(t3, at, 0).r) - c.z), 0.04 * c.z + 0.02);\n"
+            "    old += k * texelFetch(t1, at, 0); n += k;\n"
+            "  }\n"
+            "  if (n <= 0.05) return;\n"
+            "  old = clamp(old / n, lo - 0.05, hi + 0.05);\n"
+            "  o = mix(old, o, mix(1.0, pc.m.w, min(n * 2.0, 1.0)));\n"
+            "}\n";
+        return src ? src : (src = view_shader(body));
+    }
     // gtao_apply.frag so: t0 the AO, t1 the scene depth, t2 the half-size depth; m.x the strength. The four half-size texels
     // around the pixel in one gather, the depths they were made from beside them
     if (!strcmp(name, "gtao_vapply.frag")) {

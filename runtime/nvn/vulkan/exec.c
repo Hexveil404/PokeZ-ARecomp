@@ -31,6 +31,7 @@
 #include "../recolour.h"
 #include "../screen_filter.h"
 #include "../shader_prep.h"
+#include "../../game_addresses.h"
 #include "../../settings.h"
 
 // LARECOMP_SKIP_WHY=1: skipped draws / dispatches per source line, with the stats
@@ -3216,6 +3217,10 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
                            uint32_t nv_dyn, bool gmem, const PlDrawCall *dc);
 static int objmv_plants(void);
 static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev);
+static void fxmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn, bool gmem,
+                         const PlDrawCall *dc);
+static TexBackend *fxmv_without(TexBackend *mvb);
+static void fxmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, const float *to_prev);
 static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout);
 static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageView sv, const float *u, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
 static void objmv_check(TexBackend *sb, TexBackend *mvb, uint32_t w, uint32_t h, bool cam);
@@ -9991,6 +9996,8 @@ static void draw_(CmdRec *r, bool indexed) {
     else pl_dc.a = count, pl_dc.b = run_n[0], pl_dc.c = first, pl_dc.e = base_inst + run_at[0];
     if (nruns == 1 && !raster_discard && planar_on())  // (the G-buffer's draws, kept to be drawn again mirrored)
         planar_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, nv_dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
+    if (nruns == 1)  // (the barrier's lines, kept for the motion vectors)
+        fxmv_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
     if (nruns == 1 && !raster_discard)  // (the characters' draws, kept to be drawn again into the motion vectors)
         objmv_capture(pr, pp, vl.used_streams, sets, ndyn, dyn, nv_dyn, gc_shift && (pr->vi->uses_gmem || pr->fi->uses_gmem), &pl_dc);
     for (int ri = 0; ri < nruns; ri++) {
@@ -11805,6 +11812,8 @@ static bool fsr2_copy(Prog *pr) {
         if (to) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
     }
     vk_full_barrier(cb);
+    if (fg && to == mvb && vk_fg_dlss(vk_fg_n())) to = fxmv_without(mvb);
+    fxmv_replay(mvb, zv, w, h, u);  // (the barrier's lines, for the upscaler and the built-in engine)
     objmv_check(sb, mvb, w, h, false);
     if (fg && full) {
         VkFgMotion m = {.frame = f, .depth = zv, .mv = full, .mv_dlss = to ? to : full, .w = w, .h = h, .ow = ow, .oh = oh,
@@ -11817,6 +11826,7 @@ static bool fsr2_copy(Prog *pr) {
         fg_frame = f;
         ss_forget();  // (a compute pass: the next draw sets its own again)
     }
+    mv_unpin();  // (the copies kept for the draws: until this submission is done)
     if (only) return false;
     cb = vk_cmd();
     // ---- FSR 2
@@ -13834,6 +13844,16 @@ static Prog *objmv_prev(Prog *pr) {
     return pr->mv_prev = q;
 }
 
+// The first draw kept of a frame
+static void objmv_frame(uint64_t f) {
+    if (mo.frame == f) return;
+    mv_unpin(), mo.n = 0;  // (last frame's draws, if never drawn again)
+    mo.frame = f, mo.seq = submit_seq, mv_lost = false;
+    mo.plo = mo.lo, mo.phi = mo.hi;
+    mo.lo = ~0ull, mo.hi = 0;
+    mo.captured = mo.no_prev = mo.wind = 0;
+}
+
 static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn,
                           uint32_t nv_dyn, bool gmem, const PlDrawCall *dc) {
     if (!objmv_on() || gmem || !xm_buf || !fsr2_scene_pass() || raster_discard) return;
@@ -13843,13 +13863,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     Range v0 = st.vbuf[0];
     extern uint64_t renderer_exec_frame(void);
     uint64_t f = renderer_exec_frame();
-    if (mo.frame != f) {
-        mv_unpin(), mo.n = 0;  // (last frame's draws, if never drawn again)
-        mo.frame = f, mo.seq = submit_seq, mv_lost = false;
-        mo.plo = mo.lo, mo.phi = mo.hi;
-        mo.lo = ~0ull, mo.hi = 0;
-        mo.captured = mo.no_prev = mo.wind = 0;
-    }
+    objmv_frame(f);
     if (mv_lost) return;
     uint64_t off = wind ? 0 : ss.vo[0];
     if (!wind && off < mo.lo) mo.lo = off;
@@ -14143,6 +14157,39 @@ static VkPipeline objmv_pipe(MoProg *mp, Pipe *pp) {
     return VK_NULL_HANDLE;
 }
 
+// A kept draw again, with the state it was drawn with, but for the depth and stencil tests (its pipeline and sets are bound)
+static void mv_draw(VkCommandBuffer cb, const MvDraw *d) {
+    const __typeof__(ss) *q = &d->s;
+    if (g_vk.vids) set_vertex_input(cb, &q->vi);
+    rec_CmdSetDepthTestEnable(cb, VK_FALSE);
+    rec_CmdSetDepthWriteEnable(cb, VK_FALSE);
+    rec_CmdSetDepthCompareOp(cb, q->dop);
+    rec_CmdSetStencilTestEnable(cb, VK_FALSE);
+    for (int fc = 0; fc < 2; fc++) {
+        VkStencilFaceFlags face = fc ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
+        const uint32_t *v = q->sface[fc];
+        rec_CmdSetStencilOp(cb, face, (VkStencilOp)v[0], (VkStencilOp)v[1], (VkStencilOp)v[2], (VkCompareOp)v[3]);
+        rec_CmdSetStencilCompareMask(cb, face, v[4]);
+        rec_CmdSetStencilWriteMask(cb, face, v[5]);
+        rec_CmdSetStencilReference(cb, face, v[6]);
+    }
+    rec_CmdSetBlendConstants(cb, q->bc);
+    rec_CmdSetCullMode(cb, q->cull);
+    rec_CmdSetFrontFace(cb, q->ff);
+    rec_CmdSetPrimitiveTopology(cb, q->topo);
+    rec_CmdSetPrimitiveRestartEnable(cb, q->pre);
+    rec_CmdSetDepthBiasEnable(cb, q->dbe);
+    rec_CmdSetDepthBias(cb, q->db[1], q->db[2], q->db[0]);
+    rec_CmdSetViewport(cb, 0, 1, &q->vp);
+    rec_CmdSetScissor(cb, 0, 1, &q->sc);
+    if (d->dc.kind == 1 || (d->dc.kind == 2 && d->dc.indexed)) rec_CmdBindIndexBuffer(cb, q->ib, q->io, q->it);
+    for (int i = 0; i < 17; i++)
+        if (d->streams & (1u << i)) rec_CmdBindVertexBuffers(cb, (uint32_t)i, 1, &q->vb[i], &q->vo[i]);
+    if (d->dc.kind == 2) rec_CmdDrawIndirect(cb, d->dc.buf, d->dc.off, 1, d->dc.a, d->dc.indexed);
+    else if (d->dc.kind == 1) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e);
+    else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
+}
+
 // After the camera's motion pass (fsr2_copy, outside any pass): the kept draws into mvb (this frame's motion, render
 // size w x h) where the scene depth (zv) shows them; then this frame's arena range copied for the next frame. With own, the
 // plants go there instead, without the camera's motion (to_prev: fsr2_copy's); true: there are some
@@ -14185,41 +14232,13 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                     MoProg *mp = objmv_prog(d->pr, d->wind);
                     VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
                     if (!pipe) { mo.failed++; continue; }
-                    const __typeof__(ss) *q = &d->s;
                     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                    if (g_vk.vids) set_vertex_input(cb, &q->vi);
-                    rec_CmdSetDepthTestEnable(cb, VK_FALSE);
-                    rec_CmdSetDepthWriteEnable(cb, VK_FALSE);
-                    rec_CmdSetDepthCompareOp(cb, q->dop);
-                    rec_CmdSetStencilTestEnable(cb, VK_FALSE);
-                    for (int fc = 0; fc < 2; fc++) {
-                        VkStencilFaceFlags face = fc ? VK_STENCIL_FACE_BACK_BIT : VK_STENCIL_FACE_FRONT_BIT;
-                        const uint32_t *v = q->sface[fc];
-                        rec_CmdSetStencilOp(cb, face, (VkStencilOp)v[0], (VkStencilOp)v[1], (VkStencilOp)v[2], (VkCompareOp)v[3]);
-                        rec_CmdSetStencilCompareMask(cb, face, v[4]);
-                        rec_CmdSetStencilWriteMask(cb, face, v[5]);
-                        rec_CmdSetStencilReference(cb, face, v[6]);
-                    }
-                    rec_CmdSetBlendConstants(cb, q->bc);
-                    rec_CmdSetCullMode(cb, q->cull);
-                    rec_CmdSetFrontFace(cb, q->ff);
-                    rec_CmdSetPrimitiveTopology(cb, q->topo);
-                    rec_CmdSetPrimitiveRestartEnable(cb, q->pre);
-                    rec_CmdSetDepthBiasEnable(cb, q->dbe);
-                    rec_CmdSetDepthBias(cb, q->db[1], q->db[2], q->db[0]);
-                    rec_CmdSetViewport(cb, 0, 1, &q->vp);
-                    rec_CmdSetScissor(cb, 0, 1, &q->sc);
                     VkDescriptorSet sets[3] = {d->sets[0], d->sets[1], set2};
                     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
                     MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = eps, .own = pass ? 1.0f : 0.0f};
                     if (pass) memcpy(pc.to_prev, to_prev, sizeof pc.to_prev), plants = true;
                     rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
-                    if (d->dc.kind == 1 || (d->dc.kind == 2 && d->dc.indexed)) rec_CmdBindIndexBuffer(cb, q->ib, q->io, q->it);
-                    for (int i = 0; i < 17; i++)
-                        if (d->streams & (1u << i)) rec_CmdBindVertexBuffers(cb, (uint32_t)i, 1, &q->vb[i], &q->vo[i]);
-                    if (d->dc.kind == 2) rec_CmdDrawIndirect(cb, d->dc.buf, d->dc.off, 1, d->dc.a, d->dc.indexed);
-                    else if (d->dc.kind == 1) rec_CmdDrawIndexed(cb, d->dc.a, d->dc.b, 0, d->dc.d, d->dc.e);
-                    else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
+                    mv_draw(cb, d);
                     mo.replayed++;
                 }
                 rec_CmdEndRendering(cb);
@@ -14242,7 +14261,6 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
         vk_full_barrier(cb);
         mo.prev_frame = f, mo.prev_moves = xm_moves;
     }
-    mv_unpin();  // (the copies kept for the draws: until this submission is done)
     static int nlog;
     static uint64_t last_log;
     uint64_t now = SDL_GetTicksNS();
@@ -14253,6 +14271,195 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
             (unsigned long long)mo.lo, (unsigned long long)mo.hi, mo.built);
     }
     return plants;
+}
+
+// ---- the wild zones' barrier: the motion of its bright lines
+// The barrier is see-through, so it isn't in the scene's depth, and the motion there was that of whatever is behind it: when
+// the camera turned, the upscaler looked for the lines where the wall behind them had been, and smeared them. Its lines are
+// drawn once more where they show, with the camera's motion at their own distance. (They stand still: this frame's vertices
+// are last frame's.) A pixel has one motion only, so the faint glow between the lines keeps the background's, and so does a
+// line over something brighter. DLSS Frame Generation goes on without: it tore windows and lamps behind the lines to pieces.
+// (The built-in engine takes them: without, it left gaps in the lines.) So does FSR, as without the characters' motion: it
+// showed no gain. Known by its shader, that of game version 2.0.2. LARECOMP_FXMV=0: off.
+static struct { MvDraw d[64]; int n; uint64_t frame, seq; NvnTexture *lit; } fx;  // lit: the picture they are drawn into, before the tone mapping
+static VkDescriptorSetLayout fx_set_layout;
+typedef struct { Prog *pr; Pipe *pp; VkPipelineLayout layout; VkPipeline pipe; _Atomic int state; } FxPipe;  // state: 0 building, 1 ready, 2 failed
+static FxPipe fx_pipes[64];
+static int fx_npipes;
+// least, share: how bright a line must be, by itself and next to the picture; same: pixels its motion must differ by
+typedef struct { float to_prev[16], jit[4], least, share, same; } FxPc;
+static bool fxmv_is(const Prog *pr) {
+    static const uint8_t v202[8] = {0xb1, 0xf1, 0x2f, 0xd9, 0x19, 0xea, 0xe8, 0x6a};
+    static int on = -1;
+    if (pr->hash[1] != 0xd889e89c6c8481cfull) return false;
+    if (on < 0) on = (!ENV("LARECOMP_FXMV") || atoi(ENV("LARECOMP_FXMV"))) && !memcmp(g_main_build_id, v202, 8);
+    return on;
+}
+static void fxmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn, bool gmem,
+                         const PlDrawCall *dc) {
+    const int k = taa_kind();
+    if (!fxmv_is(pr) || k == TAA_GAME || k == TAA_FSR2 || k == TAA_FSR3 || k == TAA_FSR4) return;
+    if (gmem || raster_discard || !pr->fi || !pr->fi->msl || pp->k.samples != 1 || ndyn > 4 * MAX_BIND) return;
+    if (!fsr2_scene_pass() || !objmv_main_view()) return;
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    objmv_frame(f);
+    if (fx.frame != f) fx.frame = f, fx.n = 0, fx.seq = submit_seq, fx.lit = st.rt.color[0];
+    if (mv_lost || fx.n == 64) return;
+    if (!mv_pin) mv_pin = vk_pending_seq(), mv_pin_frame = f, mo.seq = submit_seq;
+    MvDraw *d = &fx.d[fx.n++];
+    d->pr = pr, d->pp = pp, d->streams = streams, d->s = ss;
+    d->sets[0] = sets[0], d->sets[1] = sets[1], d->ndyn = ndyn, d->dc = *dc;
+    memcpy(d->dyn, dyn, ndyn * sizeof *dyn);
+}
+// The game's own fragment shader says how bright a line is at a pixel; what is added to it turns that into the motion
+static void *fx_build(void *arg) {
+    FxPipe *e = arg;
+    static const char out[] = "layout(location = 0) out vec4 c0;", mn[] = "\nvoid main() {";
+    const char *src = e->pr->fi->msl, *o = strstr(src, out), *m = strstr(src, mn);
+    PipeCI c;
+    pipe_ci_fill(&c, &e->pp->k);
+    if (!o || !m || o > m || strstr(src, "push_constant") || strstr(e->pr->vi->msl, "push_constant") || strstr(src, "location = 1) out") || c.nstages != 2) {
+        LOG("[fxmv] the barrier's shader isn't as expected: its lines keep the background's motion\n");
+        atomic_store(&e->state, 2);
+        return NULL;
+    }
+    MoStr s = {0};
+    mo_put(&s, src, (size_t)(o - src));
+    mo_puts(&s, "vec4 c0;");
+    mo_put(&s, o + sizeof out - 1, (size_t)(m - (o + sizeof out - 1)));
+    mo_puts(&s, "\nlayout(set = 2, binding = 0) uniform sampler2D fx_lit;\n"
+                "layout(set = 2, binding = 1) uniform sampler2D fx_depth;\n"
+                "layout(push_constant) uniform FxPc { mat4 to_prev; vec4 jit; float least, share, same; } fxpc;\n"
+                "layout(location = 0) out vec2 fx_mv;\n"
+                "vec2 fx_motion(vec2 uv, float z, out float w) {\n"  // (as fsr2_mv.frag)
+                "  vec4 c = fxpc.to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, z, 1.0);\n"
+                "  w = c.w;\n"
+                "  return (vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) - uv) / fxpc.jit.zw;\n"
+                "}\n"
+                "void fx_main() {");
+    // (its discard: no line there. A pixel that is gone has no slope, which the width below is made from)
+    for (const char *p = m + sizeof mn - 1, *q; ; p = q + 8) {
+        q = strstr(p, "discard;");
+        if (!q) { mo_puts(&s, p); break; }
+        mo_put(&s, p, (size_t)(q - p));
+        mo_puts(&s, "{ c0 = vec4(0.0); return; }");
+    }
+    mo_puts(&s, "\nvoid main() {\n"
+                "  fx_main();\n"
+                "  const vec3 k = vec3(0.2126, 0.7152, 0.0722);\n"
+                "  float line = dot(max(c0.rgb, vec3(0.0)), k) * clamp(c0.a, 0.0, 1.0);\n"  // (what it adds to the picture)
+                "  line += 3.0 * (abs(dFdx(line)) + abs(dFdy(line)));\n"  // (the pixels next to it move with it)
+                "  float z = texelFetch(fx_depth, ivec2(gl_FragCoord.xy), 0).r;\n"
+                "  if (gl_FragCoord.z < z * 0.9999) discard;\n"
+                "  if (!(line >= max(fxpc.least, fxpc.share * dot(texelFetch(fx_lit, ivec2(gl_FragCoord.xy), 0).rgb, k)))) discard;\n"
+                "  vec2 uv = (gl_FragCoord.xy - fxpc.jit.xy) * fxpc.jit.zw;\n"
+                "  float w, wb;\n"
+                "  fx_mv = fx_motion(uv, gl_FragCoord.z, w);\n"
+                "  if (w <= 0.0) discard;\n"
+                "  vec2 behind = fx_motion(uv, z, wb);\n"  // (what is behind it moves the same: it is left as it is)
+                "  if (wb > 0.0 && distance(fx_mv, behind) < fxpc.same) discard;\n"
+                "}\n");
+    size_t nw = 0;
+    uint32_t *spv = vk_glsl_to_spirv(s.s, STAGE_FRAGMENT, "fxmv fs", &nw);
+    free(s.s);
+    VkShaderModule fs = VK_NULL_HANDLE;
+    VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nw * 4, .pCode = spv};
+    bool ok = spv && vkCreateShaderModule(g_vk.dev, &mi, NULL, &fs) == VK_SUCCESS;
+    free(spv);
+    VkDescriptorSetLayout sl[3] = {e->pr->set_layout[0], e->pr->set_layout[1], fx_set_layout};
+    VkPushConstantRange pc = {VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(FxPc)};
+    VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 3, .pSetLayouts = sl,
+                                     .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
+    ok = ok && vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &e->layout) == VK_SUCCESS;
+    c.stages[1].module = fs, c.stages[1].pName = "main", c.stages[1].pSpecializationInfo = NULL;
+    static const VkFormat to = VK_FORMAT_R16G16_SFLOAT;
+    c.ri.colorAttachmentCount = c.cb.attachmentCount = 1, c.ri.pColorAttachmentFormats = &to;
+    c.ri.depthAttachmentFormat = VK_FORMAT_UNDEFINED, c.ri.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
+    c.cba[0] = (VkPipelineColorBlendAttachmentState){.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT};
+    c.ms.alphaToCoverageEnable = VK_FALSE;
+    c.pi.layout = e->layout;
+    VkPipeline pipe = VK_NULL_HANDLE;
+    if (ok && vkCreateGraphicsPipelines(g_vk.dev, g_vk.pcache, 1, &c.pi, NULL, &pipe) != VK_SUCCESS) pipe = VK_NULL_HANDLE;
+    if (fs) vkDestroyShaderModule(g_vk.dev, fs, NULL);
+    if (!pipe) LOG("[fxmv] the barrier's motion couldn't be set up: its lines keep the background's\n");
+    e->pipe = pipe;
+    atomic_store(&e->state, pipe ? 1 : 2);
+    return NULL;
+}
+// NULL until it is built (it is asked for then)
+static FxPipe *fx_pipe(Prog *pr, Pipe *pp) {
+    for (int i = 0; i < fx_npipes; i++)
+        if (fx_pipes[i].pp == pp && fx_pipes[i].pr == pr) return atomic_load(&fx_pipes[i].state) == 1 ? &fx_pipes[i] : NULL;
+    if (fx_npipes == 64) return NULL;
+    FxPipe *e = &fx_pipes[fx_npipes++];
+    e->pr = pr, e->pp = pp;
+    atomic_store(&e->state, 0);
+    mo_spawn(fx_build, e);
+    return NULL;
+}
+static bool fxmv_any(void) {
+    extern uint64_t renderer_exec_frame(void);
+    return fx.n && fx.frame == renderer_exec_frame();
+}
+// mvb for DLSS Frame Generation, before the lines are drawn into it (nothing to draw: mvb itself)
+static TexBackend *fxmv_without(TexBackend *mvb) {
+    if (!fxmv_any()) return mvb;
+    TexBackend *to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, mvb->width, mvb->height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (!to) return mvb;
+    VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                     .extent = {mvb->width, mvb->height, 1}};
+    VkCommandBuffer cb = vk_cmd();
+    rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
+    return to;
+}
+// The kept lines into mvb, the upscaler's motion image, over what is behind them. zv, to_prev: as objmv_replay's
+static void fxmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, const float *to_prev) {
+    TexBackend *lit = fxmv_any() && fx.lit ? fx.lit->backend : NULL;
+    const int n = fx.n;
+    fx.n = 0;
+    if (!lit || !lit->image || mv_lost || submit_seq - fx.seq >= SUBS - 4) return;
+    if (!fx_set_layout) {
+        VkDescriptorSetLayoutBinding bd[2] = {{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL},
+                                              {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
+        VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bd};
+        VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &fx_set_layout));
+    }
+    VkDescriptorSet set2 = vk_alloc_set(fx_set_layout);
+    if (!set2) return;
+    VkDescriptorImageInfo ii[2] = {{vk_default_sampler(false), post_view(lit), VK_IMAGE_LAYOUT_GENERAL}, {vk_default_sampler(false), zv, VK_IMAGE_LAYOUT_GENERAL}};
+    VkWriteDescriptorSet wr[2];
+    for (uint32_t i = 0; i < 2; i++)
+        wr[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set2, .dstBinding = i, .descriptorCount = 1,
+                                       .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii[i]};
+    rec_UpdateDescriptorSets(2, wr);
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    if (g_gpuprof_frame) gp_mark(cb, "motion of the barrier's lines: %d draws", n);
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(mvb), .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    FxPc pc = {.least = 0.02f, .share = 0.4f, .same = 0.5f};
+    memcpy(pc.to_prev, to_prev, sizeof pc.to_prev), memcpy(pc.jit, to_prev + 16, sizeof pc.jit);
+    int drawn = 0;
+    rec_CmdBeginRendering(cb, &ri);
+    for (int k = 0; k < n; k++) {
+        MvDraw *d = &fx.d[k];
+        FxPipe *e = fx_pipe(d->pr, d->pp);
+        if (!e) continue;
+        rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, e->pipe);
+        VkDescriptorSet sets[3] = {d->sets[0], d->sets[1], set2};
+        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, e->layout, 0, 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
+        rec_CmdPushConstants(cb, e->layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+        mv_draw(cb, d);
+        drawn++;
+    }
+    rec_CmdEndRendering(cb);
+    vk_full_barrier(cb);
+    ss_forget();
+    static bool said;
+    if (drawn && !said) said = true, LOG("[fxmv] the barrier's lines get their own motion (%d draws)\n", drawn);
 }
 
 // ---- the plants' motion for DLSS Frame Generation
@@ -14616,6 +14823,7 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const float *wpc, VkIma
 }
 
 static void gtao_forget(NvnTexture *t) {
+    if (fx.lit == t) fx.lit = NULL;
     if (gtao.target == t) gtao.target = NULL;
     if (soft.mask == t || soft.of == t) soft.mask = soft.of = NULL, soft.depth = VK_NULL_HANDLE;  // (between its draw and the pass' end)
     if (water.target == t || water.depth == t) water.pending = false, water.target = water.depth = NULL;

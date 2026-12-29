@@ -1638,7 +1638,10 @@ int ui_run(void) {
             }
         }
         SDL_Event e;
-        while (SDL_WaitEventTimeout(&e, 16)) {
+        // (waited for once, then only what is there already: a controller that reports more often than every 16 ms - the
+        // Steam Deck's own, over 300 times a second, untouched too - kept a loop that waits for each one going, and
+        // nothing after it ran again: no Quit to Start Screen, no window mode from the menu)
+        for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
             input_rumble_poll();
             if (e.type == SDL_EVENT_QUIT) { input_rumble_stop(); input_led_stop(); LOG("window closed\n"); backend_quit(); extern void bugrec_finish(void); bugrec_finish(); exit(0); }
             if (input_user_blocked(&e)) continue;  // scripted test runs: the real keyboard / mouse / pads do nothing

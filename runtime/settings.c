@@ -362,7 +362,7 @@ static struct { int res_mode, res_w, res_h, render_pct; bool up_dynamic; char wo
 // An older file (no `render` line: v0.1.34 writes none, and drops one) had two sizes: `resolution`, and output_resolution
 // in its place while upscaling rebuilt the picture. One is taken, once. With DLSS chosen that is known only with the
 // device (settings_dlss_known); till then its lines are written back as read
-static struct { bool pending, res_auto; int res_mode, out_mode, dyn_key, shown[9]; char word[16], out_word[16]; } g_old;
+static struct { bool pending, res_auto, game_drs; int res_mode, out_mode, dyn_key, shown[9]; char word[16], out_word[16]; } g_old;
 extern bool vk_dlss_there(void) __attribute__((weak));  // (nvn/vulkan/dlaa.c)
 
 // What the player can change on the start screen
@@ -388,7 +388,7 @@ static bool old_temporal(void) {
 static void old_pick(bool up, bool dynamic) {
     g_settings.res_mode = up ? g_old.out_mode : g_old.res_mode;
     g_settings.res_auto = !up && g_old.res_auto;
-    g_settings.up_dynamic = dynamic || (up ? g_old.dyn_key > 0 : g_old.res_mode == RES_DYNAMIC);
+    g_settings.up_dynamic = dynamic || g_old.game_drs || (up ? g_old.dyn_key > 0 : g_old.res_mode == RES_DYNAMIC);
     if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
 }
 void settings_dlss_known(bool runs) {
@@ -747,6 +747,7 @@ void settings_load(void) {
     // older version wins)
     char word[16] = "", with[16] = "", size[32] = "", scale[16] = "";
     int dyn_key = -1;      // (resolution_dynamic; -1: not there)
+    bool game_drs = false; // (the game's own dynamic resolution, which F1 had up to v0.1.34: Dynamic resolution takes its place)
     bool dyn_old = false;  // (upscaling_dynamic, its name while it was the upscaling's Dynamic)
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
@@ -820,7 +821,7 @@ void settings_load(void) {
         else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
         else if (!strcmp(key, "field_of_view")) g_settings.fov = atoi(val);
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
-        else if (!strcmp(key, "dynamic_res")) g_settings.game_drs = !strcmp(val, "game");
+        else if (!strcmp(key, "dynamic_res")) game_drs = !strcmp(val, "game");
         else if (!strcmp(key, "tex_hd")) g_settings.tex_hd = atoi(val) != 0;
         else if (!strcmp(key, "tex_hd_cache_mb")) { int v = atoi(val); g_settings.tex_hd_cache_mb = v < 0 ? 0 : v > 8192 ? 8192 : v; }
         else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); g_settings.shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
@@ -979,13 +980,14 @@ void settings_load(void) {
         if (*p != 150 && *p != 200 && *p != 300) *p = 100;
     if (g_settings.draw_dist != 150 && g_settings.draw_dist != 200 && g_settings.draw_dist != 300) g_settings.draw_dist = 100;
     const bool dlss = g_settings.upscaler == UPSCALE_DLSS, temporal = g_settings.taa != TAA_GAME && g_settings.taa != TAA_DLAA;
+    if (!dlss && g_settings.taa == TAA_DLAA) game_drs = false;  // (DLAA takes the whole picture)
     if (with[0] && !strcmp(with, word)) {  // this format: one size, one switch
         int w = 0, h = 0;
         if (sscanf(size, "%dx%d", &w, &h) == 2 && w >= 320 && h >= 200 && w <= 16384 && h <= 16384) g_settings.res_w = w, g_settings.res_h = h;
         const int pct = atoi(scale);
         if (strchr(scale, 'x')) g_settings.res_mode = !strcmp(scale, "1.5x") ? RES_X15 : pct >= 1 && pct <= 4 ? pct : RES_MATCH, g_settings.res_auto = false;
         else if (pct >= 10 && pct <= 800) settings_render_set(pct);
-        g_settings.up_dynamic = dyn_key > 0;
+        g_settings.up_dynamic = dyn_key > 0 || game_drs;
         if (g_settings.res_mode == RES_DYNAMIC) g_settings.res_mode = RES_MATCH;
     } else {
         // (a file from before Output resolution: DLSS / FSR rebuilt the picture at the internal resolution. 1.5x-4x stay the
@@ -994,6 +996,7 @@ void settings_load(void) {
             (dlss || g_settings.taa_render < 100))
             out = g_settings.res_mode;
         g_old.res_mode = g_settings.res_mode, g_old.res_auto = g_settings.res_auto, g_old.out_mode = out, g_old.dyn_key = dyn_key;
+        g_old.game_drs = game_drs;
         snprintf(g_old.word, sizeof g_old.word, "%s", word);
         snprintf(g_old.out_word, sizeof g_old.out_word, "%s", out_word);
         // (upscaling_dynamic, before the one switch: up to the whole picture, whatever the quality said)
@@ -1072,7 +1075,8 @@ void settings_save(void) {
             fprintf(f, "%s = %s\n", names[i], g_settings.gpu_compat[i] == GPU_ON ? "on" : g_settings.gpu_compat[i] == GPU_OFF ? "off" : "auto");
     }
     fprintf(f, "operation_mode = %s\n", g_settings.opmode == 2 ? "handheld" : g_settings.opmode == 1 ? "docked" : "auto");
-    fprintf(f, "dynamic_res = %s\n", g_settings.game_drs ? "game" : "off");
+    if (g_old.pending && !old_untouched()) g_old.pending = false;  // (changed: what is on the screen counts)
+    if (g_old.pending && g_old.game_drs) fprintf(f, "dynamic_res = game\n");
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);
     fprintf(f, "tex_hd_cache_mb = %d\n", g_settings.tex_hd_cache_mb);
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
@@ -1101,7 +1105,6 @@ void settings_save(void) {
     else fprintf(f, "dynamic_lowest = auto\n");
     if (g_settings.dlss_model) fprintf(f, "dlss_model = %c\n", 'a' + g_settings.dlss_model - 1);
     else fprintf(f, "dlss_model = auto\n");
-    if (g_old.pending && !old_untouched()) g_old.pending = false;  // (changed: what is on the screen counts)
     const bool dyn_word = g_settings.up_dynamic && !settings_temporal_upscaling();  // (never "auto" then)
     const char *word = g_settings.res_auto && !dyn_word ? "auto" : older_word();
     const bool keep = native_lines() <= 0 && g_file.render[0] && g_settings.res_mode == g_file.res_mode &&

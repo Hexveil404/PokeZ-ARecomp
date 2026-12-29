@@ -282,7 +282,12 @@ with tempfile.TemporaryDirectory() as directory:
             ('resolution = dynamic\n' + fsr, '0 59 67', 'match'),                  # (nor this with it)
             ('resolution = match\nupscaling_dynamic = 1\n' + fsr, '1 100 67', 'dynamic'),
             ('resolution = match\nupscaling_dynamic = 1\n' + dlss, '1 100 100', 'dynamic'),
-            ('resolution = match\nupscaling_dynamic = 0\n' + fsr, '0 59 67', 'match')]:
+            ('resolution = match\nupscaling_dynamic = 0\n' + fsr, '0 59 67', 'match'),
+            # the game's own dynamic resolution, a setting up to v0.1.34: Dynamic resolution in its place
+            ('resolution = match\ndynamic_res = off\n', '0 100 67', 'match'),
+            ('resolution = match\ndynamic_res = game\n', '1 100 67', 'dynamic'),
+            ('resolution = match\ndynamic_res = game\nresolution_dynamic = 0\nrender = native 100 match\n', '1 100 67', 'dynamic'),
+            ('resolution = match\ndynamic_res = game\n' + fsr, '1 59 67', 'match')]:
         for _ in range(2):  # (what was saved is read again the same)
             got = run(text, display(tv), 'known', 'state', 'save')
             assert got[0].rsplit(' ', 2)[0] == state and saved()['resolution'] == word, (text, got, saved())

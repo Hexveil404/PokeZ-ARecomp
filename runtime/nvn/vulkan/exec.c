@@ -1982,15 +1982,16 @@ static void drawn_whole(NvnTexture *t) {
     b->whole_frame = vk_frame_counter() + 1;
     b->sx = b->ax, b->sy = b->ay;
 }
-// FSR 2 upscaling draws the shown image whole (textures.c renderer_present_full): so is what a pass draws with it
+// FSR 2 upscaling draws the shown image whole (textures.c renderer_present_full), and a menu's picture of the player: so is
+// what a pass draws with them
 static void pass_whole(NvnTexture *t) {
     bool renderer_present_full(void);
     if (!renderer_present_full()) return;
     TexBackend *b0 = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->backend : NULL, *b = t->backend;
-    if (!b0 || !b0->shown || b == b0 || !b || !b->scalable) return;
+    if (!b0 || !(b0->shown || b0->portrait) || b == b0 || !b || !b->scalable) return;
     b->sx = b->ax, b->sy = b->ay;
     static bool logged;  // (a HUD depth-tested against the scene's depth would find it in the corner: not seen in Z-A)
-    if (!logged && renderer_format_is_depth(t->format)) logged = true, LOG("[fsr2] a depth target is drawn with the shown image\n");
+    if (!logged && b0->shown && renderer_format_is_depth(t->format)) logged = true, LOG("[fsr2] a depth target is drawn with the shown image\n");
 }
 
 static bool heap_whole_userptr(void);
@@ -3731,7 +3732,7 @@ static void snapshot_part(Prog *pr, const NvnTexture *t, const TexBackend *b, ui
     const TexBackend *b0 = st.rt.ncolor && st.rt.color[0] ? st.rt.color[0]->backend : NULL;
     *w = b->width, *h = b->height;
     if (!b->scalable || (g_vk.dozen && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT))) return;
-    if (renderer_present_full() && (b->shown || (b0 && b0->shown))) return;
+    if (renderer_present_full() && (b->shown || b->portrait || (b0 && (b0->shown || b0->portrait)))) return;
     float x, y;
     renderer_get_scale(&x, &y);
     uint32_t cw = (uint32_t)content_extent((int)b->width, true, fmaxf(x, b->sx), b->ax) + COPY_EDGE;
@@ -4103,7 +4104,7 @@ static bool fsr2_scene_pass(void) {
     // - jittered, its edges shook. It takes the jitter only when DLAA resolves it too (pv_*, below).
     for (int i = 0; i < 8; i++) {
         TexBackend *cb = st.rt.color[i] ? st.rt.color[i]->backend : NULL;
-        if (cb && !cb->scalable) return false;
+        if (cb && (!cb->scalable || cb->portrait)) return false;
     }
     return !(st.rt.has_dview && (st.rt.dview.setmask & 1) && st.rt.dview.base_level);
 }
@@ -9734,9 +9735,9 @@ static void draw_(CmdRec *r, bool indexed) {
         for (int i = 0; i < pr->fi->ntex && i < 64; i++) {
             if (tex_sc[1][i][0] == 1 && tex_sc[1][i][1] == 1) continue;
             // (an HD texture is bigger than the game's too, but it is no picture of the scene: a Pokemon's icon in the
-            // message for a new one filled the window's shape, squeezed at 4:3)
+            // message for a new one filled the window's shape, squeezed at 4:3. Nor is a menu's picture of the player)
             NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
-            if (t && t->backend && (((TexBackend *)t->backend)->hd || ((TexBackend *)t->backend)->kept)) continue;
+            if (t && t->backend && (((TexBackend *)t->backend)->hd || ((TexBackend *)t->backend)->portrait || ((TexBackend *)t->backend)->kept)) continue;
             if (i == 0) scaled0 = true;
             if (tex_wh[1][i][0] == st.rt.color[0]->width && tex_wh[1][i][1] == st.rt.color[0]->height) reads_scene = true;
         }

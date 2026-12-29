@@ -207,6 +207,18 @@ void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy) {
 }
 uint64_t renderer_present_count(void);
 
+// A render target of the screen's height but narrower than it, drawn with the screen's depth: Pokémon Z-A's outfit
+// and appearance previews (Outfit & Looks, boutiques, salon) draw the player into a 1600x1080 x 6 array with the
+// scene's 1920x1080 depth, a new game's character screens into 960x1080. Left at the game's size next to a scaled depth,
+// the pass's area was the smaller of the two - the depth's scaled size - so only the preview's top-left 960x540 (render
+// scale 0.5) or 1280x720 (0.667) was drawn and the rest showed old contents (issues #318, #344), and at 4K the player was
+// stretched to twice the size, jagged. Scaled like the depth, both have one size again.
+// The menu shows it after the scene was upscaled, or without one: with DLSS / FSR it is drawn whole, and takes no jitter
+// (exec.c pass_whole, fsr2_scene_pass).
+static bool tex_portrait(const NvnTexture *t) {
+    return (t->target == 1 || t->target == 4) && (t->height == 1080 || t->height == 720) && t->width * 9 >= t->height * 8 &&
+           t->width * 100ull <= t->height * 174ull;
+}
 static bool tex_scalable(const NvnTexture *t) {
     static int off = -1;  // (per texture lookup: cached)
     if (off < 0) off = getenv("LARECOMP_NO_SCALE") != NULL;
@@ -214,13 +226,7 @@ static bool tex_scalable(const NvnTexture *t) {
     if (t->samples > 1 || !(t->flags & 8) || t->width < 32 || t->height < 16) return false;
     float a = (float)t->width / (float)t->height;
     if (t->target == 1 && a > 1.74f && a < 1.81f) return true;
-    // A render target of the screen's height but narrower than it, drawn with the screen's depth: Pokémon Z-A's outfit
-    // and appearance previews (Outfit & Looks, boutiques, salon) draw the player into a 1600x1080 x 6 array with the
-    // scene's 1920x1080 depth. Left at the game's size next to a scaled depth, the pass's area was the smaller of the
-    // two - the depth's scaled size - so only the preview's top-left 960x540 (render scale 0.5) or 1280x720 (0.667)
-    // was drawn and the rest showed old contents (issues #318, #344). Scaled like the depth, both have one size again.
-    if ((t->target == 1 || t->target == 4) && (t->height == 1080 || t->height == 720) && t->width >= t->height &&
-        a <= 1.74f) {
+    if (tex_portrait(t)) {
         static int nlog;
         if (nlog++ < 4) LOG("[vk] render target %ux%u (%u layers) scaled with the screen (its height)\n", t->width, t->height,
                             t->target == 4 ? t->depth : 1);
@@ -645,7 +651,7 @@ static TexBackend *tex_backend(NvnTexture *t) {
     }
     vk_collect_dead();
     b = calloc(1, sizeof *b);
-    b->scalable = tex_scalable(t);
+    b->scalable = tex_scalable(t), b->portrait = b->scalable && tex_portrait(t);
     b->shadow_k = tex_shadow_scale(t), b->shadow_of = g_shadow_res;
     create_image(t, b);
     t->backend = b;
@@ -1754,7 +1760,7 @@ void backend_prefetch_texture(NvnTexture *t) {
 void renderer_mark_gpu_owned(NvnTexture *t) {
     TexBackend *b = tex_backend(t);
     b->gpu_owned = true;
-    if (b->scalable) { bool whole = b->kept || (g_present_full && b->shown); b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
+    if (b->scalable) { bool whole = b->kept || (g_present_full && (b->shown || b->portrait)); b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
 }
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }

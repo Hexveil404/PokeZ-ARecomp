@@ -450,7 +450,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
     if (type == VK_IMAGE_TYPE_2D && layers >= 6 && tw == th && samples == 1) flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
     // 3D render targets (Pokémon Z-A's colour grading LUT, one slice per instance): rendered through 2D array views
     if (type == VK_IMAGE_TYPE_3D && (usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) flags |= VK_IMAGE_CREATE_2D_ARRAY_COMPATIBLE_BIT;
-    // g_vk.lean_usage (integrated GPUs): colour images may only be viewed as their own format and its sRGB / UNORM
+    // g_vk.lean_usage (integrated GPUs, AMD): colour images may only be viewed as their own format and its sRGB / UNORM
     // twin, listed in a VkImageFormatListCreateInfo (no twin: not mutable at all). Mesa's AMD / Intel drivers keep
     // DCC / CCS compression for such images; with MUTABLE_FORMAT and no list they turn it off. Views in any other
     // format fall back to the image's own (vk_view_format, logged).

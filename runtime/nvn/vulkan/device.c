@@ -336,10 +336,13 @@ static void pick_device(void) {
     }
     // On by default on integrated GPUs only: lean usage and the SMAA stencil measured faster on an Intel UHD 770 and
     // slightly slower on an RTX 3080 Ti; skipping the per-frame target clears saved 3.7 ms on the UHD 770 (2x) with
-    // identical images. LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL / LARECOMP_NO_FRAME_CLEAR =0 / =1 override.
+    // identical images. Lean usage on every AMD GPU: without the list of formats Mesa's driver leaves colour images
+    // uncompressed before the RX 7000 series (radv_are_formats_dcc_compatible; Steam Deck, the RX 6000's generation, a busy
+    // street: 14.6 ms of GPU time a frame with it, 16.4 without).
+    // LARECOMP_VK_LEAN_USAGE / LARECOMP_VK_SMAA_STENCIL / LARECOMP_NO_FRAME_CLEAR =0 / =1 override.
     bool igpu = g_vk.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
     const char *e = getenv("LARECOMP_VK_LEAN_USAGE");
-    g_vk.lean_usage = e && *e ? atoi(e) != 0 : igpu;
+    g_vk.lean_usage = e && *e ? atoi(e) != 0 : igpu || g_vk.props.vendorID == 0x1002;
     e = getenv("LARECOMP_VK_SMAA_STENCIL");
     g_vk.smaa_stencil = e && *e ? atoi(e) != 0 : igpu;
     e = getenv("LARECOMP_NO_FRAME_CLEAR");

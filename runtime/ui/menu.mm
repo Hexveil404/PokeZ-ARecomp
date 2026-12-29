@@ -1687,6 +1687,23 @@ static void row_ao(bool in_game, bool la) {
     }
 }
 
+static void row_ao_range(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    {
+        const char *rs[] = {TR("Near", "Perto"), TR("Wide", "Amplo")};
+        if (g_settings.gtao == 0) opt_disable_next();
+        opt_choice(TR("Ambient occlusion range", "Alcance da oclusão"), &g_settings.gtao_range, rs, 2, 0,
+                   TR("How far the soft shadows of Ambient occlusion reach. Near: only right where things meet. Wide: also "
+                      "under arcades, balconies, trees and benches, and behind railings and leaves, and the ground right "
+                      "under characters and Pokémon gets darker.\n"
+                      "CPU: none. GPU: low.",
+                      "Até onde vão as sombras suaves da Oclusão ambiente. Perto: só onde as coisas se encontram. Amplo: "
+                      "também sob arcadas, sacadas, árvores e bancos, e atrás de grades e folhas, e o chão logo abaixo "
+                      "de personagens e Pokémon fica mais escuro.\n"
+                      "CPU: nenhum. GPU: baixo."));
+    }
+}
+
 static void row_ao_strength(bool in_game, bool la) {
     (void)in_game, (void)la;
     {
@@ -1924,6 +1941,7 @@ static void page_graphics(bool in_game, bool la) {
     row_shadow_res(in_game, la);
     rows_shadow_kind(in_game, la);
     row_ao(in_game, la);
+    row_ao_range(in_game, la);
     row_ssgi(in_game, la);
     opt_section(TR("Water", "Água"));
     rows_water(in_game, la);

@@ -818,8 +818,8 @@ void settings_load(void) {
         for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
         // (a Steam Deck's sets these too: deck_values)
         static const char *const deck_keys[] = {"present_mode", "frame_generation", "full_detail_models", "shadow_resolution",
-            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "indirect_light", "water_reflections",
-            "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
+            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "ambient_occlusion_range", "indirect_light",
+            "water_reflections", "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
             "people_limit"};
         for (size_t i = 0; i < sizeof deck_keys / sizeof *deck_keys; i++)
             if (!strcmp(key, deck_keys[i]) && settings_deck_model()) video_set = true;
@@ -876,6 +876,7 @@ void settings_load(void) {
         else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); g_settings.shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); g_settings.shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); g_settings.gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
+        else if (!strcmp(key, "ambient_occlusion_range")) g_settings.gtao_range = atoi(val) == 1;
         else if (!strcmp(key, "ambient_occlusion_strength")) { int v = atoi(val); g_settings.gtao_strength = v < 25 ? 25 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "indirect_light")) { int v = atoi(val); g_settings.ssgi = v < 0 ? 0 : v > 3 ? 3 : v; }
         else if (!strcmp(key, "indirect_light_strength")) { int v = atoi(val); g_settings.ssgi_strength = v < 50 ? 50 : v > 300 ? 300 : v; }
@@ -1135,6 +1136,7 @@ void settings_save(void) {
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.gtao);
+    fprintf(f, "ambient_occlusion_range = %d\n", g_settings.gtao_range);
     fprintf(f, "ambient_occlusion_strength = %d\n", g_settings.gtao_strength);
     fprintf(f, "indirect_light = %d\n", g_settings.ssgi);
     fprintf(f, "indirect_light_strength = %d\n", g_settings.ssgi_strength);
@@ -1349,9 +1351,9 @@ static void deck_values(Settings *s) {
     s->fps60 = s->fps60_lock = false, s->fps_target = deck_rate(deck_kind());
     // (Fast, the default everywhere: On slows the game with the desktop)
     s->vsync = VSYNC_FAST, s->frame_generation = 0;
-    s->aniso16 = true, s->full_detail = false;
-    s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = false, s->contact_shadows = true;
-    s->gtao = 2, s->ssgi = 0;
+    s->aniso16 = true, s->full_detail = g_game_202;  // (before 2.0.2 it goes through changed game files as well)
+    s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = true, s->contact_shadows = true;
+    s->gtao = 2, s->gtao_range = 1, s->ssgi = 0;
     s->water_ssr = true, s->water_mode = 0, s->water_depth = s->water_caustics = true;
     // (longer distances were never checked before 2.0.2, where they go through changed game files)
     s->draw_dist = g_game_202 ? 150 : 100, s->appear_dist = g_game_202 ? 200 : 100, s->load_dist = 100;
@@ -1398,7 +1400,7 @@ void settings_deck_leave(void) {
         if (b->upscaler == UPSCALE_DLSS) s->upscaler = b->upscaler;  // (else it wasn't replaced: a filter chosen since stays)
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
         s->vsync = b->vsync, s->frame_generation = b->frame_generation;
-        s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode;
+        s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode, s->gtao_range = b->gtao_range;
         g_taken = g_deck_taken;
         if (s->aspect != b->aspect) {  // (Aspect ratio changed meanwhile: that size takes the new shape as well)
             const int aspect = s->aspect;

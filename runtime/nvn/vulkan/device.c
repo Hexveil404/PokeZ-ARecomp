@@ -2492,7 +2492,11 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             extern float vk_taa_render_share(void);
             extern void renderer_set_present_full(bool on);
             float k = vk_taa_render_share();
-            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * 0.5f;  // (the textures' mip bias: log2(render / display) - 1, as AMD advises)
+            // (the textures' mip bias: log2(render / display) - 1, as AMD and NVIDIA advise. DLSS gets half a step less, in the
+            // range NVIDIA gives for fine patterns that flicker: with the whole one, dark patches came and went on far
+            // roofs' tiles while the camera moved)
+            extern bool vk_taa_dlss(void);
+            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * (vk_taa_dlss() ? 0.7071f : 0.5f);
             renderer_set_present_full(k < 1);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;

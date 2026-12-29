@@ -474,14 +474,14 @@ static void row_preset(bool in_game, bool la) {
                           "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
                           "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
                           "resolution Native, Render scale 100%, no upscaling or frame generation, 45 FPS (LCD model: 40, "
-                          "before game version 2.0.2: 30), V-Sync Fast, Anti-aliasing and Texture filtering.\n\n"
+                          "before game version 2.0.2: 30), V-Sync Fast, Anti-aliasing, Texture filtering and Ambient occlusion range.\n\n"
                           "No preset changes Textures, Sharpening, Depth of field, Bloom or Vivid water.",
                           "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
                           "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
                           "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
                           "Resolução de saída Nativa, a Escala de renderização em 100%, "
-                          "sem upscaling nem geração de quadros, 45 FPS (modelo LCD: 40, antes da versão 2.0.2 do jogo: 30), V-Sync Rápido, Anti-aliasing e "
-                          "Filtragem de texturas.\n\n"
+                          "sem upscaling nem geração de quadros, 45 FPS (modelo LCD: 40, antes da versão 2.0.2 do jogo: 30), V-Sync Rápido, Anti-aliasing, "
+                          "Filtragem de texturas e Alcance da oclusão.\n\n"
                           "Nenhuma muda Texturas, Nitidez, Profundidade de campo, Bloom ou Água vívida.");
     if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;
     if (cur == DECK) {

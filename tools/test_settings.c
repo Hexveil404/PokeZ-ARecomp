@@ -116,14 +116,14 @@ int main(int argc, char **argv) {
         // the menu's row going past Steam Deck: what only that preset sets comes back
         g_settings.res_mode = RES_X15, g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 120;
         g_settings.taa = TAA_FSR3, g_settings.antialias = AA_SMAA, g_settings.upscaler = UPSCALE_DLSS, g_settings.shadow_sharp = 3;
-        g_settings.frame_generation = 2, g_settings.water_mode = 2, g_settings.aniso16 = false;
+        g_settings.frame_generation = 2, g_settings.water_mode = 2, g_settings.aniso16 = false, g_settings.gtao_range = 0;
         g_settings.res_auto = true, g_settings.vsync = VSYNC_ON;
         g_settings.res_w = 1152, g_settings.res_h = 720;
         const Settings was = g_settings;
         settings_deck_enter();
         assert(!g_settings.res_w);
         assert(settings_deck_matches() && g_settings.fps_target == 45 && g_settings.upscaler != UPSCALE_DLSS && !g_settings.frame_generation);
-        assert(g_settings.vsync == VSYNC_FAST);
+        assert(g_settings.vsync == VSYNC_FAST && g_settings.gtao_range == 1);  // (the one preset that sets it)
         settings_deck_leave();
         g_settings.shadow_res = was.shadow_res, g_settings.soft_shadows = was.soft_shadows, g_settings.contact_shadows = was.contact_shadows;
         g_settings.gtao = was.gtao, g_settings.ssgi = was.ssgi, g_settings.water_ssr = was.water_ssr, g_settings.water_depth = was.water_depth;

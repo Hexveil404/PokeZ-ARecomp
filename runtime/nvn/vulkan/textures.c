@@ -2186,29 +2186,43 @@ void vk_sampler_settings(double ratio) {
     samp_gen++;
 }
 
-static VkSampler sampler_make(const NvnSamplerDesc *d);
-VkSampler vk_sampler(NvnSamplerDesc *d) {
-    if (d->backend && d->backend_gen == samp_gen) return (VkSampler)d->backend;
+static bool sample_bias_ok(const NvnSamplerDesc *d);
+static VkSampler sampler_make(const NvnSamplerDesc *d, float extra);
+static VkSampler sampler_cached(const NvnSamplerDesc *d, float extra) {  // extra: the mip bias, for those sample_bias_ok lets have one
     typedef struct { NvnSamplerDesc k; float bias; bool high; VkSampler s; } Ent;
     static Ent tab[4096];
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
     NvnSamplerDesc k;
     memset(&k, 0, sizeof k);
     memcpy(&k, d, offsetof(NvnSamplerDesc, backend));  // (the contents: not the cache fields, nor padding)
-    uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)(samp_bias * -2) ^ (uint64_t)samp_high << 4;
+    uint64_t h = 0xcbf29ce484222325ull ^ (uint64_t)(extra * -2) ^ (uint64_t)samp_high << 4;
     for (size_t i = 0; i < offsetof(NvnSamplerDesc, backend); i++) { h ^= ((const uint8_t *)&k)[i]; h *= 0x100000001B3ull; }
     pthread_mutex_lock(&lock);
     VkSampler s = VK_NULL_HANDLE;
     for (uint32_t n = 0, i = (uint32_t)h & 4095; n < 4096 && !s; n++, i = (i + 1) & 4095) {
-        if (!tab[i].s) tab[i] = (Ent){k, samp_bias, samp_high, s = sampler_make(&k)};
-        else if (tab[i].bias == samp_bias && tab[i].high == samp_high && !memcmp(&tab[i].k, &k, offsetof(NvnSamplerDesc, backend)))
+        if (!tab[i].s) tab[i] = (Ent){k, extra, samp_high, s = sampler_make(&k, extra)};
+        else if (tab[i].bias == extra && tab[i].high == samp_high && !memcmp(&tab[i].k, &k, offsetof(NvnSamplerDesc, backend)))
             s = tab[i].s;
     }
-    if (!s) s = sampler_make(&k);  // shortcut: a full table makes uncached samplers (thousands - not seen); grow it then
+    if (!s) s = sampler_make(&k, extra);  // shortcut: a full table makes uncached samplers (thousands - not seen); grow it then
     pthread_mutex_unlock(&lock);
-    d->backend = (void *)s;
-    d->backend_gen = samp_gen;
     return s;
+}
+
+VkSampler vk_sampler(NvnSamplerDesc *d) {
+    if (!d->backend || d->backend_gen != samp_gen) d->backend = (void *)sampler_cached(d, samp_bias), d->backend_gen = samp_gen;
+    return (VkSampler)d->backend;
+}
+
+// The same without the upscaler's mip bias (exec.c drawn_over). Found again by the one with it: samplers are never destroyed,
+// and one stands for its contents and settings (NvnSamplerDesc has no room for a second)
+VkSampler vk_sampler_plain(NvnSamplerDesc *d) {
+    VkSampler s = vk_sampler(d);
+    if (samp_bias == 0 || !sample_bias_ok(d)) return s;
+    static _Thread_local struct { VkSampler from, to; } memo[64];
+    uint32_t i = (uint32_t)(((uint64_t)s * 0x9E3779B97F4A7C15ull) >> 58);
+    if (memo[i].from != s) memo[i].to = sampler_cached(d, 0), memo[i].from = s;
+    return memo[i].to;
 }
 
 // The game's own material textures: mipmapped, linearly filtered, tiled (repeat / mirrored repeat in u or v). Not the
@@ -2226,7 +2240,7 @@ bool vk_sampler_local(const NvnSamplerDesc *d) {
     return d->max_aniso <= 1 && !(samp_high && (d->min_filter == 3 || d->min_filter == 5) && !d->compare_mode);
 }
 
-static VkSampler sampler_make(const NvnSamplerDesc *d) {
+static VkSampler sampler_make(const NvnSamplerDesc *d, float extra) {
     VkSamplerCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
     si.magFilter = d->mag_filter == 1 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
     uint32_t mf = d->min_filter;
@@ -2250,7 +2264,7 @@ static VkSampler sampler_make(const NvnSamplerDesc *d) {
     si.maxLod = d->lod_max > 1000 ? VK_LOD_CLAMP_NONE : d->lod_max;
     if (mf <= 1) si.maxLod = si.minLod + 0.25f;  // not mipmapped: stay on the base level
     if (si.maxLod < si.minLod) si.maxLod = si.minLod;
-    si.mipLodBias = d->lod_bias + (sample_bias_ok(d) ? samp_bias : 0);
+    si.mipLodBias = d->lod_bias + (sample_bias_ok(d) ? extra : 0);
     if (d->max_aniso > 1) { si.anisotropyEnable = VK_TRUE; si.maxAnisotropy = fminf(d->max_aniso, 16); }
     // (setting aniso16: every mipmapped, linearly filtered sampler at 16x - ground and walls stay sharp at grazing
     // angles; the Switch games mostly ask for 1-4x to save bandwidth. Not shadow / depth-compare samplers.)
@@ -2297,7 +2311,7 @@ static VkSampler sampler_make(const NvnSamplerDesc *d) {
         static int n;
         if (n++ < 400) LOG("[smp] min %u mag %u aniso %.0f bias %.2f lod %.1f-%.1f cmp %u red %u wrap %u%u -> extra %.1f\n",
                            d->min_filter, d->mag_filter, d->max_aniso, d->lod_bias, d->lod_min, d->lod_max, d->compare_mode,
-                           d->reduction, d->wrap[0], d->wrap[1], sample_bias_ok(d) ? samp_bias : 0);
+                           d->reduction, d->wrap[0], d->wrap[1], sample_bias_ok(d) ? extra : 0);
     }
     return s;
 }

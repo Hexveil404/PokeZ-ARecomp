@@ -282,6 +282,7 @@ VkFormat vk_view_format(TexBackend *b, VkFormat want);  // want, or the image's 
 void vk_convert_nv12(TexBackend *b, const void *nv12, uint32_t w, uint32_t h, uint32_t stride, uint32_t uv_off);  // exec.c
 VkImageView vk_dummy_color_view(uint32_t w, uint32_t h, uint32_t samples);
 VkSampler vk_sampler(NvnSamplerDesc *d);
+VkSampler vk_sampler_plain(NvnSamplerDesc *d);  // (without the upscaler's mip bias)
 VkSampler vk_default_sampler(bool linear);
 VkSampler vk_sampler_nearest(const NvnSamplerDesc *d);  // (integer formats: unfiltered)
 int vk_view_int_kind(NvnTexture *t, const NvnTextureView *v, bool has_view);  // 0 float, 1 uint, 2 sint

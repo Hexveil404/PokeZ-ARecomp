@@ -2556,7 +2556,7 @@ ShaderInfo *slow_translate(const uint8_t *code, size_t max_size, int stage, cons
 #define maxwell_translate slow_translate  // (the translations below: counted and timed for the slow-frame log)
 #define SLOW_FEEDBACK(info) VkPipelineCreationFeedback fb_ = {0}; VkPipelineCreationFeedbackCreateInfo fbi_ = \
     {.sType = VK_STRUCTURE_TYPE_PIPELINE_CREATION_FEEDBACK_CREATE_INFO, .pNext = (info).pNext, .pPipelineCreationFeedback = &fb_}; \
-    (info).pNext = &fbi_
+    if (g_vk.pipe_feedback) (info).pNext = &fbi_
 #define SLOW_FEEDBACK_HIT() do { if (fb_.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) slow_note_cache_hit(); } while (0)
 
 // A build the driver takes over a second for is logged with its shaders: draws and dispatches are skipped until it

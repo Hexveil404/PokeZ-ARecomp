@@ -15,7 +15,6 @@
 const char *codemods_at(uint64_t pc);  // runtime/codemods.c
 static char g_line[512];   // the first fatal line (FATAL message / "signal 11 accessing 0x10")
 static uint64_t g_pc;      // a crash's host pc (0: a FATAL)
-static uint64_t g_stop;    // where the game's or a mod's code stopped itself (brk, svcBreak), its address there
 bool rt_game_data_bad;
 bool rt_game_huge_alloc;
 bool rt_romfs_foreign;
@@ -39,6 +38,7 @@ void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc) {
     if (!g_pc) g_pc = pc;
 }
 
+static uint64_t g_stop;    // where the game's or a mod's code stopped itself (brk, svcBreak), its address there
 void rt_stopped_at(uint64_t guest_pc) { if (!g_line[0] && !g_stop) g_stop = guest_pc; }  // (before its FATAL)
 
 static bool has(const char *s) { return strstr(g_line, s) != NULL; }

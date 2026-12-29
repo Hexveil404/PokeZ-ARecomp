@@ -1975,7 +1975,17 @@ static void water_apply_pending(void);
 static void gtao_forget(NvnTexture *t);  // (vk_exec_texture_destroyed: the AO and water passes' saved targets)
 static void planar_replay_pending(void);
 static void planar_light_pending(void);
+// A pass that only reads its depth image, stencil too: its draws may sample that image, no copy needed (resolve_feedback).
+// depth_in_place: the draw that comes does. Whatever writes depth or stencil calls depth_written first, for a pass of its own
+static bool pass_reads, depth_in_place;
+static void depth_written(void) {
+    depth_in_place = false;
+    if (in_pass && pass_reads) st.rt_dirty = true;
+}
+
 static void begin_pass(void) {
+    const bool reads = depth_in_place;
+    depth_in_place = false;
     if (in_pass && !st.rt_dirty) return;
     vk_end_pass();
     sun_blur_pending();  // (the sun shadow mask just drawn: soft shadows' noise taken out)
@@ -2012,6 +2022,7 @@ static void begin_pass(void) {
         if (c > 0 && ++passes_in_sub >= c) renderer_submit();
     }
     st.rt_dirty = false;
+    pass_reads = reads;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);  // passes, copies and dispatches see each other's results
     {
@@ -2093,7 +2104,7 @@ static void begin_pass(void) {
             if (nly < layers) layers = nly;
             VkRenderingAttachmentInfo a = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = v,
                                            .imageLayout = VK_IMAGE_LAYOUT_GENERAL, .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD,
-                                           .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+                                           .storeOp = reads ? VK_ATTACHMENT_STORE_OP_NONE : VK_ATTACHMENT_STORE_OP_STORE};
             if (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT) { da = a; has_d = true; pass_depth = b->format; }
             if (b->aspect & VK_IMAGE_ASPECT_STENCIL_BIT) { sa = a; has_s = true; pass_stencil = b->format; }
             // (Dozen: a depth-only target in a combined depth + stencil image - the game's Z24 made D24S8 - is a
@@ -2388,6 +2399,7 @@ static VkPipeline clear_pipeline(int index, int kind, uint32_t mask, bool depth,
 
 static void clear(int index, int kind, const void *color, uint32_t mask, bool depth, float dval, bool stencil, uint32_t sval,
                   uint32_t smask) {
+    if (depth || stencil) depth_written();
     begin_pass();
     VkCommandBuffer cb = vk_cmd();
     vp_sx = pass_sx; vp_sy = pass_sy; vp_ox = 0; vp_oy = 0;
@@ -3144,6 +3156,26 @@ static VkStencilOp stencil_op(uint8_t o) {
     case 8: return VK_STENCIL_OP_DECREMENT_AND_WRAP;
     default: return VK_STENCIL_OP_KEEP;
     }
+}
+// Can the draw change the depth image, its stencil included? (st.ds 5-7: front and back, three operations of 4 bits each)
+static bool draw_writes_depth(void) {
+    if (st.ds[0] && st.ds[1]) return true;
+    if (!st.ds[3] || !((st.stencil_mask[0] | st.stencil_mask[1]) & 0xFF)) return false;
+    const uint32_t ops = st.ds[5] | st.ds[6] << 8 | st.ds[7] << 16;
+    for (int k = 0; k < 6; k++) if (stencil_op((ops >> (k * 4)) & 0xF) != VK_STENCIL_OP_KEEP) return true;
+    return false;
+}
+// Can a draw sample the depth image it is drawn against where it is, without a copy? Vulkan allows it as long as nothing in the
+// pass writes the image, the pass' end neither (storeOp NONE, Vulkan 1.3). Pokémon Z-A has two or three such places a
+// frame, its decals among them. Without their copies: 0.27 ms a frame less on a Steam Deck OLED at 1280x800 (a busy street: 54.8 ->
+// 55.2 fps).
+// LARECOMP_VK_DEPTH_IN_PLACE=0: copied, as for draws that write it.
+// (Dozen: Direct3D 12 wants another view and another state for that)
+static bool depth_can_stay(void) {
+    static int on = -1;
+    if (on < 0) on = g_vkc.api >= VK_API_VERSION_1_3 && !g_vk.dozen && !(ENV("LARECOMP_VK_DEPTH_IN_PLACE") && !atoi(ENV("LARECOMP_VK_DEPTH_IN_PLACE")));
+    const TexBackend *b = st.rt.depth->backend;  // (one layer: of several, one may be cleared before the pass that draws it)
+    return on && b && b->layers == 1 && !draw_writes_depth();
 }
 
 static int rt_kind(uint32_t f) {
@@ -4285,6 +4317,8 @@ static bool stencil_writes(void) {
 
 static void resolve_feedback(Prog *pr) {
     nfeedback = 0;
+    depth_in_place = false;
+    if (st.rt.depth && draw_writes_depth()) depth_written();
     static int off = -1;
     if (off < 0) off = ENV("LARECOMP_NO_FEEDBACK") != NULL;
     if (off) return;
@@ -4305,6 +4339,13 @@ static void resolve_feedback(Prog *pr) {
                 for (int k = 0; k < st.rt.ncolor; k++)
                     if (t == st.rt.color[k] && st.rt.has_cview[k] && (st.rt.cview[k].setmask & 1) && st.rt.cview[k].base_level) mip = true;
                 if (mip) continue;
+            }
+            if (t == st.rt.depth && depth_can_stay()) {
+                if (!pass_reads) st.rt_dirty = true;  // (a pass of its own, behind what was drawn into the image)
+                depth_in_place = true;
+                // (its last copy may be frames old by now: forgotten, or a draw that writes it too would read that one: self_write)
+                for (int k = 0; k < 8; k++) if (snap_tex[k] == t && !snap_ok[k]) snap_tex[k] = NULL;
+                continue;
             }
             bool have = false;
             for (int k = 0; k < nfeedback; k++) have |= feedback_tex[k] == t;

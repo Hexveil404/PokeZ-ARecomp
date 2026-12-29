@@ -15417,12 +15417,10 @@ static bool sspr_run(VkImageView dpre, VkImageView cpre, const TexBackend *tb, f
     mul4(mirror, wpc, t);
     mul4(vp, t, u);
     for (int c = 0; c < 4; c++) u[16 + c] = wpc[c * 4 + 1], u[20 + c] = wpc[c * 4 + 3];
-    // (a point a metre higher: further down the image's rows or up? - the image can be upside down: the hash's order
-    // follows)
-    float cen[4], up[4];
-    for (int r = 0; r < 4; r++) cen[r] = wpc[8 + r] * 0.5f + wpc[12 + r];
-    for (int r = 0; r < 4; r++) up[r] = vp[r] * cen[0] / cen[3] + vp[4 + r] * (cen[1] / cen[3] + 1) + vp[8 + r] * cen[2] / cen[3] + vp[12 + r];
-    bool flip = up[1] / up[3] * wpc[22] > 0;
+    // (which way the picture's rows go for a point that is higher in the world: at the middle of the picture, in front of the
+    // camera (w > 0 there), that is the sign of the world's y in the clip y. The image can be upside down: the hash's order
+    // follows. Not from a point above that one: near the camera and looking down, it lies behind it)
+    bool flip = vp[5] * (wpc[11] * 0.5f + wpc[15]) * wpc[22] > 0;
     u[24] = wpc[22], u[25] = pl.y, u[26] = flip ? (float)(sh - 1) : -1, u[27] = 0;
     u[28] = (float)sw, u[29] = (float)sh, u[30] = u[31] = 0;  // (the picture's part of the depth)
     VkCommandBuffer cb = vk_cmd();

@@ -13075,8 +13075,26 @@ static Prog *flat_twin(Prog *pr) {
     return atomic_load(&t->state) == 1 ? t : NULL;
 }
 
+// The mask has a quarter of the scene's pixels, and with upscaling the scene is drawn small itself: seen from the side, a
+// pixel far away on the ground covers more of it than the shadow of a wire is wide. The taps stayed within the wire's
+// width, and the line broke up into spots that crawled along it with every step. So the circle also covers what the pixel
+// does (soft_px_: its two sides on the surface, in the shadow map), the two added up as an ellipse.
+static const char soft_px_glsl[] =
+    "vec4 soft_m(int i) { return vec4(as_f(cb5[i][0]), as_f(cb5[i][1]), as_f(cb5[i][2]), as_f(cb5[i][3])); }\n"  // (clip -> world)
+    "mat2 soft_px_(vec3 n, vec3 ax, vec3 ay, float widest) {\n"
+    "  vec4 z = soft_m(14), p = soft_at.x * soft_m(12) + soft_at.y * soft_m(13) + texelFetch(t0, ivec2(gl_FragCoord.xy), 0).r * z + soft_m(15);\n"
+    "  p.xyz /= p.w;\n"
+    "  vec4 h = soft_px.x * soft_m(12), k = soft_px.y * soft_m(13);\n"
+    "  vec3 zp = z.xyz - p.xyz * z.w, hp = h.xyz - p.xyz * h.w, kp = k.xyz - p.xyz * k.w;\n"
+    "  float a = dot(n, zp), g = 0.06f * length(n) * length(zp);\n"  // (seen at 3.4 degrees or less: as if at that)
+    "  a = a < 0.0f ? min(a, -g) : max(a, g);\n"
+    "  hp = (hp - dot(n, hp) / a * zp) / p.w, kp = (kp - dot(n, kp) / a * zp) / p.w;\n"
+    "  mat2 m = mat2(dot(ax, hp), -dot(ay, hp), dot(ax, kp), -dot(ay, kp)) * 0.5f;\n"
+    "  return m * min(1.0f, widest / max(length(m[0]) + length(m[1]), 1e-9f));\n"
+    "}\n";
 static const char soft_glsl[] =
     "vec4 soft_rot; vec2 soft_c, soft_slope; vec3 soft_n;\n"  // (the turned and scaled circle; its centre; the surface's slope, depth per uv)
+    "vec4 soft_at; vec2 soft_px;\n"  // (the pixel's clip position; how far x and y go to the next one)
     "vec2 soft_p(int i) { return vec2(as_f(cb1[(i * 2 + 1) >> 2][(i * 2 + 1) & 3]), as_f(cb1[(i * 2 + 2) >> 2][(i * 2 + 2) & 3])); }\n"
     // a tap's depth as if the surface were flat towards the sun (nothing drawn there: stays 0, lit)
     "uint soft_d(uint t, vec2 uv) { float d = as_f(t); return d > 0.0f ? as_u(max(d - dot(uv - soft_c, soft_slope), 1e-6f)) : t; }\n"
@@ -13104,7 +13122,12 @@ static const char soft_glsl[] =
     "    if (up > 0.05f + 0.5f * length(o) / um) { sum += up; hits += 1.0f; }\n"
     "  }\n"
     "  float r = hits > 0.0f ? clamp(sum / hits * k.x * um, least, widest) : least;\n"
-    "  soft_rot = t * r / max(rad.xyxy, vec2(1e-9f).xyxy).xxyy;\n"
+    // (the sun almost along the surface: soft_slope ends at 3, and a wide circle would find the surface itself)
+    "  float low = max(abs(q.x), abs(q.y)) / max(abs(q.z), 1e-6f);\n"
+    "  mat2 f = SOFT_PX(n, ax, ay, min(k.y * um, 0.015f)) * k.w * clamp(4.0f - low, 0.0f, 1.0f);\n"
+    "  vec3 s = vec3(r * r + f[0].x * f[0].x + f[1].x * f[1].x, f[0].x * f[0].y + f[1].x * f[1].y, r * r + f[0].y * f[0].y + f[1].y * f[1].y);\n"
+    "  float su = sqrt(s.x), sv = s.y / su;\n"
+    "  soft_rot = vec4(su * t.xy, sv * t.xy + sqrt(max(s.z - sv * sv, 0.0f)) * t.zw) / max(rad.xxyy, vec4(1e-9f));\n"
     "}\n";
 
 static bool sun_patch(char **src) {
@@ -13195,10 +13218,15 @@ static Prog *sun_twin(Prog *pr) {
         LOG("[soft] sun shadow mask fs %016llx: %s\n", (unsigned long long)g_cur_fs_hash, ok ? "soft shadows" : "not the filter it expects, no soft shadows with it");
         sun_known = ok ? 1 : sun_known ? sun_known : -1;
         if (!ok) { free(m); pr->twin_none = true; return NULL; }
-        char decl[80];
+        char decl[120];
         int tm = atoi(strstr(strstr(m, "soft_("), "{ vec4 t = texture(t") + 20);  // (the cascades: the first read after soft_)
-        snprintf(decl, sizeof decl, "\n#define SOFT_ROW %d\n#define SOFT_MAP t%d\n", 1 + pr->fi->ntex, tm);
+        // (the camera and the depth, as in flat_patch: the ground a pixel covers)
+        const bool px = strstr(m, "uniform sampler2D t0;") && strstr(m, "in vec4 v0;") && strstr(m, "uvec4 cb5[32]") && strstr(m, "{ vec4 t = texture(t0,") &&
+                        strstr(m, "cb5[12][3]") && strstr(m, "cb5[15][3]") && strstr(m, "\nvoid main() {\n");
+        snprintf(decl, sizeof decl, "\n#define SOFT_ROW %d\n#define SOFT_MAP t%d\n#define SOFT_PX(n, x, y, w) %s\n", 1 + pr->fi->ntex, tm, px ? "soft_px_(n, x, y, w)" : "mat2(0.0f)");
+        if (px) m = splice(m, strstr(m, "\nvoid main() {\n") + 15, 0, "  soft_at = v0 / v0.w; soft_px = vec2(dFdx(soft_at.x), dFdy(soft_at.y));\n");
         m = splice(m, strstr(m, "\nvoid main"), 0, soft_glsl);
+        if (px) m = splice(m, strstr(m, "void soft_("), 0, soft_px_glsl);
         m = splice(m, strstr(m, "vec4 soft_rot;"), 0, decl);
         t = twin_make(pr, TWIN_SUN, m);
     }
@@ -13206,7 +13234,7 @@ static Prog *sun_twin(Prog *pr) {
 }
 
 // F1 > Soft shadows. LARECOMP_SOFT=<0/1> overrides it, _SUN (metres of blur a metre behind the edge: 0.02; the real sun's
-// is 0.005), _MAX (the widest, metres: 0.8), _BLUR=0 (the noise left in)
+// is 0.005), _MAX (the widest, metres: 0.8), _BLUR=0 (the noise left in), _PIXEL (how much of the ground a pixel covers its taps do: 1; 0: none)
 static struct { NvnTexture *mask, *of; VkImageView depth; float fx, fy; } soft;  // (of: the depth's texture)
 static bool soft_on(void) {
     static int env = -2;  // (read once: asked on every draw)
@@ -13225,6 +13253,7 @@ static Prog *sun_draw(Prog *pr) {
     soft_row[0] = gtao_env("LARECOMP_SOFT_SUN", 0.02f), soft_row[1] = gtao_env("LARECOMP_SOFT_MAX", 0.8f);
     float rays;
     ray_budget(1, 1, &rays, &soft_row[2]);
+    soft_row[3] = gtao_env("LARECOMP_SOFT_PIXEL", game_is_202());  // (never tried on the older versions)
     return t;
 }
 // (drawn: its noise is taken out when the pass ends)

@@ -688,9 +688,7 @@ static void dlss_note(bool aa) {
                  what, code);
         problem_note(text);
         return;
-    } else if (!vk_dlaa_wanted())
-        say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
-    else if (why == DLAA_WHY_MODEL)
+    } else if (!vk_dlaa_wanted() || why == DLAA_WHY_MODEL)  // (not there at the start)
         say = TR("nvngx_dlss.dll is there now. Restart the game to use it.",
                  "O nvngx_dlss.dll já está lá. Reinicie o jogo para usá-lo.");
     else if (old)
@@ -733,8 +731,9 @@ static void dlssg_note(bool chosen) {
                  what, code);
         problem_note(text);
         return;
-    } else if (!vk_dlssg_wanted())
-        say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
+    } else if (!vk_dlssg_wanted())  // (not there at the start)
+        say = TR("nvngx_dlssg.dll is there now. Restart the game to use it.",
+                 "O nvngx_dlssg.dll já está lá. Reinicie o jogo para usá-lo.");
     else if (old)
         say = TR("NVIDIA's driver is too old. Update it.", "O driver da NVIDIA é antigo demais. Atualize-o.");
     else {
@@ -845,9 +844,7 @@ static void dlss_note(bool aa) {
                                            "Ele precisa de uma placa NVIDIA RTX e do driver da própria NVIDIA."));
     else if (!so_there(false))
         so_missing(say, sizeof say, DLSS_SO);
-    else if (!vk_dlaa_wanted())
-        snprintf(say, sizeof say, "%s", TR("It needs a game restart.", "Precisa reiniciar o jogo."));
-    else if (why == DLAA_WHY_MODEL)
+    else if (!vk_dlaa_wanted() || why == DLAA_WHY_MODEL)  // (not there at the start)
         snprintf(say, sizeof say, "%s", TR("NVIDIA's file is there now. Restart the game to use it.",
                                            "O arquivo da NVIDIA já está lá. Reinicie o jogo para usá-lo."));
     else if (old)
@@ -876,8 +873,9 @@ static void dlssg_note(bool chosen) {
                                            "Ele precisa de uma placa NVIDIA RTX 40 ou mais nova e do driver da própria NVIDIA."));
     else if (!so_there(true))
         so_missing(say, sizeof say, DLSSG_SO);
-    else if (!vk_dlssg_wanted())
-        snprintf(say, sizeof say, "%s", TR("It needs a game restart.", "Precisa reiniciar o jogo."));
+    else if (!vk_dlssg_wanted())  // (not there at the start)
+        snprintf(say, sizeof say, "%s", TR("NVIDIA's file is there now. Restart the game to use it.",
+                                           "O arquivo da NVIDIA já está lá. Reinicie o jogo para usá-lo."));
     else if (old)
         snprintf(say, sizeof say, "%s", TR("NVIDIA's driver is too old. Update it.", "O driver da NVIDIA é antigo demais. Atualize-o."));
     else

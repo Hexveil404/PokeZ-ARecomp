@@ -913,7 +913,9 @@ static void create_device(void) {
     uint32_t rfx_rev = 0;
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
+    const uint32_t ngx_at = n_ext;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    const uint32_t ngx_n = n_ext - ngx_at;
     free(ep);
 
     // features the backend relies on (all present on current desktop drivers)
@@ -1220,6 +1222,16 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     if (ab_on) ab_feat.pNext = (void *)di.pNext, di.pNext = &ab_feat;
     VkResult created = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
+    if (created == VK_SUCCESS && ngx_n && ENV("LARECOMP_TEST_NGX_DEVICE_FAIL"))  // (tests the next lines)
+        vkDestroyDevice(g_vk.dev, NULL), g_vk.dev = VK_NULL_HANDLE, created = VK_ERROR_EXTENSION_NOT_PRESENT;
+    if (created != VK_SUCCESS && ngx_n) {
+        // (NGX's extensions are asked for whenever NVIDIA's files are there, also with DLSS off: the game starts without it then)
+        LOG("[vk] no device with DLSS's extensions (%d): again without them\n", created);
+        memmove(ext + ngx_at, ext + ngx_at + ngx_n, (n_ext - ngx_at - ngx_n) * sizeof *ext);
+        di.enabledExtensionCount = n_ext -= ngx_n;
+        vk_dlaa_no_device();
+        created = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
+    }
 #ifdef _WIN32
     if (created == VK_SUCCESS && g_vk.dozen && ENV("LARECOMP_TEST_DX12_DEVICE_FAIL"))  // (tests the fallback below)
         vkDestroyDevice(g_vk.dev, NULL), g_vk.dev = VK_NULL_HANDLE, created = VK_ERROR_DEVICE_LOST;

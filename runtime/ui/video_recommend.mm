@@ -97,7 +97,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
         row(TR("Output resolution", "Resolução de saída"), out_text(best), out_text(mine));
         row(TR("Render scale", "Escala de renderização"), scale_text(best) + (keeps ? dynamic : ""), scale_text(mine) + dynamic);
         row(TR("Frame limit", "Limite de quadros"), video_fps_text(r->fps), video_fps_text(now.fps));
-        const char *const tf[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
+        const char *const tf[] = {"Original", TR("High", "Alta")};
         row(TR("Texture filtering", "Filtragem de texturas"), tf[r->aniso16], tf[g_settings.aniso16]);
         ImGui::EndTable();
     }

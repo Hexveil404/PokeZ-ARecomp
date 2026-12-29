@@ -1027,13 +1027,17 @@ NVN(nvnQueueAcquireTexture) {
 // other pacing. The game's clock sees longer frames, as on a slow PC, and never steps more than 1/30 s at once (framepace.c
 // rate_step), so at 5 fps it runs at a sixth of its speed. What judges the PC by its frames asks background_fps first. The
 // wait ends as soon as the focus is back.
+// Not chosen in F1: 30 on 2.0.2, the version this was tried with, and none on older ones.
 // LARECOMP_BACKGROUND_TEST=<s>: counts as in the background for <s> seconds, then not for as long, and so on
 int background_fps(void) {
-    if (!g_settings.background_fps || g_game_is_la) return 0;
+    extern bool g_za_any_rate;
+    const int fps = g_settings.background_fps >= 0 ? g_settings.background_fps : g_za_any_rate ? 30 : 0;
+    if (!fps || g_game_is_la) return 0;
     static int test = -1;
-    if (test < 0) test = ENV("LARECOMP_BACKGROUND_TEST") ? atoi(ENV("LARECOMP_BACKGROUND_TEST")) : 0;
+    static bool hidden;  // (a test's window or a replay: often without the focus, and doesn't count as in the background)
+    if (test < 0) hidden = ENV("LARECOMP_HIDDEN") || ENV("LARECOMP_REPLAY"), test = ENV("LARECOMP_BACKGROUND_TEST") ? atoi(ENV("LARECOMP_BACKGROUND_TEST")) : 0;
     extern bool ui_window_focused(void);
-    return (test > 0 ? plat_now_ns() / 1000000000ull / (uint64_t)test % 2 : !ui_window_focused()) ? g_settings.background_fps : 0;
+    return (test > 0 ? plat_now_ns() / 1000000000ull / (uint64_t)test % 2 : !hidden && !ui_window_focused()) ? fps : 0;
 }
 static void background_wait(void) {
     static _Atomic uint64_t last;

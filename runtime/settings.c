@@ -72,6 +72,7 @@ Settings g_settings = {
     .show_fps = false,
     .mystery_gift = false,  // (F1 > Online > Mystery Gift: on, the game sees a connection and the gift list is fetched)
     .fps60_lock = true,  // ("Drop to 30 fps when needed" off unless the player turns it on)
+    .background_fps = -1,
     .smooth_anim = true,  // (Pokémon Z-A 2.0.2: distant characters animate every frame)
     .draw_dist = 100,  // (the game's own draw distances: #190's option off)
     .appear_dist = 100, .load_dist = 100,
@@ -341,7 +342,7 @@ void settings_load(void) {
         else if (!strcmp(key, "fps60")) g_settings.fps60 = atoi(val) != 0;
         else if (!strcmp(key, "fps60_lock")) g_settings.fps60_lock = atoi(val) != 0;
         else if (!strcmp(key, "fps_target")) { int n = atoi(val); g_settings.fps_target = n <= 0 ? 0 : n < 30 ? 30 : n > 1000 ? 1000 : n; }
-        else if (!strcmp(key, "background_fps")) { int n = atoi(val); g_settings.background_fps = n <= 0 ? 0 : n < 30 ? 5 : 30; }
+        else if (!strcmp(key, "background_fps")) { int n = atoi(val); g_settings.background_fps = n < 0 ? -1 : !n ? 0 : n < 30 ? 5 : 30; }
         else if (!strcmp(key, "frame_dt")) g_settings.frame_dt = atoi(val) != 0;
         else if (!strcmp(key, "smooth_anim")) g_settings.smooth_anim = atoi(val) != 0;
         else if (!strcmp(key, "first_step")) g_settings.first_step = atoi(val) != 0;

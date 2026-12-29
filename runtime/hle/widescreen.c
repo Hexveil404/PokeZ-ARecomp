@@ -272,6 +272,8 @@ void widescreen_frame_end(uint64_t frame) {
     distances_frame();
     extern void first_step_frame(void);  // runtime/hle/firststep.c
     first_step_frame();
+    extern void deadends_frame(void);  // runtime/hle/deadends.c
+    deadends_frame();
     extern void detail_frame(void);  // runtime/hle/detail.c
     detail_frame();
     extern void cutscene_scale_frame(void);  // runtime/hle/cutscene_scale.c

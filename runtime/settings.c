@@ -799,6 +799,7 @@ void settings_load(void) {
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
     char line[1200];
+    bool opmode_key = false;  // (operation_mode_reset)
     // (the `render` line counts only beside the `resolution` it was written with: one changed by hand, by a script or by an
     // older version wins)
     char word[16] = "", with[16] = "", size[32] = "", scale[16] = "";
@@ -893,6 +894,7 @@ void settings_load(void) {
         else if (!strcmp(key, "bloom")) g_settings.bloom = atoi(val) != 0;
         else if (!strcmp(key, "field_of_view")) g_settings.fov = atoi(val);
         else if (!strcmp(key, "operation_mode")) g_settings.opmode = !strcmp(val, "handheld") ? 2 : !strcmp(val, "docked") ? 1 : 0;
+        else if (!strcmp(key, "operation_mode_reset")) opmode_key = true;
         else if (!strcmp(key, "dynamic_res")) game_drs = !strcmp(val, "game");
         else if (!strcmp(key, "tex_hd")) g_settings.tex_hd = atoi(val) != 0;
         else if (!strcmp(key, "tex_hd_cache_mb")) { int v = atoi(val); g_settings.tex_hd_cache_mb = v < 0 ? 0 : v > 8192 ? 8192 : v; }
@@ -1043,6 +1045,9 @@ void settings_load(void) {
     // version isn't known yet: settings_hud_game)
     g_settings.hud_zero_old = !hud_key && g_settings.hud_width == 0;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
+    // Handheld chosen in F1 (v0.1.8 to v0.1.33, no row for it since) goes back to auto, docked: once, so that one written into
+    // the file later stays
+    if (!opmode_key && g_settings.opmode == 2) g_settings.opmode = 0;
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     // (a file from before the recommendation: offered once, not imposed. One that says nothing about the picture - a
     // launcher's or a script's with only fullscreen = 0, say - is a first start like no file at all, in a window then)
@@ -1162,6 +1167,7 @@ void settings_save(void) {
             fprintf(f, "%s = %s\n", names[i], g_settings.gpu_compat[i] == GPU_ON ? "on" : g_settings.gpu_compat[i] == GPU_OFF ? "off" : "auto");
     }
     fprintf(f, "operation_mode = %s\n", g_settings.opmode == 2 ? "handheld" : g_settings.opmode == 1 ? "docked" : "auto");
+    fprintf(f, "operation_mode_reset = 1\n");  // (settings_load: an older version's handheld was looked at)
     if (g_old.pending && !old_untouched()) g_old.pending = false;  // (changed: what is on the screen counts)
     if (g_old.pending && g_old.game_drs) fprintf(f, "dynamic_res = game\n");
     fprintf(f, "tex_hd = %d\n", g_settings.tex_hd);

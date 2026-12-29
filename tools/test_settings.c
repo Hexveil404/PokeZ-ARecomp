@@ -15,6 +15,11 @@ static const VideoPc k_deck = {.game = 1,  // (2.0.2: the longer distances)
                                .w = 1280, .h = 800, .hz = 90};
 
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "resave")) {  // read and written again as it is
+        settings_load();
+        settings_save();
+        return 0;
+    }
     if (argc == 2 && !strcmp(argv[1], "upscaler-auto")) {  // "upscaler = auto" / no upscaler line: the GPU's default
         settings_load();
         assert(g_settings.upscaler_auto);

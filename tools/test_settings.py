@@ -90,6 +90,16 @@ with tempfile.TemporaryDirectory() as directory:
         subprocess.run([str(exe), mode], env=env, check=True, capture_output=True)
         assert f'resolution = {saved}\n' in ini.read_text(), (lines, ini.read_text())
         count += 1
+    # Handheld from an older version goes back to auto once; written in later it stays
+    for lines, value in [('operation_mode = handheld', 'auto'), ('operation_mode = docked', 'docked'), ('operation_mode = auto', 'auto'),
+                         ('operation_mode = handheld\noperation_mode_reset = 1', 'handheld'),
+                         ('operation_mode_reset = 1\noperation_mode = handheld', 'handheld')]:
+        ini = directory / 'test.ini'
+        ini.write_text(lines + '\n')
+        for _ in range(2):  # (what was saved is read again)
+            subprocess.run([str(exe), 'resave'], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+            assert f'operation_mode = {value}\n' in ini.read_text(), (lines, ini.read_text())
+        count += 1
     # the recommended video settings: a file without a word about the picture is a first start (auto), one with it is asked
     # (none); the note in the game stays shown
     for lines, rec, saved in [([], 0, 'auto'), (['fullscreen = 0'], 0, 'auto'), (['fullscreen = 1'], 0, 'auto'),

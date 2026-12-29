@@ -304,7 +304,12 @@ static int cmp_double(const void *a, const void *b) {
 }
 
 // game_ms: the game's GPU time of the last frame (< 0: unknown); win_ms: the window step's (< 0: unknown / not counted)
+int background_fps(void) __attribute__((weak));  // (objects.c: the limit without the window's focus, 0: none now; not in the tests)
 static void dyn_update(double now, double game_ms, double win_ms, double lines) {
+    if (background_fps && background_fps()) {  // (few frames on purpose, and a GPU that clocks down for them: nothing to go by)
+        g_dyn_n = g_dyn_gpu_n = 0, g_dyn_gpu_sum = g_dyn_win_sum = 0, g_last_t = 0;
+        return;
+    }
     static int no_gpu = -1;
     if (no_gpu < 0) no_gpu = getenv("LARECOMP_DYN_NO_GPU") && atoi(getenv("LARECOMP_DYN_NO_GPU"));
     if (no_gpu) game_ms = -1;

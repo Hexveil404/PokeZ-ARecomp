@@ -29,7 +29,7 @@ with tempfile.TemporaryDirectory() as directory:
                    ['-std=gnu11', '-O1', '-Iruntime', '-I' + directory, 'tools/test_frame_step.c', '-lm', '-o', str(exe)], cwd=ROOT, check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
     failed = 0
-    cases = [(n, False) for n in range(1, 24)] + [(n, True) for n in range(9, 23)]
+    cases = [(n, False) for n in range(1, 25)] + [(n, True) for n in range(9, 23)]
     for case, reflex in cases:
         r = subprocess.run([str(exe), str(case)], capture_output=True, text=True, timeout=120,
                            env=env | ({'TEST_REFLEX': '1'} if reflex else {}))

@@ -66,6 +66,7 @@ static bool level_check(uint64_t now, uint64_t *changed_at, char *name, size_t n
     return !g_game_is_la || game_in_play() != 0;  // (another game: no level to tell loads by - every slow frame is logged)
 }
 
+int background_fps(void);  // (objects.c: the limit without the window's focus, 0: none now)
 void slow_frame_present(uint64_t now, uint64_t gcpu) {
     static int64_t limit = -1;  // ns (0: off)
     if (limit < 0) {
@@ -80,6 +81,8 @@ void slow_frame_present(uint64_t now, uint64_t gcpu) {
     snap(&cur, gcpu);
     uint64_t gap = last ? now - last : 0;
     last = now;
+    static bool back;
+    if (back || background_fps()) gap = 0, back = background_fps() != 0;  // (slow on purpose, the first frame after it too)
     frames++;
     if (!(frames & 15)) level_check(now, &changed_at, NULL, 0);  // (sampled: a level change starts a load window)
     if (win_start && now - win_start >= WINDOW_NS) {

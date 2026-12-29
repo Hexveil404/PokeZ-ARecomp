@@ -67,6 +67,7 @@ uint32_t rt_frame_steps(uint32_t interval) {
 bool g_za_any_rate;      // (this game code runs at any rate: runtime/ui/menu.mm leaves out the options of the older pacing)
 bool g_za_frame_hook;    // (the game is Pokémon Z-A: exec.c leaves its GPU timing counters alone)
 bool g_fps60_fell_back;  // (60 fps chosen, but this session went back to 30: runtime/ui/menu.mm says so)
+int background_fps(void);  // (nvn/objects.c: the limit without the window's focus, 0: none now)
 static bool fps60_holds(void) {
     extern uint64_t renderer_present_count(void);
     extern void menu_notice(const char *text, int seconds);
@@ -79,6 +80,7 @@ static bool fps60_holds(void) {
     }
     if (!g_settings.fps60 || g_fps60_fell_back) return false;
     if (g_settings.fps60_lock) return true;
+    if (background_fps()) { t0 = 0, slow = 0; return true; }  // (few frames on purpose, the second it ends in too)
     uint64_t now = plat_now_ns(), pc = renderer_present_count();
     if (!t0) { t0 = now, p0 = pc; return true; }
     if (now - t0 < 1000000000ull) return true;
@@ -380,6 +382,10 @@ static uint64_t rate_step(uint64_t dt, uint64_t period, bool restart) {
     if (restart) {
         for (int i = 0; i < N; i++) last[i] = period;
         avg = all = mid = p, rest = 1, owed = more = 0, late = good = 0, below = p < 2e6;  // (uncapped: nothing to be late for)
+    }
+    if (dt > 100000000ull && background_fps()) {  // (5 fps in the background: the longest step, whatever the cap - at a sixth of the speed)
+        owed = p;
+        return (uint64_t)most;
     }
     if (dt <= 100000000ull) {  // (longer: a load, a shader build - the world skips it)
         last[at++ % N] = dt;

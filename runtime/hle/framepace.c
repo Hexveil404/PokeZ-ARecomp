@@ -353,7 +353,7 @@ uint64_t rt_za_action_clock(uint64_t ns) {
     g_rate.ticks = (uint32_t)n;
     g_rate.part = (ns + 8) % (uint64_t)tick > 16;  // (not whole ticks: a count of them can run a fraction ahead)
     float fps = rate_fps(ns), s = 30.f / fps;
-    g_rate.fps_i = (uint32_t)(fps + .5f);
+    g_rate.fps_i = (uint32_t)(fminf(fps, 750) + .5f);  // (750: a menu's wait of a third of a second counts its updates in a byte; from 766 a second on it never ended)
     g_rate.f[0] = fps, g_rate.f[1] = s, g_rate.f[2] = fps / 30.f, g_rate.f[3] = (float)((double)ns / 1e9);
     g_rate.f[4] = .35f * s, g_rate.f[5] = .18f * s, g_rate.f[6] = .00025f * (s * s), g_rate.f[7] = fps > 60.01f ? 60.f / fps : 1.f;
     // (33.37 ms, frame generation on a 59.94 Hz display: rounded up as the game does, that would be its 20 fps class)

@@ -11721,6 +11721,25 @@ static void debug_draw(Prog *pr, CmdRec *r, bool indexed) {
 // another mesh's, so the draw reads on into the next allocation - matrices, material floats - and its triangles
 // stretch across the screen as sheets and beams). Checked on the parameters as the CPU sees them (the culling
 // compute writes only the instance count) and skipped; LARECOMP_IB_GUARD=0 draws them.
+// The largest index but the restart index (which counts as 0), 16 bytes at a time: every index of these draws is read each
+// frame (Z-A's city: 224,000, a trainer battle: 369,000), and one at a time that was 3.5 and 5.5 % of the render thread.
+#define MAX_INDEX(bits) \
+    static uint32_t max_index##bits(const uint##bits##_t *p, uint64_t n, uint##bits##_t restart) { \
+        typedef uint##bits##_t Vec __attribute__((vector_size(16))); \
+        Vec most = {0}, skip = most + restart; \
+        uint64_t i = 0, k = sizeof(Vec) / sizeof *p; \
+        for (; i + k <= n; i += k) { \
+            Vec v; \
+            memcpy(&v, p + i, sizeof v); \
+            most = __builtin_elementwise_max(most, v & (Vec)(v != skip)); \
+        } \
+        uint32_t mx = __builtin_reduce_max(most); \
+        for (; i < n; i++) if (p[i] != restart && p[i] > mx) mx = p[i]; \
+        return mx; \
+    }
+MAX_INDEX(8)
+MAX_INDEX(16)
+MAX_INDEX(32)
 static bool ib_overrun(CmdRec *r, const uint32_t *p, uint64_t pa) {
     static int on = -1;
     if (on < 0) on = !ENV("LARECOMP_IB_GUARD") || atoi(ENV("LARECOMP_IB_GUARD")) != 0;
@@ -11730,7 +11749,7 @@ static bool ib_overrun(CmdRec *r, const uint32_t *p, uint64_t pa) {
     uint32_t itype = (uint32_t)r->x[1], isz = itype == 0 ? 1 : itype == 1 ? 2 : 4;
     uint64_t count = p[0], first = p[2], ib = r->x[2];
     if (!count || count > (1u << 22) || !ib || ib < GUEST_LO) return false;
-    uint32_t restart = st.prim_restart ? st.restart_index : 0xFFFFFFFFu, mx = 0;
+    uint32_t restart = st.prim_restart ? st.restart_index : 0xFFFFFFFFu;
     // (the first index is the block's, and a block holding other data gave one far past the guest memory window: this
     // scan read unmapped memory and the render thread crashed - #122, Iris Xe, 0x78a841c5a4 against a window ending
     // at 0x7740000000. The GPU can't read there either: skipped. Not when it is the game's memory all the same - an index
@@ -11746,10 +11765,9 @@ static bool ib_overrun(CmdRec *r, const uint32_t *p, uint64_t pa) {
         return true;
     }
     const uint8_t *ip = (const uint8_t *)(uintptr_t)(ib + first * isz);
-    for (uint64_t i = 0; i < count; i++) {
-        uint32_t v = isz == 1 ? ip[i] : isz == 2 ? ((const uint16_t *)ip)[i] : ((const uint32_t *)ip)[i];
-        if (v != (restart & (isz == 1 ? 0xFFu : isz == 2 ? 0xFFFFu : 0xFFFFFFFFu)) && v > mx) mx = v;
-    }
+    uint32_t mx = isz == 1 ? max_index8(ip, count, (uint8_t)restart)
+                : isz == 2 ? max_index16((const uint16_t *)ip, count, (uint16_t)restart)
+                           : max_index32((const uint32_t *)ip, count, restart);
     int64_t last = (int64_t)mx + (int32_t)p[3];
     uint64_t stride = st.stream[s][0];
     if (last < 0 || (uint64_t)last * stride + off + 4 <= st.vbuf[s].size) return false;

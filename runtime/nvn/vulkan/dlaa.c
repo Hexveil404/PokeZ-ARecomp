@@ -37,8 +37,10 @@ typedef int NgxResult;  // NVSDK_NGX_Result: 1 success, 0xBAD00000 | n failures
 #define NGX_OK(r) (((unsigned)(r) & 0xFFF00000u) != 0xBAD00000u)
 #define NGX_VERSION_API 0x15
 #ifdef _WIN32
+#define DLSS_THERE (!dll_check("nvngx_dlss.dll"))
 #define DLSSG_THERE (!dll_check("nvngx_dlssg.dll"))
 #else
+#define DLSS_THERE vk_dlaa_file_there(DLSS_SO)
 #define DLSSG_THERE vk_dlaa_file_there(DLSSG_SO)
 #endif
 #define NGX_APP 231313132ull  // (the application id NVIDIA's DLSS samples use for builds without an NVIDIA-issued id)
@@ -196,11 +198,14 @@ static bool p_getu(const NgxParam *p, const char *n, unsigned *v) { return NGX_O
 static bool p_getf(const NgxParam *p, const char *n, float *v) { return NGX_OK(((GetF)p->vt->slot[G_F])(p, n, v)); }
 static bool p_getp(const NgxParam *p, const char *n, void **v) { return NGX_OK(((GetP)p->vt->slot[G_P])(p, n, v)); }
 
+static bool dlaa_chosen(void) { return g_settings.taa == TAA_DLAA || g_settings.upscaler == UPSCALE_DLSS; }
+// NGX is brought up at the start whenever NVIDIA's file is there, chosen or not: F1 can then turn DLSS on while playing
+// (it asked for a restart before)
 bool vk_dlaa_wanted(void) {
     static int wanted = -1;
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLAA");
-        wanted = e && *e ? atoi(e) != 0 : g_settings.taa == TAA_DLAA || g_settings.upscaler == UPSCALE_DLSS;
+        wanted = e && *e ? atoi(e) != 0 : dlaa_chosen() || DLSS_THERE;
     }
     return wanted;
 }
@@ -269,8 +274,7 @@ bool vk_dlssg_wanted(void) {
     static int wanted = -1;
     if (wanted < 0) {
         const char *e = getenv("LARECOMP_DLSSG");
-        wanted = !(e && !atoi(e)) && g_settings.frame_generation >= 2 && g_settings.fg_engine != FG_ENGINE_BUILTIN && DLSSG_THERE;
-        // (frame generation off: NGX and DLSS-G's device extensions stay out of the start; turning it on asks for a restart)
+        wanted = !(e && !atoi(e)) && DLSSG_THERE;  // (as DLSS above: also with frame generation off, or the built-in engine)
     }
     return wanted;
 }
@@ -394,6 +398,10 @@ void vk_dlaa_device_exts(VkInstance inst, VkPhysicalDevice phys, const VkExtensi
                          uint32_t *n, uint32_t max) {
     unsigned ni = 0, nd = 0;
     const char **ie = NULL, **de = NULL;
+    VkPhysicalDeviceProperties pp;
+    vkGetPhysicalDeviceProperties(phys, &pp);
+    // (a laptop's other GPU, or DirectX 12: NGX doesn't start on them, vk_dlaa_init)
+    if (pp.vendorID != 0x10de || !strncmp(pp.deviceName, "Microsoft Direct3D12", 20)) return;
     if (!ngx_wanted() || !core_load() || !NGX_OK(N.req_ext(&ni, &ie, &nd, &de))) return;
     static VkExtensionProperties kept[16];
     unsigned nk = dlssg_exts(inst, phys, kept);
@@ -443,12 +451,12 @@ void vk_dlaa_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev) {
     vkGetPhysicalDeviceProperties(phys, &pp);
     if (!strncmp(pp.deviceName, "Microsoft Direct3D12", 20)) {
         N.why = DLAA_WHY_DX12;
-        if (vk_dlaa_wanted()) LOG("[dlaa] Graphics API DirectX 12 (%s): DLAA needs Vulkan, off\n", pp.deviceName);
+        if (dlaa_chosen()) LOG("[dlaa] Graphics API DirectX 12 (%s): DLAA needs Vulkan, off\n", pp.deviceName);
         return;
     }
     if (pp.vendorID != 0x10de) {
         N.why = DLAA_WHY_CARD;
-        if (vk_dlaa_wanted()) LOG("[dlaa] %s is not an NVIDIA GPU: DLSS / DLAA off\n", pp.deviceName);
+        if (dlaa_chosen()) LOG("[dlaa] %s is not an NVIDIA GPU: DLSS / DLAA off\n", pp.deviceName);
         return;
     }
     if (!ngx_wanted()) return;

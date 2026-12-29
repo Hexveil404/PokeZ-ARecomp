@@ -6,8 +6,8 @@
 #include <vulkan/vulkan.h>
 #include "vk_fsr2.h"  // (VkFsr2Frame: the same inputs)
 
-// F1 > Video > Temporal anti-aliasing DLAA, as it was when the game started (NGX needs its extensions at device
-// creation, so a change applies after a restart); LARECOMP_DLAA=0 / 1 overrides it
+// NGX is to be brought up: DLSS or DLAA was chosen when the game started, or NVIDIA's file was there (NGX needs its extensions
+// at device creation, so F1 can turn DLSS on while playing only then); LARECOMP_DLAA=0 / 1 overrides it
 bool vk_dlaa_wanted(void);
 // The instance / device extensions NGX asks for, added to ext (n of them so far, room for max)
 void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max);
@@ -44,14 +44,14 @@ bool vk_dlaa_record(VkDevice dev, VkCommandBuffer cmd, const VkFsr2Frame *f);
 // ---- DLSS Frame Generation, the engine "dlss" of framegen.c: an NVIDIA card that has it (RTX 40 and newer), and
 // nvngx_dlssg.dll next to lasrecomp.exe (NVIDIA's file, not ours to ship; Linux: DLSSG_SO, where the model's library is
 // looked for. Written without such a card: tried on an RTX 3060, where NGX answers that it isn't supported). It needs NGX up
-// at the start as DLAA does, so NGX is brought up for it whenever the file is there and F1 > Frame generation engine isn't
-// Built-in: then F1 can turn it on while playing. LARECOMP_DLSSG=0: never.
+// at the start as DLAA does, so NGX is brought up for it whenever the file is there: then F1 can turn it on while playing.
+// LARECOMP_DLSSG=0: never.
 bool vk_dlssg_wanted(void);
 int vk_dlssg_most(void);      // how many frames it can make between two of the game's (RTX 40: 1); 0: it doesn't run
 int vk_dlssg_card(void);      // the same, also after it stopped
 bool vk_dlssg_stopped(void);  // off after three errors in a row, until the game restarts
 enum {
-    DLSSG_WHY_NOT_STARTED = DLAA_WHY_REFUSED + 1,  // the file wasn't there at the start, or Built-in was chosen
+    DLSSG_WHY_NOT_STARTED = DLAA_WHY_REFUSED + 1,  // the file wasn't there at the start
     DLSSG_WHY_CARD_OLD                             // NGX runs, but has no frame generation for this card
 };
 int vk_dlssg_why(unsigned *code, bool *driver_old);  // DLAA_WHY_* (_MODEL: nvngx_dlssg.dll) or one of those

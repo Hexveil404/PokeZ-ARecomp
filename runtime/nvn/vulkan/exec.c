@@ -11605,7 +11605,7 @@ static bool depth_blit_draw(VkCommandBuffer cb, TexBackend *s, TexBackend *d, ui
 
 typedef struct { VkImage img; VmaAllocation mem; uint32_t w, h; } ScratchImage;
 
-static bool scratch_image(ScratchImage *si, uint32_t w, uint32_t h, VkFormat fmt) {
+static bool scratch_image(ScratchImage *si, uint32_t w, uint32_t h, VkFormat fmt, VkImageAspectFlags aspect) {
     if (si->img && si->w >= w && si->h >= h) return true;
     if (si->w > w) w = si->w;
     if (si->h > h) h = si->h;
@@ -11618,7 +11618,7 @@ static bool scratch_image(ScratchImage *si, uint32_t w, uint32_t h, VkFormat fmt
     VmaAllocation mem;
     if (vmaCreateImage(g_vk.vma, &ci, &ai, &img, &mem, NULL) != VK_SUCCESS) return false;
     if (si->img) vk_defer_image(si->img, si->mem);  // (no views: never sampled or rendered to)
-    vk_image_init_layout(vk_upload_cmd(), img, VK_IMAGE_ASPECT_COLOR_BIT);
+    vk_image_init_layout(vk_upload_cmd(), img, aspect);
     *si = (ScratchImage){img, mem, w, h};
     return true;
 }
@@ -11657,7 +11657,7 @@ static void depth_blit_via_color(VkCommandBuffer cb, TexBackend *s, TexBackend *
         buf = nb; buf_mem = nm; buf_size = need;
     }
     int k = bpp == 2 ? 0 : 1;
-    if (!scratch_image(&a[k], slw, slh, cf) || !scratch_image(&b[k], dlw, dlh, cf)) return;
+    if (!scratch_image(&a[k], slw, slh, cf, VK_IMAGE_ASPECT_COLOR_BIT) || !scratch_image(&b[k], dlw, dlh, cf, VK_IMAGE_ASPECT_COLOR_BIT)) return;
     VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_DEPTH_BIT, slv, sly, 1}, .imageOffset = {sx, sy, 0},
                            .imageExtent = {(uint32_t)sw, (uint32_t)sh, 1}};
     rec_CmdCopyImageToBuffer(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, buf, 1, &c);
@@ -11676,6 +11676,30 @@ static void depth_blit_via_color(VkCommandBuffer cb, TexBackend *s, TexBackend *
     c.imageSubresource = (VkImageSubresourceLayers){VK_IMAGE_ASPECT_DEPTH_BIT, dlv, dly, 1};
     c.imageOffset = (VkOffset3D){dx, dy, 0};
     rec_CmdCopyBufferToImage(cb, buf, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+}
+
+// A copy of a part of a depth image to another place in it, for Direct3D 12: a depth copy has to take the whole of both
+// images there, and Dozen passes a smaller box on as it is. Its blits are draws, and those may take a part: one into an
+// image of the part's size, one back.
+static void depth_move_dx12(VkCommandBuffer cb, TexBackend *t, const VkImageCopy *c) {
+    static ScratchImage part[2];  // (a column's, a row's)
+    static VkFormat fmt;
+    if (fmt != t->format) {
+        for (int i = 0; i < 2; i++) if (part[i].img) vk_defer_image(part[i].img, part[i].mem), part[i] = (ScratchImage){0};
+        fmt = t->format;
+    }
+    ScratchImage *p = &part[c->extent.width > c->extent.height];
+    if (!scratch_image(p, c->extent.width, c->extent.height, fmt, t->aspect)) return;
+    const int32_t w = (int32_t)c->extent.width, h = (int32_t)c->extent.height;
+    const VkOffset3D s = c->srcOffset, d = c->dstOffset;
+    const VkImageSubresourceLayers whole = {t->aspect, 0, 0, 1};
+    VkImageBlit out = {.srcSubresource = c->srcSubresource, .srcOffsets = {s, {s.x + w, s.y + h, 1}},
+                       .dstSubresource = whole, .dstOffsets = {{0, 0, 0}, {w, h, 1}}};
+    VkImageBlit back = {.srcSubresource = whole, .srcOffsets = {{0, 0, 0}, {w, h, 1}},
+                        .dstSubresource = c->dstSubresource, .dstOffsets = {d, {d.x + w, d.y + h, 1}}};
+    rec_CmdBlitImage(cb, t->image, VK_IMAGE_LAYOUT_GENERAL, p->img, VK_IMAGE_LAYOUT_GENERAL, 1, &out, VK_FILTER_NEAREST);
+    vk_full_barrier(cb);
+    rec_CmdBlitImage(cb, p->img, VK_IMAGE_LAYOUT_GENERAL, t->image, VK_IMAGE_LAYOUT_GENERAL, 1, &back, VK_FILTER_NEAREST);
 }
 
 static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_t flags);
@@ -11791,7 +11815,13 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
         return;
     }
     if (s->samples != d->samples) return;
-    if (sw == dw && sh == dh && s->format == d->format) {
+    // (Direct3D 12 copies depth only whole. A part of it - the game copies as much as it draws, 8x8 behind its menu - is
+    // blitted, which Dozen does by drawing)
+    const bool same = sw == dw && sh == dh && s->format == d->format;
+    const bool drawn = g_vk.dozen && same && s->samples == 1 && (sa & VK_IMAGE_ASPECT_DEPTH_BIT) &&
+                       (sx0 || sy0 || dx0 || dy0 || sw != (int)level_extent(s->width, slv) || sh != (int)level_extent(s->height, slv) ||
+                        dw != (int)level_extent(d->width, dlv) || dh != (int)level_extent(d->height, dlv));
+    if (same && !drawn) {
         VkImageCopy c = {.srcSubresource = {sa, slv, sly, 1}, .srcOffset = {sx0, sy0, 0}, .dstSubresource = {da, dlv, dly, 1},
                          .dstOffset = {dx0, dy0, 0}, .extent = {(uint32_t)sw, (uint32_t)sh, 1}};
         rec_CmdCopyImage(cb, s->image, VK_IMAGE_LAYOUT_GENERAL, d->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
@@ -11809,9 +11839,13 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
             depth_blit_via_color(cb, s, d, slv, sly, sx0, sy0, sw, sh, dlv, dly, dx0, dy0, dw, dh);
         return;
     }
-    VkImageBlit bl = {.srcSubresource = {depth ? (sa & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : sa) : sa, slv, sly, 1},
+    if (depth && !drawn) {  // (a scaled copy: the depth alone)
+        if (sa & VK_IMAGE_ASPECT_DEPTH_BIT) sa = VK_IMAGE_ASPECT_DEPTH_BIT;
+        if (da & VK_IMAGE_ASPECT_DEPTH_BIT) da = VK_IMAGE_ASPECT_DEPTH_BIT;
+    }
+    VkImageBlit bl = {.srcSubresource = {sa, slv, sly, 1},
                       .srcOffsets = {{sx0, sy0, 0}, {sx0 + sw, sy0 + sh, 1}},
-                      .dstSubresource = {depth ? (da & VK_IMAGE_ASPECT_DEPTH_BIT ? VK_IMAGE_ASPECT_DEPTH_BIT : da) : da, dlv, dly, 1},
+                      .dstSubresource = {da, dlv, dly, 1},
                       .dstOffsets = {{dx0, dy0, 0}, {dx0 + dw, dy0 + dh, 1}}};
     bool linear = (flags & 1) && !depth && !rt_kind(st_->format);
     dl_note("  blit %p lv%u/%u %ux%u (%d,%d %dx%d) -> %p lv%u/%u %ux%u (%d,%d %dx%d) %s", (void *)s->image, slv, s->levels, s->width,
@@ -12385,7 +12419,8 @@ static bool fsr2_copy(Prog *pr) {
             if (fsr2_jx > 0.5f) e[n++] = (VkImageCopy){l, {1, 0, 0}, l, {0, 0, 0}, {1, h, 1}};
             if (fsr2_jy > 0.5f) e[n++] = (VkImageCopy){l, {0, 1, 0}, l, {0, 0, 0}, {w, 1, 1}};
             for (uint32_t k = 0; k < n; k++) {
-                rec_CmdCopyImage(cb, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, 1, &e[k]);
+                if (g_vk.dozen && (l.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)) depth_move_dx12(cb, im[i], &e[k]);
+                else rec_CmdCopyImage(cb, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, 1, &e[k]);
                 vk_full_barrier(cb);  // (the corner: the row's copy reads the column's)
             }
         }

@@ -83,6 +83,35 @@ with tempfile.TemporaryDirectory() as directory:
         text = ini.read_text()
         assert (f'video_recommended_for = {line}\n' in text) == kept == ('video_recommended_for' in text) and 'fullscreen = 1\nfullscreen_from_play = 1\n' in text, line
         count += 1
+    # HUD width: Auto by default; a 0 from before Auto (no marker) becomes Auto once, a 0 written since then stays
+    cases = [('volume = 1', 'auto'), ('hud_width = auto', 'auto'), ('hud_width = 0', 'auto'), ('hud_width = 10', '10'),
+             ('hud_width = 55', '55'), ('hud_width = 100', '100'), ('hud_width = 250', '100'), ('hud_width = -5', 'auto'),
+             ('hud_width = wide', 'auto')]
+    for marked, value in [('0', '0'), ('-5', '0'), ('auto', 'auto'), ('wide', 'auto'), ('30', '30')]:
+        cases += [(f'hud_width = {marked}\nhud_width_reset = 1', value), (f'hud_width_reset = 1\nhud_width = {marked}', value)]
+    for lines, value in cases:
+        ini = directory / 'test.ini'
+        ini.write_text(lines + '\n')
+        for _ in range(2):  # (what was saved is read again)
+            subprocess.run([str(exe), 'hud-width', '-1' if value == 'auto' else value, '1'],
+                           env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+            assert f'hud_width = {value}\n' in ini.read_text(), (lines, ini.read_text())
+        count += 1
+    # before 2.0.2, or with the version not known, an old 0 stays one, unmarked, and becomes Auto at the first 2.0.2
+    ini = directory / 'test.ini'
+    ini.write_text('hud_width = 0\n')
+    for is_202, value in [('0', '0'), ('0', '0'), ('1', 'auto')]:
+        subprocess.run([str(exe), 'hud-width', '-1' if value == 'auto' else value, is_202],
+                       env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+        assert f'hud_width = {value}\n' in ini.read_text() and ('hud_width_reset' in ini.read_text()) == (value == 'auto')
+        count += 1
+    for build, is_202 in [('b1f12fd919eae86a', '1'), ('7222e13ecf6adb32', '0'), ('8a1c86c437394b69', '0'),
+                          ('0123456789abcdef', '0'), ('0', '0')]:
+        out = subprocess.run([str(exe), 'build', build], check=True, capture_output=True, text=True).stdout
+        assert out.strip() == is_202, (build, out)
+        count += 1
+    subprocess.run([str(exe), 'hud-width-for'], check=True, capture_output=True)
+    count += 1
     # Cosmetics colour rows (shared palette): older names map onto it, Custom is a hex value, unknown -> Default
     ini = directory / 'test.ini'
     ini.write_text('tunic = Yellow\nhearts = Pink\nhair = #12ab34\nshield = Sparkly\nskin = Random\n')

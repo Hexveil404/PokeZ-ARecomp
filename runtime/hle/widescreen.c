@@ -9,6 +9,7 @@
 
 #include "../hle.h"
 #include "../settings.h"
+#include "hud_groups.h"
 
 #define BACKDROP_HASHES 0x71fe31bbf03c3515ull
 
@@ -16,6 +17,15 @@ static float g_wide = 1.0f;  // output aspect divided by 16:9 (1 = normal)
 
 void widescreen_set_factor(float f) { g_wide = f; }
 float widescreen_factor(void) { return g_wide; }
+// F1 > HUD width as it applies now (Auto follows the picture's shape)
+// (Auto is none before 2.0.2: the HUD parts' grouping was never checked there. A width set by hand counts everywhere)
+int widescreen_hud_width(void) {
+    const bool v202 = game_is_202();
+    settings_hud_game(v202);
+    return hud_width_for(g_settings.hud_width, v202 ? g_wide : 1);
+}
+// The window isn't 16:9: the layouts' answers matter (layouts.c)
+bool widescreen_boxed(void) { return fabsf(g_wide - 1) > 0.01f; }
 
 // Effects drawn as a mesh around the camera, sized to cover a 16:9 view: with the widened camera their outer edge
 // shows (Mysterious Woods fog ring: a hard-edged oval at 32:9, a stray cloud piece at the far left). Their draws
@@ -41,7 +51,14 @@ float widescreen_effect_stretch(uint64_t fs_hash) {
 // for a piece of the HUD they stayed in the 16:9 box, with a hard edge above and below (16:10) or at the sides (21:9). They
 // fill the window instead, as they fill the screen at 16:9. By fragment shader hash (g_cur_fs_hash).
 bool widescreen_effect_fills(uint64_t fs_hash) {
-    return !g_game_is_la && fs_hash == 0x7f2ba605c4789f79ull;  // Pokémon Z-A: the red edge when the player is hurt (a particle)
+    static const uint64_t k[] = {  // Pokémon Z-A (particles)
+        0x7f2ba605c4789f79ull,  // the red edge when the player is hurt
+        0x5fb85ff849f3fdcdull,  // a trainer battle's opening: the white lines from the sides
+        0x08d781ae828e8e19ull,  // the same: the black bars above and below
+    };
+    if (g_game_is_la) return false;
+    for (size_t i = 0; i < sizeof k / sizeof k[0]; i++) if (k[i] == fs_hash) return true;
+    return false;
 }
 
 // Untextured quads drawn with a full-screen viewport are taken for fades and flashes and fill the window
@@ -50,65 +67,53 @@ bool widescreen_effect_fills(uint64_t fs_hash) {
 // width, two dark bars beside the box at 32:9 (user 2026-10-20). A layout (ui2d) draw's vertex uniforms hold the
 // projection (floats 0-15), the pane's model-view rows (16-27) and its rect (132-135: width, height, left, top; y up).
 static bool ortho(const float *u) { return u[15] == 1 && u[12] == 0 && u[13] == 0 && u[0] > 0; }  // (the projection's)
+// (a layout seen by a camera, its panes a distance away and some of them tilted: the start page of Pokémon Z-A's Pokédex)
+static bool seen(const float *u) { return !g_game_is_la && u[15] == 0 && u[14] < 0 && u[12] == 0 && u[13] == 0 && u[0] > 0; }
+bool widescreen_ui_tilted(const float *u, uint64_t size) { return u && size == 560 && seen(u) && fabsf(u[24]) + fabsf(u[25]) > 0.001f; }
 // The pane's bounds on the screen (-1..1 each way; false: not a layout draw).
 bool widescreen_ui_pane_bounds(const float *u, uint64_t size, float lo[2], float hi[2]) {
-    if (!u || size != 560 || !ortho(u) || u[5] == 0) return false;
+    if (!u || size != 560 || !(ortho(u) || seen(u)) || u[5] == 0) return false;
     float w = u[132], h = u[133], l = u[134], t = u[135];
     if (!(w > 0) || !(h > 0) || !(w < 1e5f) || !(h < 1e5f)) return false;
     lo[0] = lo[1] = 1e9f, hi[0] = hi[1] = -1e9f;
     for (int i = 0; i < 4; i++) {
         float x = l + (i & 1 ? w : 0), y = t - (i & 2 ? h : 0);
         float X = u[16] * x + u[17] * y + u[19], Y = u[20] * x + u[21] * y + u[23], Z = u[24] * x + u[25] * y + u[27];
-        float n[2] = {u[0] * X + u[1] * Y + u[2] * Z + u[3], u[4] * X + u[5] * Y + u[6] * Z + u[7]};
+        float d = u[14] * Z + u[15];  // (1, or how far away it is)
+        if (!(d > 0)) return false;
+        float n[2] = {(u[0] * X + u[1] * Y + u[2] * Z + u[3]) / d, (u[4] * X + u[5] * Y + u[6] * Z + u[7]) / d};
         for (int k = 0; k < 2; k++) lo[k] = fminf(lo[k], n[k]), hi[k] = fmaxf(hi[k], n[k]);
     }
     return true;
 }
 #define PLACE_MARK 0.09375f  // (za_place)
 static bool place_mark(float v) { return fabsf(v * 4 - floorf(v * 4) - PLACE_MARK * 4) < 0.004f; }
-// F1 > HUD position (vulkan/exec.c): -1 / 1 for a piece on the left / right side of the 16:9 screen (axis 0; the lower /
-// upper side: axis 1), 0 in the middle. A pane by its edges (past 40% of the half-screen, not 10% into the other half:
-// the battle's eye meter, +-35%, stays whole); one bigger than the screen (the minimap's map) and text (a 128-byte
-// transform, anchored at its text box: the battle panel's "Lv. 42", -0.71) by their origin, past 40% from the middle
-// (centred messages stay).
-// A row along the lower edge that starts at a side goes with that side as a whole: photo mode's button help runs from the
-// right edge past the middle, and by its pieces' own places it was torn apart, buttons here and their names there (21:9).
-// Only pieces that follow each other without a gap from the screen's edge on (the last frame's: g_row), and only those
-// that would have stayed in the middle.
-#define ROW_Y -0.8f
-#define ROW_GAP 0.03f
-static struct { uint64_t frame; int n; float x[96][2], left, right; } g_row = {.left = -2, .right = 2};
-static int row_cmp(const void *a, const void *b) { float x = *(const float *)a, y = *(const float *)b; return x < y ? -1 : x > y; }
-static int row_side(float lo, float hi, uint64_t frame) {  // (render thread)
-    if (g_row.frame != frame) {  // the last frame's pieces: how far the rows at the two edges reach
-        int n = g_row.n;
-        g_row.left = -2, g_row.right = 2;
-        qsort(g_row.x, (size_t)n, sizeof g_row.x[0], row_cmp);  // (by their left edge)
-        for (int i = 0; i < n;) {
-            float a = g_row.x[i][0], b = g_row.x[i][1];
-            for (i++; i < n && g_row.x[i][0] < b + ROW_GAP; i++) b = fmaxf(b, g_row.x[i][1]);
-            if (a < -0.9f && b < 0.9f) g_row.left = b;
-            if (b > 0.9f && a > -0.9f) g_row.right = a;
-        }
-        g_row.frame = frame, g_row.n = 0;
+// F1 > HUD width: a layout's draw as a piece of the HUD (hud_groups.h), from its vertex uniforms and the number of images it
+// has. False: neither a pane nor a text (a 128-byte transform, anchored at its text box: it counts with its origin).
+bool widescreen_ui_piece(const float *u, uint64_t size, int images, HudPiece *p) {
+    memset(p, 0, sizeof *p);
+    if (widescreen_ui_pane_bounds(u, size, p->lo, p->hi)) {
+        p->marks = place_mark(u[19]) + place_mark(u[23]);  // (drawn at a place in the world)
+        p->cut = images > 1 && !(p->lo[0] <= -0.99f && p->hi[0] >= 0.99f && p->hi[0] - p->lo[0] <= 3.6f);  // (not a shade over the whole screen)
+        return true;
     }
-    if (lo < 1 && hi > -1 && g_row.n < (int)(sizeof g_row.x / sizeof g_row.x[0]))  // (not one that waits outside the screen)
-        g_row.x[g_row.n][0] = lo, g_row.x[g_row.n++][1] = hi;
-    return hi <= g_row.left + 0.001f ? -1 : lo >= g_row.right - 0.001f ? 1 : 0;
+    if (!u || size != 128 || !ortho(u)) return false;
+    p->marks = place_mark(u[3] * 960) + place_mark(u[7] * 540);
+    for (int k = 0; k < 2; k++) p->lo[k] = p->hi[k] = u[4 * k + 3];
+    return true;
 }
-int widescreen_ui_hud_side(const float *u, uint64_t size, bool pane, const float lo[2], const float hi[2], int axis, uint64_t frame) {
-    float o;
-    if (pane ? place_mark(u[19]) && place_mark(u[23]) : u && size == 128 && ortho(u) && place_mark(u[3] * 960) && place_mark(u[7] * 540))
-        return 0;  // (drawn at a place in the world)
-    const float *p = u + 4 * axis;  // (the projection's row)
-    if (pane && hi[axis] - lo[axis] > 2.0f) o = p[0] * u[19] + p[1] * u[23] + p[2] * u[27] + p[3];
-    else if (pane) {
-        int row = !axis && hi[1] < ROW_Y && lo[1] > -1.1f && hi[0] - lo[0] < 0.6f ? row_side(lo[0], hi[0], frame) : 0;
-        return lo[axis] < -0.4f && hi[axis] <= 0.1f ? -1 : hi[axis] > 0.4f && lo[axis] >= -0.1f ? 1 : row;
-    }
-    else if (u && size == 128 && ortho(u)) o = p[3];
-    else return 0;
-    return o < -0.4f ? -1 : o > 0.4f ? 1 : 0;
+// (a piece whose layout isn't known, by its own edges: layouts.c found no hook; axis 0: across, 1: up / down)
+int widescreen_ui_own_side(const float *u, uint64_t size, int images, int axis, uint64_t frame) {  // (render thread)
+    static HudRow row = {.left = -2, .right = 2};
+    HudPiece p;
+    if (!widescreen_ui_piece(u, size, images, &p)) return 0;
+    int in_row = axis ? 0 : hud_row(&row, &p, frame), side = hud_alone(&p, axis);  // (hud_row hears of all of them)
+    return side ? side : in_row;
+}
+// (the same: at a place in the world, which its marks in both directions say)
+bool widescreen_ui_own_world(const float *u, uint64_t size) {
+    HudPiece p;
+    return widescreen_ui_piece(u, size, 1, &p) && p.marks == 2;
 }
 // true for bounds that don't cover the screen: a smaller pane (such a draw stays in the 16:9 box)
 bool widescreen_ui_bounds_partial(const float lo[2], const float hi[2]) {
@@ -201,31 +206,33 @@ static void za_place(Cpu *c) {
     float w = g_wide;
     if (w > 1.0f) o[0] = 960 + (o[0] - 960) * w, o[4] *= w;
     else if (w < 1.0f && w > 0) o[1] = 540 + (o[1] - 540) / w, o[5] /= w;
-    if (w != 1.0f && g_settings.hud_width > 0) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
+    if (w != 1.0f) for (int i = 4; i < 6; i++) o[i] = floorf(o[i] * 4) / 4 + PLACE_MARK;
 }
 
-static bool za_view_tried;
+static bool za_view_tried, za_layout_tried, za_names;  // (za_names: a layout's name is known to be at +0x30)
+static uint64_t za_layout_at;
 RT_ON_RESET(za_view_reset) {  // (codehooks_reset: the pads)
-    za_view_body = za_place_body = NULL; za_view_tried = false;
+    za_view_body = za_place_body = NULL; za_view_tried = za_layout_tried = za_names = false; za_layout_at = 0;
     memset(za_cams, 0, sizeof za_cams), memset(za_fovys, 0, sizeof za_fovys), memset(za_aspects, 0, sizeof za_aspects);
 }
 
 // The functions, found by their first instructions (any game version; they must be there once): 0 if not (another build's
 // code: nothing hooked, the window stays 16:9)
-static void za_view_find(uint64_t at[2]) {
+static void za_view_find(uint64_t at[3]) {
     enum { N = 11 };
-    static const uint32_t code[2][N] = {
+    static const uint32_t code[3][N] = {
         {0xd10243ff, 0xa9057bfd, 0xf90033f7, 0xa90757f6, 0xa9084ff4, 0x910143fd, 0xf9407408, 0xaa0003f3, 0xb4000308, 0xf9401d14, 0xf9417668},
-        {0xd10243ff, 0xa9047bfd, 0xa90567fa, 0xa9065ff8, 0xa90757f6, 0xa9084ff4, 0x910103fd, 0x6f00e400, 0xaa0803f4, 0x3900811f, 0xad000100}};
+        {0xd10243ff, 0xa9047bfd, 0xa90567fa, 0xa9065ff8, 0xa90757f6, 0xa9084ff4, 0x910103fd, 0x6f00e400, 0xaa0803f4, 0x3900811f, 0xad000100},
+        {0xf9400c08, 0xb40002c8, 0xa9bd7bfd, 0xf9000bf5, 0xa9024ff4, 0x910003fd, 0xaa0003f5, 0xaa0103f3, 0xaa0103e0, 0xaa1503e1, 0xaa0203f4}};  // (a layout's Draw)
     const Module *m = &g_modules[0];
     const uint32_t *t = (const uint32_t *)(uintptr_t)(m->base + m->text_off);
     uint64_t n = m->text_size / 4;
-    int found[2] = {0, 0};
+    int found[3] = {0, 0, 0};
     for (uint64_t i = 0; i + N <= n; i++)
-        if (t[i] == code[0][0])  // (both begin with it)
-            for (int k = 0; k < 2; k++)
+        if (t[i] == code[0][0] || t[i] == code[2][0])  // (the first two begin with the same)
+            for (int k = 0; k < 3; k++)
                 if (!memcmp(t + i, code[k], sizeof code[k])) at[k] = m->base + m->text_off + i * 4, found[k]++;
-    for (int k = 0; k < 2; k++) if (found[k] != 1) at[k] = 0;
+    for (int k = 0; k < 3; k++) if (found[k] != 1) at[k] = 0;
 }
 
 static bool wide_wanted(void) { return g_allowed && g_settings.aspect != ASPECT_ORIGINAL && !ENV("LARECOMP_NO_WIDESCREEN"); }
@@ -236,12 +243,24 @@ static bool wide_wanted(void) { return g_allowed && g_settings.aspect != ASPECT_
 static void za_view_hook(void) {
     if (g_game_is_la || za_view_body || za_view_tried || (!wide_wanted() && g_settings.fov == FOV_GAME)) return;
     za_view_tried = true;
-    uint64_t at[2] = {0, 0};
+    uint64_t at[3] = {0, 0, 0};
     za_view_find(at);
     extern bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
     if (at[0] && at[1] && codehooks_entry_body(at[1], za_place, &za_place_body)) codehooks_entry_body(at[0], za_view_update, &za_view_body);
+    za_layout_at = at[2];
+    static const uint8_t v202[8] = {0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A};
+    za_names = !memcmp(g_main_build_id, v202, sizeof v202);
     LOG("[widescreen] Pokémon Z-A camera at %llx, places on the screen at %llx: %s\n", (unsigned long long)at[0],
         (unsigned long long)at[1], za_view_body ? "hooked" : "not hooked (16:9)");
+}
+bool widescreen_names(void) { return za_names; }
+// The call that records a layout (layouts.c), only once the window isn't 16:9
+static void za_layout_hook(void) {
+    if (za_layout_tried || !za_view_body || !widescreen_boxed()) return;
+    za_layout_tried = true;
+    extern bool layouts_hook(uint64_t at);
+    LOG("[widescreen] Pokémon Z-A layouts at %llx: %s\n", (unsigned long long)za_layout_at,
+        layouts_hook(za_layout_at) ? "hooked" : "not hooked, F1 > HUD width moves each piece by its own edges");
 }
 
 // (Link's Awakening: its widescreen hooks. Pokémon Z-A: only with its camera hook on - without it a filled window was the
@@ -264,6 +283,7 @@ RT_ON_RESET(widescreen_reset) { g_indoor = false; g_indoor_streak = g_outdoor_st
 
 void widescreen_frame_end(uint64_t frame) {
     za_view_hook();
+    za_layout_hook();
     extern void effects_frame(void);
     effects_frame();
     extern void characters_frame(void);

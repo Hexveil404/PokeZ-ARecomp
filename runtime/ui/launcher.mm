@@ -1486,6 +1486,10 @@ static bool helper_busy(PlatProc *p, bool same) {
 // (cache/drawdist.src). Log: cache/drawdist.log.
 static PlatProc g_drawdist_proc;
 static int g_drawdist_making;  // (the distance g_drawdist_proc makes)
+extern "C" int launcher_game_202(void) {  // (menu.mm: the chosen game is 2.0.2: 1, another: 0, none yet: -1)
+    const std::string v = g_root.empty() ? "?" : game_version(g_root);
+    return v == "?" ? -1 : v == "2.0.2";
+}
 extern "C" int launcher_drawdist_state(void) {  // 0 nothing to do, 1 being made, 2 ready for the setting
     if (g_drawdist_proc) {
         if (plat_proc_wait(g_drawdist_proc, false) < 0) return 1;

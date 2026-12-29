@@ -23,8 +23,10 @@
 extern "C" void launcher_maxlod_kick(void);  // runtime/ui/launcher.mm: F1 > Full-detail models (#190)
 extern "C" int launcher_maxlod_state(void);
 extern "C" bool widescreen_no_camera(void);  // runtime/hle/widescreen.c
+extern "C" float widescreen_factor(void);  // the same
 extern "C" bool g_maxlod_on;  // runtime/services/fs.c
 extern "C" void launcher_drawdist_kick(void);  // F1 > Draw distance (#190)
+extern "C" int launcher_game_202(void);    // the start screen's chosen game is 2.0.2: 1, another: 0, none yet: -1
 extern "C" int launcher_drawdist_state(void);
 extern "C" int mystery_gift_support(void);  // runtime/hle/mystery_gift.c: 1 this game version can, 0 it cannot, -1 no game loaded
 extern "C" int g_drawdist_pct;
@@ -62,6 +64,7 @@ extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulk
 
 extern "C" {
 #include "../hle.h"
+#include "../game_addresses.h"
 #include "../settings.h"
 #ifndef __APPLE__
 #include "../nvn/vulkan/present_rules.h"
@@ -1073,7 +1076,7 @@ static void row_vsync(bool in_game, bool la) {
 }
 
 static void row_aspect(bool in_game, bool la) {
-    (void)in_game, (void)la;
+    (void)la;
     {
         static const char *const ratio[] = {"Auto", "16:9", "4:3", "16:10", "21:9"};  // (ASPECT_*)
         // (those the display reports a size for, and the one in use)
@@ -1115,16 +1118,24 @@ static void row_hud_position(bool in_game, bool la) {
     (void)in_game;
     if (!la && g_settings.aspect == ASPECT_ORIGINAL) opt_disable_next();
     if (!la) {  // (Pokémon Z-A: its HUD is boxed 16:9 - vulkan/exec.c moves it out)
-        opt_int(TR("HUD position", "Posição do HUD"), &g_settings.hud_width, 0, 100, 10, 0, "%d%%",
+        // (Auto is one step below 0, and says what it comes to for the picture as it is)
+        const int v202 = in_game ? game_is_202() : launcher_game_202();  // (Auto: none before 2.0.2; -1: no game yet)
+        settings_hud_game(v202 == 1);
+        int hud = g_settings.hud_width == HUD_WIDTH_AUTO ? -10 : g_settings.hud_width;
+        const char *hud_auto = v202 < 0 ? "Auto" : v202 && hud_width_for(HUD_WIDTH_AUTO, widescreen_factor()) ? TR("Auto (Screen edges)", "Auto (Bordas da tela)") : TR("Auto (Original)", "Auto (Original)");
+        if (opt_int(TR("HUD position", "Posição do HUD"), &hud, -10, 100, 10, -10, "%d%%",
                 TR("Where the minimap, your party and the other corners of the HUD sit when the picture isn't 16:9. "
                    "Original leaves them where the game puts them, Screen edges moves them all the way out, and the "
-                   "percentages are in between. Menus always stay in the middle.\n"
+                   "percentages are in between. Auto: Screen edges when the picture is taller than 16:9 on game version "
+                   "2.0.2, else Original. Menus always stay in the middle.\n"
                    "CPU: none. GPU: none.",
                    "Onde ficam o minimapa, a equipe e os outros cantos do HUD quando a imagem não é 16:9. Original deixa "
                    "tudo onde o jogo coloca, Bordas da tela leva até a borda, e as porcentagens ficam no meio do caminho. "
-                   "Os menus ficam sempre no meio.\n"
+                   "Auto: Bordas da tela quando a imagem é mais alta que 16:9 na versão 2.0.2 do jogo, senão Original. Os "
+                   "menus ficam sempre no meio.\n"
                    "CPU: nenhum. GPU: nenhum."),
-                NULL, TR("Original", "Original"), TR("Screen edges", "Bordas da tela"));
+                    hud_auto, TR("Original", "Original"), TR("Screen edges", "Bordas da tela")))
+            g_settings.hud_width = hud < 0 ? HUD_WIDTH_AUTO : hud, g_settings.hud_zero_old = false;
     }
 }
 

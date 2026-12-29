@@ -132,6 +132,14 @@ typedef struct {
 // every record of every list for them. The word before that address (x[4] of the first record, x[5] of the others): not 0
 // if a command that isn't cmd_in_pass comes before the next of them.
 #define LIST_MARKS(handle) ((handle) ^ 0x6d61726b73ull << 16)
+// A layout's draw (runtime/hle/layouts.c) holds this in f[2], with the side its piece of the HUD goes with: + 1 across, in bits
+// 0 and 1, and + 1 up / down, in bits 2 and 3. (LARECOMP_IB_CHECK=1 writes its own number there: that log line only)
+#define LAYOUT_PIECE 0x4c790000u
+#define LAYOUT_WORLD 16u  // (with it: it stands at a place in the world)
+#define LAYOUT_WIPE 32u   // (or it is part of a wipe, which covers the window)
+#define LAYOUT_PAINTING 64u  // (or it is a story's painting, shown whole)
+#define LAYOUT_PAST 128u     // (or its plates' outlines go on past the 16:9 box, as they are)
+#define LAYOUT_BITS 255u
 
 enum {
     CMD_END = 0, CMD_JUMP, CMD_CALL,

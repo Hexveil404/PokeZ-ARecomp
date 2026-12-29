@@ -102,6 +102,10 @@ NVN(nvnCommandBufferSetMemoryCallbackData) { cb_of(A(0))->callback_data = A(1); 
 NVN(nvnCommandBufferGetMemoryCallbackData) { RET(cb_of(A(0))->callback_data); }
 NVN(nvnCommandBufferSetCommandMemoryCallbackEnabled) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnCommandBufferSetCommandMemoryCallbackEnabled\n"); }
 
+// (runtime/hle/layouts.c: with g_rec_note on, the first record since g_rec_first was cleared, and the last)
+volatile bool g_rec_note;
+_Thread_local CmdRec *g_rec_first, *g_rec_last;
+
 // Reserve a record. May call back into the guest for more memory, so callers snapshot their
 // arguments first.
 static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
@@ -124,6 +128,10 @@ static CmdRec *rec(Cpu *c, NvnCmdBuf *cb, uint32_t op, uint32_t extra) {
     if (cb->mark && !cmd_in_pass(op)) cb->mark[-1] = 1;
     CmdRec *r = raw_rec(cb->mem + cb->used, op, size);
     cb->used += size;
+    if (g_rec_note) {
+        if (!g_rec_first) g_rec_first = r;
+        g_rec_last = r;
+    }
     return r;
 }
 
@@ -174,6 +182,7 @@ static CmdRec *record(Cpu *c, uint32_t op, uint32_t extra, Snap *s) {
         extern uint64_t renderer_present_count(void);
         uint64_t tag = renderer_present_count() | (1ull << 63);
         memcpy(r->f, &tag, 8);
+        memset(&r->f[2], 0, 8);  // (LAYOUT_PIECE)
     }
     if (op == CMD_DRAW_ELEMENTS || op == CMD_DRAW_ELEMENTS_INDIRECT) {  // (debug: LARECOMP_IB_CHECK, vulkan/exec.c ib_note)
         extern void ib_note(CmdRec *r, bool at_record);

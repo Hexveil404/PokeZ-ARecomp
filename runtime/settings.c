@@ -64,6 +64,7 @@ bool gpu_feature_on(int feature, const char *env) {
 static const char *const k_aspects[] = {"auto", "original", "4:3", "16:10", "21:9"};  // (ASPECT_*)
 Settings g_settings = {
     .aspect = ASPECT_AUTO,
+    .hud_width = HUD_WIDTH_AUTO,
     .fullscreen = false,
     .volume = 1.0f,
     .reverb = true,
@@ -737,6 +738,11 @@ static void settings_env_overrides(void) {
     if (e && *e) g_settings.smooth_anim = atoi(e) != 0;
 }
 
+// (Auto moves the HUD out on 2.0.2 only, its layouts were never checked on the older versions: an old 0 stays a 0 there)
+void settings_hud_game(bool is_202) {
+    if (is_202 && g_settings.hud_zero_old) g_settings.hud_width = HUD_WIDTH_AUTO, g_settings.hud_zero_old = false;
+}
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -753,6 +759,7 @@ void settings_load(void) {
     int out = RES_MATCH;   // (output_resolution)
     char out_word[16] = "";
     bool tip_key = false, aspect_key = false, video_key = false, video_set = false, out_seen = false, play_key = false;
+    bool hud_key = false;  // (hud_width_reset)
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
@@ -781,7 +788,12 @@ void settings_load(void) {
             for (int i = 0; i < 5; i++) if (!strcmp(val, k_aspects[i])) g_settings.aspect = i;
             if (!strcmp(val, "16:9")) g_settings.aspect = ASPECT_ORIGINAL;  // (as the menu names it)
         }
-        else if (!strcmp(key, "hud_width")) { int v = atoi(val); g_settings.hud_width = v < 0 ? 0 : v > 100 ? 100 : v; }
+        else if (!strcmp(key, "hud_width")) {  // ("auto", or anything that isn't a number: Auto)
+            char *end;
+            long v = strtol(val, &end, 10);
+            g_settings.hud_width = end == val ? HUD_WIDTH_AUTO : v < 0 ? 0 : v > 100 ? 100 : (int)v;
+        }
+        else if (!strcmp(key, "hud_width_reset")) hud_key = true;
         else if (!strcmp(key, "fullscreen")) g_settings.fullscreen = atoi(val) != 0, g_windowed = !g_settings.fullscreen;
         else if (!strcmp(key, "fullscreen_from_play")) play_key = atoi(val) != 0;
         else if (!strcmp(key, "volume")) g_settings.volume = (float)atof(val);
@@ -966,6 +978,9 @@ void settings_load(void) {
         else bind_settings_load(key, val);  // bind_pad_* / bind_key_*: runtime/hle/bindings.c
     }
     fclose(f);
+    // (0 was the default before Auto and was saved whether chosen or not: Auto once; a 0 written since then stays. The
+    // version isn't known yet: settings_hud_game)
+    g_settings.hud_zero_old = !hud_key && g_settings.hud_width == 0;
     if (!tip_key) g_settings.menu_tip_seen = true;  // (a settings file from before the note: not a first launch)
     if (!aspect_key) g_settings.aspect_asked = true;  // (likewise: the aspect ratio was chosen already)
     // (a file from before the recommendation: offered once, not imposed. One that says nothing about the picture - a
@@ -1043,7 +1058,9 @@ void settings_save(void) {
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
     fprintf(f, "# ZA Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
-    fprintf(f, "hud_width = %d\n", g_settings.hud_width);
+    if (g_settings.hud_width == HUD_WIDTH_AUTO) fprintf(f, "hud_width = auto\n");
+    else fprintf(f, "hud_width = %d\n", g_settings.hud_width);
+    if (!g_settings.hud_zero_old) fprintf(f, "hud_width_reset = 1\n");  // (settings_load: an older version's 0 was looked at)
     fprintf(f, "fullscreen = %d\n", g_settings.fullscreen);
     if (g_settings.fullscreen && g_settings.fullscreen_wait) fprintf(f, "fullscreen_from_play = 1\n");  // (older versions: full screen at once)
     fprintf(f, "volume = %.2f\n", g_settings.volume);

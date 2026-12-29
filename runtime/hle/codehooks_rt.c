@@ -150,15 +150,19 @@ GuestFn codehooks_entry(uint64_t addr, GuestFn to) {
 
 // The same with the body stored in *body before the function is patched: another thread may be in it by the next
 // instruction, and `to` calls *body. False: not patched (*body NULL).
-bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body) {
+static bool entry_body(uint64_t addr, GuestFn to, GuestFn *body, bool unhooked) {
     GuestFn f = dispatch_lookup(addr);
     pthread_mutex_lock(&hooks_lock);
+    if (f && unhooked && memcmp((const void *)f, PAD, ENTRY_PAD)) f = NULL;
     if (f) __atomic_store_n(body, (GuestFn)(void *)((uint8_t *)(void *)f + ENTRY_PAD), __ATOMIC_SEQ_CST);
     bool ok = f && patch_entry(f, to);
     if (!ok) *body = NULL;
     pthread_mutex_unlock(&hooks_lock);
     return ok;
 }
+bool codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body) { return entry_body(addr, to, body, false); }
+// The same, but a function that is hooked already (a mod's hook) is left alone: false.
+bool codehooks_entry_unhooked(uint64_t addr, GuestFn to, GuestFn *body) { return entry_body(addr, to, body, true); }
 
 // Whether codehooks_entry_body can hook the function there: known before it is tried (an option's row and its files go by it)
 bool codehooks_entry_ok(uint64_t addr) {

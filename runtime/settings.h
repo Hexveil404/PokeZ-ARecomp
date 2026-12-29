@@ -7,6 +7,11 @@
 #define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
 enum { VSYNC_FAST, VSYNC_ON, VSYNC_OFF };  // (mailbox, fifo, immediate presents; Fast is the default)
+#define HUD_WIDTH_AUTO (-1)
+// What F1 > HUD width comes to for a picture this wide against 16:9: Auto is all the way out when taller, else none
+static inline int hud_width_for(int setting, float wide) {
+    return setting != HUD_WIDTH_AUTO ? setting : wide < 0.99f ? 100 : 0;
+}
 enum { ASPECT_AUTO = 0, ASPECT_ORIGINAL = 1, ASPECT_4_3 = 2, ASPECT_16_10 = 3, ASPECT_21_9 = 4 };
 enum { RES_MATCH = 0, /* 1..8 = 1x..8x */ RES_DYNAMIC = 9, RES_Q75 = 10, RES_Q25 = 11, RES_Q50 = 12, RES_X15 = 13,
        RES_PCT = 14 /* render_pct */ };
@@ -54,7 +59,9 @@ extern const char *const g_language_names[N_LANGUAGES];  // for the menu ("Auto"
 
 typedef struct {
     int aspect;          // ASPECT_*: auto = the window's own (wider/taller views), original = the game's 16:9, others; bars around it
-    int hud_width;       // Pokémon Z-A wider than 16:9: % of the extra width the HUD's sides move out by (0: the 16:9 box)
+    int hud_width;       // Pokémon Z-A not at 16:9: % of the extra space the HUD's sides move out by (0: the 16:9 box), or
+                         // HUD_WIDTH_AUTO (ini: auto)
+    bool hud_zero_old;   // the 0 is from before Auto existed, and no 2.0.2 game has been seen yet (settings_hud_game)
     bool fullscreen;
     bool fullscreen_wait;  // ... from the next PLAY on, the first since a first start switched it on (settings_fullscreen_start)
     // F1 > Output resolution and Render scale: the size drawn is the one times the other
@@ -238,6 +245,7 @@ extern bool g_settings_fresh;  // no settings file at load: a first start (runti
 // display. A player's own choice is kept. Anti-aliasing is off by default everywhere. LARECOMP_INTEGRATED=0/1 (test):
 // treat the GPU as dedicated / integrated.
 void settings_resolve_defaults(bool integrated);
+void settings_hud_game(bool is_202);  // the game's version, as far as known: an old HUD width 0 becomes Auto on 2.0.2
 
 // Recommended video settings for this PC (settings.c settings_video_recommend, once the GPU device is set up): a profile
 // from the GPU (type, video memory, model), the CPU's threads and the RAM; with the display's rate it sets the frame limit and

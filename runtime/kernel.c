@@ -1165,6 +1165,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             for (int i = 0; i < 16 && fp >= GUEST_LO && fp < GUEST_HI && !(fp & 7); i++, fp = LD64(fp))
                 LOG("  guest #%d %llx\n", i, (unsigned long long)LD64(fp + 8));
         }
+        rt_stopped_at(pc);
         FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", x[0], x[1], x[2], pc);
     case 0x27: debug_string(x[0], x[1]); x[0] = R_OK; break;
     case 0x29: {  // GetInfo(_, id0, handle, id1)

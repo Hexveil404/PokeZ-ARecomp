@@ -613,6 +613,7 @@ void rt_udf(Cpu *c, uint64_t pc) {
 
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
     (void)c;
+    rt_stopped_at(pc);
     FATAL("brk #%u at %llx\n", imm, pc);
 }
 

@@ -88,6 +88,7 @@ void rt_fatal_trace(void) __attribute__((noreturn));
 // runtime/crash_explain.c: the fatal line / crash spot, and the player's explanation of it (the crash dialog)
 void rt_fatal_msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc);
+void rt_stopped_at(uint64_t guest_pc);  // (before a FATAL: the code that stops itself, the game's or a mod's)
 void rt_crash_explain(char *out, size_t n, const char *log_path);
 extern int rt_romfs_files;
 // runtime/launcher_log.c: logs/launcher.log, kept across starts (rt_launcher_log: stderr too)

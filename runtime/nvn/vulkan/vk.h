@@ -230,6 +230,8 @@ typedef struct TexBackend {
     uint64_t name_hash;  // (textures.c: the name pack textures go by - hash_full; data_hash may be the fast hash)
     uint32_t wgen;  // page write tracking generation at the last upload check (textures.c)
     bool scalable, presented, shown;  // (shown: presented itself, not only copied into a presented image)
+    bool kept;                        // (scalable as a copy of a scaled image: textures.c renderer_texture_keep)
+    uint64_t whole_frame;             // drawn whole in this frame + 1 while the scene is drawn smaller (exec.c after_scene)
     uint64_t touched_frame, frame_cleared;
     uint32_t level_gen;
     float sx, sy;        // the scale the contents were drawn at (scalable textures)

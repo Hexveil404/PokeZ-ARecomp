@@ -278,6 +278,11 @@ void vk_level_change_check(void) {
     }
 }
 
+// (would the next line's function say so? Without marking it)
+bool renderer_texture_frame_first(const TexBackend *b) {
+    extern uint64_t renderer_exec_frame(void);
+    return b->frame_cleared != renderer_exec_frame() + 1;
+}
 bool renderer_texture_frame_fresh(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     extern uint64_t renderer_exec_frame(void);
@@ -647,6 +652,21 @@ static TexBackend *tex_backend(NvnTexture *t) {
     return b;
 }
 
+// A texture that gets a whole copy of a scaled one is made at the scaled size from then on, until data is loaded into it
+// (exec.c copy_texture_gpu, copy_buffer_to_texture)
+static int g_kept;
+int renderer_textures_kept(void) { return g_kept; }
+void renderer_texture_keep(NvnTexture *t, bool on) {
+    TexBackend *b = tex_backend(t);
+    if (b->kept == on || (on && (b->scalable || b->hd || b->shadow_k > 1 || b->levels > 1 || b->layers > 1 || b->samples > 1 || t->target != 1 ||
+                                 (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT))))
+        return;
+    b->kept = b->scalable = on;
+    g_kept += on ? 1 : -1;
+    destroy_image(b);
+    create_image(t, b);
+}
+
 static void hd_forget(NvnTexture *t);  // (HD texture packs, below)
 void backend_texture_destroyed(NvnTexture *t) {
     TexBackend *b = t->backend;
@@ -657,6 +677,7 @@ void backend_texture_destroyed(NvnTexture *t) {
         vk_exec_texture_destroyed(t);
         extern void vk_device_texture_destroyed(NvnTexture *t);  // (device.c: the last presented texture)
         vk_device_texture_destroyed(t);
+        g_kept -= b->kept;
         hd_forget(t);
         live_remove(b);
         destroy_image(b);

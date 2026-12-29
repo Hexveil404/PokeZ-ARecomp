@@ -1625,6 +1625,7 @@ void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);  // (textur
 bool renderer_texture_presented(NvnTexture *t);
 bool renderer_texture_first_write(NvnTexture *t);
 bool renderer_texture_level_fresh(NvnTexture *t);
+void renderer_texture_keep(NvnTexture *t, bool on);
 bool renderer_texture_frame_fresh(NvnTexture *t);
 void renderer_texture_mark_presented(NvnTexture *t);
 uint64_t renderer_present_count(void);
@@ -1955,6 +1956,32 @@ static int content_extent(int e, bool scalable, float sc, float al) {
 // A copy of only that part takes these texels around it too, for a filter or a gather with an offset at its border: a
 // shader's own coordinates stay inside it (translate.c uvp())
 enum { COPY_EDGE = 32 };
+// With an upscaler the passes up to the scene's copy into the shown image draw at its share of their images. What comes after it,
+// or in a frame without a scene, has no reason to: a menu draws the picture it kept through images of its own, which came out as
+// coarse as the scene is drawn. From then on in this frame a pass draws whole if all its images are new in this frame. Not with
+// a depth image (it can be the scene's), except into an image that is whole already: its depth is made whole with it
+static uint64_t whole_from = ~0ull;  // (the frame)
+static bool after_scene(void) {
+    extern bool renderer_present_full(void), renderer_texture_frame_first(const TexBackend *b);
+    if (!renderer_present_full() || !st.rt.ncolor) return false;
+    const uint64_t f = vk_frame_counter();
+    int already = 0, n = 0;
+    for (int i = 0; i < st.rt.ncolor; i++) {
+        if (!st.rt.color[i]) continue;
+        const TexBackend *b = vk_tex(st.rt.color[i], true);
+        if (!b->scalable || b->shown) return false;
+        n++;
+        if (b->whole_frame == f + 1) already++;
+        else if (whole_from != f || st.rt.depth || !renderer_texture_frame_first(b)) return false;
+    }
+    return n && (!st.rt.depth || already == n);
+}
+static void drawn_whole(NvnTexture *t) {
+    TexBackend *b = t->backend;
+    if (!b->scalable) return;
+    b->whole_frame = vk_frame_counter() + 1;
+    b->sx = b->ax, b->sy = b->ay;
+}
 // FSR 2 upscaling draws the shown image whole (textures.c renderer_present_full): so is what a pass draws with it
 static void pass_whole(NvnTexture *t) {
     bool renderer_present_full(void);
@@ -2034,6 +2061,7 @@ static void begin_pass(void) {
     }
     VkRenderingAttachmentInfo ca[8], da = {0}, sa = {0};
     uint32_t w = 0, minw = UINT32_MAX, minh = UINT32_MAX;  // w: first attachment seen
+    const bool whole = after_scene() || (st.rt.ncolor == 1 && !st.rt.depth && st.rt.color[0] && vk_tex(st.rt.color[0], true)->kept);
     uint32_t layers = UINT32_MAX;  // layered rendering: the fewest layers of any attachment
     pass_ncolor = (uint32_t)st.rt.ncolor;
     pass_samples = 1;
@@ -2044,6 +2072,7 @@ static void begin_pass(void) {
         if (!t) continue;
         renderer_mark_gpu_owned(t);
         pass_whole(t);
+        if (whole) drawn_whole(t);
         uint32_t nly;
         VkImageView v = vk_render_view(t, &st.rt.cview[i], st.rt.has_cview[i], &nly);
         TexBackend *b = t->backend;
@@ -2084,6 +2113,7 @@ static void begin_pass(void) {
     if (st.rt.depth) {
         renderer_mark_gpu_owned(st.rt.depth);
         pass_whole(st.rt.depth);
+        if (whole) drawn_whole(st.rt.depth);
         uint32_t nly;
         VkImageView v = vk_render_view(st.rt.depth, &st.rt.dview, st.rt.has_dview, &nly);
         TexBackend *b = st.rt.depth->backend;
@@ -4030,10 +4060,12 @@ static void upscalers_idle(void) {
 // A scene in a part that the game stretches is drawn larger by as much: the upscaler gets the size it was asked for, and DLSS
 // goes on with the feature it has
 static float share_fx = 1, share_fy = 1;  // (the part *kx and *ky are for)
+static uint64_t tiny_frame = ~0ull;  // (the last frame with only the menu's scene, mv_note_draw: the share stays for the scene after it)
 void vk_taa_render_share(float *kx, float *ky, float *part) {
     upscalers_idle();
     const float k = taa_share_wanted();
-    const bool on = taa_kind() != TAA_GAME && !fsr2_up_broken && fsr2_ok_frame != ~0ull && fsr2_ok_frame + 30 >= vk_frame_counter();
+    const uint64_t at = fsr2_ok_frame == ~0ull ? ~0ull : tiny_frame != ~0ull && tiny_frame > fsr2_ok_frame ? tiny_frame : fsr2_ok_frame;
+    const bool on = taa_kind() != TAA_GAME && !fsr2_up_broken && at != ~0ull && at + 30 >= vk_frame_counter();
     share_fx = on ? fminf(1, mv_fx / mv_ox) : 1, share_fy = on ? fminf(1, mv_fy / mv_oy) : 1;
     *part = share_fy;
     *kx = on && k < 1 ? fminf(1, k / share_fx) : 1, *ky = on && k < 1 ? fminf(1, k / share_fy) : 1;
@@ -4184,6 +4216,13 @@ static void mv_note_draw(Prog *pr) {
           a4 = m[1] * m[7] - m[3] * m[5], a5 = m[2] * m[7] - m[3] * m[6], b0 = m[8] * m[13] - m[9] * m[12], b1 = m[8] * m[14] - m[10] * m[12],
           b2 = m[8] * m[15] - m[11] * m[12], b3 = m[9] * m[14] - m[10] * m[13], b4 = m[9] * m[15] - m[11] * m[13], b5 = m[10] * m[15] - m[11] * m[14];
     if (fabsf(a0 * b5 - a1 * b4 + a2 * b3 + a3 * b2 - a4 * b1 + a5 * b0) < 1e-9f) return;
+    // With its menu open the game goes on drawing the scene, 16x8 pixels of it, under the picture it kept: nothing to upscale. That
+    // picture is drawn whole then (after_scene), from the second such frame on: a small view before the scene itself isn't this
+    if (st.viewport[0][2] * 20 < (float)st.rt.depth->width) {
+        if (mv_frame[0] + 1 < f) whole_from = tiny_frame = f;
+        return;
+    }
+    if (whole_from == f) whole_from = ~0ull;
     mv_frame[1] = mv_frame[0], memcpy(mv_vp[1], mv_vp[0], sizeof mv_vp[0]);
     mv_frame[0] = f, memcpy(mv_vp[0], m, sizeof mv_vp[0]);
     mv_depth = st.rt.depth;
@@ -9256,6 +9295,24 @@ static bool fsr2_copy(Prog *pr);
 static uint64_t wide_frame = ~0ull, scene_frame = ~0ull;
 static bool water_is_surface(Prog *pr);
 static void water_before(void);
+// The picture kept behind a menu goes on through an image of its own (Pokémon Z-A gives it the menu's look there), which is no
+// screen target either: made at the size of the one it is drawn from, as copy_texture_gpu does. Only for a draw that covers it
+static void keep_through(Prog *pr) {
+    extern int renderer_textures_kept(void);
+    NvnTexture *t = st.rt.ncolor == 1 ? st.rt.color[0] : NULL;
+    if (!renderer_textures_kept() || !st.rt_dirty || !t || st.rt.depth || !pr->fi || t->stride) return;
+    const float *vp = st.viewport[0];
+    if (vp[0] != 0 || vp[1] != 0 || vp[2] != (float)t->width || fabsf(vp[3]) != (float)t->height || st.scissor[0][0] || st.scissor[0][1] ||
+        st.scissor[0][2] < (int)t->width || st.scissor[0][3] < (int)t->height)
+        return;
+    for (int i = 0; i < pr->fi->ntex; i++) {
+        const NvnTexture *k = shader_texture_object(1, &pr->fi->tex[i]);
+        const TexBackend *b = k ? k->backend : NULL;
+        if (!b || !b->kept || k == t || k->width != t->width || k->height != t->height || b->sx != b->ax || b->sy != b->ay) continue;
+        if (!vk_tex(t, true)->scalable) renderer_texture_keep(t, true);
+        return;
+    }
+}
 static void draw_(CmdRec *r, bool indexed) {
     if (prof) prof_tp_ = SDL_GetTicksNS();
     if (!st.program) { SKIP(SK_NO_PROGRAM); return; }
@@ -9406,6 +9463,7 @@ static void draw_(CmdRec *r, bool indexed) {
     Prog *const sun = lighting ? NULL : sun_draw(pr);  // (soft shadows: the sun shadow mask's own program with them)
     if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
+    keep_through(pr);
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
     VkCommandBuffer cb = vk_cmd();
@@ -9677,7 +9735,7 @@ static void draw_(CmdRec *r, bool indexed) {
             // (an HD texture is bigger than the game's too, but it is no picture of the scene: a Pokemon's icon in the
             // message for a new one filled the window's shape, squeezed at 4:3)
             NvnTexture *t = hook_pass ? ftex[i] : shader_texture_object(1, &pr->fi->tex[i]);
-            if (t && t->backend && ((TexBackend *)t->backend)->hd) continue;
+            if (t && t->backend && (((TexBackend *)t->backend)->hd || ((TexBackend *)t->backend)->kept)) continue;
             if (i == 0) scaled0 = true;
             if (tex_wh[1][i][0] == st.rt.color[0]->width && tex_wh[1][i][1] == st.rt.color[0]->height) reads_scene = true;
         }
@@ -10902,6 +10960,7 @@ static void copy_buffer_to_texture(uint64_t src, const TexRefRec *dst) {
     copy_region_dims(t, dst, &fi, rg, &level, &row, &img);
     if (!fi || !fi->bpb) return;
     TexBackend *b = vk_tex(t, false);  // prior CPU contents uploaded first
+    if (b->kept) renderer_texture_keep(t, false);  // (the game's size again)
     renderer_mark_gpu_owned(t);
     if (b->aspect == (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) return;
     if (b->astc_bw) {  // (blocks would need the CPU decode: not seen in the game yet)
@@ -11111,7 +11170,15 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     dl_note("copy texture %ux%u f%#x -> %ux%u f%#x (%p -> %p)", st_->width, st_->height, st_->format, dt->width, dt->height,
             dt->format, (void *)st_, (void *)dt);
     TexBackend *s = vk_tex(st_, false), *d = vk_tex(dt, true);
+    // The picture kept behind a menu: Pokémon Z-A copies the shown image into one that is no render target, so it was made at the
+    // game's size. At 4K the scene lost half its lines there as soon as the menu opened
+    const int32_t *sr0 = src->region, *dr0 = dst->region;
+    const bool all = s->scalable && s->format == d->format && s->aspect == VK_IMAGE_ASPECT_COLOR_BIT && st_->width == dt->width &&
+                     st_->height == dt->height && !sr0[0] && !sr0[1] && !dr0[0] && !dr0[1] && (!sr0[3] || sr0[3] == (int)st_->width) &&
+                     (!sr0[4] || sr0[4] == (int)st_->height) && (!dr0[3] || dr0[3] == (int)dt->width) && (!dr0[4] || dr0[4] == (int)dt->height);
+    if (all && !d->scalable && !dt->stride) renderer_texture_keep(dt, true);
     renderer_mark_gpu_owned(dt);
+    if (all && d->kept && s->sx == s->ax && s->sy == s->ay) d->sx = d->ax, d->sy = d->ay;  // (all of it, not the scene's share)
     if (renderer_texture_presented(dt) && st_->width == dt->width && st_->height == dt->height) renderer_texture_mark_presented(st_);
     renderer_texture_first_write(dt);
     renderer_texture_level_fresh(dt);
@@ -11910,6 +11977,7 @@ static bool fsr2_copy(Prog *pr) {
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
     last_w = w;
     fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;
+    whole_from = f;
     return true;
 }
 

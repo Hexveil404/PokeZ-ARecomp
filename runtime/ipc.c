@@ -1,4 +1,5 @@
 // IPC message parsing/serialization and session management.
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -41,6 +42,9 @@ Service *service_lookup(const char *name) {
 }
 
 void ipc_return_object(IpcResp *resp, Service *s) { resp->objects[resp->nobjects++] = s; }
+
+// A domain's objects: the game's threads open and close theirs in the same one at once (Pokémon Z-A's Opus decoders)
+static pthread_mutex_t g_objs = PTHREAD_MUTEX_INITIALIZER;
 
 static uint32_t session_new(Service *s) {
     KSession *k = calloc(1, sizeof *k);
@@ -176,8 +180,10 @@ int ipc_handle_request(Cpu *c, uint32_t handle) {
             req.domain_obj = *(uint32_t *)(payload + 4);
             if (dcmd == 2) {  // close object
                 if (req.domain_obj < 256) {
+                    pthread_mutex_lock(&g_objs);
                     Service *o = sess->domain->objs[req.domain_obj];
                     sess->domain->objs[req.domain_obj] = NULL;
+                    pthread_mutex_unlock(&g_objs);
                     service_release(o);
                 }
                 goto write_response;
@@ -234,9 +240,17 @@ write_response:;
     for (int i = 0; i < resp.nobjects; i++) {
         if (dom) {
             int id = 1;
-            while (id < 256 && sess->domain->objs[id]) id++;
-            sess->domain->objs[id] = resp.objects[i];
             resp.objects[i]->refs++;
+            pthread_mutex_lock(&g_objs);
+            while (id < 256 && sess->domain->objs[id]) id++;
+            if (id < 256) sess->domain->objs[id] = resp.objects[i];
+            pthread_mutex_unlock(&g_objs);
+            if (id == 256) {  // (no room: an error, not a write past the table)
+                LOG("[ipc] %s: no room for another object\n", sess->svc->name);
+                service_release(resp.objects[i]);
+                if (!resp.result) resp.result = 0x25A0A;
+                continue;
+            }
             domain_out[ndomain_out++] = id;
         } else {
             resp.move_handles[resp.nmove++] = session_new(resp.objects[i]);

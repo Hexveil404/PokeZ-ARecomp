@@ -213,7 +213,7 @@ static void row_recommended(void) {
     if (!g_video_rec.known) opt_disable_next();
     const bool used = settings_video_in_use();
     // (a Steam Deck's sets the graphics options too: settings.c deck_values)
-    if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Not in use", "Fora de uso"),
+    if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Custom", "Personalizado"),
                    settings_deck_model() ?
                    TR("Fullscreen, Aspect ratio Auto, Output resolution Native, Render scale 100%, and the Steam Deck graphics preset with its "
                       "Frame limit, measured on one. Upscaling is turned off. A window shows them next to yours before anything changes. You can still "

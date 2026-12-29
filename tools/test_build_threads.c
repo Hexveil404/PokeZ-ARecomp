@@ -49,6 +49,14 @@ static void build(void *a) {
     atomic_store(b->state, 1);
 }
 
+// Every worker's build over: one still asleep in hold() as the gate closes again would stay held
+static void wait_idle(void) {
+    for (bool busy = true; busy;) {
+        busy = false;
+        for (int i = 0; i < atomic_load(&nworkers); i++) busy |= atomic_load(&worker_t0[i]) != 0;
+    }
+}
+
 int main(void) {
     pthread_t render = pthread_self();
     // 5. how many: 2 and 4 cores as before, every core from 5 on, 16 at most; with little memory never more than in play
@@ -103,6 +111,7 @@ int main(void) {
     printf("worker crashing: replaced, 16 later builds built\n");
 
     // 5. every core for the preparation, then the play workers again
+    wait_idle();  // (the four held since the start)
     for (int round = 0; round < 200; round++) {
         const bool all = round & 1;
         const int want = all ? 8 : 4;
@@ -116,10 +125,7 @@ int main(void) {
         atomic_store(&gate_open, 1);
         for (int i = 0; i < 2000 && atomic_load(&held) < want + 2; i++) sleep_ms(1);
         assert(atomic_load(&held) == want + 2);
-        for (bool busy = true; busy;) {
-            busy = false;
-            for (int i = 0; i < atomic_load(&nworkers); i++) busy |= atomic_load(&worker_t0[i]) != 0;
-        }
+        wait_idle();
     }
     printf("workers: 8 while preparing, 4 in play, 200 switches without a lost build\n");
     printf("ok\n");

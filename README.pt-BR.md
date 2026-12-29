@@ -284,6 +284,10 @@ atualização da sua tela no Ultra, até 120 FPS no Alto, 60 no Médio e 30 no L
 ou mais); 1.0.0 e 2.0.0 recebem 60 no Alto e no Ultra, 30 nos outros. O **Limite de quadros** é
 só um limite: quando o PC faz menos quadros, o jogo continua na velocidade normal (de 30 fps para cima).
 
+Um **Steam Deck** começa com a própria predefinição (Configurações > Gráficos > Predefinição gráfica): a resolução da própria
+tela e um limite de 45 FPS, 40 no modelo LCD (30 antes da versão 2.0.2 do jogo). Ela desliga o Upscaling e a Geração de quadros.
+Dá para escolhê-la em qualquer PC, por exemplo em outro portátil.
+
 | Teclado (padrão) | Switch |
 |---|---|
 | W A S D | Analógico esquerdo |

@@ -7,6 +7,7 @@
 
 #define TR UI_TR
 extern "C" void menu_fullscreen_apply(void);  // menu.mm
+extern "C" void launcher_drawdist_kick(void), launcher_popin_kick(void);  // launcher.mm: before 2.0.2 the distances are files
 extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" void rt_launcher_log(const char *fmt, ...);  // runtime/launcher_log.c
 #ifndef __APPLE__
@@ -72,7 +73,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (in_game) fsr = vk_taa_upscaling(), stopped = vk_taa_up_stopped();
 #endif
     // (what the player chose, and what is drawn: an upscaler that doesn't run leaves the picture whole)
-    const bool keeps = settings_video_now(settings_video_any_rate()).up != VUP_OFF;
+    const bool keeps = settings_video_keeps();
     const VideoChoice now = settings_video_drawn(settings_video_any_rate(), dlss, fsr);
     const bool used = !asked && settings_video_in_use();
     ImGui::PushTextWrapPos(0);
@@ -92,7 +93,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
         const std::string dynamic = g_settings.up_dynamic ? TR(", Dynamic", ", Dinâmica") : "";
         static const char *const ratio[] = {"Auto", "16:9", "4:3", "16:10", "21:9"};  // (ASPECT_*)
         const char *const off_on[] = {TR("Off", "Desligado"), TR("On", "Ligado")};
-        row(TR("Fullscreen", "Tela cheia"), off_on[1], off_on[g_settings.fullscreen]);
+        row(TR("Fullscreen", "Tela cheia"), off_on[1], off_on[settings_video_full()]);
         row(TR("Aspect ratio", "Proporção"), ratio[ASPECT_AUTO], ratio[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
         row(TR("Output resolution", "Resolução de saída"), out_text(best), out_text(mine));
         row(TR("Render scale", "Escala de renderização"), scale_text(best) + (keeps ? dynamic : ""), scale_text(mine) + dynamic);
@@ -102,6 +103,15 @@ int video_window(float s, float font, bool asked, bool in_game) {
         ImGui::EndTable();
     }
     ImGui::Spacing();
+    if (r->profile == VPROF_DECK)
+        ImGui::TextUnformatted(TR("It also sets the graphics options: the Steam Deck preset, measured on one.",
+                                  "Também ajusta as opções gráficas: a predefinição Steam Deck, medida em um."));
+    // (as they are set, also where they don't run here: a yes switches them off)
+    const bool up = settings_video_now(settings_video_any_rate()).up != VUP_OFF, fg = g_settings.frame_generation > 1;
+    if (r->profile == VPROF_DECK && (up || fg))
+        ImGui::TextUnformatted(up && fg ? TR("Upscaling and Frame generation are turned off in it.", "Nela o upscaling e a geração de quadros ficam desligados.")
+                               : up     ? TR("Upscaling is turned off in it.", "Nela o upscaling fica desligado.")
+                                        : TR("Frame generation is turned off in it.", "Nela a geração de quadros fica desligada."));
     if (keeps)
         ImGui::TextUnformatted(TR("You use upscaling: it stays as you set it.", "Você usa upscaling: ele fica como você o configurou."));
     if (used)
@@ -128,6 +138,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     if (pick == VIDEO_USED || pick == VIDEO_KEPT) {
         const bool full = g_settings.fullscreen;
         if (pick == VIDEO_USED) settings_video_apply_recommended();
+        if (pick == VIDEO_USED && r->profile == VPROF_DECK) launcher_drawdist_kick(), launcher_popin_kick();
         if (g_settings.fullscreen != full) menu_fullscreen_apply();
         rt_launcher_log("[%s] recommended video settings %s\n", asked ? "launcher" : "menu", pick == VIDEO_USED ? "applied" : "declined");
         settings_video_answered(pick == VIDEO_USED);

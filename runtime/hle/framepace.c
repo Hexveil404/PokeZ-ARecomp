@@ -1050,7 +1050,7 @@ uint64_t g_game_vsyncs;  // (see rt_za_frame_cfg)
 // and approach from MonZaMac by @lucabravi (lucabravi/MonZaMac#178, a Totodile's head). The four policies are found by
 // their code (2.0.2 only); not recognised, the old flag forcing stays. LARECOMP_SMOOTH_POLICY=0: the old flag forcing,
 // for comparison.
-// On a processor with few threads (up to 4) every frame is too much: two cores, a street with Appear distance at 3x:
+// On a processor with few threads (up to 4) every frame is too much: two cores, a street with 40 people and Pokémon shown:
 // 117 fps, 126 at the game's own rate. There the option gives a distant character 60 updates a second at least, and one
 // so far away that the game would skip three frames or more for it 30 (its own rate on the Switch: 7 or fewer), 124 fps:
 // at 60 fps those are every frame and every second one, at 120 every second and every fourth. With 4 cores or more it

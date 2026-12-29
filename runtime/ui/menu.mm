@@ -33,7 +33,7 @@ extern "C" int g_drawdist_pct;
 extern "C" bool detail_live(void);  // runtime/hle/detail.c: Full-detail models acts at once
 extern "C" bool distances_live(void);  // runtime/hle/distances.c: the three distances act at once
 extern "C" bool effects_supported(void);  // runtime/hle/effects.c
-extern "C" void launcher_popin_kick(void);  // F1 > Appear distance, Loading distance
+extern "C" void launcher_popin_kick(void);  // F1 > People & Pokémon distance, City detail distance
 extern "C" int launcher_popin_state(void);
 extern "C" int g_popin_appear, g_popin_load;
 extern "C" int vk_clouds_known(void);  // the same for the clouds: vulkan/exec.c sky_twin
@@ -204,7 +204,14 @@ static void rs_apply(void) {
     menu_notice(TR("Saved. Restart the game to use these changes.",
                    "Salvo. Reinicie o jogo para usar essas mudanças."), 6);
 }
-static void rs_discard(void) { rs_put(&g_rs); settings_save(); }
+static void rs_discard(void) {
+    // (before 2.0.2 the Steam Deck preset's distances and models go back: the resolution, frame limit... it brought too)
+    if ((!distances_live() && (g_rs.appear_dist != g_settings.appear_dist || g_rs.draw_dist != g_settings.draw_dist ||
+                               g_rs.load_dist != g_settings.load_dist)) ||
+        (!detail_live() && g_rs.full_detail != g_settings.full_detail)) settings_deck_leave();
+    rs_put(&g_rs);
+    settings_save();
+}
 
 // ---- the video settings recommended for this PC: F1 > Display's first row and its window (video_recommend.mm)
 static bool g_video_ask;  // (the row was pressed: the window opens next frame)
@@ -213,7 +220,15 @@ static void row_recommended(void) {
 #ifndef __APPLE__
     if (!g_video_rec.known) opt_disable_next();
     const bool used = settings_video_in_use();
+    // (a Steam Deck's sets the graphics options too: settings.c deck_values)
     if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Custom", "Personalizado"),
+                   settings_deck_model() ?
+                   TR("Fullscreen, Aspect ratio Auto, Output resolution Native, Render scale 100%, and the Steam Deck graphics preset with its "
+                      "Frame limit, measured on one. Upscaling is turned off. A window shows them next to yours before anything changes. You can still "
+                      "change each of them afterwards.",
+                      "Tela cheia, Proporção Auto, Resolução de saída Nativa, Escala de renderização em 100%, e a predefinição gráfica Steam "
+                      "Deck com o seu Limite de quadros, medida em um. O upscaling é desligado. Uma janela mostra tudo ao lado do que você usa antes de mudar algo. "
+                      "Depois ainda dá para mudar cada opção.") :
                    TR("Fullscreen, Aspect ratio Auto, Output resolution Native, Render scale 100%, and the Frame limit and Texture filtering "
                       "that suit this PC's graphics card, processor and display. Upscaling stays as you set it. A window shows them next to yours "
                       "before anything changes. You can still change each of them afterwards.",
@@ -1326,24 +1341,39 @@ static void rows_distance(bool in_game, bool la) {
                     if (wa == pcts[i]) ai = i;
                     if (wl == pcts[i]) li = i;
                 }
-                if (opt_choice(TR("Appear distance", "Distância de surgimento"), &ai, ds, 4, 0,
+                if (opt_choice(TR("People & Pokémon distance", "Distância de pessoas e Pokémon"), &ai, ds, 4, 0,
                                TR("How far away people and Pokémon appear, as a multiple of the original distance "
                                   "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
-                                  "keep the original distance. More are shown at once too: up to 25, 30 or 40 instead of "
-                                  "20, the nearest first. Changes at once; turned down, whoever is there stays until you "
-                                  "walk away. Before game version 2.0.2: still 20 at once, made from your own game files "
-                                  "in about ten seconds, and needs a game restart.\n"
+                                  "keep the original distance. How many are shown at once is People & Pokémon limit. "
+                                  "Changes at once; turned down, whoever is there stays until you walk away. Before game "
+                                  "version 2.0.2: made from your own game files in about ten seconds, and needs a game "
+                                  "restart.\n"
                                   "CPU: medium at 2x, high at 3x. GPU: low.",
                                   "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
                                   "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
-                                  "itens aleatórios ficam na distância original. Também aparecem mais ao mesmo tempo: "
-                                  "até 25, 30 ou 40 em vez de 20, os mais próximos primeiro. Muda na hora; ao diminuir, "
-                                  "quem já está lá fica até você se afastar. Antes da versão 2.0.2 do jogo: continuam "
-                                  "20 ao mesmo tempo, feito a partir dos seus arquivos do jogo em cerca de dez "
-                                  "segundos, e precisa reiniciar o jogo.\n"
+                                  "itens aleatórios ficam na distância original. Quantos aparecem ao mesmo tempo é o "
+                                  "Limite de pessoas e Pokémon. Muda na hora; ao diminuir, quem já está lá fica até "
+                                  "você se afastar. Antes da versão 2.0.2 do jogo: feito a partir dos seus arquivos do "
+                                  "jogo em cerca de dez segundos, e precisa reiniciar o jogo.\n"
                                   "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
                     g_settings.appear_dist = pcts[ai];
-                if (opt_choice(TR("Loading distance", "Distância de carregamento"), &li, ds, 4, 0,
+                {   // runtime/hle/characters.c
+                    static const int most[] = {20, 25, 30, 35, 40};
+                    const char *ms[] = {"20", "25", "30", "35", "40"};
+                    int mi = 0;
+                    for (int i = 1; i < 5; i++) if (g_settings.people_limit == most[i]) mi = i;
+                    if (in_game && !distances_live()) opt_disable_next();
+                    if (opt_choice(TR("People & Pokémon limit", "Limite de pessoas e Pokémon"), &mi, ms, 5, 0,
+                                   TR("How many people and Pokémon are shown at once in a busy place, the nearest first. The "
+                                      "game's own limit is 20. Changes at once. Needs game version 2.0.2.\n"
+                                      "CPU: medium at 30, high at 40. GPU: low.",
+                                      "Quantas pessoas e Pokémon aparecem ao mesmo tempo num lugar movimentado, os mais "
+                                      "próximos primeiro. O limite do próprio jogo é 20. Muda na hora. Precisa da versão "
+                                      "2.0.2 do jogo.\n"
+                                      "CPU: médio em 30, alto em 40. GPU: baixo.")))
+                        g_settings.people_limit = most[mi];
+                }
+                if (opt_choice(TR("City detail distance", "Distância de detalhe da cidade"), &li, ds, 4, 0,
                                TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
                                   "of the original distances (about 70 to 250 m). Higher means sharper buildings far away "
                                   "and less of the city popping in as you walk, for some more memory. The game shows "
@@ -2876,6 +2906,9 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         if (tabs[k].id == g_tab) focus_check(down1, up1, down, focused_tab, g_tab, tabs[k].name);
 }
 
+// How large the settings are drawn, here and on the start screen: by the window's height, 1 at 1080 lines. In a window narrower
+// than 16:10 by its width instead: by the height alone the text was too wide for its rows, and values were cut to "Ga..."
+float menu_page_scale(float w, float h) { return fminf(h / 1080, w / 1728); }
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float)) {
     ImFont *f0 = g_font, *f1 = g_font_big;
     g_font = font, g_font_big = font_big;
@@ -3047,6 +3080,11 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (open) {
         // dim the game behind the menu (towards the start screen's night blue)
         ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), io.DisplaySize, IM_COL32(4, 10, 19, 150));
+        const ImGuiStyle look = ImGui::GetStyle();  // (the menu's own scale; the overlays keep theirs)
+        const float fonts = io.FontGlobalScale, scale = fmaxf(menu_page_scale(io.DisplaySize.x, io.DisplaySize.y), 0.45f);
+        ImGui::GetStyle() = base;
+        ImGui::GetStyle().ScaleAllSizes(scale);
+        io.FontGlobalScale = scale;
         float w = fminf(io.DisplaySize.x * 0.9f, 1500 * scale), h = io.DisplaySize.y - 2 * 18 * scale;  // (all the height: a slim margin)
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always, ImVec2(0.5f, 0.5f));
         ImGui::SetNextWindowSize(ImVec2(w, h), ImGuiCond_Always);
@@ -3101,6 +3139,9 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         g_font_big = keep_big;
         ImGui::End();
         osk_draw(g_font_big, scale);  // (a text field activated with the controller)
+        ImGui::GetStyle() = look;
+        io.FontGlobalScale = fonts;
+        ImGui::PushFont(NULL), ImGui::PopFont();  // (the current font at that size again)
     }
 
     if (kbd) keyboard_draw(io, scale);

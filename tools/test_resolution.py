@@ -35,7 +35,7 @@ with tempfile.TemporaryDirectory() as directory:
                     'runtime/settings.c', 'runtime/cosmetic_colour.c', 'runtime/nvn/output_scale.c',
                     'tools/test_resolution.c', '-o', str(exe), '-lm'], cwd=ROOT, check=True)
     env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
-    env.update(LARECOMP_DYN_TEST='1')
+    env.update(LARECOMP_STEAM_DECK='0', LARECOMP_DYN_TEST='1')
     ini = directory / 'test.ini'
     count = 0
 
@@ -256,7 +256,10 @@ with tempfile.TemporaryDirectory() as directory:
     got = run('resolution = 50%\nrender = 1600x900 100 50%\n', display(tv), 'draw', 'sizes', 'res 0 0', 'sizes', 'res 1600 901', 'draw')
     assert drawn(got[0]) == (1600, 900) and drawn(got[3]) == (3840, 2160), got
     assert got[1:3] == ['3840x2160 2560x1440 1920x1080 1600x900', '3840x2160 2560x1440 1920x1080'], got
-    count += 1
+    count += 2
+    # ... and the Steam Deck preset's row takes it back to Native, until it moves on
+    run('resolution = 50%\nrender = 1920x1080 100 50%\n', display(tv), 'deck', 'save')
+    assert saved()['render'] == '1920x1080 100 50%', saved()
     count += 1
     # the Aspect ratio row: the ratios the display reports a size for, and the one in use
     for d, commands, want in [

@@ -57,9 +57,9 @@ int main(int argc, char **argv) {
         while (fgets(line, sizeof line, stdin)) {
             VideoPc pc = {.gpu = gpu};
             int igpu, mb, at, modes[MAX_DISPLAY_MODES][2], n = 0, used;
-            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d%n", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
-                          &pc.w, &pc.h, &pc.hz, &at) == 9);
-            // (then the sizes the display reports)
+            assert(sscanf(line, "%x|%95[^|]|%d|%d|%d|%d|%d|%d|%d|%d%n", &pc.vendor, gpu, &igpu, &mb, &pc.threads, &pc.ram_gb,
+                          &pc.w, &pc.h, &pc.hz, &pc.deck, &at) == 10);
+            // (the last: the Steam Deck model, DECK_*. Then the sizes the display reports)
             for (const char *p = line + at; sscanf(p, " %dx%d%n", &modes[n][0], &modes[n][1], &used) == 2; n++) p += used;
             settings_display(pc.w, pc.h, (const int (*)[2])modes, n);
             memset(&g_settings, 0, sizeof g_settings);
@@ -81,7 +81,9 @@ int main(int argc, char **argv) {
             OutScale o;
             output_scale(r->w, r->h, true, 1, -1, -1, &o);
             const VideoSize z = settings_video_rec_size();
-            assert(z.pct == 100 && z.out == OUT_NATIVE && z.w == r->w && z.h == r->h && fabs(1920 * o.sx - z.w) <= 1 + z.w * .02 && fabs(1080 * o.sy - z.h) <= 1);
+            // (display not known: nothing to compare the drawn size with)
+            assert(z.pct == 100 && z.out == OUT_NATIVE && z.w == r->w && z.h == r->h &&
+                   (!pc.w || (fabs(1920 * o.sx - z.w) <= 1 + z.w * .02 && fabs(1080 * o.sy - z.h) <= 1)));
             printf("%d|%d|%d", r->fps, g_settings.fps60, g_settings.fps_target);
             drawn(1280, 720), drawn(r->w, r->h);
             printf("\n");
@@ -89,7 +91,7 @@ int main(int argc, char **argv) {
         return 0;
     }
     if (argc == 2 && !strcmp(argv[1], "fps")) {  // each profile: on 2.0.2, then on an older version
-        static const int rates[VPROF_N] = {30, 60, 120, 170};
+        static const int rates[VPROF_N] = {30, 60, 120, 170, 45};
         for (int i = 0; i < VPROF_N; i++) {
             g_video_rec.known = true, g_video_rec.profile = i, g_video_rec.fps_any = rates[i];
             settings_video_game(true);
@@ -122,7 +124,8 @@ int main(int argc, char **argv) {
     // (TEST_SCREEN: the start screen is up, and what is done there, a letter each; without it a start with --play)
     const char *screen = getenv("TEST_SCREEN");
     const bool at_once = settings_fullscreen_start(screen != NULL);  // (device.c, where the window is made)
-    if (at_once) settings_window(pc.w, pc.h); else settings_window(1280, 720);
+    // (TEST_GAME_MODE: a Steam Deck's, where a window has the whole screen too)
+    if (at_once || getenv("TEST_GAME_MODE")) settings_window(pc.w, pc.h); else settings_window(1280, 720);
     settings_dlss_known(!amd);  // (device.c: before the recommendation)
     settings_video_recommend(&pc);
     if (!screen) settings_fullscreen_play();
@@ -132,6 +135,8 @@ int main(int argc, char **argv) {
         if (*a == 'p') settings_fullscreen_play();
         if (*a == 'r') g_settings.fullscreen = !full;  // (the row Fullscreen, F11)
         if (*a >= '0' && *a <= '4') settings_aspect_set(*a - '0');
+        if (*a == 'd') settings_deck_enter();  // (F1's row Graphics preset: on Steam Deck, and past it)
+        if (*a == 'D') settings_deck_leave();
         if (*a == 'u') settings_video_apply_recommended(), settings_video_answered(true);  // (Recommended settings > Use)
         if (g_settings.fullscreen != full) g_settings.fullscreen_wait = false;  // (menu.mm menu_fullscreen_apply)
         settings_save();
@@ -144,7 +149,7 @@ int main(int argc, char **argv) {
     if (!upright) assert(g_video_rec.w == pc.w && g_video_rec.h == pc.h);
     const VideoSize own = settings_video_size(RES_MATCH, false, false), best = settings_video_rec_size();
     assert(best.pct == 100 && best.out == OUT_NATIVE && best.w == pc.w && fabs(best.h - (upright ? pc.w * 9 / 16 : pc.h)) <= 1);
-    if (!g_settings.res_h) assert(g_settings.fullscreen ? fabs(own.h - bh) <= 1 : own.h <= 720);
+    if (!g_settings.res_h) assert(g_settings.fullscreen || getenv("TEST_GAME_MODE") ? fabs(own.h - bh) <= 1 : own.h <= 720);
     // (changed by the player before the version was known)
     const char *mine = getenv("TEST_MINE") ? getenv("TEST_MINE") : "";
     if (!strcmp(mine, "size")) g_settings.res_mode = RES_Q75, g_settings.res_auto = false;  // (as F1 sets it)

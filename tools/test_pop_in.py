@@ -1,4 +1,4 @@
-"""F1 > Appear distance, Loading distance's generator (tools/za/pop_in.py) on a synthetic scene, no game data: only the
+"""F1 > People & Pokémon distance, City detail distance's generator (tools/za/pop_in.py) on a synthetic scene, no game data: only the
 OuterPlayerTrigger cylinders, the streaming groups' two distances and the city blocks' areas are scaled - an
 InnerPlayerTrigger, the short distances of single sounds, the "always there" 10000 and the opening's wider areas stay,
 and so does every other byte; a scene's path comes back from its pack's name, another's from the name the first one gives

@@ -406,7 +406,7 @@ static void row_scaling_filter(bool in_game, bool la) {
         g_settings.upscaler = f ? UPSCALE_SHARP : UPSCALE_BILINEAR, g_settings.upscaler_auto = false;
 }
 
-// Draw, Appear and Loading distance as one (each on its own under Advanced)
+// Draw distance, People & Pokémon distance and City detail distance as one (each on its own under Advanced)
 static void view_distance_set(int pct) {
     g_settings.draw_dist = g_settings.appear_dist = g_settings.load_dist = pct;
     launcher_drawdist_kick(), launcher_popin_kick();
@@ -434,42 +434,62 @@ static void row_view_distance(bool in_game, bool la) {
 
 // What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Bloom, Menu & cutscene blur and the
 // looks of taste (Vivid water, Detailed clouds, Sharpening) are the player's own: it leaves them alone.
-struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail; };
+struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail, people; };
 static const VideoPreset k_presets[] = {
-    {1, 0, 0, 0, 0, 0, 0, 0, 100, 0},  // Original: as on the Switch
-    {2, 0, 0, 1, 0, 1, 0, 0, 100, 0},  // Medium
-    {2, 1, 1, 2, 1, 1, 1, 0, 150, 0},  // High
-    {4, 1, 1, 3, 3, 1, 1, 1, 200, 1},  // Ultra
+    {1, 0, 0, 0, 0, 0, 0, 0, 100, 0, 20},  // Original: as on the Switch
+    {2, 0, 0, 1, 0, 1, 0, 0, 100, 0, 20},  // Medium
+    {2, 1, 1, 2, 1, 1, 1, 0, 150, 0, 25},  // High
+    {4, 1, 1, 3, 3, 1, 1, 1, 200, 1, 30},  // Ultra
 };
 static VideoPreset preset_now(void) {
     return {g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res, g_settings.soft_shadows, g_settings.contact_shadows,
             g_settings.gtao, g_settings.ssgi, g_settings.water_ssr, g_settings.water_depth, g_settings.water_caustics, view_distance(),
-            g_settings.full_detail};
+            g_settings.full_detail, g_settings.people_limit};
 }
 static void preset_set(const VideoPreset *p) {
     const bool detail = g_settings.full_detail;
     g_settings.shadow_res = p->shadows, g_settings.soft_shadows = p->soft;
     g_settings.contact_shadows = p->contact, g_settings.gtao = p->ao, g_settings.ssgi = p->gi, g_settings.water_ssr = p->reflections;
     g_settings.water_depth = p->depth, g_settings.water_caustics = p->caustics, g_settings.full_detail = p->detail;
+    g_settings.people_limit = p->people;
     view_distance_set(p->view);
     if (g_settings.full_detail && !detail) launcher_maxlod_kick();
 }
 static void row_preset(bool in_game, bool la) {
     (void)in_game, (void)la;
-    enum { N = sizeof k_presets / sizeof *k_presets };
-    const char *names[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra",
-                           TR("Custom", "Personalizado")};
+    enum { NP = sizeof k_presets / sizeof *k_presets, DECK = 1, N = NP + 1 };  // (DECK: its place in the row)
+    const char *all[] = {TR("Original (Switch)", "Original (Switch)"), TR("Medium", "Médio"), TR("High", "Alto"), "Ultra"};
+    // One more, after Original: the Steam Deck's (settings.c deck_values), all of them, the resolution and the frame limit
+    // too. On every PC, for other handhelds; only a Deck starts with it by itself.
+    const char *names[N + 1];
     const VideoPreset now = preset_now();
     int cur = N;
-    for (int i = 0; i < N; i++) if (!memcmp(&now, &k_presets[i], sizeof now)) cur = i;
-    if (opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, 0,
-                   TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. Each step up "
-                      "adds sharper shadows, more light and reflections, and a longer view. Custom: your own mix.\n\n"
-                      "It leaves Texture filtering, Textures, Ambient occlusion range, Reflection method, Anti-aliasing, Sharpening, Menu & cutscene blur, Bloom, Vivid water and Detailed clouds as they are.\n"
-                      "Each step up costs FPS.",
-                      "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. Cada passo acima traz "
-                      "sombras mais nítidas, mais luz e reflexos, e uma visão mais longa. Personalizado: a sua própria mistura.\n\n"
-                      "Ela não mexe em Filtragem de texturas, Texturas, Alcance da oclusão, Método de reflexo, Anti-aliasing, Nitidez, Desfoque em menus e cenas, Bloom, Água vívida e Nuvens detalhadas.\n"
-                      "Cada passo acima custa FPS.")) && cur < N)
-        preset_set(&k_presets[cur]);
+    for (int i = 0, at = 0; i < N; i++) {
+        if (i == DECK) { names[i] = "Steam Deck"; if (settings_deck_matches()) cur = i; continue; }
+        names[i] = all[at];
+        if (!memcmp(&now, &k_presets[at++], sizeof now)) cur = i;
+    }
+    names[N] = TR("Custom", "Personalizado");
+    const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
+                          "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
+                          "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
+                          "resolution Native, Render scale 100%, no upscaling or frame generation, 45 FPS (LCD model: 40, "
+                          "before game version 2.0.2: 30), V-Sync Fast, Anti-aliasing, Texture filtering, "
+                          "Ambient occlusion range, Reflection method and Shadow sharpness.\n\n"
+                          "No preset changes Textures, Sharpening, Menu & cutscene blur, Bloom, Vivid water or Detailed clouds.",
+                          "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
+                          "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
+                          "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
+                          "Resolução de saída Nativa, a Escala de renderização em 100%, "
+                          "sem upscaling nem geração de quadros, 45 FPS (modelo LCD: 40, antes da versão 2.0.2 do jogo: 30), V-Sync Rápido, Anti-aliasing, "
+                          "Filtragem de texturas, Alcance da oclusão, Método de reflexo e Nitidez das sombras.\n\n"
+                          "Nenhuma muda Texturas, Nitidez, Desfoque em menus e cenas, Bloom, Água vívida ou Nuvens detalhadas.");
+    if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;
+    if (cur == DECK) {
+        settings_deck_enter();
+        launcher_drawdist_kick(), launcher_popin_kick();
+    } else {
+        settings_deck_leave();
+        preset_set(&k_presets[cur - (cur > DECK)]);
+    }
 }

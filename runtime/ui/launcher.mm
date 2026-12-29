@@ -949,7 +949,7 @@ static void xbox_layout_before_play(void) {
     rt_launcher_log("[launcher] Xbox battle layout: %s (zaprompts exit %d; textures/xbox-layout.log)\n",
             r == 0 ? "prepared" : "not prepared", r);
 }
-// Full-detail models, Draw, Appear and Loading distance: game version 2.0.2 has them at once, without files
+// Full-detail models, Draw, Appear and City detail distance: game version 2.0.2 has them at once, without files
 // (runtime/hle/detail.c, distances.c)
 static bool options_by_files(void) {
     // (the runtime's own file fallbacks forced: the files must be there for it, as on other versions)
@@ -1526,7 +1526,7 @@ extern "C" void launcher_drawdist_kick(void) {
                     g_drawdist_proc ? "being made (cache/drawdist.log)" : "zaprompts didn't start");
 }
 
-// F1 > Appear distance, Loading distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
+// F1 > People & Pokémon distance, City detail distance: cache/popin made by zaprompts --popin (tools/za/pop_in.py: the world's scenes,
 // about ten seconds) when one isn't the game's and none was made for this data and choice (cache/popin.src). Log:
 // cache/popin.log.
 static PlatProc g_popin_proc;
@@ -2482,6 +2482,7 @@ static float W_ = 1280, H_ = 720;  // the window in layout units
 extern "C" bool am_wants_handheld(void);  // runtime/services/am.c
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
+float menu_page_scale(float w, float h);
 void menu_tabs_focus(bool first_tab);
 bool menu_tabs_left_up(void);  // Up was pressed on the tab bar
 extern bool g_in_launcher;
@@ -4086,6 +4087,10 @@ extern "C" void launcher_run(const char *root) {
                     }
                     party_icons_kick();
                     shader_code_kick();
+                    // (a Steam Deck's first start chose distances and models as the window was made, and the game files
+                    // may have come after that)
+                    static bool dists;
+                    if (!dists) dists = true, launcher_drawdist_kick(), launcher_popin_kick(), launcher_maxlod_kick();
                     float party_y = ty + 68 + 34;
                     {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
                         // and any released one installed like an update (versions_prompt)
@@ -4443,7 +4448,8 @@ extern "C" void launcher_run(const char *root) {
 
             // ================= Settings: the in-game menu's tabs (runtime/ui/menu.mm), in a panel
             if (g_tab == TAB_SETTINGS) {
-                float sc = ds.y / 1080.0f;
+                const float sc = menu_page_scale(ds.x, ds.y), fonts = io.FontGlobalScale;
+                io.FontGlobalScale = sc * 0.75f;  // (as above, for the page's own scale)
                 ImGui::SetCursorScreenPos(P(40, 80));
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.03f, 0.07f, 0.12f, 0.94f));
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 18 * g_s);
@@ -4457,6 +4463,7 @@ extern "C" void launcher_run(const char *root) {
                 menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
                 if (menu_tabs_left_up()) g_focus_top = true;
                 if (into_tabs) menu_tabs_focus(false);
+                io.FontGlobalScale = fonts;
                 ImGui::PopFont();
                 ImGui::EndChild();
                 bar = {C_TEAL, TR("Settings are saved as you change them · in game: F1", "As configurações são salvas na hora · no jogo: F1")};

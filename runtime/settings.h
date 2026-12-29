@@ -207,6 +207,8 @@ typedef struct {
                       // for pieces of the world to load, in percent (100: the game's; 150, 200, 300: load's only for Lumiose's
                       // buildings, the rest stops at 200): cache/popin,
                       // made as cache/drawdist is (tools/za/pop_in.py), from the next start. 2.0.2: at once, as above
+    int people_limit;  // Pokémon Z-A 2.0.2: how many people and Pokémon are shown at once (20: the game's; to 40 in steps of 5):
+                      // runtime/hle/characters.c
     bool content_stones;  // Pokémon Z-A, F1 > Content: the Ranked Battle Mega Stones in the Mega Shard exchange, and
     bool content_trade;   // trade evolutions without a trade (cache/content, made from the player's files by zaprompts
                           // --content: runtime/ui/launcher.mm launcher_content_kick; layered by runtime/services/fs.c).
@@ -254,9 +256,11 @@ void settings_hud_game(bool is_202);  // the game's version, as far as known: an
 // auto (the release's file: applied at the first start), done (applied or declined: never touched again), none (the start
 // screen offers it once; started without one, a note in the game says where they are). The key missing: none with a line
 // of what it sets in the file (one from before the recommendation), else auto. "video_recommended_for": what was taken, and
-// for which display. On another one that one's take the place of whatever of it is still set.
+// for which display. On another one that one's take the place of whatever of it is still set. A Steam Deck gets its own
+// preset (VPROF_DECK), the same on every display: nothing is noted for that.
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
-enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_N };
+enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_DECK, VPROF_N };
+enum { DECK_NO = 0, DECK_LCD, DECK_OLED };
 enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
 typedef struct {         // the PC, as the rules see it
     unsigned vendor;     // the GPU's PCI vendor
@@ -264,6 +268,7 @@ typedef struct {         // the PC, as the rules see it
     bool integrated;
     uint64_t vram;       // bytes
     int threads, ram_gb;
+    int deck;            // DECK_*: a Steam Deck, by its model (settings_video_recommend fills it in)
     int w, h, hz;        // the display, in pixels (0: not known, taken as 1920x1080 at 60 Hz)
     int game;            // the game version: 1 2.0.2, -1 another one, 0 not known yet
 } VideoPc;
@@ -294,9 +299,17 @@ VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
+bool settings_video_full(void);               // Fullscreen is on, or on a Steam Deck the window has the whole screen anyway
+bool settings_video_keeps(void);              // the player's upscaling stays as it is
 bool settings_video_in_use(void);             // matches, Fullscreen, Aspect ratio and texture filtering too: F1's row
 void settings_video_answered(bool used);      // the player used them or kept their own (not saved)
 bool settings_video_unanswered(void);         // nobody was asked yet, and they aren't what is set
+// The Steam Deck's own settings (F1 > Graphics preset, and what a Deck starts with at its first start): settings.c
+bool settings_deck_model(void);    // this PC is a Steam Deck (LARECOMP_STEAM_DECK=0, 1 OLED, 2 LCD: test)
+void settings_deck_apply(void);    // into g_settings (not saved)
+bool settings_deck_matches(void);  // all of them are set
+void settings_deck_enter(void);    // the menu's preset row: applied, what they replace remembered ...
+void settings_deck_leave(void);    // ... and put back as the row moves on
 const char *settings_res_name(int res_mode);
 // The display's size in pixels and the sizes it reports (SDL_GetFullscreenDisplayModes), as often as they are looked at
 #define MAX_DISPLAY_MODES 256

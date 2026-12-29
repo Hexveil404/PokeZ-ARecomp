@@ -4,7 +4,7 @@
 //             <upscaling> <handheld> <integrated> [<window w> <window h>]; writes the finished picture's size (with
 //             upscaling, the upscaler's output), the 3D world's and Dynamic (0 / 1)
 //   run       reads the settings file, then commands: display <w> <h> [<w>x<h>...], aspect <ASPECT_*>, res <w> <h>,
-//             scale <percent>, upscale <UPSCALE_*> <TAA_*> <quality %> <dynamic>, known, sizes, ratios, draw, state,
+//             scale <percent>, upscale <UPSCALE_*> <TAA_*> <quality %> <dynamic>, known, sizes, ratios, draw, state, deck,
 //             recommend, save, window <w> <h> (else the display), fixed <RES_*>, handheld <0 / 1>, norun (DLSS), stop,
 //             shown (what the recommended settings' window says is drawn now), same (the recommended picture is drawn)
 #include <assert.h>
@@ -124,6 +124,10 @@ static void run(void) {
             settings_video_pick(&pc, &g_video_rec);
             settings_video_apply_recommended();
             assert(settings_video_matches_recommended(true));
+        } else if (!strcmp(cmd, "deck")) {
+            settings_deck_enter();
+            assert(settings_deck_matches() && !g_settings.res_w);
+            settings_deck_leave();
         } else assert(!"command");
     }
 }

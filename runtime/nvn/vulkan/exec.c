@@ -2466,6 +2466,7 @@ typedef struct Prog {
     uint8_t twin_kind;          // (a twin) which: TWIN_LIGHT's textures past fi's own are lit_view's
     int contact_mask;           // (the lighting) its fragment texture that is the game's half-size sun shadow mask; -1: not found
     bool refl_part;             // (the lighting) its twin knows its reflections (refl_patch)
+    bool refl_albedo;           // ... and the G-buffer's albedo, for the wide AO's bounces (later_)
     void *mv_prev;              // (render thread) the program whose vertex set holds last frame's buffers (objmv_prev), a Prog; mostly this one
 } Prog;
 static void fullcap_draw(Prog *pr, CmdRec *r, bool indexed, uint32_t inst, int ndraw, bool gpu_params);  // (full capture)
@@ -11479,7 +11480,8 @@ static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, V
 // Post image `i` at w x h (RGBA8, kept until the size changes). 0, 1: SMAA edges / weights, 2: SMAA output,
 // 3, 4: FSR EASU / RCAS (also the sharpening after the box downscale), 5: box downscale, 6: the sharpening at the
 // image's own size, 7, 8: GTAO raw / filtered. (f: its format - 9, 10, the indirect light: RGBA16F; 11, its march's
-// packed half-size colour + depth: RGBA32F; 12, 23, GTAO's half-size depth: R32F; 21, 22, its AO over the frames: RGBA16F; 13, 14, contact shadows: R8)
+// packed half-size colour + depth: RGBA32F; 12, 23, GTAO's half-size depth: R32F; 21, 22, its AO over the frames: RGBA16F; 13, 14, contact shadows: R8;
+// 17, the wide AO's smaller depths: R32F)
 static TexBackend *post_image_f(int i, uint32_t w, uint32_t h, VkFormat f) {
     static TexBackend img[24];
     TexBackend *d = &img[i];
@@ -12232,10 +12234,11 @@ void vk_lightmap_smooth_pass(TexBackend *src, TexBackend *dst, float sigma_s, fl
 // multiplies its target: the lit image, before the sky, transparents, fog, effects and the HUD. Off by default (F1 >
 // Ambient occlusion). Test switches: LARECOMP_GTAO=<0-3> (the level), _RADIUS (metres, 1.5), _INTENSITY (the factor,
 // 0.85 at 100%), _FLIPY (ndc y sign, -1), _FROM=<frame> (on from that frame: A/B in one run), _DEBUG (1 the AO alone,
-// 2 the normals, 3 distance bands).
+// 2 the normals, 3 distance bands). A wider look beside it: gtao_wide.
 // (fx / fy: the part of the images the lighting draws - its viewport -, as fractions of them: gtao_content)
 // (ready: the frame, + 1, whose main view these are of; dtex, cam: that view - its depth and its camera's rows 12 to 15)
-static struct { bool pending, half_depth, lean; float view[32]; NvnTexture *target, *dtex; VkImageView ao, depth, hdep; uint64_t frame, ready; float pc[32], fx, fy, cam[16]; } gtao;
+// (wide: this frame's AO is the wide one; albedo: the G-buffer's, for it)
+static struct { bool pending, half_depth, lean, wide; float view[32]; NvnTexture *target, *dtex; VkImageView ao, depth, hdep, albedo; uint64_t frame, ready; float pc[32], fx, fy, cam[16]; } gtao;
 
 // The part of an image of the scene's size (tb) that holds the picture, in texels: its top-left part under DLSS, FSR or
 // Dynamic resolution (the render scale), and in handheld mode, where Z-A draws 1280x720 into its 1920x1080 targets (the
@@ -12327,6 +12330,27 @@ static int gtao_level(void) {
 }
 static bool gtao_on(void) { return gtao_level() > 0; }
 
+// F1 > Ambient occlusion range (ambient_occlusion_range: 0 near, 1 wide; LARECOMP_GTAO_WIDE=0/1 overrides it). Wide: the
+// AO as shaders.c gtao_w.frag has it - under arcades, balconies, trees and furniture too, past thin things, and darker
+// close under what stands on the ground. Test switches: LARECOMP_GTAO_RADIUS (metres, 4 here), _MAXR (0.35 here), _THICK
+// (how thick things are taken to be, metres, 0.25), _FAR (how much what is 2 m away or more counts, 0.6), _CLOSE (what is
+// within 0.4 m, 1.25), _FLAT (how steeply the closest things must rise over a surface to count: the angle's sine, 0.25;
+// 0.08: as those 0.3 m away), _FADE (how far from the camera only what is close is left, from half of it on: metres, 60; 0:
+// nowhere), and LARECOMP_GTAO_WIDE_PARTS=<bits>, which of the parts below (all)
+static bool gtao_wide(void) {
+    static int env = -2;  // (read once, as gtao_level's)
+    if (env == -2) { const char *e = getenv("LARECOMP_GTAO_WIDE"); env = e ? atoi(e) : -1; }
+    return env >= 0 ? env != 0 : g_settings.gtao_range == 1;
+}
+// the smaller depth copies with the nearest pixels (gtao_near.frag), the clean-up by surface (gtao_wblur.frag), the light
+// thrown back and forth (gtao_wapply.frag), a third slice for High while DLSS or FSR resolves the scene (Medium has two)
+enum { WIDE_NEAREST = 1, WIDE_SURFACE = 2, WIDE_BOUNCES = 4, WIDE_SLICE = 8 };
+static bool wide_part(int bit) {
+    static int on = -1;
+    if (on < 0) on = getenv("LARECOMP_GTAO_WIDE_PARTS") ? atoi(getenv("LARECOMP_GTAO_WIDE_PARTS")) & 15 : 15;
+    return (on & bit) != 0;
+}
+
 // Screen-space indirect light (SSGI: ssgi_apply below): one bounce of the game's light from what is on screen, onto the
 // lit image after the AO. F1 > Indirect light (LARECOMP_SSGI=<0-3>: off, 2 / 3 / 4 slices) and its strength
 // (_STRENGTH, 1 = 100%: one physical bounce), _RADIUS (metres, 4),
@@ -12390,11 +12414,26 @@ static void lighting_region(const NvnTexEntry *de, uint32_t *cw, uint32_t *ch) {
     if (region) gtao_content(db, cw, ch);
 }
 
+// The G-buffer's albedo - its sRGB colour target at the depth's size - among the lighting's textures: which one it is (-1: not
+// there), and its view (NULL)
+static int gbuffer_albedo_at(Prog *pr, const NvnTexEntry *de) {
+    for (int i = 2; i < pr->fi->ntex; i++) {
+        NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
+        if (e && e->tex->format == 0x38 && e->tex->width == de->tex->width && e->tex->height == de->tex->height) return i;
+    }
+    return -1;
+}
+static VkImageView gbuffer_albedo(Prog *pr, const NvnTexEntry *de) {
+    int i = gbuffer_albedo_at(pr, de);
+    NvnTexEntry *e = i < 0 ? NULL : gtao_tex_entry(pr->fi, i);
+    return e ? vk_view(e->tex, &e->view, e->has_view, false, pr->fi->tex[i].type) : VK_NULL_HANDLE;
+}
+
 // Before the frame's first lighting draw (outside any pass): GTAO and its filter into post images 6 / 7.
 static int g_gtao_half = -1;  // (LARECOMP_GTAO_HALF, below; -1 not read yet)
 static int gtao_hslot = 12;   // the post image with this frame's half-size depth: 12, or 23 in turn with it (gtao_fin reads the last frame's too)
 static TexBackend *gtao_odep;  // (that one; NULL: none, or written over)
-static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep, uint32_t w, uint32_t h);
+static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep, VkImageView normals, uint32_t w, uint32_t h);
 static void gtao_before_lighting(Prog *pr) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t frame = renderer_exec_frame();
@@ -12418,7 +12457,8 @@ static void gtao_before_lighting(Prog *pr) {
     float *pc = gtao.pc;
     memcpy(pc, c + 12 * 4, 16 * sizeof(float));  // m0..m3
     memcpy(pc + 16, c + 19 * 4, 4 * sizeof(float));  // cam
-    gtao.half_depth = false;
+    gtao.half_depth = gtao.wide = false;
+    gtao.albedo = VK_NULL_HANDLE;
     if (gtao_hslot == 12 && frames_averaged()) gtao_hslot = 23;
     else {
         if (gtao_hslot == 12) gtao_odep = NULL;
@@ -12447,18 +12487,11 @@ static void gtao_before_lighting(Prog *pr) {
     gtao.dtex = de->tex, gtao.ready = frame + 1;
     gtao.lean = pyr_on() && pc[30] == 0 && view_camera(gtao.view, pc, cw, ch);
     memcpy(gtao.cam, c + 12 * 4, sizeof gtao.cam);
-    if (ssgi_on()) {  // (SSGI: the G-buffer's albedo - its sRGB colour target at the depth's size - for ssgi_apply)
-        ssgi.albedo = ssgi.normals = VK_NULL_HANDLE;
+    if (ssgi_on()) {  // (SSGI: the G-buffer's albedo, for ssgi_apply)
+        ssgi.albedo = gbuffer_albedo(pr, de), ssgi.normals = VK_NULL_HANDLE;
         NvnTexEntry *ne = gtao_tex_entry(pr->fi, 2);
         if (ne && ne->tex->format == 0x25 && ne->tex->width == de->tex->width && ne->tex->height == de->tex->height)
             ssgi.normals = vk_view(ne->tex, &ne->view, ne->has_view, false, pr->fi->tex[2].type);
-        for (int i = 2; i < pr->fi->ntex; i++) {
-            NvnTexEntry *e = gtao_tex_entry(pr->fi, i);
-            if (e && e->tex->format == 0x38 && e->tex->width == de->tex->width && e->tex->height == de->tex->height) {
-                ssgi.albedo = vk_view(e->tex, &e->view, e->has_view, false, pr->fi->tex[i].type);
-                break;
-            }
-        }
     }
     if (water_on()) {  // (water: the lighting's biggest reflection cube, for where its mirror ray leaves the picture)
         water_probe = VK_NULL_HANDLE;
@@ -12499,6 +12532,8 @@ static void gtao_before_lighting(Prog *pr) {
     // the full size. LARECOMP_GTAO_HALF=0: full-size taps
     if (g_gtao_half < 0) g_gtao_half = !ENV("LARECOMP_GTAO_HALF") || atoi(ENV("LARECOMP_GTAO_HALF")) != 0;
     TexBackend *hd = NULL, *fin = NULL;
+    // (_DEBUG=1 shows the wide one too: its camera isn't there yet then)
+    const bool wide = gtao_wide() && g_gtao_half && pyr_on() && (gtao.lean || (pc[30] == 1 && view_camera(gtao.view, pc, cw, ch)));
     if (g_gtao_half) {
         bool pyr = pyr_on();
         hd = pyr_image(gtao_hslot, iw, ih, VK_FORMAT_R32_SFLOAT);
@@ -12507,7 +12542,32 @@ static void gtao_before_lighting(Prog *pr) {
         post_area_w = aw, post_area_h = ah;
         gtao.half_depth = true;  // (this frame's: SSGI's taps read it too)
         in[2] = gtao.hdep = post_view(hd);
-        if (gtao.lean && fx_lean(FX_AO)) {
+        if (wide) {
+            gtao.wide = true;
+            if (wide_part(WIDE_BOUNCES)) gtao.albedo = gbuffer_albedo(pr, de);
+            float v[32];
+            memcpy(v, gtao.view, sizeof v);
+            const float most = gtao_env("LARECOMP_GTAO_MAXR", 0.35f), slices = floorf(pc[31]);
+            pc[20] = gtao_env("LARECOMP_GTAO_RADIUS", 4.0f);
+            v[20] = pc[20], v[21] = copysignf(most > 0 ? most : 1000.0f, pc[19]);
+            // (steps: 6 / 8 / 10, two more for the longer way)
+            v[22] = 100 * (gtao_level() == 3 && slices < 3 && wide_part(WIDE_SLICE) ? 3 : slices) + (float)(gtao_level() * 2 + 4);
+            const float fade = gtao_env("LARECOMP_GTAO_FADE", 60);
+            v[23] = gtao_env("LARECOMP_GTAO_FLAT", 0.25f), v[11] = fade > 0 ? fade : 1e9f;
+            v[24] = pc[23], v[25] = gtao_env("LARECOMP_GTAO_THICK", 0.25f), v[26] = gtao_env("LARECOMP_GTAO_FAR", 0.6f), v[27] = gtao_env("LARECOMP_GTAO_CLOSE", 1.25f);
+            // the smaller copies: its own, in an image of their own (SSGI reads the ones beside the half-size depth), or those
+            VkImageView win[4] = {in[0], in[1], in[2], in[2]};
+            if (wide_part(WIDE_NEAREST)) {
+                TexBackend *nd = post_image_f(17, (iw + 1) / 2, ih + 4, VK_FORMAT_R32_SFLOAT);
+                post_area_w = (aw + 1) / 2, post_area_h = ah + 3;
+                post_pass(cb, "gtao_near.frag", in, 1, nd, NULL, false);
+                post_area_w = aw, post_area_h = ah;
+                win[3] = post_view(nd), v[22] += 1000;
+            }
+            post_pc_big = v;
+            post_pass(cb, "gtao_w.frag", win, 4, raw, NULL, false);
+            post_pc_big = pc;
+        } else if (gtao.lean && fx_lean(FX_AO)) {
             float v[32];
             memcpy(v, gtao.view, sizeof v);
             v[20] = pc[20], v[21] = pc[19], v[22] = floorf(pc[31]), v[23] = floorf((pc[31] - v[22]) * 100 + 0.5f), v[24] = pc[23];
@@ -12516,35 +12576,43 @@ static void gtao_before_lighting(Prog *pr) {
             post_pc_big = pc;
         } else post_pass(cb, pyr ? "gtao_p.frag" : "gtao_h.frag", in, 3, raw, NULL, false);
     } else post_pass(cb, "gtao.frag", in, 2, raw, NULL, false);
-    bool lean = gtao.lean && gtao.half_depth && fx_lean(FX_AO_BLUR);
-    const char *blur = lean ? "gtao_vblur.frag" : "gtao_blur.frag";
+    bool lean = wide || (gtao.lean && gtao.half_depth && fx_lean(FX_AO_BLUR));
+    const bool surface = wide && nv && wide_part(WIDE_SURFACE);
+    const char *blur = surface ? "gtao_wblur.frag" : lean ? "gtao_vblur.frag" : "gtao_blur.frag";
     if (lean) post_pc_big = gtao.view;
-    VkImageView bin[2] = {post_view(raw), lean ? gtao.hdep : dv};
-    post_pass(cb, blur, bin, 2, filt, NULL, false);
+    VkImageView bin[3] = {post_view(raw), lean ? gtao.hdep : dv, nv};
+    post_pass(cb, blur, bin, surface ? 3 : 2, filt, NULL, false);
     // a second pass of the filter (back into the raw image): the few steps of a wide radius leave blotches a single
     // 5x5 pass doesn't smooth (LARECOMP_GTAO_BLUR2=0: one pass)
     bool blur2 = gtao_env("LARECOMP_GTAO_BLUR2", 1) != 0 && pc[30] < 2;
-    if (blur2 && lean && frames_averaged()) fin = gtao_fin(cb, filt, hd, cw, ch);
+    if (blur2 && lean && frames_averaged()) fin = gtao_fin(cb, filt, hd, surface ? nv : VK_NULL_HANDLE, cw, ch);
     if (blur2 && !fin) {
-        VkImageView bin2[2] = {post_view(filt), bin[1]};
-        post_pass(cb, blur, bin2, 2, raw, NULL, false);
+        VkImageView bin2[3] = {post_view(filt), bin[1], nv};
+        post_pass(cb, blur, bin2, surface ? 3 : 2, raw, NULL, false);
     }
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
     gtao.ao = fin ? post_view(fin) : pc[30] >= 2 || blur2 ? post_view(raw) : post_view(filt);  // (debug views 2 / 3: unfiltered)
     static int nlog;
     static uint32_t lw, lh;
-    if (nlog < 12 && (cw != lw || ch != lh))
-        nlog++, lw = cw, lh = ch, LOG("[gtao] on: depth %ux%u of %ux%u, AO %ux%u, radius %.2f m, camera (%.1f, %.1f, %.1f)\n", cw, ch, db->width,
-                                      db->height, aw, ah, pc[20], pc[16], pc[17], pc[18]);
+    static bool lwide;
+    if (nlog < 12 && (cw != lw || ch != lh || wide != lwide))
+        nlog++, lw = cw, lh = ch, lwide = wide, LOG("[gtao] on: depth %ux%u of %ux%u, AO %ux%u, %sradius %.2f m, camera (%.1f, %.1f, %.1f)\n", cw, ch, db->width,
+                                                    db->height, aw, ah, wide ? "wide, " : "", pc[20], pc[16], pc[17], pc[18]);
+}
+
+// A direction as two numbers (octahedral, as the G-buffer has its normals)
+static void axis_fold(const float n[3], float *x, float *y) {
+    const float l = fabsf(n[0]) + fabsf(n[1]) + fabsf(n[2]), a = n[0] / l, b = n[1] / l;
+    *x = n[2] >= 0 ? a : copysignf(1 - fabsf(b), a), *y = n[2] >= 0 ? b : copysignf(1 - fabsf(a), b);
 }
 
 // The AO's second filter pass and the mix with the last frames' (shaders.c gtao_fin.frag), while DLSS or FSR resolves the scene:
 // the rays are turned another way each frame then and the picture is drawn up to a pixel off, and where that changes the AO
 // a lot - over leaves, along a hedge, on a kerb under one - they don't average it out: it flickered in soft blotches.
 // ao: filtered once; dep: this frame's half-size depth. NULL: not possible here, or LARECOMP_GTAO_HIST=1 (how much of a
-// frame's own AO goes in, 0.1)
-static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep, uint32_t w, uint32_t h) {
+// frame's own AO goes in, 0.1). normals: the wide AO's, the G-buffer's, to filter by surface (gtao_wfin.frag); or none
+static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep, VkImageView normals, uint32_t w, uint32_t h) {
     extern uint64_t renderer_exec_frame(void);
     static double last[4][4];  // (the last frame's clip space from the world)
     static uint64_t frame;
@@ -12575,7 +12643,15 @@ static TexBackend *gtao_fin(VkCommandBuffer cb, TexBackend *ao, TexBackend *dep,
     v[24] = gtao.pc[22], v[25] = (float)(have ? lw : w), v[26] = (float)(have ? lh : h);
     const float *pc = post_pc_big;
     post_pc_big = v;
-    post_pass(cb, "gtao_fin.frag", (VkImageView[]){post_view(ao), post_view(old), post_view(dep), post_view(have ? gtao_odep : dep)}, 4, out, NULL, false);
+    if (normals) {
+        // (its filter needs the camera's own axes too: two of them in the four places left - sz.zw is half of sz.xy -, the third
+        // is at right angles, on the side m.w's sign says)
+        const float *g = gtao.view;
+        const float side = (g[1] * g[6] - g[2] * g[5]) * g[8] + (g[2] * g[4] - g[0] * g[6]) * g[9] + (g[0] * g[5] - g[1] * g[4]) * g[10];
+        axis_fold(g, &v[11], &v[27]), axis_fold(g + 4, &v[18], &v[19]);
+        v[23] = copysignf(v[23], side);
+        post_pass(cb, "gtao_wfin.frag", (VkImageView[]){post_view(ao), post_view(old), post_view(dep), post_view(have ? gtao_odep : dep), normals}, 5, out, NULL, false);
+    } else post_pass(cb, "gtao_fin.frag", (VkImageView[]){post_view(ao), post_view(old), post_view(dep), post_view(have ? gtao_odep : dep)}, 4, out, NULL, false);
     post_pc_big = pc;
     memcpy(last, inv, sizeof last);
     frame = now, lw = w, lh = h, cur = 1 - cur, from = out->image, gtao_odep = dep, from_dep = dep->image;
@@ -12606,14 +12682,16 @@ static void gtao_apply_pending(void) {
         VkImageView ain[3] = {gtao.ao, gtao.depth, gtao.hdep};
         float v[32];
         bool lean = gtao.lean && gtao.hdep && gtao.view[16] == (float)cw && gtao.view[17] == (float)ch && fx_lean(FX_APPLY);
-        if (lean) memcpy(v, gtao.view, sizeof v), v[20] = pc[21], post_pc_big = v;
+        const bool bounces = gtao.wide && gtao.albedo && gtao.hdep && gtao.view[16] == (float)cw && gtao.view[17] == (float)ch;
+        if (lean || bounces) memcpy(v, gtao.view, sizeof v), v[20] = pc[30] != 0 ? 1 : pc[21], post_pc_big = v;  // (_DEBUG=1: all of it)
         post_area_w = cw, post_area_h = ch;
-        post_pass_ex(cb, lean ? "gtao_vapply.frag" : "gtao_apply.frag", ain, lean ? 3 : 2, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
+        if (bounces) post_pass_ex(cb, "gtao_wapply.frag", (VkImageView[]){gtao.ao, gtao.depth, gtao.hdep, gtao.albedo}, 4, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
+        else post_pass_ex(cb, lean ? "gtao_vapply.frag" : "gtao_apply.frag", ain, lean ? 3 : 2, tb, NULL, false, NULL, pc[30] != 0 ? 0 : 3);
         post_area_w = post_area_h = 0;
         post_pc_big = NULL;
     }
     if (ssgi_on() && ssgi.albedo) ssgi_apply(tb);
-    ssgi.albedo = VK_NULL_HANDLE;  // (this frame's G-buffer's: its texture may be gone by the next)
+    ssgi.albedo = gtao.albedo = VK_NULL_HANDLE;  // (this frame's G-buffer's: its texture may be gone by the next)
 }
 
 // The camera for shaders.c ssr_common (a, b, c, r0 to r2, the sizes and the flip), from gtao.pc's rows, for a picture of
@@ -12873,7 +12951,9 @@ static bool refl_patch(ShaderInfo *fi, char **src) {
 // reflections are on. The occlusion: the cone of open directions around their mean, as wide as GTAO's visibility says
 // (Jimenez 2016), against the cone a surface this rough mirrors around R - how much of the second lies in the first
 // (two caps' overlap: Oat & Sander 2007), next to the same with nothing in the way. The AO multiplies the whole lit
-// image later (gtao_apply_pending): that part is left to it, so a reflection is never brighter than without this.)
+// image later (gtao_apply_pending): that part is left to it, so a reflection is never brighter than without this. later_: what
+// it multiplies by there - the AO itself, or with the wide one's bounces (row 1's w: 2) gtao_wapply.frag's, for the albedo's
+// brightest colour)
 static const char keep_glsl[] =
     "float caps_(float ca, float cb, vec3 a, vec3 b) {\n"
     "  float ra = acos(clamp(ca, 0.0, 1.0)), rb = acos(clamp(cb, 0.0, 1.0)), d = acos(clamp(dot(a, b), -1.0, 1.0)), lo = abs(ra - rb);\n"
@@ -12910,7 +12990,7 @@ static const char keep_glsl[] =
     // (little in the way: no opinion. The cone is round and stops short of the horizon at once, where a polished floor
     // seen from afar mirrors: it would go dull at the first pebble)
     "    keep = mix(1.0, clamp(open / max(all, 1e-3), 0.0, 1.0), smoothstep(0.03, 0.35, 1.0 - v));\n"
-    "    keep = min(1.0, mix(1.0, keep, min(a.z, 1.0)) / max(mix(1.0, o.r, a.z), 0.02));\n"
+    "    keep = min(1.0, mix(1.0, keep, min(a.z, 1.0)) / max(mix(1.0, later_(o.r), a.z), 0.02));\n"
     "  }\n"
     "  return keep * (1.0 - clamp(sure / n, 0.0, 1.0));\n"
     "}\n";
@@ -12932,9 +13012,22 @@ static Prog *lit_twin(Prog *pr) {
         lit_known = refl ? 1 : lit_known ? lit_known : -1;
         if (!con && !refl) { free(m); pr->twin_none = true; return NULL; }
         static const char *const names[LIT_TEX] = {"contact_", "open_", "sure_", "hdep_"};
-        char decl[512];
+        char decl[1024];
         int n = snprintf(decl, sizeof decl, "\n#define LIT_ROW %d", 1 + nt);  // (stage_set fills them: the first textures and rows past the shader's own)
         for (int i = 0; i < LIT_TEX; i++) n += snprintf(decl + n, sizeof decl - (size_t)n, "\nlayout(set = 1, binding = %d) uniform sampler2D %s;", 32 + nt + i, names[i]);
+        char al[40];
+        NvnTexEntry *de = gtao_tex_entry(pr->fi, 1);
+        const int ai = refl && de ? gbuffer_albedo_at(pr, de) : -1;
+        snprintf(al, sizeof al, "uniform sampler2D t%d;", ai);
+        if (ai >= 0 && strstr(m, al))
+            pr->refl_albedo = true, n += snprintf(decl + n, sizeof decl - (size_t)n,
+                "\nfloat later_(float v) {\n"
+                "  if (rscale[LIT_ROW + 1].w < 1.5) return v;\n"
+                "  vec3 c = texelFetch(t%d, ivec2(gl_FragCoord.xy), 0).rgb;\n"
+                "  float al = max(c.r, max(c.g, c.b));\n"
+                "  return max(((v * (2.0404 * al - 0.3324) + (0.6417 - 4.7951 * al)) * v + (2.7552 * al + 0.6903)) * v, v);\n"
+                "}", ai);
+        else n += snprintf(decl + n, sizeof decl - (size_t)n, "\n#define later_(v) (v)");
         n += snprintf(decl + n, sizeof decl - (size_t)n, "\n");
         if (refl) m = splice(m, strstr(m, "\nvoid main"), 0, keep_glsl);
         m = splice(m, strstr(m, refl ? "float caps_(" : "\nvoid main"), 0, decl);
@@ -13209,7 +13302,7 @@ static bool lit_inputs(Prog *pr) {
         lit_view[1] = gtao.ao;
         lit_view[3] = gtao.hdep;
         float *a = lit_row[1];
-        a[0] = gtao.pc[24], a[1] = gtao.pc[25], a[2] = gtao.pc[21], a[3] = 1;
+        a[0] = gtao.pc[24], a[1] = gtao.pc[25], a[2] = gtao.pc[21], a[3] = gtao.wide && gtao.albedo && pr->refl_albedo ? 2 : 1;
     }
     return lit_view[0] || lit_view[3];
 }

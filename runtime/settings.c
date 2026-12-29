@@ -375,6 +375,7 @@ void settings_load(void) {
         else if (!strcmp(key, "shadow_resolution")) { int v = atoi(val); g_settings.shadow_res = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "shadow_sharpness")) { int v = atoi(val); g_settings.shadow_sharp = v < 1 ? 1 : v > 4 ? 4 : v; }
         else if (!strcmp(key, "ambient_occlusion")) { int v = atoi(val); g_settings.gtao = v < 0 ? 0 : v > 3 ? 3 : v; }
+        else if (!strcmp(key, "ambient_occlusion_range")) g_settings.gtao_range = atoi(val) == 1;
         else if (!strcmp(key, "ambient_occlusion_strength")) { int v = atoi(val); g_settings.gtao_strength = v < 25 ? 25 : v > 100 ? 100 : v; }
         else if (!strcmp(key, "indirect_light")) { int v = atoi(val); g_settings.ssgi = v < 0 ? 0 : v > 3 ? 3 : v; }
         else if (!strcmp(key, "indirect_light_strength")) { int v = atoi(val); g_settings.ssgi_strength = v < 50 ? 50 : v > 300 ? 300 : v; }
@@ -573,6 +574,7 @@ void settings_save(void) {
     fprintf(f, "shadow_resolution = %d\n", g_settings.shadow_res);
     fprintf(f, "shadow_sharpness = %d\n", g_settings.shadow_sharp);
     fprintf(f, "ambient_occlusion = %d\n", g_settings.gtao);
+    fprintf(f, "ambient_occlusion_range = %d\n", g_settings.gtao_range);
     fprintf(f, "ambient_occlusion_strength = %d\n", g_settings.gtao_strength);
     fprintf(f, "indirect_light = %d\n", g_settings.ssgi);
     fprintf(f, "indirect_light_strength = %d\n", g_settings.ssgi_strength);

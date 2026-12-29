@@ -651,7 +651,8 @@ static void put_back(void) {
 
 void settings_video_game(bool any_rate) {
     const bool set = g_pc.gpu != NULL, wait = set && g_settings.video_wait;
-    // (the Steam Deck's preset: its distances and frame limit go by the version. All of it is still set, or it stays as it is)
+    // (the Steam Deck's preset: its distances, models and frame limit go by the version. All of it is still set, or it
+    // stays as it is)
     const bool deck = g_video_rec.profile == VPROF_DECK && !g_taken.rec.known;
     bool back = false;
     if (deck && wait && !any_rate) g_game_202 = true, back = settings_deck_matches();  // (as it was applied: compared with that)
@@ -1335,13 +1336,14 @@ static int deck_kind(void) {
 }
 bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 
-// Measured on a Steam Deck OLED: native resolution at 45 fps, the camera turning. A busy park, its paths and a wild zone hold
-// it, and without the limit their slowest seconds still make 46. A fight beside a canal is the tight one: 45 on average, with
-// a few seconds at 42 to 44 while the GPU is at its power limit (as many of them without the three below).
-// What each costs there, in ms a frame of the 22.2: Wide ambient occlusion 0.6, soft shadows 0.3, full-detail models nothing
-// that shows. Left out, more than there is room for: Medium indirect light 0.9, shadows at 3x 0.5 and at 4x 1.3, 30 people
-// instead of the game's own 20 1.3 (hle/characters.c). FSR's softer picture gains nothing where the CPU is the limit.
-// People and Pokémon appear from twice as far. The LCD model: 40 (deck_rate).
+// Measured on a Steam Deck OLED: native resolution at 45 fps, the camera turning. A busy park, its paths and a wild
+// zone hold it, and without the limit their slowest seconds still make 46. A fight beside a canal is the tight one: 45
+// on average, with a few seconds at 42 to 44 while the GPU is at its power limit (such seconds were there without the
+// three below as well). What each costs, standing in the park, in ms a frame of the 22.2: Wide ambient occlusion 0.6,
+// soft shadows 0.3, full-detail models nothing that shows. Left out, more than there is room for: Medium indirect light
+// 0.9, shadows at 3x 0.5 and at 4x 1.3, 30 people instead of the game's own 20 1.3, and more while they move
+// (hle/characters.c). FSR's softer picture gains nothing where the CPU is the limit. People and Pokémon appear from
+// twice as far. The LCD model: 40 (deck_rate).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
     s->res_mode = RES_MATCH, s->res_w = s->res_h = 0;

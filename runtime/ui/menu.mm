@@ -199,8 +199,10 @@ static void rs_apply(void) {
                    "Salvo. Reinicie o jogo para usar essas mudanças."), 6);
 }
 static void rs_discard(void) {
-    // (before 2.0.2 the Steam Deck preset's distances go back: the resolution, frame limit... it brought too)
-    if (!distances_live() && (g_rs.appear_dist != g_settings.appear_dist || g_rs.draw_dist != g_settings.draw_dist)) settings_deck_leave();
+    // (before 2.0.2 the Steam Deck preset's distances and models go back: the resolution, frame limit... it brought too)
+    if ((!distances_live() && (g_rs.appear_dist != g_settings.appear_dist || g_rs.draw_dist != g_settings.draw_dist ||
+                               g_rs.load_dist != g_settings.load_dist)) ||
+        (!detail_live() && g_rs.full_detail != g_settings.full_detail)) settings_deck_leave();
     rs_put(&g_rs);
     settings_save();
 }

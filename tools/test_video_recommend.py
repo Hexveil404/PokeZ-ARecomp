@@ -462,16 +462,18 @@ with tempfile.TemporaryDirectory() as directory:
     # a Steam Deck's longer distances: not before 2.0.2; at a first start before the game is there as on 2.0.2, and
     # taken back once it turns out older, unless the player changed something meanwhile
     deck = dict(display=(1280, 800, 90), LARECOMP_STEAM_DECK='1')
-    far = ('150', '200')
-    for any_rate, distances in [(-1, far), (0, ('100', '100')), (1, far)]:
+    # (the full-detail models go with them)
+    far, own = ('150', '200', '1'), ('100', '100', '0')
+    distances = lambda got: (got['draw_distance'], got['appear_distance'], got['full_detail_models'])
+    for any_rate, want in [(-1, far), (0, own), (1, far)]:
         rec, same, got, _ = start(release, any_rate, **deck)
-        assert (got['draw_distance'], got['appear_distance']) == distances, (any_rate, got)
-    for any_rate, distances in [(0, ('100', '100')), (1, far)]:
+        assert distances(got) == want, (any_rate, got)
+    for any_rate, want in [(0, own), (1, far)]:
         start(release, -1, **deck)
         *_, got, _ = start(ini.read_text(), any_rate, **deck)
-        assert (got['draw_distance'], got['appear_distance']) == distances, (any_rate, got)
+        assert distances(got) == want, (any_rate, got)
         *_, got, _ = start(release, any_rate, TEST_MINE='size', **deck)
-        assert (got['draw_distance'], got['appear_distance']) == far and got['resolution'] == '75%', (any_rate, got)
+        assert distances(got) == far and got['resolution'] == '75%', (any_rate, got)
 
     # A Steam Deck's preset on its own screen and on a TV: in use from the first start on, Native on both (nothing for put_back)
     own, screens = (1280, 800, 90), {d: d[:2] for d in ((1280, 800, 90), fhd, tv, (1920, 1200, 60))}
@@ -521,7 +523,8 @@ with tempfile.TemporaryDirectory() as directory:
     waiting = start(release, **deck, TEST_SCREEN='')[2]
     assert filled == '0 0 0' and (waiting['fullscreen'], waiting['fullscreen_from_play']) == ('1', '1'), (filled, waiting)
     # ... a file that says something about what the preset sets is asked, unlike on another PC
-    for line in ('shadow_resolution = 4', 'draw_distance = 300', 'present_mode = mailbox', 'water_depth = 0', 'soft_shadows = 1'):
+    for line in ('shadow_resolution = 4', 'draw_distance = 300', 'present_mode = mailbox', 'water_depth = 0', 'soft_shadows = 1',
+                 'ambient_occlusion_range = 1', 'full_detail_models = 1'):
         rec, *_ = start(line + '\n', **deck)
         assert rec == 1 and ini.read_text() == line + '\n', line
         rec, *_ = start(line + '\n', display=(1280, 800, 90))

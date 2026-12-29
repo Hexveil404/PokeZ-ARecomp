@@ -3992,8 +3992,10 @@ extern "C" void launcher_run(const char *root) {
                     }
                     party_icons_kick();
                     shader_code_kick();
-                    static bool dists;  // (a Steam Deck's first start chose its distances as the window was made, and
-                    if (!dists) dists = true, launcher_drawdist_kick(), launcher_popin_kick();  // the game files may have come after that)
+                    // (a Steam Deck's first start chose distances and models as the window was made, and the game files
+                    // may have come after that)
+                    static bool dists;
+                    if (!dists) dists = true, launcher_drawdist_kick(), launcher_popin_kick(), launcher_maxlod_kick();
                     float party_y = ty + 68 + 34;
                     {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
                         // and any released one installed like an update (versions_prompt)

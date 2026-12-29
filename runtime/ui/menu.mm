@@ -1519,27 +1519,6 @@ static void row_reflex(bool in_game, bool la) {
 #endif
 }
 
-static void row_game_drs(bool in_game, bool la) {
-    (void)in_game, (void)la;
-    {   // Pokémon Z-A's dynamic resolution (runtime/nvn/vulkan/exec.c vk_counter_mode)
-        extern bool g_za_frame_hook;
-        if (g_za_frame_hook) {
-            int dr = g_settings.game_drs ? 1 : 0;
-            const char *drs[] = {TR("Off", "Desligada"), TR("On", "Ligada")};
-            if (opt_choice(TR("Game's dynamic resolution", "Res. dinâmica do jogo"), &dr, drs, 2, 0,
-                           TR("Lets the game lower its own resolution when it thinks the GPU is busy, as on the Switch. "
-                              "On a PC it does so almost all the time, down to about 55%, and the picture gets blurry. "
-                              "Off: always the full resolution. To adapt the picture to your GPU, turn "
-                              "Dynamic resolution on instead.",
-                              "Deixa o jogo baixar a própria resolução quando acha que a GPU está ocupada, como no "
-                              "Switch. Num PC ele faz isso quase o tempo todo, até uns 55%, e a imagem fica borrada. "
-                              "Desligada: sempre a resolução cheia. Para adaptar a imagem à sua GPU, ligue a "
-                              "Resolução dinâmica.")))
-                g_settings.game_drs = dr == 1;
-        }
-    }
-}
-
 static void row_textures(bool in_game, bool la) {
     (void)in_game, (void)la;
     int hd_count = -1;  // (what the HD pack has; -1: not known)
@@ -1964,7 +1943,6 @@ static void page_advanced(bool in_game, bool la) {
     if (g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA) dlss_model_choice();
 #endif
     row_smooth_anim(in_game, la);
-    row_game_drs(in_game, la);
     opt_section(TR("HD texture pack", "Pacote de texturas HD"));
     rows_hd_pack(in_game, la);
     rows_compat(in_game, la);

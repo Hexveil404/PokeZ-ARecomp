@@ -116,7 +116,7 @@ int main(int argc, char **argv) {
         // the menu's row going past Steam Deck: what only that preset sets comes back
         g_settings.res_mode = RES_X15, g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 120;
         g_settings.taa = TAA_FSR3, g_settings.antialias = AA_SMAA, g_settings.upscaler = UPSCALE_DLSS, g_settings.shadow_sharp = 3;
-        g_settings.frame_generation = 2, g_settings.water_mode = 2, g_settings.game_drs = true, g_settings.aniso16 = false;
+        g_settings.frame_generation = 2, g_settings.water_mode = 2, g_settings.aniso16 = false;
         g_settings.res_auto = true, g_settings.vsync = VSYNC_ON;
         g_settings.res_w = 1152, g_settings.res_h = 720;
         const Settings was = g_settings;

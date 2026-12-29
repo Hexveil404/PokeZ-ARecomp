@@ -3430,6 +3430,7 @@ typedef struct {
 } PipeKey;
 
 typedef struct { PipeKey k; uint64_t hash; VkPipeline pipe; _Atomic int state; _Atomic int used; void *twin; } Pipe;  // state: 0 building, 1 ready, 2 failed (contact: contact_pipe)
+#define PIPE_LET_GO 3  // (state of a prepared one that was built, for the caches only: prep_pipeline)
 // Pipelines by the time of their first draw / dispatch, for device.c vk_bad_code_suspects: an invalid instruction on the
 // GPU (#180, RTX 5060 Ti, 610.88 and 621.14: Houndoom's Snarl in battle, every time) names no shader, but the driver's
 // bad code runs from its first use, so the culprit is among the pipelines first used just before the fault
@@ -8649,6 +8650,14 @@ static void prep_pipeline(void *arg) {
     if (dup) { atomic_fetch_add(&prep_pipe_dups, 1); free(a->pp); free(a); return; }
     build_pipeline(a->pp);
     if (g_vk.gpl_probe) gpl_probe_note(a->pp);
+    // Under 24 GB of RAM it goes at once, not with all the others at the end (prep_release): the driver keeps most of the
+    // memory it once took for them. A first start holds 0.4 GB less at its peak, and 0.3 GB less in play. Not in a
+    // preparation that was skipped, which goes on beside the game: a draw may hold it.
+    if (a->pp->pipe && prep_all_cores() && prep_release_on()) {
+        atomic_store(&a->pp->state, PIPE_LET_GO);
+        vkDestroyPipeline(g_vk.dev, a->pp->pipe, NULL);
+        a->pp->pipe = VK_NULL_HANDLE;
+    }
     free(a);
 }
 
@@ -9926,7 +9935,7 @@ static void draw_(CmdRec *r, bool indexed) {
                 shader_seen_code(rec.fs, &st.program->stages[1]);
             }
             pp = prep_pipes_n ? PREP_GET(prep_pipes, ph) : NULL;  // prepared before the game
-            if (pp && memcmp(&pp->k, &k, sizeof k)) pp = NULL;
+            if (pp && (memcmp(&pp->k, &k, sizeof k) || atomic_load(&pp->state) == PIPE_LET_GO)) pp = NULL;
             if (!pp) {
                 uint64_t vh = shader_stage_hash(&st.program->stages[0]), fh = shader_stage_hash(&st.program->stages[1]);
                 shader_first_visit("pipeline", vh, fh, ph);

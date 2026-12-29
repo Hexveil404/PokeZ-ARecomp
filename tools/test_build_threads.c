@@ -116,6 +116,7 @@ int main(void) {
         const bool all = round & 1;
         const int want = all ? 8 : 4;
         run_job_all_cores(all);
+        assert(prep_all_cores() == all);  // (exec.c prep_pipeline: a pipeline built now can go at once)
         atomic_store(&gate_open, 0), atomic_store(&held, 0);
         for (int i = 0; i < want + 2; i++) run_job(hold, NULL, NULL);
         for (int i = 0; i < 2000 && atomic_load(&held) < want; i++) sleep_ms(1);

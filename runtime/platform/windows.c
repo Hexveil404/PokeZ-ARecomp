@@ -143,6 +143,14 @@ void plat_mem_free(uint64_t *phys, uint64_t *commit) {
     if (GlobalMemoryStatusEx(&m)) *phys = m.ullAvailPhys, *commit = m.ullAvailPageFile;
 }
 
+// Asked by trying: the free commit above doesn't know a limit set for this process alone, and Windows makes its page file
+// larger for a request that needs it. (An allocation that failed for want of memory was mostly a small one.)
+bool plat_mem_out(void) {
+    void *p = VirtualAlloc(NULL, 128u << 20, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (p) VirtualFree(p, 0, MEM_RELEASE);
+    return !p;
+}
+
 bool plat_mem_usage(uint64_t *process, uint64_t *guest) {
     PROCESS_MEMORY_COUNTERS_EX pc = {.cb = sizeof pc};
     if (!K32GetProcessMemoryInfo(GetCurrentProcess(), (PROCESS_MEMORY_COUNTERS *)&pc, sizeof pc)) return false;

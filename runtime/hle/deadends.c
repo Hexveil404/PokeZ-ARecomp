@@ -2,9 +2,11 @@
 // A character's animations are states with ways out of them. A way out "at the end" is asked once, in the one tick in
 // which the animation's clock gets there, together with its condition; a clock that stands at the end never gets there
 // again. A state whose only way out is such a one, with a condition that can be false in that tick, keeps its character.
-// The player's stop at the end of a story scene (0_ev_move_end_1) is one: at its end, 0.1 s after it began, it goes on to
-// standing if the stick is let go. With the stick pushed in that tick the player turned on the spot and never walked
-// again, on the console as here, at any frame rate. Its sister (0_ev_move_end) has a way out to walking as well.
+// The player's stop at the start of a story scene (0_ev_move_end_1) is one: at its end, 0.1 s after it began, it goes on
+// to standing if the player isn't to walk. Many scenes make the player walk a few updates after the stop: at 60 fps it is
+// over by then, at 120 and 165 it wasn't, and the player stood still for the scene and never walked again (the hotel room,
+// Ev_m01_0210). A push of the stick in that tick did the same at any frame rate. Its sister (0_ev_move_end) has a way out
+// to walking as well.
 // The condition of such a way out is made one that always holds, when the game has built the animations of a character
 // (0x1de9f00: once for each). Standing then starts to walk by its own rules.
 // Log: LARECOMP_LOG_DEADENDS=1. The game's own: LARECOMP_DEADENDS=0.
@@ -38,7 +40,7 @@ static void open_end(uint64_t state, uint64_t to) {
         if (AT(uint64_t, def + OUT_TO) != to || !AT(uint8_t, def + OUT_AT_END) || !cond || AT(uint32_t, cond + C_KIND)) continue;
         uint64_t one = AT(uint64_t, cond + C_ONE);  // (this way out's own, nobody else's)
         if (!one || AT(uint8_t, one + ONE_TYPE) != FLOAT || AT(uint32_t, one + ONE_HOW) != EQUAL || AT(float, one + ONE_WITH) != 0) continue;
-        AT(uint32_t, one + ONE_HOW) = AT_LEAST;  // (how far the stick is pushed: 0 or more)
+        AT(uint32_t, one + ONE_HOW) = AT_LEAST;  // (how fast to walk: 0 or more)
         if (ENV("LARECOMP_LOG_DEADENDS")) LOG("[dead ends] %016llx: open\n", (unsigned long long)AT(uint64_t, AT(uint64_t, state + S_DEF) + STATE_NAME));
     }
 }

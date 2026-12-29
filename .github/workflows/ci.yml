@@ -65,6 +65,10 @@ jobs:
           python3 tools/test_gamebuild_resume.py
       - name: Save I/O regression tests
         run: python3 tools/test_save.py
+      - name: Opus decoder service (the environment's sounds)
+        run: |
+          clang -std=gnu11 -O1 -Iruntime tools/test_hwopus.c $(pkg-config --cflags --libs libavcodec libavutil libswresample) -lm -o build/test-hwopus
+          build/test-hwopus
       - name: Movie extractor lifecycle regression
         run: |
           clang -std=gnu11 -O1 tools/test_movie_extractor.c $(pkg-config --cflags --libs libavformat libavcodec libavutil libswscale) -pthread -o build/test-movie-extractor

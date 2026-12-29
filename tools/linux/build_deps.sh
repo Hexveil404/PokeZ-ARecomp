@@ -80,15 +80,16 @@ if [ ! -f "$P/lib/libSDL3.so" ]; then
     cmake --build "$W/sdl/build" -j"$JOBS" && cmake --install "$W/sdl/build"
 fi
 
-if [ ! -f "$P/lib/libavcodec.so" ]; then
+# (swresample: FFmpeg's Opus decoder needs it - without it configure leaves "opus" out and says nothing)
+if [ ! -f "$P/lib/libavcodec.so" ] || [ ! -f "$P/lib/libswresample.so" ]; then
     unpack ffmpeg-9.0.2.tar.xz ffmpeg
     (cd "$W/ffmpeg" && ./configure --prefix="$P" "${FF_CROSS[@]}" --arch="$ARCH" --target-os=linux \
         --enable-shared --disable-static --enable-pic \
         --disable-autodetect --disable-programs --disable-doc --disable-network --disable-avdevice --disable-avfilter \
-        --disable-swresample --disable-everything \
+        --disable-everything \
         --enable-protocol=file --enable-demuxer=matroska,mov \
         --enable-decoder=vp9,vp8,vorbis,opus,h264,aac --enable-parser=vp9,vp8,vorbis,opus,h264,aac \
-        && make -j"$JOBS" && make install)
+        && grep -q "CONFIG_OPUS_DECODER 1" config_components.h && make -j"$JOBS" && make install)
 fi
 grep -q 'GPL version 3\|--enable-gpl' "$P/lib/pkgconfig/libavcodec.pc" && { echo "deps: FFmpeg is not LGPL"; exit 1; }
 

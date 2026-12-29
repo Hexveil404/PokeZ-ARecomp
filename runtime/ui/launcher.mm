@@ -1048,6 +1048,7 @@ static void launcher_verify_kick(void) {
     rt_launcher_log("[launcher] game files: %s\n", g_verify_proc ? "being checked (cache/verify.log)" : "zaprompts didn't start");
 }
 static bool begin_question(const char *id, float s);  // (below)
+static bool question_no(const char *label, float w, float s);
 // (the Play page, each frame) a finished check that found damaged packs: said once per visit, with what to do
 static void damaged_prompt(float s) {
     static bool missing;  // (state 4: files not in the folder, #311 #377)
@@ -2390,6 +2391,41 @@ static void save_restore(const std::string &dir) {
     g_save_msg = TR("Backup restored. The save it replaced is now a backup too.",
                     "Backup restaurado. O save que estava antes também virou backup.");
 }
+// For good: the current save (its backups stay), or one backup. Renamed first: a delete cut off halfway leaves no save that
+// looks whole
+static void save_delete(const std::string &dir, bool backup) {
+    std::string gone;
+    for (int i = 1; i < 10; i++) {  // (one still there: another program has a file in it open)
+        gone = save_root() + "/.deleted" + (i > 1 ? "-" + std::to_string(i) : "");
+        plat_remove_tree(gone.c_str());
+        struct stat st;
+        if (stat(gone.c_str(), &st) != 0) break;
+    }
+    const bool moved = rename(dir.c_str(), gone.c_str()) == 0, ok = moved && plat_remove_tree(gone.c_str());
+    rt_launcher_log("[launcher] %s deleted: %s (%s)\n", backup ? "backup" : "save", dir.c_str(), ok ? "ok" : moved ? "files left in .deleted" : "failed");
+    g_save_failed = !moved, g_save_scanned = false;
+    g_save_msg = !moved ? TR("It couldn't be deleted: nothing changed.", "Não deu para apagar: nada mudou.")
+               : backup ? TR("Backup deleted.", "Backup apagado.")
+                        : TR("Save deleted. Its backups are still here.", "Save apagado. Os backups dele continuam aqui.");
+}
+// The question before it: No has the cursor. when: the backup's date (NULL: the current save)
+static void delete_question(const char *id, const std::string &dir, const char *when, float s) {
+    const bool backup = when != NULL;
+    if (!begin_question(id, s)) return;
+    ImGui::PushTextWrapPos(0);
+    if (backup) ImGui::Text(TR("Delete the backup from %s?", "Apagar o backup de %s?"), when);
+    else ImGui::TextUnformatted(TR("Delete the current save?", "Apagar o save atual?"));
+    ImGui::TextDisabled("%s", backup ? TR("It is deleted for good. Your current save and the other backups stay.",
+                                          "Ele é apagado para sempre. O save atual e os outros backups ficam.")
+                                     : TR("It is deleted for good, and the game starts from the beginning. Your backups stay.",
+                                          "Ele é apagado para sempre, e o jogo começa do início. Seus backups ficam."));
+    ImGui::PopTextWrapPos();
+    ImGui::Dummy(ImVec2(0, 10 * s));
+    if (ImGui::Button(TR("Yes, delete", "Sim, apagar"), ImVec2(220 * s, 44 * s))) save_delete(dir, backup), ImGui::CloseCurrentPopup();
+    ImGui::SameLine();
+    if (question_no(TR("No", "Não"), 220, s)) ImGui::CloseCurrentPopup();
+    ImGui::EndPopup();
+}
 static void SDLCALL picked_export(void *, const char *const *files, int) {
     if (!files || !files[0]) return;
     pthread_mutex_lock(&g_lock);
@@ -2428,6 +2464,8 @@ static float W_ = 1280, H_ = 720;  // the window in layout units
 extern "C" int g_start_screen;  // runtime/hle/warp.c: the start screen is up (no game loaded: don't read its memory)
 void menu_tabs_draw(float scale, ImFont *font, ImFont *font_big, bool in_game, void (*prelaunch)(float));  // menu.mm
 void menu_tabs_focus(bool first_tab);
+bool menu_tabs_left_up(void);  // Up was pressed on the tab bar
+extern bool g_in_launcher;
 extern int g_tab_request_ext;
 extern "C" void menu_apply_window_requests(void *sdl_window);
 // The Randomizer tab's Play / Play Now on the start screen (rando_tab.mm, Link's Awakening): start with that seed
@@ -2662,6 +2700,19 @@ static bool begin_question(const char *id, float s) {
     if (open) ImGui::SetWindowFontScale(1.25f);
     return open;
 }
+// A question's No / Cancel, also for B and Esc: the cursor starts on it (ImGui's own choice was the first button, the one
+// that deletes; it makes that choice in the window's first frames)
+static bool question_no(const char *label, float w, float s) {
+    const bool pressed = ImGui::Button(label, ImVec2(w * s, 44 * s));
+    static int frames;
+    if (ImGui::IsWindowAppearing()) frames = 0;
+    if (frames < 3) {
+        frames++;
+        ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+        ImGui::SetNavCursorVisible(true);
+    }
+    return pressed || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+}
 #include "launcher_hdpack.h"  // (Video > the HD texture pack: hdpack_rows, hdp_frame)
 static bool aspect_prompt(float s) {
     bool done = false;
@@ -2795,11 +2846,19 @@ static bool launcher_pad_event(const SDL_Event &e) {
         bind_pad_first_start();  // (#241)
         return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
+        const bool click = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, active = ui_pad_pointer_active();
+        static bool clicked;  // (the right stick pressed: the pointer's click)
+        ui_pad_pointer_event(&e);
+        if (e.gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK && (click ? active : clicked)) {
+            io.AddMouseButtonEvent(0, clicked = click);
+            return true;
+        }
         ImGuiKey k = ui_pad_key(e.gbutton.which, e.gbutton.button, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         if (k != ImGuiKey_None) io.AddKeyEvent(k, e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN);
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
+        if (ui_pad_pointer_event(&e)) return true;
         float v = e.gaxis.value / 32767.0f;
         // the left stick also works as the d-pad (ImGui moves between items with the d-pad only): pressed past half
         // way, released under 0.3
@@ -3557,8 +3616,10 @@ extern "C" void launcher_run(const char *root) {
         rt_launcher_log("[launcher] delete %.1f GB: %s -> %s\n", gb, ok ? "ok" : "refused", status.c_str());
     }
     static bool typed_before;
+    struct Here { Here() { g_in_launcher = true; } ~Here() { g_in_launcher = false; } } here;
     while (!play) {
         menu_apply_window_requests(win);  // (the Video tab's Fullscreen)
+        ui_pad_pointer_tick(win, true);
         if (g_files_deleted) {  // (Settings > Prelaunch deleted them)
             g_files_deleted = false;
             status = check_game_files(g_root);
@@ -3693,6 +3754,8 @@ extern "C" void launcher_run(const char *root) {
                                              TR("Settings", "Configurações"), TR("About", "Sobre")};
             float tx = lx + 70;
             int prev_tab = g_tab;
+            static bool g_focus_top;
+            bool into_tabs = false;
             for (int i = 0; i < N_TABS; i++) {
                 float tw = text_size(F_LABEL, 15, tab_names[i]).x + 32;
                 bool cur = g_tab == i;
@@ -3701,6 +3764,14 @@ extern "C" void launcher_run(const char *root) {
                 bool en = !busy || i != TAB_SETTINGS;  // (settings stay put while the game is being set up)
                 ImGui::BeginDisabled(!en);
                 if (ui_invisible_button("##tab", S(tw, 40), ImGuiButtonFlags_EnableNav)) g_tab = i;
+                if (g_focus_top && i == g_tab) {  // (Up from the Settings' tabs)
+                    g_focus_top = false;
+                    ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+                    ImGui::SetNavCursorVisible(true);
+                }
+                if (g_tab == TAB_SETTINGS && ImGui::IsItemFocused() && ImGui::GetCurrentContext()->NavCursorVisible && !popup &&
+                    (ImGui::IsKeyPressed(ImGuiKey_GamepadDpadDown, false) || ImGui::IsKeyPressed(ImGuiKey_DownArrow, false)))
+                    ImGui::NavMoveRequestCancel(), into_tabs = true;  // (to the tab whose page is shown, not the nearest one)
                 ImGui::EndDisabled();
                 bool hot = item_hot();
                 ImGui::PopID();
@@ -4143,9 +4214,7 @@ extern "C" void launcher_run(const char *root) {
                         ImGui::CloseCurrentPopup();
                     }
                     ImGui::SameLine();
-                    ImGui::SetItemDefaultFocus();
-                    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * s, 44 * s)) ||
-                        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                    if (question_no(TR("Cancel", "Cancelar"), 220, s))
                         ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
                 }
@@ -4163,9 +4232,7 @@ extern "C" void launcher_run(const char *root) {
                         ImGui::CloseCurrentPopup();
                     }
                     ImGui::SameLine();
-                    ImGui::SetItemDefaultFocus();
-                    if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * s, 44 * s)) ||
-                        ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                    if (question_no(TR("Cancel", "Cancelar"), 220, s))
                         ImGui::CloseCurrentPopup();
                     ImGui::EndPopup();
                 }
@@ -4208,7 +4275,8 @@ extern "C" void launcher_run(const char *root) {
 
             // ================= Saves
             if (g_tab == TAB_SAVES) {
-                import_save();  // (a folder picked or dropped: runs here, on the UI thread)
+                // (not under a question: it asks about the save or backup that was there when it opened)
+                if (!ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel)) import_save();  // (a folder picked or dropped: runs here, on the UI thread)
                 save_export();
                 static std::string last_msg;
                 if (g_save_msg != last_msg) last_msg = g_save_msg, g_save_scanned = false;
@@ -4225,6 +4293,8 @@ extern "C" void launcher_run(const char *root) {
                                               : TR("No save yet", "Nenhum save ainda");
                 text(dl, F_H2, 20, x + 44, ly + 32, C_TEXT, cur.c_str());
                 if (g_save_time) text(dl, F_BODY, 13, x + 44, ly + 66, C_SOFT, (fmt_size(g_save_bytes) + " · " + save0()).c_str());
+                if (g_save_time && button("##delsave", "", x + cw - 26 - 52, ly + 30, 36, 36, BTN_GHOST, true, IC_TRASH)) ImGui::OpenPopup("##delsave_q");
+                delete_question("##delsave_q", save0(), NULL, s);
                 ly += 112;
                 float bx = x + 26;
                 if (button("##import", TR("Import save...", "Importar save..."), bx, ly, 0, 46, BTN_PRIMARY, true, IC_UP_ARROW,
@@ -4267,7 +4337,7 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::SetCursorScreenPos(P(rx + 20, y + 30 + bt.y));
                 ImGui::BeginChild("##backups", S(cw - 40, h - 46 - bt.y - 34), 0, ImGuiWindowFlags_NavFlattened);
                 ImDrawList *cl = ImGui::GetWindowDrawList();
-                static std::string confirm_dir;
+                static std::string confirm_dir, confirm_when;  // (the list can change under a question)
                 if (g_backups.empty()) {
                     ImVec2 o = ImGui::GetCursorScreenPos();
                     cl->AddText(F_BODY, 14 * g_fb * g_s, ImVec2(o.x + 6 * g_s, o.y + 8 * g_s), C_MUTED,
@@ -4281,10 +4351,13 @@ extern "C" void launcher_run(const char *root) {
                     cl->AddRectFilled(P(0, 0), P(rw, rh), IM_COL32(255, 255, 255, 13), 12 * g_s);
                     icon(cl, IC_RESTORE, 26, 29, 20, C_MUTED);
                     text(cl, F_LABEL, 15, 50, 9, C_TEXT, fmt_time(g_backups[i].when).c_str());
-                    text(cl, F_BODY, 12, 50, 32, C_MUTED, g_backups[i].dir.c_str());
+                    text(cl, F_BODY, 12, 50, 32, C_MUTED, g_backups[i].dir.substr(g_backups[i].dir.find_last_of('/') + 1).c_str());  // (the bar below says where)
                     ImGui::PushID((int)i);
-                    if (button("##restore", TR("Restore", "Restaurar"), rw - 128, 11, 116, 36, BTN_SECONDARY))
+                    if (button("##restore", TR("Restore", "Restaurar"), rw - 172, 11, 116, 36, BTN_SECONDARY))
                         confirm_dir = g_backups[i].dir, ImGui::OpenPopup("##restore_q");
+                    if (button("##delbackup", "", rw - 48, 11, 36, 36, BTN_GHOST, true, IC_TRASH))
+                        confirm_dir = g_backups[i].dir, confirm_when = fmt_time(g_backups[i].when), ImGui::OpenPopup("##delbackup_q");
+                    delete_question("##delbackup_q", confirm_dir, confirm_when.c_str(), s);
                     if (begin_question("##restore_q", s)) {
                         ImGui::PushTextWrapPos(0);
                         ImGui::TextUnformatted(TR("Restore this backup?", "Restaurar este backup?"));
@@ -4297,9 +4370,7 @@ extern "C" void launcher_run(const char *root) {
                             ImGui::CloseCurrentPopup();
                         }
                         ImGui::SameLine();
-                        ImGui::SetItemDefaultFocus();
-                        if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * s, 44 * s)) ||
-                            ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) || ImGui::IsKeyPressed(ImGuiKey_Escape, false))
+                        if (question_no(TR("Cancel", "Cancelar"), 220, s))
                             ImGui::CloseCurrentPopup();
                         ImGui::EndPopup();
                     }
@@ -4331,6 +4402,8 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PopStyleColor();
                 ImGui::PushFont(g_font_small);
                 menu_tabs_draw(sc, g_font_small, g_font_menu, false, prelaunch_tab);
+                if (menu_tabs_left_up()) g_focus_top = true;
+                if (into_tabs) menu_tabs_focus(false);
                 ImGui::PopFont();
                 ImGui::EndChild();
                 bar = {C_TEAL, TR("Settings are saved as you change them · in game: F1", "As configurações são salvas na hora · no jogo: F1")};

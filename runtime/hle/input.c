@@ -415,6 +415,8 @@ bool input_user_blocked(const SDL_Event *e) {
 // game's ui_run and the start screen).
 static bool cursor_hidden;  // (the start screen keeps ImGui's backend from showing it again meanwhile)
 bool input_cursor_hidden(void) { return cursor_hidden; }
+extern bool ui_pad_pointer_active(void);  // runtime/ui/pad_nav.mm
+extern bool menu_input_captured(void);
 void input_cursor_event(const SDL_Event *e) {
     static float moved;  // (points the mouse moved since the cursor was hidden)
     bool hide = false, show = false;
@@ -422,8 +424,13 @@ void input_cursor_event(const SDL_Event *e) {
     case SDL_EVENT_KEY_DOWN:  // (a modifier alone - Cmd / Alt for switching apps - isn't play)
         hide = !e->key.repeat && !(e->key.scancode >= SDL_SCANCODE_LCTRL && e->key.scancode <= SDL_SCANCODE_RGUI);
         break;
-    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: hide = true; break;
-    case SDL_EVENT_GAMEPAD_AXIS_MOTION: hide = abs(e->gaxis.value) > 12000; break;  // (stick drift stays below)
+    // (the right stick moves the pointer in our menus and clicks: runtime/ui/pad_nav.mm)
+    case SDL_EVENT_GAMEPAD_BUTTON_DOWN: hide = !(e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK && ui_pad_pointer_active()); break;
+    case SDL_EVENT_GAMEPAD_AXIS_MOTION:   // (stick drift stays below)
+        // (the pointer's own motion doesn't show it: SDL gives a warp no distance)
+        if (abs(e->gaxis.value) > 12000)
+            *((e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTX || e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHTY) && menu_input_captured() ? &show : &hide) = true;
+        break;
     case SDL_EVENT_MOUSE_MOTION:
         moved += fabsf(e->motion.xrel) + fabsf(e->motion.yrel);
         show = moved > 6;
@@ -439,8 +446,8 @@ void input_cursor_event(const SDL_Event *e) {
     } else if (show && cursor_hidden) {
         SDL_ShowCursor();
         cursor_hidden = false;
-        LOG("[cursor] shown (mouse %s): SDL cursor visible=%d\n",
-            e->type == SDL_EVENT_MOUSE_MOTION ? "moved" : e->type == SDL_EVENT_MOUSE_WHEEL ? "wheel" : "button",
+        LOG("[cursor] shown (%s): SDL cursor visible=%d\n",
+            e->type == SDL_EVENT_MOUSE_MOTION ? "mouse moved" : e->type == SDL_EVENT_MOUSE_WHEEL ? "wheel" : e->type == SDL_EVENT_GAMEPAD_AXIS_MOTION ? "right stick" : "mouse button",
             SDL_CursorVisible());
     }
 }

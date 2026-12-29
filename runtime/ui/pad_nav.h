@@ -18,3 +18,10 @@ int ui_pad_family(void);
 const char *ui_pad_confirm_label(void);
 const char *ui_pad_back_label(void);
 const char *ui_pad_start_label(void);
+// The right stick moves the mouse pointer in the menus, and pressing it clicks: Steam gives a Steam Controller's right
+// trackpad to programs as that stick. An event of it (true: it was one; the button's press / release goes on as the left
+// mouse button's), and once per loop of the window's thread while a menu is up (on)
+bool ui_pad_pointer_event(const SDL_Event *e);
+void ui_pad_pointer_tick(SDL_Window *win, bool on);
+bool ui_pad_pointer_clicked(void);  // (it clicked just now: osk.mm opens the keyboard for a text field; any thread)
+extern "C" bool ui_pad_pointer_active(void);  // (it moved the pointer last: runtime/hle/input.c leaves the pointer on screen)

@@ -75,6 +75,7 @@ bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce 
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
+extern "C" bool vk_taa_smooths(void);
 extern "C" bool vk_taa_up_stopped(void);  // (exec.c: upscaling, the same)
 extern "C" bool vk_fsr3_available(void);
 extern "C" bool vk_fsr4_provider(void);
@@ -345,12 +346,21 @@ bool menu_handle_event(const SDL_Event *e) {
             return true;
         }
         if (!capturing()) return false;
+        static bool clicked;  // (the right stick pressed: the pointer's click)
+        const bool active = ui_pad_pointer_active();
+        ui_pad_pointer_event(e);
+        if (e->gbutton.button == SDL_GAMEPAD_BUTTON_RIGHT_STICK && (down ? active : clicked)) {
+            QEvent q = {};
+            q.kind = QEvent::MOUSE_BUTTON; q.button = 0; q.down = clicked = down; push(q);
+            return true;
+        }
         ImGuiKey k = ui_pad_key(e->gbutton.which, e->gbutton.button, down);  // (confirm / back: pad_nav.h)
         if (k != ImGuiKey_None) { QEvent q = {}; q.kind = QEvent::KEY; q.key = k; q.down = down; push(q); }
         return true;
     }
     case SDL_EVENT_GAMEPAD_AXIS_MOTION: {
         if (!capturing()) return false;
+        if (ui_pad_pointer_event(e)) return true;
         float v = e->gaxis.value / 32767.0f;
         QEvent q = {};
         q.kind = QEvent::ANALOG;
@@ -393,9 +403,11 @@ bool menu_handle_event(const SDL_Event *e) {
 }
 
 extern "C" uint32_t g_window_resize_request;  // (test scripts: runtime/hle/input.c "resize")
+bool g_in_launcher;  // (launcher.mm: its loop is running, the pointer is its own)
 void menu_apply_window_requests(void *win) {
     SDL_Window *w = (SDL_Window *)win;
     g_pixel_density = SDL_GetWindowPixelDensity(w);
+    if (!g_in_launcher) ui_pad_pointer_tick(w, capturing());
     static bool text_input;
     bool want_text = capturing();
     // A focus loss (an overlay, a click on another window) stops SDL's text input by itself. Re-arm it when the
@@ -431,6 +443,8 @@ static int g_focus_frames;
 // The start screen's Settings opening: the controller's cursor starts on the first tab the first time in a session,
 // later on the tab that's selected
 static bool g_page_fresh_seen;  // (focus_check: the menu opened)
+static bool g_leave_up;  // (the start screen's Settings: Up on the tab bar, menu_tabs_left_up)
+bool menu_tabs_left_up(void) { bool l = g_leave_up; g_leave_up = false; return l; }
 static bool g_page_fresh;  // the page shown hasn't been entered yet: the first Down goes to its first enabled row
 static bool g_page_focus_next;  // (that page has no option rows: its first control takes the cursor next frame)
 static int g_shown_tab = -1000;  // the page drawn last (its id)
@@ -558,7 +572,10 @@ static void drain_events(ImGuiIO &io) {
         case QEvent::MOUSE_BUTTON: io.AddMouseButtonEvent(q.button, q.down); break;
         case QEvent::WHEEL: io.AddMouseWheelEvent(q.x, q.y); break;
         case QEvent::TEXT: io.AddInputCharactersUTF8(q.text); break;
-        case QEvent::RELEASE: io.ClearEventsQueue(); io.ClearInputKeys(); break;
+        case QEvent::RELEASE:
+            io.ClearEventsQueue(); io.ClearInputKeys();
+            for (int b = 0; b < 3; b++) io.AddMouseButtonEvent(b, false);  // (closed with one held: its release never came)
+            break;
         }
     }
 }
@@ -966,7 +983,7 @@ static void row_aspect(bool in_game, bool la) {
 static void row_fullscreen(bool in_game, bool la) {
     (void)in_game, (void)la;
     bool fs = g_settings.fullscreen;
-    if (opt_toggle(TR("Fullscreen", "Tela cheia"), &fs, false,
+    if (opt_toggle(TR("Fullscreen (borderless)", "Tela cheia (sem bordas)"), &fs, false,
                    TR("Fills the whole display. You can also press F11, Alt+Enter or, on a Mac, Cmd+Ctrl+F.",
                       "Ocupa a tela toda. Você também pode apertar F11, Alt+Enter ou, no Mac, Cmd+Ctrl+F."))) {
         g_settings.fullscreen = fs;
@@ -976,7 +993,7 @@ static void row_fullscreen(bool in_game, bool la) {
 
 static void row_show_fps(bool in_game, bool la) {
     (void)in_game, (void)la;
-    opt_toggle(TR("Show FPS", "Mostrar FPS"), &g_settings.show_fps, false,
+    opt_toggle(TR("FPS counter", "Contador de FPS"), &g_settings.show_fps, false,
                TR("Shows the frames per second (FPS) in the top right corner.",
                   "Mostra os quadros por segundo (FPS) no canto superior direito."));
 }
@@ -1090,7 +1107,7 @@ static void rows_distance(bool in_game, bool la) {
                 static const int pcts[] = {100, 150, 200, 300};
                 int di = 0;
                 for (int i = 1; i < 4; i++) if (g_settings.draw_dist == pcts[i]) di = i;
-                const char *dd[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
+                const char *dd[] = {"Original", "1.5x", "2x", "3x"};
                 int was = g_settings.draw_dist;
                 if (opt_choice(TR("Draw distance", "Distância de desenho"), &di, dd, 4, 0,
                                TR("How far away objects, people and Pokémon are drawn and keep their detail, as a "
@@ -1116,7 +1133,7 @@ static void rows_distance(bool in_game, bool la) {
             }
             {   // runtime/hle/distances.c; before 2.0.2 cache/popin (launcher_popin_kick), from the next start
                 static const int pcts[] = {100, 150, 200, 300};
-                const char *ds[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x"};
+                const char *ds[] = {"Original", "1.5x", "2x", "3x"};
                 int ai = 0, li = 0, wa = g_settings.appear_dist, wl = g_settings.load_dist;
                 for (int i = 1; i < 4; i++) {
                     if (wa == pcts[i]) ai = i;
@@ -1173,13 +1190,13 @@ static void row_texture_filter(bool in_game, bool la) {
     (void)in_game, (void)la;
     {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
         int tf = g_settings.aniso16 ? 1 : 0;
-        const char *tfs[] = {TR("Game's", "Do jogo"), TR("High", "Alta")};
+        const char *tfs[] = {"Original", TR("High", "Alta")};
         if (opt_choice(TR("Texture filtering", "Filtragem de texturas"), &tf, tfs, 2, 0,
                        TR("How sharp the ground and walls look far away and at low angles. High: sharp, with no visible "
-                          "bands where the detail changes (16x anisotropic and trilinear filtering). Game's: blurrier, "
+                          "bands where the detail changes (16x anisotropic and trilinear filtering). Original: blurrier, "
                           "as on the Switch.",
                           "O quão nítidos o chão e as paredes ficam de longe e em ângulos baixos. Alta: nítidos, sem "
-                          "faixas visíveis onde o detalhe muda (filtragem anisotrópica 16x e trilinear). Do jogo: "
+                          "faixas visíveis onde o detalhe muda (filtragem anisotrópica 16x e trilinear). Original: "
                           "mais borrados, como no Switch.")))
             g_settings.aniso16 = tf == 1;
     }
@@ -1442,18 +1459,27 @@ static void rows_hd_pack(bool in_game, bool la) {
 static void row_smaa(bool in_game, bool la) {
     (void)in_game, (void)la;
     const char *aa[] = {TR("Off", "Desligado"), "SMAA"};
+#ifndef __APPLE__
+    // (greyed out, not changed: the player's choice counts again without the upscaler)
+    const bool smooth = !la && (in_game ? vk_taa_smooths() : g_settings.upscaler == UPSCALE_DLSS || g_settings.taa == TAA_DLAA ? nvidia_offered()
+                                              : g_settings.taa != TAA_GAME);
+#else
+    const bool smooth = false;
+#endif
+    if (smooth) opt_disable_next();
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
                TR("Smooths jagged edges in the finished picture. SMAA only touches the edges, so textures stay sharp. "
-                  "It helps most at a low Resolution. You don't need it with DLSS, DLAA or FSR 2 and newer.",
+                  "It helps most at a low Resolution. Not used with DLSS, DLAA or FSR 2 and newer: they smooth the edges "
+                  "themselves.",
                   "Suaviza as bordas serrilhadas da imagem pronta. O SMAA só mexe nas bordas, então as texturas "
-                  "continuam nítidas. Ajuda mais numa Resolução baixa. Não é necessário com DLSS, DLAA ou "
-                  "FSR 2 e mais novos."));
+                  "continuam nítidas. Ajuda mais numa Resolução baixa. Não é usado com DLSS, DLAA ou FSR 2 e mais novos: "
+                  "eles já suavizam as bordas."));
 }
 
 static void row_shadow_res(bool in_game, bool la) {
     (void)in_game, (void)la;
     {   // shadow map size (vulkan/textures.c tex_shadow_scale) and filter width (vulkan/exec.c texture_info)
-        const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
+        const char *sz[] = {"Original", "2x", "3x", "4x"};
         int si = g_settings.shadow_res - 1;
         if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
                        TR("How detailed the sun's shadows are. Higher makes their edges smoother, without stair steps. "
@@ -1469,15 +1495,15 @@ static void row_shadow_res(bool in_game, bool la) {
 static void row_shadow_sharp(bool in_game, bool la) {
     (void)in_game, (void)la;
     {
-        const char *sz[] = {TR("Game's", "Do jogo"), "2x", "3x", "4x"};
+        const char *sz[] = {"Original", "2x", "3x", "4x"};
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
-        const char *shd = TR("How sharp the edges of the sun's shadows are. Game's: soft, as on the Switch. 2x to 4x: "
+        const char *shd = TR("How sharp the edges of the sun's shadows are. Original: soft, as on the Switch. 2x to 4x: "
                              "sharper with each step. It can't go above Shadow resolution, so raise that first. "
                              "Soft shadows sets the edges itself.\n"
                              "CPU: none. GPU: none.",
-                             "O quão nítidas são as bordas das sombras do sol. Do jogo: suaves, como no Switch. 2x a "
+                             "O quão nítidas são as bordas das sombras do sol. Original: suaves, como no Switch. 2x a "
                              "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
                              "aquela primeiro. Sombras suaves define as bordas por conta própria.\n"
                              "CPU: nenhum. GPU: nenhum.");
@@ -1878,7 +1904,8 @@ static void tab_audio(void) {
                    TR("How loud the game is. 100% is the game's own level. You can go up to 200%.",
                       "O volume do jogo. 100% é o nível do próprio jogo. Dá para ir até 200%.")))
         g_settings.volume = pct / 100.0f;
-    opt_toggle(TR("Room reverb", "Eco dos ambientes"), &g_settings.reverb, true,
+    if (menu_la_tabs)  // (Link's Awakening's sound engine: nothing for Pokémon Z-A)
+        opt_toggle(TR("Room reverb", "Eco dos ambientes"), &g_settings.reverb, true,
                TR("The echo you hear in caves, buildings and big rooms.",
                   "O eco que você ouve em cavernas, prédios e salas grandes."));
     opt_toggle(TR("Movie audio", "Som dos vídeos"), &g_settings.movie_audio, true,
@@ -2188,8 +2215,8 @@ static const char *fps_text(char *out, size_t cap) {
 #ifndef __APPLE__
     vk_fg_rates(&own, &shown);
 #endif
-    if (shown > 0) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
-    else snprintf(out, cap, "%.0f fps", game);
+    if (own > 0 && shown > own * 1.1) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
+    else snprintf(out, cap, "%.0f fps", own > 0 ? own : game);
     return out;
 }
 
@@ -2335,6 +2362,7 @@ extern "C" int menu_keyboard_run(const char *initial, int min_len, int max_len, 
 // few frames later against the rows' order and logged "[menu] focus check ... OK / FAIL": the first Down after a tab
 // switch (however it came) or the menu opening, and Down from the tab bar, land on the page's first enabled row; Down
 // goes to the next row (the last one stays), Up to the row before, and Up from the top row onto the selected tab.
+static bool g_foot_bar;  // (rows wait for a restart: the bar under the page is there)
 static void focus_check(bool down, bool up, bool any_down, int focused_tab, int tab, const char *tab_name) {
     static int on = -1;
     if (on < 0) on = getenv("LARECOMP_MENU_FOCUS_LOG") != NULL;
@@ -2347,7 +2375,9 @@ static void focus_check(bool down, bool up, bool any_down, int focused_tab, int 
     if (any_down && !down) first_down_due = false;  // (a held Down's repeat: the first Down was checked or skipped)
     if ((down || up) && !due_in && n > 0) {
         from = prev_focus, due_in = 4;
-        if (down && (first_down_due || from < 0)) want = first, what = first_down_due ? "first Down" : "Down from the tab bar";
+        if (down && from < 0 && g_foot_bar && !first_down_due && focused_tab == -99) due_in = 0;  // (on the bar: stays)
+        else if (down && (first_down_due || from < 0)) want = first, what = first_down_due ? "first Down" : "Down from the tab bar";
+        else if (down && from + 1 == n && g_foot_bar) due_in = 0;  // (the bar under the page takes it)
         else if (down) want = from + 1 < n ? from + 1 : from, what = "Down";
         else if (from > 0) want = from - 1, what = "Up";
         else if (from == 0) want = -1, what = "Up from the top row";
@@ -2465,6 +2495,13 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         foot_focused = false, up = false;
     }
     foot_back = false;
+    if (foot_focused && down && !any_popup) ImGui::NavMoveRequestCancel();  // (nothing below: stays, as on a last row)
+    // Up on the tab bar, in the start screen: its own top row (launcher.mm: Play, Mods, Saves...). ImGui found nothing above,
+    // the bar is in a child window of its own
+    if (prelaunch && up && !switching && focused_tab != -99 && g_focus_tab == -99 && ImGui::GetCurrentContext()->NavCursorVisible) {
+        ImGui::NavMoveRequestCancel();
+        g_leave_up = true;
+    }
     opt_focus_first(down_from_tab);
     // Up / Down on a page of option rows: the next / previous row in order (opt_nav_step), not ImGui's spatial pick
     const int nav_row = opt_focused_row();
@@ -2472,6 +2509,11 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
         ImGui::NavMoveRequestCancel();
         if (down && opt_nav_past_end() && in_game && rs_pending()) foot_take = true, foot_from = nav_row, opt_focus_row(-1);
     }
+    // (held down, ImGui repeats a little faster than IsKeyPressed: its moves between ours would be its spatial pick again)
+    const ImGuiContext &nav = *ImGui::GetCurrentContext();
+    if (nav_row >= 0 && !down && !up && nav.NavMoveSubmitted && (nav.NavMoveDir == ImGuiDir_Down || nav.NavMoveDir == ImGuiDir_Up) &&
+        !(nav.NavMoveFlags & (ImGuiNavMoveFlags_IsPageMove | ImGuiNavMoveFlags_ScrollToEdgeY)))  // (Page Up / Down, Home, End)
+        ImGui::NavMoveRequestCancel();
     opt_frame_reset();
     // The cursor moved out of the page (ImGui's pick, applied this frame for last frame's press - Up from the page's
     // top control): onto the selected tab. ImGui's pick was the tab nearest the control's x (Controls, from most
@@ -2600,7 +2642,7 @@ static void tabs_body(float scale, bool in_game, void (*prelaunch)(float)) {
     }
     if (in_game) {
         static const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
-        const bool pending = rs_pending();
+        const bool pending = g_foot_bar = rs_pending();
         ImGui::SetCursorPosY(ImGui::GetWindowHeight() - ImGui::GetStyle().WindowPadding.y - ImGui::GetFrameHeight());
         foot_focused = false;
         if (pending) {

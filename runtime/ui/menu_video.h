@@ -225,7 +225,7 @@ static void row_view_distance(bool in_game, bool la) {
     extern bool g_za_frame_hook;
     if (la || (in_game && !g_za_frame_hook)) return;
     static const int pct[] = {100, 150, 200, 300};
-    const char *names[] = {TR("Game's", "Do jogo"), "1.5x", "2x", "3x", TR("Custom", "Personalizada")};
+    const char *names[] = {"Original", "1.5x", "2x", "3x", TR("Custom", "Personalizada")};
     int cur = 4;
     for (int i = 0; i < 4; i++) if (view_distance() == pct[i]) cur = i;
     if (opt_choice(TR("View distance", "Distância de visão"), &cur, names, cur == 4 ? 5 : 4, 0,

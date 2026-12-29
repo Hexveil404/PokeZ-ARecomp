@@ -71,7 +71,7 @@ static std::atomic<bool> g_hdp_stop{false};
 static std::atomic<bool> g_hdp_finished{false};  // (a run just finished: Textures goes to HD, hdp_frame)
 static HdpStatus g_hdp;                          // (g_hdp_lock)
 static pthread_mutex_t g_hdp_lock = PTHREAD_MUTEX_INITIALIZER;
-static int g_hdp_want;  // 0 menus, portraits and icons; 1 everything
+static int g_hdp_want = 1;  // 0 menus, portraits and icons; 1 everything
 static int g_hdp_good;  // 0 great, 1 good (the city's: only asked with everything)
 static bool g_hdp_redo;  // (this run) those of the stand-in, or of "good", are made again as "great"
 static bool g_hdp_looked;
@@ -157,7 +157,10 @@ static void hdp_look(void) {
             if (n >= 1) g_hdp_want = !strcmp(what, "all");
             g_hdp_good = n >= 2 ? !strcmp(how, "good") : s.good;
             fclose(f);
-        } else g_hdp_good = s.good;
+        } else {  // (no choice yet: everything. A pack that is there stays what it was made for)
+            g_hdp_good = s.good;
+            if (s.ready) g_hdp_want = s.what;
+        }
 #if HDP_HERE
         // what a run that was ended with the program left behind, unless it is another program's that is at it now
         HdpLock lock(1);

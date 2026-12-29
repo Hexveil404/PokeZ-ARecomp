@@ -81,7 +81,7 @@ int video_window(float s, float font, bool asked, bool in_game) {
     ImGui::PushTextWrapPos(0);
     ImGui::TextUnformatted(TR("Recommended video settings for your PC", "Configurações de vídeo recomendadas para o seu PC"));
     ImGui::Spacing();
-    ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), video_profile_name(r->profile, settings_ui_portuguese()));
+    ImGui::TextDisabled("%s (%s %s)", r->gpu, TR("profile", "perfil"), UI_TRD(video_profile_name(r->profile, settings_ui_portuguese())));
     ImGui::Spacing();
     if (ImGui::BeginTable("##rec", 3, ImGuiTableFlags_SizingStretchProp)) {
         auto row = [](const char *what, const std::string &rec, const std::string &mine) {

@@ -111,6 +111,8 @@ jobs:
         run: python3 tools/test_dynres.py
       - name: Frame pacing (simulated frames, hitches and slow machines)
         run: python3 tools/test_pace.py
+      - name: Simplified Chinese lines fit their English ones (format specifiers, line breaks, ids; coverage)
+        run: python3 tools/test_ui_strings.py
       - name: Constant game speed (channel ticks below 60 fps, no per-frame mode without the hook)
         run: python3 tools/test_frame_step.py
       - name: Faster first step (a stand-in for the game's animators)

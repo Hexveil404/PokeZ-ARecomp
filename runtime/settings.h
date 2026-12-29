@@ -3,6 +3,7 @@
 #include "cosmetic_colour.h"
 #include <stdbool.h>
 #include <stdint.h>
+#include "ui_lang.h"
 
 #define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
@@ -231,11 +232,14 @@ typedef struct {
 enum { N_ENEMY_COLOUR_MODES = 3, N_SCREEN_FILTERS = 4 };
 extern const char *const g_screen_filters[N_SCREEN_FILTERS];  // (the menu's names)
 extern const char *const g_enemy_colour_modes[N_ENEMY_COLOUR_MODES];  // (the menu's names)
-enum { UI_LANG_AUTO = 0, UI_LANG_EN = 1, UI_LANG_PT = 2 };
+enum { UI_LANG_AUTO = 0, UI_LANG_EN = 1, UI_LANG_PT = 2, UI_LANG_ZH = 3 };
 // Our own screens (the start screen, the F1 menu) in Portuguese: ui_lang, or for auto the system's language.
-// UI_TR("English", "Português") picks the line.
+// UI_TR("English", "Português") picks the line; Simplified Chinese (picked on the start screen, never by auto) looks the
+// English up (runtime/ui_lang.h: when a CJK font was found, else English).
 bool settings_ui_portuguese(void);
-#define UI_TR(en, pt) (settings_ui_portuguese() ? (pt) : (en))
+bool settings_ui_chinese(void);
+#define UI_TR(en, pt) (settings_ui_portuguese() ? (pt) : ui_zh_ready() ? ui_zh(en) : (en))
+#define UI_TRD(en) (ui_zh_ready() ? ui_zh(en) : (en))  // (English from elsewhere: N_ in a table, a function)
 // name is one of list's '|'-separated entries
 bool settings_list_has(const char *list, const char *name);
 bool settings_mod_code_on(const char *name);  // mods/<name>'s code runs (Mods page; LARECOMP_CODE_MODS=1: all)

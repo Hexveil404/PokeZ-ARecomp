@@ -47,6 +47,7 @@ void hdpack_rows(bool in_game);  // runtime/ui/launcher_hdpack.h: the HD texture
 #else
 #include "imgui_impl_vulkan.h"
 extern "C" bool vk_imgui_backend_init(void);  // runtime/nvn/vulkan/imgui_glue.cpp
+extern "C" void vk_imgui_fonts_reload(void);
 // runtime/nvn/vulkan/device.c: the command buffer ImGui records into (a secondary one the recorder thread executes in
 // the window image's commands, or that buffer itself after the recorder caught up), then handed back
 extern "C" void *vk_overlay_begin(void *window_cmd);
@@ -592,18 +593,26 @@ static void style_init(void) {
 }
 
 
-#ifdef __APPLE__
-static void init(id<MTLDevice> dev) {
-#else
-static void init(void) {
-#endif
-    IMGUI_CHECKVERSION();
-    g_ctx = ImGui::CreateContext();
-    ImGui::SetCurrentContext(g_ctx);
+// The menu's fonts; Chinese (runtime/ui_lang.h): the characters its lines use, from the system's CJK font, merged into
+// each (big sizes drawn at most ~64 px high and scaled). Built again when the language changes (on the start screen,
+// back there after a reboot: menu_frame).
+static bool g_fonts_zh;
+static void menu_fonts(void) {
     ImGuiIO &io = ImGui::GetIO();
-    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
-    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
-    io.IniFilename = NULL;
+    g_font = g_font_big = g_menu_font = g_menu_font_big = NULL;
+    g_fonts_zh = ui_zh_ready();
+    int cjk_face = 0;
+    const char *cjk_file = g_fonts_zh ? ui_zh_font(&cjk_face) : NULL;
+    auto cjk = [&](float px) {
+        if (!cjk_file) return;
+        ImFontConfig c;
+        c.MergeMode = true;
+        c.FontNo = cjk_face;
+        c.OversampleH = c.OversampleV = 1;
+        c.RasterizerDensity = px > 64 ? 64 / px : 1;
+        io.Fonts->AddFontFromFileTTF(cjk_file, px, &c, (const ImWchar *)ui_zh_glyph_ranges());
+    };
+    if (g_fonts_zh) io.Fonts->Flags |= ImFontAtlasFlags_NoPowerOfTwoHeight;
     ImFontConfig cfg;
     cfg.OversampleH = 2;
     char dejavu[1024];  // none of the system's: the bundled DejaVu Sans (third_party/fonts/DejaVu, in every release)
@@ -615,11 +624,12 @@ static void init(void) {
         if (!p) continue;
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
-        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg);
+        if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg), cjk(34);
         if (g_font && !g_font_big) {
             ImFontConfig b = cfg;
             b.FontNo = 0;
             g_font_big = io.Fonts->AddFontFromFileTTF(p, 56, &b);
+            if (g_font_big) cjk(56);
 #ifdef _WIN32
             if (g_font_big) {
                 if (FILE *f = fopen("C:/Windows/Fonts/meiryo.ttc", "rb")) {
@@ -640,11 +650,28 @@ static void init(void) {
     if (const char *f = getenv("LARECOMP_MENU_FONT")) strlcpy(baloo, f, sizeof baloo);  // (test) another weight / face
     if (getenv("LARECOMP_MENU_FONT") || rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo)) {
         g_menu_font = io.Fonts->AddFontFromFileTTF(baloo, 39, &cfg);
+        cjk(39);
         g_menu_font_big = io.Fonts->AddFontFromFileTTF(baloo, 72, &cfg);
+        cjk(72);
     }
     if (!g_font) g_font = io.Fonts->AddFontDefault();
     if (!g_font_big) g_font_big = g_font;
     if (!g_menu_font || !g_menu_font_big) g_menu_font = g_font, g_menu_font_big = g_font_big;
+}
+
+#ifdef __APPLE__
+static void init(id<MTLDevice> dev) {
+#else
+static void init(void) {
+#endif
+    IMGUI_CHECKVERSION();
+    g_ctx = ImGui::CreateContext();
+    ImGui::SetCurrentContext(g_ctx);
+    ImGuiIO &io = ImGui::GetIO();
+    io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_NavEnableGamepad;
+    io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
+    io.IniFilename = NULL;
+    menu_fonts();
     style_init();
 #ifdef __APPLE__
     ImGui_ImplMetal_Init(dev);
@@ -1994,49 +2021,49 @@ static void rows_compat(bool in_game, bool la) {
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
         static const char *const does[GPU_COMPAT_N][2] = {
-            {"Draws 3D models with fewer shaders to build, which raises the FPS. Auto turns it off on AMD cards as a "
+            {N_("Draws 3D models with fewer shaders to build, which raises the FPS. Auto turns it off on AMD cards as a "
              "precaution, where On may raise the FPS, and on Intel's old Windows driver, which draws a black picture "
-             "with it.",
+             "with it."),
              "Desenha os modelos 3D com menos shaders para montar, o que aumenta o FPS. Auto desliga em placas AMD "
              "por precaução, onde Ligado pode aumentar o FPS, e no driver antigo da Intel no Windows, que mostra a "
              "tela preta com isso."},
-            {"The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
+            {N_("The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
              "turns it on where it is known to work with your graphics card and system. Where Auto leaves it off, On may "
-             "still raise the FPS.",
+             "still raise the FPS."),
              "A CPU prepara o próximo quadro enquanto a GPU ainda desenha o atual, o que aumenta o FPS. Auto liga "
              "onde se sabe que funciona com a sua placa de vídeo e o seu sistema. Onde Auto deixa desligado, Ligado "
              "ainda pode aumentar o FPS."},
-            {"Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
-             "Auto turns it on for every GPU.",
+            {N_("Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
+             "Auto turns it on for every GPU."),
              "Reescreve os shaders do jogo de uma forma mais simples. Sem isso, alguns drivers desenham pontos sobre "
              "roupas e cabelos. Auto liga em todas as GPUs."},
-            {"Keeps the animated shapes of characters in video memory, which raises the FPS. Auto turns it off on AMD "
+            {N_("Keeps the animated shapes of characters in video memory, which raises the FPS. Auto turns it off on AMD "
              "cards as a precaution, where On may raise the FPS. It does nothing with drivers that can't use the game's "
-             "memory directly.",
+             "memory directly."),
              "Guarda as formas animadas dos personagens na memória de vídeo, o que aumenta o FPS. Auto desliga em "
              "placas AMD por precaução, onde Ligado pode aumentar o FPS. Não faz nada com drivers que não usam a "
              "memória do jogo diretamente."},
-            {"Keeps the graphics driver from crashing when a shader reads past the end of its data. Auto turns it off "
+            {N_("Keeps the graphics driver from crashing when a shader reads past the end of its data. Auto turns it off "
              "on AMD cards, whose driver crashes with it on.\n"
-             "CPU: none. GPU: none.",
+             "CPU: none. GPU: none."),
              "Evita que o driver de vídeo trave quando um shader lê além do fim dos seus dados. Auto desliga em "
              "placas AMD, cujo driver trava com isso ligado.\n"
              "CPU: nenhum. GPU: nenhum."},
-            {"Sends textures to the GPU while the game loads them, not when they first appear, so there is less "
+            {N_("Sends textures to the GPU while the game loads them, not when they first appear, so there is less "
              "stutter. Auto turns it on for every GPU.\n"
-             "Video memory: about 350 MB more.",
+             "Video memory: about 350 MB more."),
              "Envia as texturas para a GPU enquanto o jogo as carrega, e não quando aparecem pela primeira vez, então "
              "há menos engasgos. Auto liga em todas as GPUs.\n"
              "Memória de vídeo: cerca de 350 MB a mais."},
-            {"Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
+            {N_("Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
              "update or a new graphics driver, takes several minutes, later ones a second or two. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
-             "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more.",
+             "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more."),
              "Monta os shaders do jogo enquanto ele inicia, para menos engasgos durante o jogo. O primeiro início, e o "
              "primeiro depois de uma atualização ou de um novo driver de vídeo, leva vários minutos; os seguintes, um "
              "ou dois segundos. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
              "Ligado também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
-            {"Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
-             "time. Auto turns it on for every GPU.",
+            {N_("Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
+             "time. Auto turns it on for every GPU."),
              "Verifica só as partes da memória do jogo que mudaram, em vez de comparar tudo, o que poupa a CPU. Auto "
              "liga em todas as GPUs."}};
         for (int i = 0; i < GPU_COMPAT_N; i++) {
@@ -2330,9 +2357,9 @@ static void tab_online(void) {
     if (live) snprintf(st, sizeof st, TR("Connected (%d)", "Conectado (%d)"), live);
     else if (failed) snprintf(st, sizeof st, "%s", TR("Didn't connect", "Não conectou"));
     else snprintf(st, sizeof st, "%s", pasted_at ? TR("Waiting for your friend", "Esperando o seu amigo") : "-");
-    const char *vpn_en = "Radmin VPN, ZeroTier or Hamachi work: both install the same one and join the same network. "
+    const char *vpn_en = N_("Radmin VPN, ZeroTier or Hamachi work: both install the same one and join the same network. "
                          "Link Play > Nearby Players then finds your friend as if you were in the same place, with no "
-                         "codes.";
+                         "codes.");
     const char *vpn_pt = "Radmin VPN, ZeroTier ou Hamachi servem: os dois instalam o mesmo e entram na mesma rede. O "
                          "Link Play > Nearby Players então acha o seu amigo como se vocês estivessem no mesmo lugar, "
                          "sem códigos.";
@@ -3035,6 +3062,16 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
     if (!g_inited) init();
 #endif
     ImGui::SetCurrentContext(g_ctx);
+    if (g_fonts_zh != ui_zh_ready()) {  // Chinese picked or left on the start screen (back there after a reboot)
+        ImGui::GetIO().Fonts->Clear();
+        menu_fonts();
+#ifdef __APPLE__
+        ImGui_ImplMetal_DestroyFontsTexture();
+        ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+        vk_imgui_fonts_reload();
+#endif
+    }
     ImGuiIO &io = ImGui::GetIO();
     io.DisplaySize = ImVec2((float)tw, (float)th);
     io.DisplayFramebufferScale = ImVec2(1, 1);

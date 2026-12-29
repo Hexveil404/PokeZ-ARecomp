@@ -3991,6 +3991,16 @@ const char* ImFont::CalcWordWrapPositionA(float scale, const char* text, const c
             blank_width += char_width;
             inside_word = false;
         }
+        else if ((c >= 0x2E80 && c <= 0x9FFF) || (c >= 0xF900 && c <= 0xFAFF) || (c >= 0xFF00 && c <= 0xFFEF))
+        {
+            // ZA Recomp (#419): a CJK character is a word of its own - Chinese has no spaces, a line can end before or
+            // after any of them (CJK radicals to unified ideographs, compatibility ideographs, fullwidth forms)
+            line_width += word_width + blank_width;
+            word_width = char_width, blank_width = 0.0f;
+            if (s > text) prev_word_end = s;
+            word_end = next_s;
+            inside_word = false;
+        }
         else
         {
             word_width += char_width;

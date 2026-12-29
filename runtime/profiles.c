@@ -9,6 +9,7 @@
 
 #include "platform.h"
 #include "profiles.h"
+#include "ui_lang.h"
 #include "rt.h"
 
 #define DIR_ "profiles"
@@ -43,7 +44,7 @@ const char *rt_settings_path(void) {
     return e && *e ? e : g_ini[0] ? g_ini : "larecomp.ini";
 }
 const char *rt_profile_label(const char *name, bool pt) {
-    return name && *name ? name : pt ? "Principal" : "Main";
+    return name && *name ? name : pt ? "Principal" : N_("Main");
 }
 
 // (spaces around a name typed on the start screen don't count)
@@ -58,13 +59,13 @@ const char *rt_profile_name_problem(const char *raw, bool pt) {
     char name[256];
     trimmed(raw ? raw : "", name, sizeof name);
     size_t l = strlen(name);
-    if (!l) return pt ? "Escreva um nome." : "Type a name.";
-    if (l > RT_PROFILE_NAME_MAX) return pt ? "Nome comprido demais (até 32 letras)." : "Too long (32 letters at most).";
+    if (!l) return pt ? "Escreva um nome." : N_("Type a name.");
+    if (l > RT_PROFILE_NAME_MAX) return pt ? "Nome comprido demais (até 32 letras)." : N_("Too long (32 letters at most).");
     for (const unsigned char *c = (const unsigned char *)name; *c; c++)
         if (*c < 0x20 || strchr("/\\:*?\"<>|", *c))
-            return pt ? "O nome não pode ter / \\ : * ? \" < > |" : "A name can't have / \\ : * ? \" < > |";
+            return pt ? "O nome não pode ter / \\ : * ? \" < > |" : N_("A name can't have / \\ : * ? \" < > |");
     if (name[0] == '.' || name[l - 1] == '.') return pt ? "O nome não pode começar ou terminar com ponto."
-                                                        : "A name can't start or end with a dot.";
+                                                        : N_("A name can't start or end with a dot.");
     // (names Windows keeps for devices, with or without an extension)
     static const char *const dev[] = {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6",
                                       "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
@@ -72,7 +73,7 @@ const char *rt_profile_name_problem(const char *raw, bool pt) {
     for (size_t i = 0; i < sizeof dev / sizeof *dev; i++) {
         size_t dl = strlen(dev[i]);
         if (!strncasecmp(name, dev[i], dl) && (name[dl] == 0 || name[dl] == '.'))
-            return pt ? "Esse nome é reservado pelo Windows." : "Windows keeps that name for itself.";
+            return pt ? "Esse nome é reservado pelo Windows." : N_("Windows keeps that name for itself.");
     }
     if (!strcasecmp(name, "Main") || !strcasecmp(name, "Principal"))
         return pt ? "Esse é o nome do perfil principal." : "That's the main profile's name.";

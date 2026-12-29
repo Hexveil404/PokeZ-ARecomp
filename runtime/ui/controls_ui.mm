@@ -154,8 +154,8 @@ static void stick_mouse_rows() {
                 if (opts[i] == g_bind_mouse[m]) cur = i;
                 if (opts[i] == bind_mouse_default(m)) def = i;
             }
-            static const char *const mnames[MOUSEB_COUNT][2] = {{"Left button", "Botão esquerdo"}, {"Right button", "Botão direito"},
-                {"Middle button", "Botão do meio"}, {"Back button", "Botão voltar"}, {"Forward button", "Botão avançar"}};
+            static const char *const mnames[MOUSEB_COUNT][2] = {{N_("Left button"), "Botão esquerdo"}, {N_("Right button"), "Botão direito"},
+                {N_("Middle button"), "Botão do meio"}, {N_("Back button"), "Botão voltar"}, {N_("Forward button"), "Botão avançar"}};
             if (opt_choice(TR(mnames[m][0], mnames[m][1]), &cur, names, NOPT, def,
                            TR("The Switch button this mouse button presses (Camera: Always).",
                               "O botão do Switch que este botão do mouse aperta (Câmera: Sempre)."))) {

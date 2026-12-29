@@ -65,6 +65,7 @@ void vk_frame_end(const char *shot_path);
 void *vk_frame_cmd(void);
 bool vk_imgui_backend_init(void);
 void vk_imgui_backend_shutdown(void);
+void vk_imgui_fonts_reload(void);  // (runtime/nvn/vulkan/imgui_glue.cpp: the font atlas changed)
 void vk_ui_beat(const char *stage);
 uint64_t vk_imgui_texture_rgba(const void *rgba, int w, int h);
 #endif
@@ -120,12 +121,15 @@ extern "C" const char *rt_version(void) { return LARECOMP_VERSION; }  // (runtim
 extern "C" const char *larecomp_version(void) { return LARECOMP_VERSION; }  // (the shader caches' tag)
 
 // ------------------------------------------------------------------ language
-// The start screen speaks English or Portuguese: settings ui_lang (the PT | EN switch in its top bar), auto = the
-// system's language (Portuguese when it is, else English). TR("English", "Português") picks the line. Logs stay English.
-// The F1 menu follows the same setting (UI_TR, runtime/settings.h).
-static bool g_pt;
-#define TR(en, pt) (g_pt ? (pt) : (en))
-static void lang_update(void) { g_pt = settings_ui_portuguese(); }  // (runtime/settings.c: the F1 menu speaks it too)
+// The start screen speaks English, Portuguese or Simplified Chinese: settings ui_lang (the PT | EN | 中文 switch in its
+// top bar), auto = the system's language (Portuguese when it is, else English). TR("English", "Português") picks the
+// line; Chinese looks the English up (runtime/ui_lang.h, runtime/ui/lang_zh.inc), and TRD does that for English that
+// comes from elsewhere (a function that picks by language). Logs stay English. The F1 menu follows the same setting
+// (UI_TR, runtime/settings.h).
+static bool g_pt, g_zh;
+#define TR(en, pt) (g_pt ? (pt) : g_zh ? ui_zh(en) : (en))
+#define TRD(en) (g_zh ? ui_zh(en) : (en))
+static void lang_update(void) { g_pt = settings_ui_portuguese(), g_zh = ui_zh_ready(); }  // (runtime/settings.c: the F1 menu speaks it too)
 
 // ------------------------------------------------------------------ update check
 // The start screen asks GitHub for the project's releases once per launch (a background curl, which macOS and
@@ -475,10 +479,10 @@ enum { FAIL_NOT_FOUND = 1, FAIL_UNUSABLE, FAIL_COPY, FAIL_VERSION, FAIL_MISSING,
 static int g_fail;                 // the last failure's kind (0: none)
 static std::string g_fail_detail;  // (from zaimport or the check: technical, as it came)
 static const char *fail_head(int k, bool pt) {
-    static const char *const en[] = {"", "No game files found in that folder", "Those files can't be used",
-                                     "Setup didn't finish", "Wrong version of the game", "Game files incomplete",
-                                     "The game code didn't build", "prod.keys not found",
-                                     "The game couldn't be read from your files"};
+    static const char *const en[] = {"", N_("No game files found in that folder"), N_("Those files can't be used"),
+                                     N_("Setup didn't finish"), N_("Wrong version of the game"), N_("Game files incomplete"),
+                                     N_("The game code didn't build"), N_("prod.keys not found"),
+                                     N_("The game couldn't be read from your files")};
     static const char *const ptb[] = {"", "Nenhum arquivo do jogo nessa pasta", "Esses arquivos não servem",
                                       "A preparação não terminou", "Versão errada do jogo", "Arquivos do jogo incompletos",
                                       "O código do jogo não compilou", "prod.keys não encontrado",
@@ -488,18 +492,18 @@ static const char *fail_head(int k, bool pt) {
 static const char *fail_hint(int k, bool pt) {
     static const char *const en[] = {
         "",
-        "Choose the folder with your Pok\xc3\xa9mon Legends Z-A game extracted (exefs and romfs folders), or with your "
-        "dump (.xci / .nsp with your prod.keys, or .nup without keys).",
-        "Pok\xc3\xa9mon Legends Z-A's base game isn't among those files. Choose the folder with your own dump.",
-        "Make sure there's about 12 GB free and try again.",
-        "ZA Recomp runs versions 1.0.0, 2.0.0 and 2.0.2 of the game (base game, or base game + the 2.0.0 or 2.0.2 "
-        "update).",
-        "Some files are missing. Choose the folder again; if it happens again, dump the game again.",
-        "Make sure there's about 4 GB free and try again. If it keeps happening, report it on GitHub with logs/launcher.log.",
-        "Put the prod.keys (and title.keys) dumped from your own Switch in the folder with the game files. Any file "
+        N_("Choose the folder with your Pok\xc3\xa9mon Legends Z-A game extracted (exefs and romfs folders), or with your "
+        "dump (.xci / .nsp with your prod.keys, or .nup without keys)."),
+        N_("Pok\xc3\xa9mon Legends Z-A's base game isn't among those files. Choose the folder with your own dump."),
+        N_("Make sure there's about 12 GB free and try again."),
+        N_("ZA Recomp runs versions 1.0.0, 2.0.0 and 2.0.2 of the game (base game, or base game + the 2.0.0 or 2.0.2 "
+        "update)."),
+        N_("Some files are missing. Choose the folder again; if it happens again, dump the game again."),
+        N_("Make sure there's about 4 GB free and try again. If it keeps happening, report it on GitHub with logs/launcher.log."),
+        N_("Put the prod.keys (and title.keys) dumped from your own Switch in the folder with the game files. Any file "
         "name works (prod.keys.txt, keys.txt...): it is recognized by what is inside it. Only .nsp / .xci packages "
-        "need them; a .nup does not.",
-        "The full reason is in logs/launcher.log, in the data folder."};
+        "need them; a .nup does not."),
+        N_("The full reason is in logs/launcher.log, in the data folder.")};
     static const char *const ptb[] = {
         "",
         "Escolha a pasta com o seu Pokémon Legends Z-A extraído (pastas exefs e romfs), ou com o seu dump (.xci / .nsp) "
@@ -523,9 +527,9 @@ static const char *wine_build_hint(bool pt) {
     return pt ? "Você está usando a versão de Windows pelo Wine / Proton, e nele o compilador do jogo (zig) não funciona "
                 "(falta uma função no Wine: WineHQ bug 59935). Baixe a versão de Linux do ZA Recomp (AppImage, .zip ou .deb) "
                 "na página de releases: ela roda direto no Linux e no Steam Deck."
-              : "You're running the Windows version through Wine / Proton, where the game's compiler (zig) can't work (a "
+              : N_("You're running the Windows version through Wine / Proton, where the game's compiler (zig) can't work (a "
                 "function Wine lacks: WineHQ bug 59935). Download the Linux version of ZA Recomp (AppImage, .zip or .deb) "
-                "from the releases page: it runs natively on Linux and the Steam Deck.";
+                "from the releases page: it runs natively on Linux and the Steam Deck.");
 }
 static bool build_under_wine(int k) {
 #ifdef _WIN32
@@ -1416,7 +1420,7 @@ static void profiles_prompt(float s) {
     ImGui::Spacing();
     ImGui::BeginChild("##proflist", ImVec2(0, fminf(220 * s, (float)n * 34 * s + 8 * s)), ImGuiChildFlags_Borders);
     for (int i = 0; i < n; i++) {
-        std::string row = rt_profile_label(names[i], g_pt);
+        std::string row = TRD(rt_profile_label(names[i], g_pt));
         if (!strcmp(names[i], rt_profile())) row += TR("   (in use)", "   (em uso)");
         if (ImGui::Selectable((row + "##p" + std::to_string(i)).c_str(), sel == i, 0, ImVec2(0, 26 * s))) sel = i;
     }
@@ -1429,7 +1433,7 @@ static void profiles_prompt(float s) {
     ImGui::SameLine();
     if (ImGui::Button(TR("Create", "Criar"), ImVec2(140 * s, 0)) || (enter && typed[0])) {
         char why[200] = "";
-        if (const char *bad = rt_profile_name_problem(typed, g_pt)) err = bad;
+        if (const char *bad = rt_profile_name_problem(typed, g_pt)) err = TRD(bad);
         else if (!rt_profile_create(typed, why, sizeof why))
             err = std::string(TR("It couldn't be created: ", "Não deu para criar: ")) + why;
         else {
@@ -1451,7 +1455,7 @@ static void profiles_prompt(float s) {
                                   "A tela inicial abre de novo com este perfil (alguns segundos)."));
     ImGui::PopTextWrapPos();
     ImGui::Dummy(ImVec2(0, 14 * s));
-    std::string go = std::string(TR("Use ", "Usar ")) + (sel >= 0 && sel < n ? rt_profile_label(names[sel], g_pt) : "");
+    std::string go = std::string(TR("Use ", "Usar ")) + (sel >= 0 && sel < n ? TRD(rt_profile_label(names[sel], g_pt)) : "");
     ImGui::BeginDisabled(!other);
     if (ImGui::Button(go.c_str(), ImVec2(320 * s, 44 * s))) {
         ImGui::CloseCurrentPopup();
@@ -2772,7 +2776,7 @@ static bool menu_tip(float s) {
     bool go = false;
     if (begin_question("##menutip", s)) {
         // the controller's home button first (what players reach for: the PS button on a DualSense), the combo second
-        static const char *const home_en[] = {"Home button", "Xbox button", "PlayStation button"};  // (bind_label_family)
+        static const char *const home_en[] = {N_("Home button"), N_("Xbox button"), N_("PlayStation button")};  // (bind_label_family)
         static const char *const home_pt[] = {"botão Home", "botão Xbox", "botão PlayStation"};
         static const char *const pad[] = {"Minus + Plus", "View + Menu", "Create + Options"};
         int fam = bind_label_family() % 3;
@@ -2781,7 +2785,7 @@ static bool menu_tip(float s) {
                                   "O ZA Recomp tem um menu próprio de configurações: F1 (ou Menos+Mais no controle)."));
         ImGui::Spacing();
         if (g_pt) ImGui::Text("Abra no jogo com F1 ou Esc, ou no controle com o %s (ou %s juntos).", home_pt[fam], pad[fam]);
-        else ImGui::Text("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).", home_en[fam], pad[fam]);
+        else ImGui::Text(TRD(N_("Open it in game with F1 or Esc, or on a controller with the %s (or %s together).")), TRD(home_en[fam]), pad[fam]);
         ImGui::PopTextWrapPos();
         ImGui::Dummy(ImVec2(0, 14 * s));
         ImGui::SetCursorPosX((ImGui::GetWindowWidth() - 180 * s) * 0.5f);
@@ -3468,6 +3472,75 @@ static std::string path_fit(const std::string &before, const std::string &path, 
     return out;
 }
 
+// The start screen's fonts (built again when Chinese is picked or left: g_fonts_zh)
+static bool g_fonts_zh;  // (the fonts carry the Chinese glyphs)
+#define LANG_SW 138.0f    // the top bar's language switch, three buttons wide
+static void launcher_fonts(void) {
+    g_font_small = g_font_menu = g_font_title = NULL;
+    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
+    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
+    ImGuiIO &io = ImGui::GetIO();
+    char baloo[1024];
+    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
+    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
+                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
+                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
+    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
+    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
+                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
+    // Chinese (only when it is picked: the few hundred characters its lines use, from the system's CJK font, merged
+    // into every size; else just the language switch's 中文, when there is such a font). Big sizes are drawn at most
+    // ~64 px high and scaled, so the atlas stays small (the headlines are built far larger than they are shown).
+    int cjk_face = 0;
+    const char *cjk_file = ui_zh_font(&cjk_face);
+    static const ImWchar zh_label[] = {0x4E2D, 0x4E2D, 0x6587, 0x6587, 0};  // 中文
+    g_fonts_zh = g_zh;
+    io.Fonts->Flags = g_zh ? io.Fonts->Flags | ImFontAtlasFlags_NoPowerOfTwoHeight : io.Fonts->Flags & ~ImFontAtlasFlags_NoPowerOfTwoHeight;
+    auto cjk = [&](float px) {
+        if (!cjk_file) return;
+        ImFontConfig c;
+        c.MergeMode = true;
+        c.FontNo = cjk_face;
+        c.OversampleH = c.OversampleV = 1;
+        c.RasterizerDensity = px > 64 ? 64 / px : 1;
+        io.Fonts->AddFontFromFileTTF(cjk_file, px, &c, g_zh ? (const ImWchar *)ui_zh_glyph_ranges() : zh_label);
+    };
+    for (const char *p : fonts) {
+        if (g_font_menu || !*p || !file_exists(p)) continue;
+        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
+        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
+        cjk(30 * (b2 ? 1.75f : 1));
+        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
+        cjk(52 * (b2 ? 1.85f : 1));
+        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
+        g_fb = b2 ? 1.5f : 1;
+        auto add = [&](float units) {
+            ImFont *f = io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges);
+            cjk(units * g_fb * 1.5f);
+            return f;
+        };
+        F_SMALL = add(13);
+        F_BODY = add(15);
+#ifdef _WIN32
+        // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
+        if (F_BODY && file_exists("C:/Windows/Fonts/meiryo.ttc")) {
+            ImFontConfig jp;
+            jp.MergeMode = true;
+            jp.OversampleH = jp.OversampleV = 1;
+            io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 15 * g_fb * 1.5f,
+                                         &jp, io.Fonts->GetGlyphRangesJapanese());
+        }
+#endif
+        F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
+    }
+    if (!g_font_menu) {
+        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
+        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
+    }
+    g_font_title = g_font_menu;
+}
+
+
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -3509,44 +3582,7 @@ extern "C" void launcher_run(const char *root) {
     io.IniFilename = NULL;
     // fonts belong to this context: back here via "Title screen" (in-place reboot) the previous run's are gone with
     // its context, so load them again (a stale pointer here aborted in PushFont - user, 0.1 RC)
-    g_font_small = g_font_menu = g_font_title = NULL;
-    F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = NULL;
-    // Baloo 2 SemiBold (OFL, shipped: third_party/fonts/Baloo2) - rounded, game-like; it runs small, hence the sizes
-    char baloo[1024];
-    std::string own = rt_resource("Baloo2-SemiBold.ttf", "third_party/fonts/Baloo2/Baloo2-SemiBold.ttf", baloo, sizeof baloo) ? baloo : "";
-    const char *fonts[] = {getenv("LARECOMP_LAUNCHER_FONT") ? getenv("LARECOMP_LAUNCHER_FONT") : "",  // (test)
-                           own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
-                           "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
-    // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
-    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
-                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
-    for (const char *p : fonts) {
-        if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
-        g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
-        g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
-        // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
-        g_fb = b2 ? 1.5f : 1;
-        auto add = [&](float units) { return io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges); };
-        F_SMALL = add(13);
-        F_BODY = add(15);
-#ifdef _WIN32
-        // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
-        if (F_BODY && file_exists("C:/Windows/Fonts/meiryo.ttc")) {
-            ImFontConfig jp;
-            jp.MergeMode = true;
-            jp.OversampleH = jp.OversampleV = 1;
-            io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 15 * g_fb * 1.5f,
-                                         &jp, io.Fonts->GetGlyphRangesJapanese());
-        }
-#endif
-        F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
-    }
-    if (!g_font_menu) {
-        g_font_small = g_font_menu = io.Fonts->AddFontDefault();
-        F_BODY = F_SMALL = F_LABEL = F_H2 = F_H1 = F_BTN = g_font_small;
-    }
-    g_font_title = g_font_menu;
+    launcher_fonts();
     ImGuiStyle &st = ImGui::GetStyle();
     st.Colors[ImGuiCol_Header] = ImVec4(0, 0, 0, 0);
     st.Colors[ImGuiCol_HeaderHovered] = ImVec4(1, 1, 1, 0.08f);
@@ -3585,6 +3621,7 @@ extern "C" void launcher_run(const char *root) {
         const char *spec = getenv("LARECOMP_LAUNCHER_SHOT"), *pg = strchr(spec, ':');
         if (strstr(spec, ":pt")) g_settings.ui_lang = UI_LANG_PT, lang_update();
         if (strstr(spec, ":en")) g_settings.ui_lang = UI_LANG_EN, lang_update();
+        if (strstr(spec, ":zh")) g_settings.ui_lang = UI_LANG_ZH, lang_update();
         if (pg && !strncmp(pg + 1, "mods", 4)) g_tab = TAB_MODS;
         if (pg && !strncmp(pg + 1, "saves", 5)) g_tab = TAB_SAVES;
         if (pg && !strncmp(pg + 1, "about", 5)) g_tab = TAB_ABOUT;
@@ -3717,6 +3754,16 @@ extern "C" void launcher_run(const char *root) {
 
         int w, h;
         if (SDL_GetWindowSizeInPixels(win, &w, &h)) settings_window(w, h);  // (the game goes on in it)
+        if (g_fonts_zh != g_zh) {  // Chinese picked or left: the fonts again, with or without its glyphs
+            io.Fonts->Clear();
+            launcher_fonts();
+#ifdef __APPLE__
+            ImGui_ImplMetal_DestroyFontsTexture();
+            ImGui_ImplMetal_CreateFontsTexture(dev);
+#else
+            vk_imgui_fonts_reload();
+#endif
+        }
 #ifdef __APPLE__
         layer.drawableSize = CGSizeMake(w, h);
         @autoreleasepool {
@@ -3826,7 +3873,7 @@ extern "C" void launcher_run(const char *root) {
             }
             {  // close (#258: in fullscreen, with a controller, there was no way out but F11 or Alt+F4). Like closing the
                // window: the same quit event. Not while the game is being set up (busy), as the window's own close.
-                float cs = 30, cx = W_ - 24 - 92 - 12 - cs, cy = 17;
+                float cs = 30, cx = W_ - 24 - LANG_SW - 12 - cs, cy = 17;
                 ImGui::SetCursorScreenPos(P(cx, cy));
                 ImGui::BeginDisabled(busy);
                 if (ui_invisible_button("##close", S(cs, cs), ImGuiButtonFlags_EnableNav)) {
@@ -3846,16 +3893,16 @@ extern "C" void launcher_run(const char *root) {
                 dl->AddLine(P(mx - a, my - a), P(mx + a, my + a), xc, 2 * g_s);
                 dl->AddLine(P(mx - a, my + a), P(mx + a, my - a), xc, 2 * g_s);
             }
-            {  // PT | EN
-                float sw = 92, sx = W_ - 24 - sw, sy = 17, sh = 30;
+            {  // PT | EN | 中文 (中文 needs a CJK font: without one it reads ZH, and the screen stays in English)
+                float sw = LANG_SW, sx = W_ - 24 - sw, sy = 17, sh = 30;
                 dl->AddRectFilled(P(sx, sy), P(sx + sw, sy + sh), IM_COL32(255, 255, 255, 18), sh / 2 * g_s);
-                for (int i = 0; i < 2; i++) {
-                    bool on = (i == 0) == g_pt;
-                    float bx = sx + 3 + i * (sw - 6) / 2, bw = (sw - 6) / 2;
+                for (int i = 0; i < 3; i++) {
+                    bool on = i == 0 ? g_pt : i == 1 ? !g_pt && !settings_ui_chinese() : settings_ui_chinese();
+                    float bx = sx + 3 + i * (sw - 6) / 3, bw = (sw - 6) / 3;
                     ImGui::SetCursorScreenPos(P(bx, sy + 3));
                     ImGui::PushID(100 + i);
                     if (ui_invisible_button("##lang", S(bw, sh - 6), ImGuiButtonFlags_EnableNav)) {
-                        g_settings.ui_lang = i == 0 ? UI_LANG_PT : UI_LANG_EN;
+                        g_settings.ui_lang = i == 0 ? UI_LANG_PT : i == 1 ? UI_LANG_EN : UI_LANG_ZH;
                         settings_save();
                         lang_update();
                     }
@@ -3863,7 +3910,7 @@ extern "C" void launcher_run(const char *root) {
                     ImGui::PopID();
                     if (on) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), C_TEXT, (sh - 6) / 2 * g_s);
                     else if (hot) dl->AddRectFilled(P(bx, sy + 3), P(bx + bw, sy + sh - 3), IM_COL32(255, 255, 255, 30), (sh - 6) / 2 * g_s);
-                    const char *l = i == 0 ? "PT" : "EN";
+                    const char *l = i == 0 ? "PT" : i == 1 ? "EN" : ui_zh_font(NULL) ? "\xe4\xb8\xad\xe6\x96\x87" : "ZH";  // (中文)
                     ImVec2 ts = text_size(F_LABEL, 13, l);
                     text(dl, F_LABEL, 13, bx + (bw - ts.x) / 2, sy + (sh - ts.y) / 2, on ? IM_COL32(8, 19, 31, 255) : C_SOFT, l);
                 }
@@ -4036,14 +4083,14 @@ extern "C" void launcher_run(const char *root) {
                     }
                     ty += 74;
                     if (failed && g_fail) {  // what went wrong, and what to do
-                        const char *fh = build_under_wine(g_fail) ? wine_build_hint(g_pt) : fail_hint(g_fail, g_pt);
+                        const char *fh = TRD(build_under_wine(g_fail) ? wine_build_hint(g_pt) : fail_hint(g_fail, g_pt));
                         std::string hint = g_fail_detail.empty() ? fh : g_fail_detail + "\n" + fh;
                         float hh = text_size(F_BODY, 14, hint.c_str(), w - 48).y;
                         panel(dl, x, ty, w, hh + 64, IM_COL32(40, 12, 10, 220), IM_COL32(255, 138, 112, 90));
-                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, fail_head(g_fail, g_pt));
+                        text(dl, F_LABEL, 16, x + 24, ty + 14, C_RED, TRD(fail_head(g_fail, g_pt)));
                         text(dl, F_BODY, 14, x + 24, ty + 42, C_SOFT, hint.c_str(), w - 48);
                     }
-                    bar = failed && g_fail ? Status{C_RED, fail_head(g_fail, g_pt)}
+                    bar = failed && g_fail ? Status{C_RED, TRD(fail_head(g_fail, g_pt))}
                         : Status{C_GOLD, mod_code ? TR("A mod's code needs compiling", "O código de um mod precisa ser compilado")
                                          : rebuild ? TR("The game code needs a rebuild", "O código do jogo precisa ser recompilado")
                                                    : TR("Set up the game files to play", "Prepare os arquivos do jogo para jogar")};
@@ -4094,7 +4141,7 @@ extern "C" void launcher_run(const char *root) {
                     float party_y = ty + 68 + 34;
                     {   // under PLAY: the profile in use (profiles_prompt, #371); on Windows the installed version,
                         // and any released one installed like an update (versions_prompt)
-                        std::string pl = std::string(TR("Profile: ", "Perfil: ")) + rt_profile_label(rt_profile(), g_pt) +
+                        std::string pl = std::string(TR("Profile: ", "Perfil: ")) + TRD(rt_profile_label(rt_profile(), g_pt)) +
                                          "  ·  " + TR("Change", "Trocar");
                         if (button("##profiles", pl.c_str(), x, ty + 68 + 12, 0, 34, BTN_SECONDARY, true, IC_PERSON) ||
                             g_profiles_test)
@@ -4335,7 +4382,7 @@ extern "C" void launcher_run(const char *root) {
                 panel(dl, x + 26, ly, cw - 52, 96, IM_COL32(63, 208, 201, 26), IM_COL32(63, 208, 201, 90), 14);
                 text(dl, F_SMALL, 12, x + 44, ly + 14, C_TEAL,
                      (std::string(TR("CURRENT SAVE  ·  PROFILE ", "SAVE ATUAL  ·  PERFIL ")) +
-                      rt_profile_label(rt_profile(), g_pt)).c_str());
+                      TRD(rt_profile_label(rt_profile(), g_pt))).c_str());
                 std::string cur = g_save_time ? std::string(TR("Saved ", "Salvo em ")) + fmt_time(g_save_time)
                                               : TR("No save yet", "Nenhum save ainda");
                 text(dl, F_H2, 20, x + 44, ly + 32, C_TEXT, cur.c_str());

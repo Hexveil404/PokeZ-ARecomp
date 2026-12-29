@@ -469,7 +469,7 @@ void settings_resolve_defaults(bool integrated) {
 VideoRec g_video_rec;
 
 const char *video_profile_name(int profile, bool pt) {
-    static const char *const en[VPROF_N] = {"Light", "Medium", "High", "Ultra", "Steam Deck"},
+    static const char *const en[VPROF_N] = {N_("Light"), N_("Medium"), N_("High"), N_("Ultra"), N_("Steam Deck")},
                       *const ptn[VPROF_N] = {"Leve", "Médio", "Alto", "Ultra", "Steam Deck"};
     return profile >= 0 && profile < VPROF_N ? (pt ? ptn : en)[profile] : "?";
 }
@@ -828,7 +828,7 @@ void settings_load(void) {
         if (!strcmp(key, "mods_off")) { strlcpy(g_settings.mods_off, val, sizeof g_settings.mods_off); continue; }
         if (!strcmp(key, "mods_code_on")) { strlcpy(g_settings.mods_code_on, val, sizeof g_settings.mods_code_on); continue; }
         if (!strcmp(key, "launcher_language")) {
-            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN : UI_LANG_AUTO;
+            g_settings.ui_lang = !strcmp(val, "pt") ? UI_LANG_PT : !strcmp(val, "en") ? UI_LANG_EN : !strcmp(val, "zh") ? UI_LANG_ZH : UI_LANG_AUTO;
             continue;
         }
         if (fields != 2) continue;
@@ -1294,8 +1294,8 @@ void settings_save(void) {
     bind_settings_save(f);
     fprintf(f, "rando_seed = %s\n", g_settings.rando_seed);
     if (g_settings.rando_options[0]) fprintf(f, "rando_options = %s\n", g_settings.rando_options);
-    static const char *const ui_lang[] = {"auto", "en", "pt"};
-    fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang <= UI_LANG_PT ? g_settings.ui_lang : 0]);
+    static const char *const ui_lang[] = {"auto", "en", "pt", "zh"};
+    fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang >= 0 && g_settings.ui_lang <= UI_LANG_ZH ? g_settings.ui_lang : 0]);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_code_on = %s\n", g_settings.mods_order, g_settings.mods_off,
             g_settings.mods_code_on);
     fclose(f);
@@ -1335,6 +1335,8 @@ static bool system_is_portuguese(void) {
 bool settings_ui_portuguese(void) {
     return g_settings.ui_lang == UI_LANG_PT || (g_settings.ui_lang == UI_LANG_AUTO && system_is_portuguese());
 }
+
+bool settings_ui_chinese(void) { return g_settings.ui_lang == UI_LANG_ZH; }
 
 bool settings_list_has(const char *list, const char *name) {
     size_t n = strlen(name);

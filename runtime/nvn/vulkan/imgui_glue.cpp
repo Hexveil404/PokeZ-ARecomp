@@ -49,6 +49,14 @@ extern "C" bool vk_imgui_backend_init(void) {
     return ok;
 }
 
+// The fonts were built again (Chinese picked or left, runtime/ui_lang.h): their texture again, the queue idle as above
+// (ImGui waits for it before it frees the old texture).
+extern "C" void vk_imgui_fonts_reload(void) {
+    if (!ImGui::GetIO().BackendRendererUserData) return;
+    rec_idle();
+    ImGui_ImplVulkan_CreateFontsTexture();
+}
+
 extern "C" void vk_imgui_backend_shutdown(void) {
     if (!ImGui::GetIO().BackendRendererUserData) return;
     rec_idle();  // (the queue is the recorder's: idle for the wait below)

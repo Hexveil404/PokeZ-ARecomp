@@ -544,7 +544,7 @@ static std::string hdp_doing(bool brief) {
     char b[200] = "";
     switch (g_hdp_now) {
     case HDP_DOWNLOAD:
-        if (brief) snprintf(b, sizeof b, UI_TR("Downloading", "Baixando"));
+        if (brief) snprintf(b, sizeof b, "%s", UI_TR("Downloading", "Baixando"));
         else snprintf(b, sizeof b, UI_TR("Downloading: %lld of %lld MB.", "Baixando: %lld de %lld MB."),
                       s.done / 1000000, (s.total + 999999) / 1000000);
         break;
@@ -552,7 +552,7 @@ static std::string hdp_doing(bool brief) {
         snprintf(b, sizeof b, "%s", brief ? UI_TR("Checking", "Conferindo") : UI_TR("Checking the downloaded files.", "Conferindo os arquivos baixados."));
         break;
     case HDP_SCAN:
-        if (brief) snprintf(b, sizeof b, UI_TR("Reading", "Lendo"));
+        if (brief) snprintf(b, sizeof b, "%s", UI_TR("Reading", "Lendo"));
         else snprintf(b, sizeof b, UI_TR("Reading your game files: %lld%%.", "Lendo seus arquivos do jogo: %lld%%."), s.done);
         break;
     case HDP_MAKE:

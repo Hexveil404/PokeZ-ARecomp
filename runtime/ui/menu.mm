@@ -207,7 +207,7 @@ static void row_recommended(void) {
 #ifndef __APPLE__
     if (!g_video_rec.known) opt_disable_next();
     const bool used = settings_video_in_use();
-    if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Not in use", "Fora de uso"),
+    if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Custom", "Personalizado"),
                    TR("Fullscreen, Aspect ratio Auto, Output resolution Native, Render scale 100%, and the Frame limit and Texture filtering "
                       "that suit this PC's graphics card, processor and display. Upscaling stays as you set it. A window shows them next to yours "
                       "before anything changes. You can still change each of them afterwards.",

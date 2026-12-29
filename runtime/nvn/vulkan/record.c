@@ -595,8 +595,12 @@ static void submit_run(const void *p) {
     }
 }
 void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq) {
+    // (submit_run: frame generation needs the ids. After the first ones NVIDIA's driver no longer goes by the order, so they
+    // go on when it is switched off: without them Reflex slept too long, and the game stayed at 60 to 120 fps instead of 158)
+    static bool ids;
+    ids |= vk_fg_n() > 1;
     SubmitArgs a = {.ncb = si->commandBufferInfoCount, .nwait = si->waitSemaphoreInfoCount, .nsig = si->signalSemaphoreInfoCount, .seq = seq,
-                    .latency_id = vk_fg_n() > 1 ? vk_rfx_frame_id_now() : 0};
+                    .latency_id = ids ? vk_rfx_frame_id_now() : 0};
     if (a.ncb > 2 || a.nwait > 1 || a.nsig > 2 || si->pNext) FATAL("[vk] recorder: a submission it can't carry\n");
     for (uint32_t i = 0; i < a.ncb; i++) a.cbs[i] = si->pCommandBufferInfos[i];
     if (a.nwait) a.wait = si->pWaitSemaphoreInfos[0];

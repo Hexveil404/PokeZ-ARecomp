@@ -35,7 +35,8 @@
 //
 // The markers tell the driver which work belongs to which frame. Everything goes through one queue in order, so the
 // spec's implicit rules do that by themselves: submissions belong to the next present, a present to the last
-// PRESENT_START. (VkLatencySubmissionPresentIdNV isn't needed, and marker ids have nothing to do with VkPresentIdKHR.)
+// PRESENT_START. (VkLatencySubmissionPresentIdNV isn't needed until frame
+// generation has run: record.c rec_QueueSubmit2. Marker ids have nothing to do with VkPresentIdKHR.)
 //
 // Threads. vkSetLatencyMarkerNV and vkSetLatencySleepModeNV may name the swapchain while others use it, anything but its
 // destruction; vkLatencySleepNV has no such exception, so it takes sc_lock, which the acquire and the present hold.

@@ -2696,6 +2696,7 @@ typedef struct Prog {
     uint8_t twin_kind;          // (a twin) which: TWIN_LIGHT's textures past fi's own are lit_view's
     int contact_mask;           // (the lighting) its fragment texture that is the game's half-size sun shadow mask; -1: not found
     bool refl_part;             // (the lighting) its twin knows its reflections (refl_patch)
+    bool sky_none;              // not the sky with the clouds (sky_draw)
     void *mv_prev;              // (render thread) the program whose vertex set holds last frame's buffers (objmv_prev), a Prog; mostly this one
 } Prog;
 static void fullcap_draw(Prog *pr, CmdRec *r, bool indexed, uint32_t inst, int ndraw, bool gpu_params);  // (full capture)
@@ -7755,7 +7756,7 @@ static VkImageView contact_view;  // (contact_before_lighting: this lighting's c
 // What the lighting's twin reads besides the game's textures (lit_twin): the contact shadows, GTAO's image, how sure the
 // screen's reflections are, the half-size depths; and a row of numbers for each (lit_inputs), in the scale table's rows
 // after those of the game's textures
-enum { TWIN_NONE, TWIN_LIGHT, TWIN_SUN };
+enum { TWIN_NONE, TWIN_LIGHT, TWIN_SUN, TWIN_SKY };
 #define LIT_TEX 4
 static VkImageView lit_view[LIT_TEX];
 static float lit_row[LIT_TEX][4];
@@ -9455,6 +9456,7 @@ static bool lit_inputs(Prog *pr);
 static Pipe *twin_pipe(Pipe *pp, Prog *twin);
 static Prog *lit_twin(Prog *pr);
 static Prog *sun_draw(Prog *pr);
+static Prog *sky_draw(Prog *pr);
 static void sun_mark(Prog *pr);
 static bool scene_jitter(float *u, float *v);
 static void gtao_mark(NvnTexture *target);
@@ -9806,6 +9808,7 @@ static void draw_(CmdRec *r, bool indexed) {
     bool lit_ours = false;  // (the lighting has something of ours to read)
     if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr), lit_ours = lit_inputs(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
     Prog *const sun = lighting ? NULL : sun_draw(pr);  // (soft shadows: the sun shadow mask's own program with them)
+    Prog *const sky = lighting || sun ? NULL : sky_draw(pr);  // (detailed clouds: the sky's own program with them)
     if (water_is_surface(pr)) water_before();  // (the depth and the lit image before the water: water_apply)
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     keep_through(pr);
@@ -9920,6 +9923,9 @@ static void draw_(CmdRec *r, bool indexed) {
     } else if (sun) {
         Pipe *cp = twin_pipe(pp, sun);
         if (cp) sun_mark(pr), pp = cp, pr = cp->k.prog;
+    } else if (sky) {
+        Pipe *cp = twin_pipe(pp, sky);
+        if (cp) pp = cp, pr = cp->k.prog;
     }
     ss_enabled();
     if (!atomic_load_explicit(&pp->used, memory_order_relaxed)) first_use(&pp->used, pp->k.prog->hash[0], pp->k.prog->hash[1]);
@@ -13708,7 +13714,7 @@ static Prog *sun_twin(Prog *pr) {
         m = splice(m, strstr(m, "vec4 soft_rot;"), 0, decl);
         t = twin_make(pr, TWIN_SUN, m);
     }
-    return atomic_load(&t->state) == 1 ? t : NULL;
+    return t->twin_kind == TWIN_SUN && atomic_load(&t->state) == 1 ? t : NULL;
 }
 
 // F1 > Soft shadows. LARECOMP_SOFT=<0/1> overrides it, _SUN (metres of blur a metre behind the edge: 0.02; the real sun's
@@ -13762,6 +13768,87 @@ static void sun_blur_pending(void) {
     post_pass(cb, "sun_blur.frag", (VkImageView[]){post_view(tmp), soft.depth}, 2, tb, NULL, false);
     post_area_w = post_area_h = 0;
     post_pc_big = NULL;
+}
+
+// ---- detailed clouds: the sky's twin (sky_twin)
+// Pokémon Z-A's clouds are part of the sky's own shader: one flat layer, its shapes from a 512x512 texture and what breaks
+// their edges up from a 1024x1024 one, whose three noises slide past each other. At 4K a texel of the shapes is about 30
+// pixels wide and one of the noise 7, blended in straight lines. The twin reads both with a cubic filter, and adds finer
+// steps of the game's own noise to them. Everything else is the game's: how much cloud, its colours, the hour, the weather.
+static const char sky_glsl[] =
+    "\nvec4 cloud_w(float x) { float a = x * x, b = a * x; return vec4(1.0f - 3.0f * x + 3.0f * a - b, 4.0f - 6.0f * a + 3.0f * b, 1.0f + 3.0f * x + 3.0f * a - 3.0f * b, b) / 6.0f; }\n"
+    "vec4 cloud_read(sampler2D s, vec2 uv) {\n"  // (a cubic B-spline from four blended reads)
+    "  vec2 n = vec2(textureSize(s, 0)), q = uv * n - 0.5f, f = fract(q);\n"
+    "  q -= f;\n"
+    "  vec4 x = cloud_w(f.x), y = cloud_w(f.y), k = vec4(x.xz + x.yw, y.xz + y.yw);\n"
+    "  vec4 o = (q.xxyy + vec4(-0.5f, 1.5f, -0.5f, 1.5f) + vec4(x.yw, y.yw) / k) / n.xxyy;\n"
+    "  float u = k.x / (k.x + k.y), v = k.z / (k.z + k.w);\n"
+    "  return mix(mix(textureLod(s, o.yw, 0.0f), textureLod(s, o.xw, 0.0f), u), mix(textureLod(s, o.yz, 0.0f), textureLod(s, o.xz, 0.0f), u), v);\n"
+    "}\n"
+    // the noise 4 and 12 times finer, around its mean; with its smaller levels, so that nothing flickers towards the horizon
+    "vec3 cloud_fine(sampler2D s, vec2 uv) {\n"
+    "  vec2 x = dFdx(uv), y = dFdy(uv);\n"
+    "  return (textureGrad(s, uv * 4.03f + 0.31f, x * 4.03f, y * 4.03f).yzx - vec3(0.578f, 0.581f, 0.6f)) * 0.42f\n"
+    "       + (textureGrad(s, uv * 11.7f + 0.73f, x * 11.7f, y * 11.7f).zxy - vec3(0.581f, 0.6f, 0.578f)) * 0.22f;\n"
+    "}\n"
+    "vec3 cloud_add;\n";
+
+// The reads of the shapes and of the three noises, each a block of its own:
+//     { vec4 t = textureLod(t<n>, uvs(vec2(as_f(r<u>), as_f(r<v>)), ...), 0.0f);
+//       r<d> = as_u(t[<component>]);
+// The noises are three in a row from one texture, its components 0, 1 and 2; the shapes are the read before them.
+static bool sky_patch(char **src) {
+    static const char rd[] = "{ vec4 t = textureLod(t";
+    struct { char *at; int tex, comp; } r[4] = {0};
+    char *p = *src;
+    int n = 0;
+    while ((p = strstr(p, rd))) {
+        char *nl = strchr(p, '\n');
+        int t, u, v, d, c;
+        if (sscanf(p, "{ vec4 t = textureLod(t%d, uvs(vec2(as_f(r%d), as_f(r%d)),", &t, &u, &v) == 3 && nl && sscanf(nl, " r%d = as_u(t[%d]);", &d, &c) == 2) {
+            if (n == 4) memmove(r, r + 1, 3 * sizeof *r), n = 3;
+            r[n].at = p, r[n].tex = t, r[n].comp = c, n++;
+            if (n == 4 && !r[0].comp && !r[1].comp && r[2].comp == 1 && r[3].comp == 2 && r[1].tex == r[2].tex && r[1].tex == r[3].tex && r[0].tex != r[1].tex) break;
+        } else n = 0;
+        p += sizeof rd - 1;
+    }
+    if (!p) return false;
+    size_t at[4];
+    for (int i = 0; i < 4; i++) at[i] = (size_t)(r[i].at - *src);
+    char *s = *src;
+    for (int i = 3; i >= 0; i--) {  // (from the last on: the places before it stay)
+        char *b = s + at[i], *uv = strstr(b, "uvs("), *e = strstr(b, ", 0.0f);"), *nl = strchr(b, '\n');
+        if (!uv || !e || !nl || e > nl || uv > e || e - uv > 200) { *src = s; return false; }
+        char line[700];
+        int k = snprintf(line, sizeof line, "{ vec2 p_ = %.*s; vec4 t = cloud_read(t%d, p_);", (int)(e - uv), uv, r[i].tex);
+        if (i == 1) k += snprintf(line + k, sizeof line - (size_t)k, " cloud_add = cloud_fine(t%d, p_);", r[i].tex);
+        if (i) snprintf(line + k, sizeof line - (size_t)k, " t[%d] = saturate(t[%d] + cloud_add[%d]);", i - 1, i - 1, i - 1);
+        s = splice(s, b, (size_t)(nl - b), line);
+    }
+    *src = splice(s, strstr(s, "\nvoid main"), 0, sky_glsl);
+    return true;
+}
+
+// The draw of the sky, with its twin ready: the twin's program, or NULL
+static int sky_known;  // (has the sky been one sky_twin can change: 1 yes, -1 not, 0 none seen yet)
+int vk_clouds_known(void) { return sky_known; }  // (F1)
+static Prog *sky_draw(Prog *pr) {
+    static int env = -2;
+    if (env == -2) { const char *e = getenv("LARECOMP_CLOUDS"); env = e ? atoi(e) != 0 : -1; }
+    if (!(env >= 0 ? env : g_settings.detailed_clouds) || pr->sky_none || !pr->fi) return NULL;
+    Prog *t = pr->twin;
+    if (!t) {
+        // (the noises' speeds, 0.00025, 0.0005 and 0.00075: no other shader of the game has the three)
+        const char *src = pr->fi->msl;
+        if (!src || !strstr(src, "0x3983126fu") || !strstr(src, "0x3a03126fu") || !strstr(src, "0x3a449ba6u") || !strstr(src, "\nvoid main")) { pr->sky_none = true; return NULL; }
+        char *m = strdup(src);
+        bool ok = m && sky_patch(&m);
+        LOG("[sky] sky fs %016llx: %s\n", (unsigned long long)g_cur_fs_hash, ok ? "detailed clouds" : "not the clouds it expects, left as they are");
+        sky_known = ok ? 1 : sky_known ? sky_known : -1;
+        if (!ok) { free(m); pr->sky_none = true; return NULL; }
+        t = twin_make(pr, TWIN_SKY, m);
+    }
+    return t->twin_kind == TWIN_SKY && atomic_load(&t->state) == 1 && light_alt() ? t : NULL;
 }
 
 // Before a lighting draw, after the passes: what its twin reads (lit_view, lit_row). false: nothing of ours for it

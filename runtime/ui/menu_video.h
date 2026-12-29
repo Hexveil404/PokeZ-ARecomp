@@ -422,7 +422,7 @@ static void row_view_distance(bool in_game, bool la) {
 }
 
 // What the preset sets, in this order. Resolution, upscaling, the frame rate, the textures, Depth of field, Bloom and the
-// looks of taste (Vivid water, Sharpening) are the player's own: it leaves them alone.
+// looks of taste (Vivid water, Detailed clouds, Sharpening) are the player's own: it leaves them alone.
 struct VideoPreset { int shadows, soft, contact, ao, gi, reflections, depth, caustics, view, detail; };
 static const VideoPreset k_presets[] = {
     {1, 0, 0, 0, 0, 0, 0, 0, 100, 0},  // Original: as on the Switch
@@ -454,11 +454,11 @@ static void row_preset(bool in_game, bool la) {
     if (opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, 0,
                    TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. Each step up "
                       "adds sharper shadows, more light and reflections, and a longer view. Custom: your own mix.\n\n"
-                      "It leaves Texture filtering, Textures, Reflection method, Anti-aliasing, Sharpening, Depth of field, Bloom and Vivid water as they are.\n"
+                      "It leaves Texture filtering, Textures, Reflection method, Anti-aliasing, Sharpening, Depth of field, Bloom, Vivid water and Detailed clouds as they are.\n"
                       "Each step up costs FPS.",
                       "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. Cada passo acima traz "
                       "sombras mais nítidas, mais luz e reflexos, e uma visão mais longa. Personalizado: a sua própria mistura.\n\n"
-                      "Ela não mexe em Filtragem de texturas, Texturas, Método de reflexo, Anti-aliasing, Nitidez, Profundidade de campo, Bloom e Água vívida.\n"
+                      "Ela não mexe em Filtragem de texturas, Texturas, Método de reflexo, Anti-aliasing, Nitidez, Profundidade de campo, Bloom, Água vívida e Nuvens detalhadas.\n"
                       "Cada passo acima custa FPS.")) && cur < N)
         preset_set(&k_presets[cur]);
 }

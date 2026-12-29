@@ -581,6 +581,7 @@ void settings_load(void) {
         else if (!strcmp(key, "indirect_light_strength")) { int v = atoi(val); g_settings.ssgi_strength = v < 50 ? 50 : v > 300 ? 300 : v; }
         else if (!strcmp(key, "soft_shadows")) g_settings.soft_shadows = atoi(val) != 0;
         else if (!strcmp(key, "contact_shadows")) g_settings.contact_shadows = atoi(val) != 0;
+        else if (!strcmp(key, "detailed_clouds")) g_settings.detailed_clouds = atoi(val) != 0;
         else if (!strcmp(key, "water_reflections")) g_settings.water_ssr = atoi(val) != 0;
         else if (!strcmp(key, "water_reflection_method")) { int v = atoi(val); g_settings.water_mode = v < 0 ? 0 : v > 2 ? 2 : v; }
         else if (!strcmp(key, "water_depth")) g_settings.water_depth = atoi(val) != 0;
@@ -817,6 +818,7 @@ void settings_save(void) {
     fprintf(f, "indirect_light_strength = %d\n", g_settings.ssgi_strength);
     fprintf(f, "soft_shadows = %d\n", g_settings.soft_shadows);
     fprintf(f, "contact_shadows = %d\n", g_settings.contact_shadows);
+    fprintf(f, "detailed_clouds = %d\n", g_settings.detailed_clouds);
     fprintf(f, "water_reflections = %d\n", g_settings.water_ssr);
     fprintf(f, "water_reflection_method = %d\n", g_settings.water_mode);
     fprintf(f, "water_depth = %d\n", g_settings.water_depth);

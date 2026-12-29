@@ -18,6 +18,7 @@ void rt_fatal_trace(void) { abort(); }
 void rt_host_fpcr(const Cpu *c) { (void)c; abort(); }
 int plat_cpu_count(void) { return 8; }
 void rt_fatal_msg(const char *fmt, ...) { (void)fmt; abort(); }
+void rt_stopped_at(uint64_t guest_pc) { (void)guest_pc; abort(); }
 void plat_thread_guest(int prio) { (void)prio; abort(); }
 void plat_commit(uint64_t addr, uint64_t size) { abort(); }
 const char *plat_symbol(uint64_t pc, uint64_t *offset) { abort(); }

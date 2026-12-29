@@ -15,6 +15,7 @@
 const char *codemods_at(uint64_t pc);  // runtime/codemods.c
 static char g_line[512];   // the first fatal line (FATAL message / "signal 11 accessing 0x10")
 static uint64_t g_pc;      // a crash's host pc (0: a FATAL)
+static uint64_t g_stop;    // where the game's or a mod's code stopped itself (brk, svcBreak), its address there
 bool rt_game_data_bad;
 bool rt_game_huge_alloc;
 bool rt_romfs_foreign;
@@ -37,6 +38,8 @@ void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc) {
     if (!g_line[0]) snprintf(g_line, sizeof g_line, "%s accessing %#llx", what, (unsigned long long)fa);
     if (!g_pc) g_pc = pc;
 }
+
+void rt_stopped_at(uint64_t guest_pc) { if (!g_line[0] && !g_stop) g_stop = guest_pc; }  // (before its FATAL)
 
 static bool has(const char *s) { return strstr(g_line, s) != NULL; }
 
@@ -119,7 +122,8 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
     // (g_game_is_la is Link's Awakening's until the game's files are read: a crash on the start screen or while the
     // GPU starts said "LAS Recomp stopped", #159)
     const char *app = g_game_is_la && rt_romfs_files >= 0 ? "LAS Recomp" : "ZA Recomp";
-    char head[160], what[600], dmg[32];
+    char head[320], what[600], dmg[32];
+    const char *mod = codemods_at(g_stop ? g_stop : g_pc);
     extern void vk_compile_crash_note(void) __attribute__((weak));  // (Vulkan: was this thread compiling a pipeline?)
     if (vk_compile_crash_note && g_pc && rt_compile_crash_at(g_pc)) vk_compile_crash_note();
     // (the file count is Link's Awakening's: Pokémon Z-A's RomFS has its own, and every crash read as missing files)
@@ -173,6 +177,10 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
                  : "%s will now build shaders without the driver's optimizer and skip the few effects that first appeared "
                    "just before it (one may be missing). Start the game again: it may run slower until you update your "
                    "graphics driver.", app);
+    } else if (mod) {  // (its code crashed, or stopped by itself: often a check for the game's version, #555)
+        snprintf(head, sizeof head, "The mod \"%s\" stopped the game", mod);
+        snprintf(what, sizeof what, "Turn its Code switch off on the start screen's Mods page to play without it. It may be "
+                 "made for another version of the game: look for one that fits yours.");
     } else if (!g_game_is_la && game_files_damaged(dmg, sizeof dmg)) {  // (any crash in the game: the likeliest cause)
         snprintf(head, sizeof head, "Your game files are damaged");
         snprintf(what, sizeof what, "The start screen found parts of your game files that differ from a good copy of "
@@ -220,10 +228,6 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
     } else if (has("out of memory") || has("cannot allocate") || has("alloc failed")) {
         snprintf(head, sizeof head, "Out of memory");
         snprintf(what, sizeof what, "Close other programs and try again.");
-    } else if (g_pc && codemods_at(g_pc)) {  // (before the game code's case: a mod's functions are in its tables too)
-        snprintf(head, sizeof head, "A code mod crashed");
-        snprintf(what, sizeof what, "The mod \"%s\" stopped the game: it may be made for another version of the game. "
-                 "Turn its code off on the start screen's Mods page.", codemods_at(g_pc));
     } else if (g_pc && rt_host_fn_name(g_pc, NULL)) {
         snprintf(head, sizeof head, "The game crashed");
         snprintf(what, sizeof what, "This is a bug in %s, not a problem with your game files or PC. %s", app, report);
@@ -232,7 +236,7 @@ void rt_crash_explain(char *out, size_t n, const char *log_path) {
         snprintf(what, sizeof what, "%s", report);
     }
     // (mods replace the game's files, and #85 / #98 stopped with them on and not without them)
-    if (rt_mods_on && !rt_game_data_bad && (has("svcBreak") || (g_pc && rt_host_fn_name(g_pc, NULL)))) {
+    if (rt_mods_on && !mod && !rt_game_data_bad && (has("svcBreak") || (g_pc && rt_host_fn_name(g_pc, NULL)))) {
         size_t l = strlen(what);
         snprintf(what + l, sizeof what - l, " You have mods on: if this keeps happening, turn them off and see whether it stops.");
     }

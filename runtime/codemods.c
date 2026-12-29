@@ -175,10 +175,11 @@ void codemods_load(const char *game_dir) {
     }
 }
 
-// The code mod whose library holds host address pc (the crash dialog names it), NULL: none.
+// The code mod whose library holds host address pc, or whose own code holds guest address pc (the crash dialog names
+// it), NULL: none.
 const char *codemods_at(uint64_t pc) {
     for (int i = 0; i < nmods; i++)
-        if (pc >= mods[i].host_lo && pc < mods[i].host_hi) return mods[i].name + 4;  // (past "mod:")
+        if ((pc >= mods[i].host_lo && pc < mods[i].host_hi) || (pc >= mods[i].base && pc - mods[i].base < mods[i].size)) return mods[i].name + 4;  // (past "mod:")
     return NULL;
 }
 

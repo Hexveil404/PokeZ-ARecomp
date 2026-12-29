@@ -1,7 +1,7 @@
 // Control remapping (runtime/hle/bindings.c): which controller button / key drives each Switch input. Edited from
 // the in-game menu's Controls tab and the start screen (runtime/ui/controls_ui.mm), saved in larecomp.ini.
-// Menus (the overlay, the start screen) never use these, so no binding can lock the player out: they follow the
-// game's layout, or the controller's own (Confirm button; runtime/ui/pad_nav.h).
+// Menus (the overlay, the start screen) only take from these which of the bottom and right buttons confirms (Confirm
+// button: Game layout; runtime/ui/pad_nav.h). The other goes back, so no binding can lock the player out.
 #pragma once
 #include <stdbool.h>
 #include <stdint.h>

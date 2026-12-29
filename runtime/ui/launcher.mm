@@ -3436,6 +3436,16 @@ static float party_panel(ImDrawList *dl, float x, float y, float w) {
 }
 
 #include "launcher_script.h"  // (test: script_frame)
+// before + path in w pixels (body text, 13): a path too long loses its start (its end says which save it is)
+static std::string path_fit(const std::string &before, const std::string &path, float w) {
+    std::string out = before + path;
+    for (size_t at = 0; at < path.size() && text_size(F_BODY, 13, out.c_str()).x > w;) {
+        for (at++; at < path.size() && ((unsigned char)path[at] & 0xC0) == 0x80;) at++;  // (whole UTF-8 characters)
+        out = before + "..." + path.substr(at);
+    }
+    return out;
+}
+
 extern "C" void launcher_run(const char *root) {
     g_root = root;
     g_start_screen = 1;
@@ -4292,7 +4302,8 @@ extern "C" void launcher_run(const char *root) {
                 std::string cur = g_save_time ? std::string(TR("Saved ", "Salvo em ")) + fmt_time(g_save_time)
                                               : TR("No save yet", "Nenhum save ainda");
                 text(dl, F_H2, 20, x + 44, ly + 32, C_TEXT, cur.c_str());
-                if (g_save_time) text(dl, F_BODY, 13, x + 44, ly + 66, C_SOFT, (fmt_size(g_save_bytes) + " · " + save0()).c_str());
+                if (g_save_time) text(dl, F_BODY, 13, x + 44, ly + 66, C_SOFT,
+                                      path_fit(fmt_size(g_save_bytes) + " · ", save0(), cw - 26 - 52 - 44 - 12).c_str());
                 if (g_save_time && button("##delsave", "", x + cw - 26 - 52, ly + 30, 36, 36, BTN_GHOST, true, IC_TRASH)) ImGui::OpenPopup("##delsave_q");
                 delete_question("##delsave_q", save0(), NULL, s);
                 ly += 112;

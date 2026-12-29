@@ -944,13 +944,11 @@ static void boot_progress(int done, int total) {
     int pct = total > 0 ? (int)(100.0 * (done < 0 ? 0 : done) / total) : 0;
     if (pct > 100) pct = 100;
     if (boot_files)
-        snprintf(s, sizeof s, UI_TR("Preparing all of the game's shaders: %d%% (once, several minutes. Hold %s to play now: the rest at the "
-                                    "next start)", "Preparando todos os shaders do jogo: %d%% (uma vez, vários minutos. Segure %s para jogar agora: o resto "
-                                    "no próximo início)"), pct, input_plus_name());
+        snprintf(s, sizeof s, UI_TR("Preparing the game's shaders: %d%% (only once). Hold %s to play now",
+                                    "Preparando os shaders do jogo: %d%% (só uma vez). Segure %s para jogar agora"), pct, input_plus_name());
     else
-        snprintf(s, sizeof s, UI_TR("Preparing the game's shaders: %d%% (after an update or a new graphics driver: it can take "
-                                    "a few minutes. Hold %s to play now)", "Preparando os shaders do jogo: %d%% (depois de uma atualização ou de um driver de "
-                                    "vídeo novo: pode levar alguns minutos. Segure %s para jogar agora)"), pct, input_plus_name());
+        snprintf(s, sizeof s, UI_TR("Preparing the game's shaders: %d%%. Hold %s to play now",
+                                    "Preparando os shaders do jogo: %d%%. Segure %s para jogar agora"), pct, input_plus_name());
     menu_notice(s, 2);
     backend_notice_frame();
 }

@@ -45,6 +45,13 @@ static uint64_t hsetp2(int pa, int pb, int a, int b, int cmp, int p, bool pneg, 
            (uint64_t)cmp << 35 | (uint64_t)p << 39 | (uint64_t)pneg << 42 | (uint64_t)bop << 45 | (uint64_t)hand << 49;
 }
 
+// MOV Rd, c[2][off]: an image's handle (0x120 + 8 * slot)
+static uint64_t mov_handle(int d, uint32_t off) { return 0x4c98000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)(off / 4) << 20 | 2ull << 34 | 0xFull << 39; }
+
+// SUST.B / SURED.B: data from Rd, x y layer in Ra.., handle in Rh, dim 3 2D, 4 2D array
+static uint64_t sust(int d, int a, int h, int dim) { return 0xeb20000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | 15ull << 20 | (uint64_t)dim << 33 | (uint64_t)h << 39; }
+static uint64_t sured(int d, int a, int h, int dim, int op) { return 0xeb50000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)op << 24 | (uint64_t)dim << 33 | (uint64_t)h << 39; }
+
 // LDC Rd, c[idx][Ra + off]; size 4 is 32-bit, 5 is .64 (Rd, Rd+1)
 static uint64_t ldc(int d, int a, int idx, uint32_t off, int size) {
     return 0xef90000000000000ull | PT_GUARD | (uint64_t)d | (uint64_t)a << 8 | (uint64_t)(off & 0xFFFF) << 20 |
@@ -116,6 +123,11 @@ static const Case *cases(int *n) {
     CASE("HSETP2.GT.H_AND.OR PT (first)", "p0", 1, mov32i(1, 0x00003C00u), mov32i(2, 0), hsetp2(0, 1, 1, 2, GT, 7, false, OR, true));
     CASE("HSETP2.GT.H_AND.OR PT (second)", "p1", 0, mov32i(1, 0x00003C00u), mov32i(2, 0), hsetp2(0, 1, 1, 2, GT, 7, false, OR, true));
     CASE("HSETP2.LT.AND PT (per half)", "p1", 1, mov32i(1, 0xBC000000u), mov32i(2, 0), hsetp2(0, 1, 1, 2, LT, 7, false, AND, false));
+    // Image writes by handle: in fragment GLSL only (tools/test_translate_images.sh runs those; here their SPIR-V is
+    // checked), dropped anywhere else, with the shader still running
+    CASE("SUST.B 2D array", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x130), sust(8, 4, 3, 4));
+    CASE("SUST.B 2D, and another image", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x120), sust(8, 4, 3, 3), mov_handle(3, 0x158), sust(8, 4, 3, 4));
+    CASE("SURED.B.MAX 2D array", "r4", 5u, mov32i(4, 5), mov_handle(3, 0x128), sured(8, 4, 3, 4, 2));
     // LDC.64 with the address register among the destinations: both words come from the original address (the
     // test's constant buffer 3 holds 0x1000 + word index at every word)
     CASE("LDC.64 R4, c[3][R4+4] (low)", "r4", 0x1003u, mov32i(4, 8), ldc(4, 4, 3, 4, 5));
@@ -167,6 +179,7 @@ static const char prelude[] =
     "struct cbrow { uint i; uint operator[](uint j) const { return 0x1000u + i * 4u + j; } };\n"
     "struct cbuf { uint at(uint off) const { return 0x1000u + (off >> 2); } cbrow operator[](uint i) const { return {i}; } };\n"
     "static const cbuf cb3 = {};\n"
+    "static const uint cb2[64][4] = {};\n"
     "static uint cbr(const cbuf &cb, uint off) { return cb.at(off); }\n"
     "static int fails;\n"
     "static void check(const char *name, uint got, uint want) {\n"

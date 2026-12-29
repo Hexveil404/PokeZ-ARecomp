@@ -58,6 +58,7 @@ bool maxwell_lockstep_default = true;  // (vk_exec_init: helpers guaranteed - NV
 // (vulkan/device.c: the device has shaderOutputLayer. Without it - Dozen, DirectX 12 underneath - a vertex shader's
 // render target layer is written to a local and dropped: the draw goes to layer 0 instead of its pipeline failing)
 bool maxwell_output_layer = true;
+bool maxwell_image_stores = true;  // (vulkan/device.c: fragment shaders may write images; emit_image)
 // (test) LARECOMP_SHADER_GUARD_REPORT=1: a compute shader whose pc state machine runs into its bound (loop_guard)
 // stores where it was - the pc, the code's id, 5 registers - into gmem words from maxwell_guard_word on (exec.c
 // gmir: an area past the copy of the guest window, read back and logged as "[guard]")
@@ -177,6 +178,7 @@ typedef struct {
     uint32_t brx_tab[32];  // each table's offset in cb1
     uint32_t *pop_tgt;     // by instruction: where a SYNC / BRK goes (resolve_pops); NULL: not known, the run-time stacks
     bool brx_unknown;
+    const uint8_t *label;  // [i]: instruction i is a jump's target (image_slot)
     bool full_quads;  // (a fragment shader with the game's own derivatives, written as quad swaps: quad_control_on)
     bool own_deriv;  // (a fragment shader with branches and the game's own derivatives, on any GPU)
     bool quad_lockstep;  // (such a shader with branches: its quad's pixels step the pc state machine together - quad_lockstep)
@@ -1353,6 +1355,72 @@ static void emit_tex(Ctx *c, uint64_t w, bool bindless) {
     write_tex_result(c, slot, call, mask, d, RZ, false, false);
 }
 
+// ------------------------------------------------------------------ images written by handle
+// Has predicate p been set after the last write of register r? (Goes by the text written so far, as track_w does.)
+static bool pred_set_since(const Ctx *c, int p, int r) {
+    char reg[16], pred[16];
+    snprintf(reg, sizeof reg, " r%d = ", r);
+    snprintf(pred, sizeof pred, " p%d = ", p);
+    const char *last = NULL;
+    for (const char *s = c->body.buf; s && (s = strstr(s, reg)); s++) last = s;
+    return !last || strstr(last, pred);
+}
+
+// The image slot behind handle register r at the instruction at pc: the last instruction writing r must be a MOV from
+// the image handles' place in constant buffer 2, under no guard or this instruction's own with its predicate the same
+// since, with no jump target after it (another path could bring another handle). -1: not found, the write is dropped.
+static int image_slot(const Ctx *c, int r, uint64_t w, uint32_t pc) {
+    for (size_t i = pc / 8; !c->label[i] && i > 1;) {
+        if (--i % 4 == 0) {  // (a scheduling word)
+            if (c->label[i]) break;
+            i--;
+        }
+        uint64_t p = ((const uint64_t *)c->code)[i];
+        uint32_t op = (uint32_t)(p >> 51);
+        int d = (int)bits(p, 0, 8);
+        if (op == 0xeb20 >> 3 || op == 0xeb50 >> 3) continue;  // (SUST.B, SURED.B: d is read)
+        if (op == 0x4c98 >> 3 && d == r) {  // MOV Rd, c[idx][off]
+            uint32_t off = (uint32_t)bits(p, 20, 14) * 4, g = (uint32_t)bits(p, 16, 4);
+            if (bits(p, 34, 5) != 2 || off < 0x120 || off >= 0x160 || off % 8) return -1;  // (8 slots)
+            if (g != PT && (g != bits(w, 16, 4) || (g != 15 && pred_set_since(c, (int)(g & 7), r)))) return -1;  // (15: never)
+            return (int)(off - 0x120) / 8;
+        }
+        // (any other: arithmetic writes d, the loads and textures up to four registers from it, a TEXS / TLDS / TLD4S also
+        // two from its second. Ones without a destination are taken for writes too: at worst the image isn't found)
+        int top = (int)(p >> 56), d1 = (int)bits(p, 28, 8);
+        if (top == 0xe2 || top == 0xe3) continue;  // (flow: d holds the condition)
+        if ((d != RZ && r >= d && r < d + (top < 0x80 ? 1 : 4)) || (top >= 0xd0 && top < 0xe0 && d1 != RZ && r >= d1 && r < d1 + 2)) return -1;
+    }
+    return -1;
+}
+
+// SUST.B (surface store by components) and SURED.B (surface reduction), both by handle. Pokemon Z-A's own water
+// reflections are made with them in three fragment passes: one clears an image, one projects every pixel mirrored in up to
+// three water planes and keeps the lowest one to land on each place (an atomic max of row << 16 | column), one fetches
+// those pixels' colours. Field layout per Ryujinx's InstDecoders (InstSustB, InstSuredB): Rd data, Ra.. x, y (, layer),
+// bit 20 component mask or data type, 23 x in bytes (SURED.B), 24 the reduction, 33 dimensions, 39 the handle, 49 out of
+// bounds (0: ignored, 2: trap). The ones not used there (other masks, types, dimensions, stages, Metal) are dropped, so
+// the rest of the shader still runs.
+static void emit_image(Ctx *c, uint64_t w, uint32_t pc, bool red) {
+    int d = (int)bits(w, 0, 8), a = (int)bits(w, 8, 8), dim = (int)bits(w, 33, 3), op = (int)bits(w, 24, 3);
+    static const char *const ops[8] = {"Add", "Min", "Max", NULL, NULL, "And", "Or", "Xor"};
+    bool ok = c->glsl && maxwell_image_stores && c->stage == STAGE_FRAGMENT && (dim == 3 || dim == 4) && !bits(w, 49, 1) && a != RZ &&
+              (red ? !bits(w, 23, 1) && ops[op] && !bits(w, 20, 3) : bits(w, 20, 4) == 15);
+    int slot = ok ? image_slot(c, (int)bits(w, 39, 8), w, pc) : -1, k = 0;
+    while (k < c->info->nimg && c->info->img[k] != slot) k++;
+    if (slot < 0 || k == IMAGE_MAX) {
+        if (!c->warned_surface) { c->warned_surface = true; sp(&c->body, "    /* bindless surface store dropped */\n"); }
+        return;
+    }
+    if (k == c->info->nimg) c->info->img[c->info->nimg++] = (uint8_t)slot;
+    c->uses_rscale = true;
+    const char *layer = dim == 4 ? R(a + 2) : "0u";
+    if (red) sp(&c->body, "    if (imgin%d(uvec3(%s, %s, %s), true)) imageAtomic%s(img%d, ivec3(%s, %s, %s), %s);\n", k, R(a), R(a + 1),
+                layer, ops[op], k, R(a), R(a + 1), layer, R(d));
+    else sp(&c->body, "    imgst%d(uvec3(%s, %s, %s), uvec4(%s, %s, %s, %s));\n", k, R(a), R(a + 1), layer, R(d),
+            R(d == RZ ? RZ : d + 1), R(d == RZ ? RZ : d + 2), R(d == RZ ? RZ : d + 3));
+}
+
 // ------------------------------------------------------------------ instruction translation
 // The game's light-culling compute shader (a 30x17 grid of 64-pixel tiles for the tiled lighting of interiors and
 // caves) turns a tile's pixel column into a view direction with the screen height alone: x = px * 2 / height -
@@ -1517,9 +1585,7 @@ static void emit_insn(Ctx *c, uint64_t w, uint32_t pc) {
     } else if (OPM(0x3a00000000000000ull, 0xfe00000000000000ull)) {  // VMNMX
         emit_vmnmx(c, w);
     } else if (OPM(0xeb20000000000000ull, 0xfff8000000000000ull) || OPM(0xeb50000000000000ull, 0xfff8000000000000ull)) {
-        // SUST.B / SURED.B: bindless surface store / reduction - no image-by-handle support yet: dropped, so the rest
-        // of the shader still runs
-        if (!c->warned_surface) { c->warned_surface = true; sp(&c->body, "    /* bindless surface store dropped */\n"); }
+        emit_image(c, w, pc, bits(w, 52, 1));  // SUST.B / SURED.B
     } else if (OPM(0x5bd0000000000000ull, 0xfff8000000000000ull) || OPM(0x4bd0000000000000ull, 0xfff8000000000000ull) ||
                OPM(0x36d0000000000000ull, 0xfef8000000000000ull)) {  // LEA: (±Ra << sh) + B (per Ryujinx's EmitLea)
         if (bits(w, 46, 1) || bits(w, 47, 1)) { fail(c, "lea .x / .cc"); return; }
@@ -2611,7 +2677,7 @@ static const char *glsl_sampler_type(const ShaderTexture *t) {
 // the execution mode for those pipelines, vulkan/exec.c fs_late.)
 static bool glsl_early_tests(const Ctx *c) {
     return c->glsl && c->stage == STAGE_FRAGMENT && c->info->uses_gmem && maxwell_gmem_chunk_shift && maxwell_gmem_lazy &&
-           !maxwell_gmem_fs_miss && !c->info->uses_discard && !c->omap_depth && !c->uses_gmem_store;
+           !maxwell_gmem_fs_miss && !c->info->uses_discard && !c->omap_depth && !c->uses_gmem_store && !c->info->nimg;
 }
 
 // Declarations + entry point around the (rewritten) body; mirrors the MSL assembly in maxwell_translate.
@@ -3276,6 +3342,19 @@ static ShaderInfo *glsl_finish(Ctx *c, bool any_branch, bool dbg) {
         default: sp(&s, "ivec3 tsize%d(int l) { return ivec3(textureSize(t%d, l), 1); }\n", i, i);
         }
     }
+    // (a float over R11G11B10F's range is its largest, a negative one or NaN 0; rounded to the nearest, by way of the half,
+    // which has the same exponent and 4 / 5 bits more)
+    if (info->nimg)
+        sp(&s, "uint pack11(vec3 v) { v = mix(vec3(0.0f), min(v, vec3(65024.0f, 65024.0f, 64512.0f)), greaterThan(v, vec3(0.0f)));\n"
+               "  uint rg = packHalf2x16(v.xy), b = packHalf2x16(vec2(v.z, 0.0f));\n"
+               "  return min(((rg & 0xFFFFu) + 8u) >> 4, 0x7BFu) | min(((rg >> 16) + 8u) >> 4, 0x7BFu) << 11 | min((b + 16u) >> 5, 0x3DFu) << 22; }\n");
+    for (int i = 0; i < info->nimg; i++) {
+        sp(&s, "layout(set = %d, binding = %d, r32ui) uniform uimage2DArray img%d;\n", set, IMAGE_BINDING + i, i);
+        sp(&s, "bool imgin%d(uvec3 p, bool raw) { vec4 q = rscale[%d]; return q.w != 0.0f && (!raw || q.w == %d.0f) && "
+               "all(lessThan(p, uvec3(q.xyz))); }\n", i, IMAGE_ROW + i, IMG_RAW32);
+        sp(&s, "void imgst%d(uvec3 p, uvec4 v) { if (imgin%d(p, false)) imageStore(img%d, ivec3(p), "
+               "uvec4(rscale[%d].w == %d.0f ? pack11(stc(v).xyz) : v.x)); }\n", i, i, i, IMAGE_ROW + i, IMG_R11G11B10F);
+    }
     if (stage == STAGE_VERTEX) {
         for (int i = 0; i < 32; i++) {
             if (!(c->in_attr_mask & (1u << i))) continue;
@@ -3854,6 +3933,7 @@ static ShaderInfo *translate(const uint8_t *blob, size_t max_size, int stage, co
         if (!c->pop_tgt) memcpy(c->brx_ntgt, full, sizeof full);
     }
     // translate
+    c->label = label;
     bool dbg = maxwell_dbg_code && blob == maxwell_dbg_code && stage == STAGE_FRAGMENT;
     static int annotate = -1;
     if (annotate < 0) annotate = getenv("LARECOMP_SAVE_MSL") != NULL;
@@ -4139,6 +4219,7 @@ static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const
     uint64_t v[8] = {(uint64_t)stage, (uint64_t)maxwell_tint, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep(), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, cache_build, sizeof cache_build), v, sizeof v), key, sizeof *key);
     h = fnv(h, blob, (size_t)(code - blob) + end * 8);
+    if (!maxwell_image_stores) h = fnv(h, "no images", 9);
     return h ? h : 1;
 }
 

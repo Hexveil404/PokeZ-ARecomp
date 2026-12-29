@@ -16,6 +16,10 @@
 //  - per-draw tint -> binding 19: `uniform Tint { vec4 ltint[4]; };` (fragment, when uses_tint).
 //  - texture slot i (ShaderInfo.tex[i]) -> binding 32 + i, a combined image sampler: sampler1D/2D/3D/Cube/
 //    1DArray/2DArray/CubeArray, or its *Shadow variant when tex[i].shadow.
+//  - image i written by handle (ShaderInfo.img[i]: SUST.B / SURED.B, fragment stage) -> binding IMAGE_BINDING + i, an
+//    r32ui uimage2DArray whatever the image's format (every device can store and do atomics in that one), and row
+//    IMAGE_ROW + i of the rscale table: (width, height, layers, IMG_*). A write outside that size, or to an image the
+//    renderer gives IMG_NONE, is dropped.
 //  - vertex inputs `layout(location=i) in vec4|ivec4|uvec4 a<i>;` (key->attr_kind); varyings: location i =
 //    generic attribute i, `vec4 v<i>` (fragment side flat / noperspective as in MSL); `invariant gl_Position`;
 //    gl_PointSize when writes_point_size, gl_Layer when writes_layer (GL_ARB_shader_viewport_layer_array:
@@ -70,6 +74,12 @@ typedef struct {
     uint32_t bindless_cbuf, bindless_offset;
 } ShaderTexture;
 
+// Images written by handle (GLSL, fragment): how a texel is stored (row IMAGE_ROW + i, w)
+#define IMAGE_MAX 4  // (images in one shader: every device has as many)
+#define IMAGE_BINDING 64
+#define IMAGE_ROW 40
+enum { IMG_NONE, IMG_RAW32, IMG_R11G11B10F };  // not (dropped); the first component's 32 bits; packed by the shader
+
 typedef struct {
     int stage;
     char *msl;              // complete MSL or GLSL source (MSL entry "main0", GLSL "main"); NULL on failure
@@ -78,6 +88,8 @@ typedef struct {
     uint32_t cbuf_dynamic;  // cbufs indexed with a register: bind the whole buffer
     int ntex;
     ShaderTexture tex[64];
+    int nimg;               // images written by handle
+    uint8_t img[IMAGE_MAX]; // their slots (NVN's image binding: the handle at 0x120 + 8 * slot of cbuf 2)
     uint32_t attr_mask;     // vertex: input attributes; fragment: input varyings
     uint32_t out_mask;      // vertex: output varyings; fragment: render targets written
     bool writes_depth, uses_discard, writes_point_size;
@@ -145,6 +157,7 @@ extern bool maxwell_quad_ops;
 extern bool maxwell_quad_deriv_default;
 // (test, LARECOMP_SHADER_GUARD_REPORT) the gmem word index of the guard report area, 0: off (vulkan exec.c gmir_make)
 extern uint32_t maxwell_guard_word;
+extern bool maxwell_image_stores;  // (vulkan/device.c: fragmentStoresAndAtomics; without it those stores are dropped)
 extern bool maxwell_output_layer;  // (vulkan/device.c: shaderOutputLayer; translate.c drops vertex layer writes without it)
 // Lazy mode, fragment: a shader without discard / depth output / stores declares early fragment tests (its GMiss
 // atomics would turn them off); one with discard / depth output (no stores) counts no misses - the

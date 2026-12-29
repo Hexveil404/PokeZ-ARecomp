@@ -1657,6 +1657,8 @@ static uint32_t tex_wh[2][64][2];
 
 // ================================================================== render passes
 static VkFormat pass_color[8], pass_depth, pass_stencil;
+static bool store_pass;  // (this draw's pass has no targets: store_begin)
+static uint32_t store_w, store_h;  // (its size where the game binds none either: its first image's)
 static uint32_t pass_ncolor, pass_samples = 1, pass_w, pass_h, pass_layers = 1;
 // The probe (debug frames: F9): a spot of the screen, in thousandths of its width / height (ZA DevTools' "probe here";
 // LARECOMP_PROBE=<x>,<y> at start). After each draw of the frame, the 64x64 pixels there of every full-size colour
@@ -2279,6 +2281,14 @@ static void begin_pass(void) {
         ca[i] = (VkRenderingAttachmentInfo){.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         pass_color[i] = VK_FORMAT_UNDEFINED;
         if (!t) continue;
+        if (store_pass) {  // (a shader that writes images instead: store_begin. The targets only give the size, the game's)
+            uint32_t lv = st.rt.has_cview[i] && (st.rt.cview[i].setmask & 1) ? st.rt.cview[i].base_level : 0;
+            uint32_t ew = level_extent(t->width, lv), eh = level_extent(t->height, lv);
+            if (!w) pass_sx = pass_sy = 1, w = ew;
+            if (ew < minw) minw = ew;
+            if (eh < minh) minh = eh;
+            continue;
+        }
         renderer_mark_gpu_owned(t);
         pass_whole(t);
         if (whole) drawn_whole(t);
@@ -2319,7 +2329,7 @@ static void begin_pass(void) {
         }
     pass_depth = pass_stencil = VK_FORMAT_UNDEFINED;
     bool has_d = false, has_s = false;
-    if (st.rt.depth) {
+    if (st.rt.depth && !store_pass) {
         renderer_mark_target(st.rt.depth);
         pass_whole(st.rt.depth);
         if (whole) drawn_whole(st.rt.depth);
@@ -2346,6 +2356,7 @@ static void begin_pass(void) {
             if (!pass_ncolor) pass_samples = b->samples;
         }
     }
+    if (!w && store_pass && store_w) pass_sx = pass_sy = 1, w = minw = store_w, minh = store_h;
     if (!w) {
         pass_sx = pass_sy = 1; minw = minh = 16;
         static bool logged_none;
@@ -8007,6 +8018,8 @@ static float shadow_narrow(const TexBackend *b) {
     return s <= 1 ? 1 : (float)s < b->shadow_k ? (float)s : b->shadow_k;
 }
 
+static bool water_own_hidden(int stage);  // (Pokémon Z-A's own water reflections, the port's being there: with the water options below)
+static bool water_own_skip(void);
 static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo *out, float sc[2], uint32_t wh[2], float fr[2]) {
     ShaderTexture *st_ = &si->tex[i];
     int slot = ((int)st_->handle_offset - 0x20) / 8;  // 64-bit handles from offset 0x20
@@ -8120,9 +8133,86 @@ static void texture_info(int stage, ShaderInfo *si, int i, VkDescriptorImageInfo
     }
     if (st_->shadow)
         shadow_slot_check(stage, st_, i, h, tic, ent, ent && ent->tex ? (naliases ? alias_read(ent->tex) : ent->tex) : NULL, &view);
+    if (ent && ent->tex && ent->tex->backend && ((TexBackend *)ent->tex->backend)->store && water_own_hidden(stage)) view = VK_NULL_HANDLE;
     if (!view) view = vk_dummy_view(st_->type);
     if (!smp) smp = vk_default_sampler(!st_->stencil && !st_->sint);
     *out = (VkDescriptorImageInfo){smp, view, VK_IMAGE_LAYOUT_GENERAL};
+}
+
+// ---- images written by handle (translate.c emit_image: the three passes that make Pokémon Z-A's own water reflections)
+// Such a draw gets a pass to itself: it reads what the one before it wrote, with the same targets bound, so nothing else
+// would put a barrier between them. And the game has the image it writes bound as the colour target too, with its writes
+// masked off - not allowed in Vulkan, and compressed on the GPUs that compress targets: a draw that writes no colour and
+// tests no depth runs without targets (store_pass), at the game's size of them whatever the render scale. The images
+// themselves are never scaled (vk_store_image): every pixel of the game's grid runs once.
+// The shaders are told each image's size and format (row IMAGE_ROW + i of the rscale table); an image that can't be
+// written has none, and its stores are dropped.
+static struct { TexBackend *b, *own; VkImageView view; float row[4]; } store_img[IMAGE_MAX];  // (own: the game's, b being beside it)
+static int nstore;  // (images of the draw being recorded, 0: an ordinary one)
+
+static void store_copy(TexBackend *from, TexBackend *to) {
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    gp_mark(cb, "copy a shader-written image %ux%ux%u", to->width, to->height, to->layers);
+    VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, to->layers},
+                     .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, to->layers}, .extent = {to->width, to->height, 1}};
+    rec_CmdCopyImage(cb, from->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+}
+
+static void store_end(void) {
+    vk_end_pass();
+    for (int i = 0; i < nstore; i++) if (store_img[i].own) store_copy(store_img[i].b, store_img[i].own);
+    nstore = 0;
+    store_pass = false;
+}
+
+static NvnTexture *store_tex(const ShaderInfo *fi, int i, NvnTexEntry **ent) {  // what its image i is of (NULL: nothing, or through a view)
+    uint32_t tic = st.img[1][fi->img[i]] & 0xFFFFF;
+    NvnTexEntry *e = tic && st.tpool && tic < (uint32_t)st.tpool->count ? &((NvnTexEntry *)st.tpool->entries)[tic] : NULL;
+    if (ent) *ent = e;
+    return e && !e->has_view ? e->tex : NULL;
+}
+
+static bool store_begin(const ShaderInfo *fi) {  // false: nothing to draw - left out, or not even the stand-in could be made (no memory)
+    if (water_own_skip()) {
+        for (int i = 0; i < fi->nimg; i++) {  // (made all the same: b->store is what texture_info knows the image by)
+            NvnTexture *t = store_tex(fi, i, NULL);
+            if (t) vk_store_image(t);
+        }
+        return false;
+    }
+    vk_end_pass();
+    store_pass = !(st.rt.depth && (st.ds[0] || st.ds[3]));  // (depth, stencil test)
+    for (int i = 0; i < st.rt.ncolor; i++) if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) store_pass = false;
+    nstore = fi->nimg;
+    store_w = store_h = 0;
+    for (int i = 0; i < nstore; i++) {
+        NvnTexEntry *e;
+        NvnTexture *t = store_tex(fi, i, &e);
+        if (t && !store_pass && is_attachment(t)) t = NULL;
+        if (t) alias_before_write(t, 0, "image store");  // (it may change t's image: before a view of it is made)
+        TexBackend *b = t ? vk_store_image(t) : NULL, *own = t ? t->backend : NULL;
+        memset(&store_img[i], 0, sizeof store_img[i]);
+        store_img[i].view = vk_store_view(b);
+        if (!store_img[i].view && b) store_img[i].view = vk_store_view(b = NULL);
+        if (!store_img[i].view) { nstore = i; store_end(); return false; }
+        if (!b) {
+            static int nlog;
+            if (nlog++ < 8) LOG("[vk] an image a shader writes can't be written (fs %llx, slot %d, %ux%u fmt %#x): dropped\n",
+                                (unsigned long long)st.program->stages[1].code_addr, fi->img[i], e && e->tex ? e->tex->width : 0,
+                                e && e->tex ? e->tex->height : 0, e && e->tex ? e->tex->format : 0);
+            continue;
+        }
+        snap_reason = "image store";
+        snapshots_invalidate(t);
+        renderer_mark_gpu_owned(t);
+        store_img[i].b = b;
+        if (!store_w) store_w = b->width, store_h = b->height;
+        if (b != own) store_img[i].own = own, store_copy(own, b);
+        store_img[i].row[0] = (float)b->width, store_img[i].row[1] = (float)b->height, store_img[i].row[2] = (float)b->layers;
+        store_img[i].row[3] = b != own ? IMG_R11G11B10F : IMG_RAW32;
+    }
+    return true;
 }
 
 // Writes the descriptor set of one stage. gx..gz: compute group counts (driver constants).
@@ -8166,7 +8256,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
     // the lean copy leaves out)
     float rs[RSCALE_ROWS][4];
     bool xfb_rows = stage == 0 && xfb_on;
+    if (si->nimg) xfb_rows = true;  // (images written by handle have rows after the textures' too)
     if (!lean || xfb_rows) memset(rs, 0, sizeof rs);
+    for (int i = 0; i < si->nimg; i++) memcpy(rs[IMAGE_ROW + i], store_img[i].row, 16);
     rs[0][0] = rs[0][1] = 1; rs[0][2] = rs[0][3] = 0;
     if (rscale_row0) memcpy(rs[0], rscale_row0, 16);
     rs[65][0] = g_mirror_w; rs[65][1] = rs[65][2] = rs[65][3] = 0;
@@ -8215,6 +8307,9 @@ static VkDescriptorSet stage_set(Prog *p, VkDescriptorSetLayout layout, uint32_t
                   : b->binding == XFB_BUFFER_INDEX && xm_draw ? (VkDescriptorBufferInfo){xm_buf, 0, XM_SIZE}
                   : b->binding == XFB_BUFFER_INDEX && xw_draw >= 0 ? (VkDescriptorBufferInfo){xw[xw_draw].buf, 0, xw[xw_draw].size} : gmem_info();
             w[n].pBufferInfo = &bi[n];
+        } else if (b->type == VK_DESCRIPTOR_TYPE_STORAGE_IMAGE && b->binding >= IMAGE_BINDING && b->binding < IMAGE_BINDING + IMAGE_MAX) {
+            ii[n] = (VkDescriptorImageInfo){VK_NULL_HANDLE, store_img[b->binding - IMAGE_BINDING].view, VK_IMAGE_LAYOUT_GENERAL};
+            w[n].pImageInfo = &ii[n];
         } else {
             continue;  // rscale / tint: written below, once the textures (and their scales) are known
         }
@@ -9036,6 +9131,7 @@ static uint64_t prep_pipe_key(PipeKey *k, Prog *pr, const ShaderRec *r, bool cla
         color[i] = r->cview[i] && vk_format(r->color[i]) == b ? vk_format(r->cview[i]) : b;
     }
     while (ncolor && !r->color[ncolor - 1]) ncolor--;
+    if (pr->fi && pr->fi->nimg && !r->channel_mask && !r->depth) ncolor = 0;  // (drawn without its targets: store_begin)
     if (r->depth && renderer_format_is_depth(r->depth)) {
         VkImageAspectFlags asp;
         VkFormat b = vk_image_format(r->depth, &asp);
@@ -10383,6 +10479,7 @@ static void draw(CmdRec *r, bool indexed) {
                 vk_fg_hud_pane(vk_frame_counter(), g_cur_fs_hash ^ (w << 32 | h) * 0x9e3779b97f4a7c15ull, cut ? seen : full, cut);
         }
     }
+    if (nstore) store_end();
     PROF_ADD(prof_draw);
 }
 static uint64_t prof_tp_;
@@ -10556,6 +10653,7 @@ static void draw_(CmdRec *r, bool indexed) {
     snap_reason = "draw-colorwrite";
     for (int i = 0; i < st.rt.ncolor; i++)
         if (st.rt.color[i] && ((st.channel_mask >> (i * 4)) & 0xF)) snapshots_invalidate(st.rt.color[i]);
+    if (pr->fi->nimg && !store_begin(pr->fi)) return;  // (it writes images by handle: a pass of its own)
     bool lighting = gtao_is_lighting(pr);
     bool lit_ours = false;  // (the lighting has something of ours to read)
     if (lighting) gtao_before_lighting(pr), contact_before_lighting(pr), lit_ours = lit_inputs(pr);  // (GTAO from the scene depth, before the lighting reads the G-buffer)
@@ -15092,6 +15190,32 @@ static int water_extras(void) {  // bits: 1 depth, 2 caustics, 4 vivid (0 withou
            (ev >= 0 ? ev : g_settings.water_vivid) << 2;
 }
 static bool water_on(void) { return water_reflect_on() || water_extras(); }  // (the water pass runs)
+
+// The game mirrors the scene in its water too (store_begin's three passes, read by its water shaders). With ours on top
+// everything was there twice, and lamps and windows were too bright. So water that ours will be drawn on reads black
+// there (texture_info), and the three passes don't run. Whatever else reads their image keeps it: they run again from the
+// next frame on, until 60 frames went by without such a reader. All of it is decided in each frame, so the option works at
+// once, and an image that wasn't made in this frame is never seen. LARECOMP_WATER_OWN=1: both, to compare.
+extern uint64_t renderer_exec_frame(void);
+static struct { uint64_t off, read; } water_own;  // (frames + 1: the passes left out; something without ours read the image)
+static bool water_ours(void) {  // this frame's water gets ours: its lighting is drawn already, and had a cube (water_apply_pending)
+    static int both = -1;
+    if (both < 0) both = water_env("LARECOMP_WATER_OWN") == 1;
+    return !both && water_reflect_on() && water_probe && gtao.ready == renderer_exec_frame() + 1;
+}
+static bool water_own_skip(void) {
+    uint64_t f = renderer_exec_frame() + 1;
+    if (!water_ours() || water_own.read + 60 > f) return false;
+    water_own.off = f;
+    return true;
+}
+static bool water_own_hidden(int stage) {
+    uint64_t f = renderer_exec_frame() + 1;
+    // (ours are drawn wherever the depth has changed since water_before)
+    if (stage == 1 && water.pending && water_ours() && st.rt.color[0] == water.target && st.rt.depth == water.depth && st.ds[0] && st.ds[1]) return true;
+    water_own.read = f;
+    return water_own.off == f;
+}
 // How the reflections are found: 0 the screen search alone, 1 the picture mirrored in the water's plane (SSPR, below the
 // planar ones), 2 the scene drawn again from a mirrored camera (planar). F1 > Reflection method; LARECOMP_WATER_MODE
 static int water_mode(void) {

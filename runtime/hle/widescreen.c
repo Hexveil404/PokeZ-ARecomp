@@ -300,6 +300,8 @@ void widescreen_frame_end(uint64_t frame) {
     cutscene_scale_frame();
     extern void ground_frame(void);  // runtime/hle/ground.c
     ground_frame();
+    extern void party_record_frame(void);  // runtime/hle/party_record.c
+    party_record_frame();
     extern void mouse_cam_frame(void);  // runtime/hle/mouse_cam.c
     mouse_cam_frame();
     extern void am_mode_frame(void);  // runtime/services/am.c

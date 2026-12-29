@@ -1626,6 +1626,7 @@ void renderer_texture_scale(NvnTexture *t, float *sx, float *sy);
 void renderer_texture_fraction(NvnTexture *t, float *fx, float *fy);  // (textures.c: the part the contents occupy)
 bool renderer_texture_presented(NvnTexture *t);
 bool renderer_texture_first_write(NvnTexture *t);
+void renderer_mark_target(NvnTexture *t);
 bool renderer_texture_level_fresh(NvnTexture *t);
 bool renderer_texture_frame_fresh(NvnTexture *t);
 void renderer_texture_mark_presented(NvnTexture *t);
@@ -1968,6 +1969,186 @@ static void pass_whole(NvnTexture *t) {
     if (!logged && renderer_format_is_depth(t->format)) logged = true, LOG("[fsr2] a depth target is drawn with the shown image\n");
 }
 
+// ================================================================== one clear for all layers of a shadow map
+// Pokémon Z-A keeps its sun shadow cascades in one depth image of three layers and clears each one, whole and to the same
+// value, right before it draws it. AMD's driver on Linux has a quick depth clear that also leaves the image compressed,
+// but only for all layers of an image at once. So the first of a frame's clears clears them all, and the next ones find
+// nothing left to do: a Steam Deck clears both cascades faster this way. Nothing reads anything else than before:
+//   - a layer known to hold nothing but that value (TexBackend.blank: made or cleared with it, not drawn since) keeps it;
+//   - any other layer has to be one the game itself clears, all of it and to that value, before anything can read it or draw
+//     into it: cleared_ahead looks at the commands up to there (they are all in the same submission);
+//   - else each layer is cleared on its own, as LARECOMP_SHADOW_CLEAR=0 does everywhere.
+// a call's lists, the next one to run, the mark after the call, and whether a command that isn't cmd_in_pass comes before that
+typedef struct { const uint64_t *h; uint64_t i, n, next; bool loud; } ListAt;
+static ListAt list_at[10];  // where the lists being run go on (exec_list; [0]: the batch, [n]: the call that runs a list n deep)
+static uint64_t clear_rec, clear_rt;  // the game's clear being run (0: none), the pass's CMD_SET_RENDER_TARGETS if it is in the
+static int clear_deep;                // same list, and how deep that is
+static uint32_t pass_deep;  // the layers of the pass's depth image, if they are followed: a bit each
+
+static bool layer_clear_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("LARECOMP_SHADOW_CLEAR");
+        on = (!e || !*e || atoi(e) != 0) && !getenv("LARECOMP_NO_FEEDBACK");  // (with it a draw reads its own targets: cleared_ahead)
+    }
+    return on;
+}
+
+// The pass's depth image if its layers are followed (TexBackend.blank); *in: the layers the pass has, a bit each (as
+// vk_render_view: a level that isn't there is the only one). Not with 6 layers: a draw could read them as a cube, which
+// texture_info doesn't replace. NULL is for good: it goes by the image alone
+static TexBackend *layered_depth(const RtState *rt, uint32_t *in) {
+    TexBackend *b = rt->depth ? rt->depth->backend : NULL;
+    if (!b || b->layers < 2 || b->layers > 5 || b->levels != 1 || b->samples != 1 || b->scalable ||
+        b->aspect != VK_IMAGE_ASPECT_DEPTH_BIT || b->base_type != VK_IMAGE_VIEW_TYPE_2D_ARRAY) return NULL;
+    bool some = rt->has_dview && (rt->dview.setmask & 2);
+    uint32_t first = some ? rt->dview.min_layer : 0;
+    if (first >= b->layers) first = b->layers - 1;
+    uint32_t n = some && rt->dview.num_layers ? rt->dview.num_layers : b->layers - first;
+    if (first + n > b->layers) n = b->layers - first;
+    *in = ((1u << n) - 1) << first;
+    return b;
+}
+
+static void rt_of(const CmdRec *r, RtState *rt) {  // (CMD_SET_RENDER_TARGETS; the padding zeroed too: compared with memcmp)
+    const struct { uint64_t tex[8]; NvnTextureView views[8]; uint8_t has_view[8]; uint64_t depth;
+                   NvnTextureView dview; uint8_t has_dview; } *rec = (const void *)r->extra;
+    memset(rt, 0, sizeof *rt);
+    rt->ncolor = (int)r->x[0] > 8 ? 8 : (int)r->x[0];
+    for (int i = 0; i < rt->ncolor; i++) {
+        rt->color[i] = (NvnTexture *)(uintptr_t)rec->tex[i];
+        rt->cview[i] = rec->views[i];
+        rt->has_cview[i] = rec->has_view[i];
+    }
+    rt->depth = (NvnTexture *)(uintptr_t)rec->depth;
+    rt->dview = rec->dview;
+    rt->has_dview = rec->has_dview;
+}
+static bool same_bits(float a, float b) { return !memcmp(&a, &b, sizeof a); }  // (0 and -0 are two values)
+static bool same_but_layer(const RtState *a, const RtState *b) {
+    RtState c;
+    memcpy(&c, a, sizeof c);
+    for (int i = 0; i < 8; i++) c.cview[i].min_layer = b->cview[i].min_layer;
+    c.dview.min_layer = b->dview.min_layer;
+    return !memcmp(&c, b, sizeof c);
+}
+
+static VkRect2D scissor_on(const int32_t s[4]);
+// Does the pass that p is in clear all of its depth before its first draw? *val: to what (0 or 1: the same in every format,
+// whichever command clears). sc: the scissor at p, if known. The targets are the ones of the pass being begun
+static bool clears_depth(uint64_t p, const int32_t *sc, float *val) {
+    static const int32_t none[4];
+    if (!sc) sc = none;
+    for (const CmdRec *r;; p = r->op == CMD_JUMP ? r->x[0] : p + r->size) {
+        r = (const CmdRec *)(uintptr_t)p;
+        switch (r->op) {
+        case CMD_SET_SCISSORS: if (!r->x[0] && r->x[1]) sc = (const int32_t *)(const void *)r->extra; break;
+        case CMD_CLEAR_DEPTH_STENCIL:
+            if (!r->x[0]) break;
+            *val = r->f[0];
+            const VkRect2D rect = scissor_on(sc);  // (what clear() will do: colour target 0 and its scale count too)
+            return rect.extent.width == pass_w && rect.extent.height == pass_h && (same_bits(*val, 0) || same_bits(*val, 1));
+        case CMD_END: case CMD_CALL: case CMD_SET_RENDER_TARGETS:
+        case CMD_DRAW_ARRAYS: case CMD_DRAW_ELEMENTS: case CMD_DRAW_ARRAYS_INDIRECT: case CMD_DRAW_ELEMENTS_INDIRECT:
+        case CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT: case CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT: return false;
+        case CMD_JUMP: break;
+        default: if (!cmd_in_pass(r->op)) return false;
+        }
+    }
+}
+
+// The next CMD_SET_RENDER_TARGETS from the mark at *next on (nvn.h LIST_MARKS), into called lists and back as exec_list
+// goes. NULL: something else than draws and clears comes first, or the batch ends
+static const CmdRec *next_targets(ListAt *at, int *deep, uint64_t *next) {
+    for (;;) {
+        ListAt *l = &at[*deep];
+        const CmdRec *r = (const CmdRec *)(uintptr_t)*next;
+        if (r) {
+            *next = r->x[6];
+            if (r->op == CMD_SET_RENDER_TARGETS) return r->x[5] ? NULL : r;
+            if (r->op != CMD_CALL || *deep == 8) return NULL;
+            at[++*deep] = (ListAt){(const uint64_t *)(const void *)r->extra, 0, r->x[0], *next, r->x[5] != 0};
+            *next = 0;
+        } else if (l->i < l->n) {
+            r = (const CmdRec *)(uintptr_t)l->h[l->i++];
+            if (r->op != CMD_BARRIER || r->x[6] != LIST_MARKS((uint64_t)(uintptr_t)r) || r->x[4]) return NULL;
+            *next = r->x[5];
+        } else {
+            if (!*deep || l->loud) return NULL;
+            *next = l->next, --*deep;
+        }
+    }
+}
+
+// From the clear being run on: does the game clear these layers of the pass's depth image, whole and all to one value
+// (*val), before anything else can touch them? Until then only passes into the same images follow, one layer each and
+// cleared before they draw. A draw in them can't read these layers: what it samples of its own targets is a copy of the
+// first layer (which so has to be cleared by now) or nothing (resolve_feedback, texture_info)
+static bool cleared_ahead(uint32_t left, float *val) {
+    const CmdRec *r = (const CmdRec *)(uintptr_t)clear_rt;
+    if (!r || r->x[5] || !clears_depth(clear_rec, st.scissor[0], val)) return false;
+    ListAt at[10];
+    memcpy(at, list_at, sizeof at);
+    int deep = clear_deep;
+    uint64_t next = r->x[6];
+    RtState rt = st.rt;
+    for (;;) {
+        uint32_t in = 0;
+        float v;
+        layered_depth(&rt, &in);
+        if (in & (in - 1)) return false;
+        if (!(left &= ~in)) return true;
+        if (left & 1) return false;
+        if (!(r = next_targets(at, &deep, &next))) return false;
+        rt_of(r, &rt);
+        if (!same_but_layer(&rt, &st.rt) || !clears_depth((uint64_t)(uintptr_t)r + r->size, NULL, &v) || !same_bits(v, *val)) return false;
+    }
+}
+
+// begin_pass, before the pass begins (w x h): clears all layers of its depth image at once if it can
+static void clear_all_layers(VkCommandBuffer cb, uint32_t w, uint32_t h) {
+    uint32_t in = 0;
+    TexBackend *b = layered_depth(&st.rt, &in);
+    pass_deep = in;
+    if (!b || !clear_rec || !layer_clear_on() || b->width != w || b->height != h || !(in & ~b->blank)) return;  // (blank: cleared with an earlier one)
+    if (st.rt.has_dview && (st.rt.dview.setmask & 1) && st.rt.dview.base_level) return;  // (there a draw reads the image itself: resolve_feedback)
+    int targets = 1;
+    for (int i = 0; i < st.rt.ncolor; i++) {
+        const TexBackend *c = st.rt.color[i] ? st.rt.color[i]->backend : NULL;
+        targets += st.rt.color[i] != NULL;
+        if (c && (c->scalable || c->hd)) return;  // (its scale may be another one by the next pass, and the clears' size with it)
+    }
+    vp_sx = pass_sx, vp_sy = pass_sy, vp_ox = vp_oy = 0;  // (as clear does, for scissor_on)
+    uint32_t all = (1u << b->layers) - 1;
+    float val;
+    if (targets > 4 || !cleared_ahead(all & ~b->blank, &val)) return;  // (4: as many as resolve_feedback looks at)
+    if ((b->blank & all) && !same_bits(b->blank_val, val)) return;
+    VkClearDepthStencilValue v = {val, 0};
+    VkImageSubresourceRange rg = {VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, b->layers};
+    rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &v, 1, &rg);
+    vk_full_barrier(cb);
+    b->blank = (uint8_t)all, b->blank_val = val;
+    static int nlog;
+    if (nlog++ < 4) LOG("[vk] shadow map %ux%u: its %u layers cleared at once\n", b->width, b->height, b->layers);
+}
+
+// The pass's depth is about to be cleared to val, whole or not. true: that would change nothing
+static bool depth_layers_cleared(float val, bool whole) {
+    uint32_t in;
+    TexBackend *b = layered_depth(&st.rt, &in);
+    if (!b) return false;
+    if (!(in & ~b->blank) && same_bits(b->blank_val, val)) return layer_clear_on();
+    b->blank &= (uint8_t)~in;
+    if (!whole || b->width != pass_w || b->height != pass_h || (uint32_t)__builtin_popcount(in) != pass_layers) return false;
+    if (!same_bits(b->blank_val, val)) b->blank = 0, b->blank_val = val;
+    b->blank |= (uint8_t)in;
+    return false;
+}
+static void depth_layers_drawn(void) {  // (a draw into the pass)
+    TexBackend *b = st.rt.depth ? st.rt.depth->backend : NULL;
+    if (b) b->blank &= (uint8_t)~pass_deep;
+}
+
 static bool heap_whole_userptr(void);
 static void gtao_apply_pending(void);
 static void sun_blur_pending(void);
@@ -2095,7 +2276,7 @@ static void begin_pass(void) {
     pass_depth = pass_stencil = VK_FORMAT_UNDEFINED;
     bool has_d = false, has_s = false;
     if (st.rt.depth) {
-        renderer_mark_gpu_owned(st.rt.depth);
+        renderer_mark_target(st.rt.depth);
         pass_whole(st.rt.depth);
         uint32_t nly;
         VkImageView v = vk_render_view(st.rt.depth, &st.rt.dview, st.rt.has_dview, &nly);
@@ -2196,6 +2377,7 @@ static void begin_pass(void) {
         else LOG(", no depth / stencil");
         LOG(", samples %u\n", pass_samples);
     }
+    clear_all_layers(cb, minw, minh);
     rec_CmdBeginRendering(cb, &ri);
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
@@ -2214,11 +2396,11 @@ static void pass_size(int *w, int *h) {
     *h = (int)lroundf(*h * pass_sy);
 }
 
-static VkRect2D scissor_rect(void) {
+static VkRect2D scissor_on(const int32_t s[4]) {  // (the game's scissor s in the pass, with its scale)
     int w, h;
     pass_size(&w, &h);
     if (!w) return (VkRect2D){{0, 0}, {pass_w, pass_h}};
-    int x = st.scissor[0][0], y = st.scissor[0][1], sw = st.scissor[0][2], sh = st.scissor[0][3];
+    int x = s[0], y = s[1], sw = s[2], sh = s[3];
     if (vp_sx != 1 || vp_sy != 1 || vp_ox != 0 || vp_oy != 0) {
         double x0 = floor(x * (double)vp_sx + vp_ox), y0 = floor(y * (double)vp_sy + vp_oy);
         double x1 = ceil(((double)x + sw) * vp_sx + vp_ox), y1 = ceil(((double)y + sh) * vp_sy + vp_oy);
@@ -2239,6 +2421,7 @@ static VkRect2D scissor_rect(void) {
     if (sh < 0) sh = 0;
     return (VkRect2D){{x, y}, {(uint32_t)sw, (uint32_t)sh}};
 }
+static VkRect2D scissor_rect(void) { return scissor_on(st.scissor[0]); }
 
 static void apply_scissor(void) {
     VkRect2D r = scissor_rect();
@@ -2407,6 +2590,7 @@ static void clear(int index, int kind, const void *color, uint32_t mask, bool de
     if (!rect.extent.width || !rect.extent.height) return;
     if (index >= 0 && (index >= (int)pass_ncolor || pass_color[index] == VK_FORMAT_UNDEFINED)) return;
     bool simple = (index < 0 || (mask & 0xF) == 0xF) && (!stencil || (smask & 0xFF) == 0xFF);
+    if (index < 0 && depth && depth_layers_cleared(dval, rect.extent.width == pass_w && rect.extent.height == pass_h)) return;
     if (simple) {
         VkClearAttachment a[2];
         uint32_t n = 0;
@@ -9546,6 +9730,7 @@ static void draw_(CmdRec *r, bool indexed) {
     if (xfb_on && xm_draw) xm_follow(pr->vi, indexed ? r->x[3] : 0, r->x[2] * 4);
     begin_pass();
     if (lighting) gtao_mark(st.rt.ncolor ? st.rt.color[0] : NULL);
+    if (pass_deep) depth_layers_drawn();
     VkCommandBuffer cb = vk_cmd();
 
     uint32_t mode = (uint32_t)r->x[0];
@@ -15263,7 +15448,7 @@ static void rec_ahead(uint64_t p, int from, int to) {
     for (int o = from; o < to; o += 64) __builtin_prefetch((const uint8_t *)(uintptr_t)p + o);
 }
 static void exec_list(uint64_t handle, int depth) {
-    uint64_t p = handle;
+    uint64_t p = handle, rt_rec = 0;  // (rt_rec: the last CMD_SET_RENDER_TARGETS of this list, no call since)
     rec_ahead(p, 0, 512);
     for (int guard = 0; guard < 10000000; guard++) {
         CmdRec *r = (CmdRec *)(uintptr_t)p;
@@ -15280,9 +15465,11 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_CALL: {
             vs_hist_add(r, depth);
             const uint64_t *h = x;
+            rt_rec = 0;
             for (uint64_t i = 0; i < r->x[0] && depth < 8; i++) {
                 if (i + 1 < r->x[0]) rec_ahead(h[i + 1], 0, 512);
                 if (i + 2 < r->x[0]) rec_ahead(h[i + 2], 0, 256);
+                list_at[depth + 1] = (ListAt){h, i + 1, r->x[0], r->x[6], r->x[5] != 0};
                 exec_list(h[i], depth + 1);
             }
             break;
@@ -15348,19 +15535,9 @@ static void exec_list(uint64_t handle, int depth) {
         case CMD_SET_TEXTURE_POOL: st.tpool = (NvnDescPool *)(uintptr_t)r->x[0]; break;
         case CMD_SET_SAMPLER_POOL: st.spool = (NvnDescPool *)(uintptr_t)r->x[0]; break;
         case CMD_SET_RENDER_TARGETS: {
-            const struct { uint64_t tex[8]; NvnTextureView views[8]; uint8_t has_view[8]; uint64_t depth;
-                           NvnTextureView dview; uint8_t has_dview; } *rt = x;
             RtState prev = st.rt;  // the same targets again: keep the pass (a restart = full barrier + reload)
-            memset(&st.rt, 0, sizeof st.rt);
-            st.rt.ncolor = (int)r->x[0] > 8 ? 8 : (int)r->x[0];
-            for (int i = 0; i < st.rt.ncolor; i++) {
-                st.rt.color[i] = (NvnTexture *)(uintptr_t)rt->tex[i];
-                st.rt.cview[i] = rt->views[i];
-                st.rt.has_cview[i] = rt->has_view[i];
-            }
-            st.rt.depth = (NvnTexture *)(uintptr_t)rt->depth;
-            st.rt.dview = rt->dview;
-            st.rt.has_dview = rt->has_dview;
+            rt_of(r, &st.rt);
+            rt_rec = p;
             static int always = -1;
             if (always < 0) always = ENV("LARECOMP_VK_PASS_RESTART") != NULL;
             if (always || memcmp(&prev, &st.rt, sizeof prev)) st.rt_dirty = true;
@@ -15405,7 +15582,9 @@ static void exec_list(uint64_t handle, int depth) {
                 LOG("[ct] clear-color %p mask %#x sc %d %d %d %d\n", (void *)st.rt.color[index], (uint32_t)r->x[2], st.scissor[0][0], st.scissor[0][1],
                     st.scissor[0][2], st.scissor[0][3]);
             if (index < st.rt.ncolor && st.rt.color[index]) alias_before_write(st.rt.color[index], 0, "clear");
+            clear_rec = p, clear_rt = rt_rec, clear_deep = depth;
             if (index < st.rt.ncolor && st.rt.color[index]) clear(index, (int)r->x[5], x, (uint32_t)r->x[2], false, 0, false, 0, 0);
+            clear_rec = 0;
             break;
         }
         case CMD_CLEAR_TEXTURE: {
@@ -15460,7 +15639,9 @@ static void exec_list(uint64_t handle, int depth) {
             }
             if (st.rt.depth) {
                 bool has_stencil = renderer_format_has_stencil(st.rt.depth->format);
+                clear_rec = p, clear_rt = rt_rec, clear_deep = depth;
                 clear(-1, 0, NULL, 0, r->x[0] != 0, r->f[0], has_stencil && r->x[2] != 0, (uint32_t)r->x[1], (uint32_t)r->x[2]);
+                clear_rec = 0;
             }
             break;
         case CMD_DISPATCH: dispatch_compute((uint32_t)r->x[0], (uint32_t)r->x[1], (uint32_t)r->x[2]); break;
@@ -15646,6 +15827,7 @@ static void execute_one(uint64_t handle, bool submit) {
 
 void backend_execute(uint64_t handle) {
     vk_rfx_render_start();
+    list_at[0] = (ListAt){0};
     execute_one(handle, true);
 }
 
@@ -15659,7 +15841,10 @@ void backend_execute_batch(const uint64_t *handles, int n) {
     static int each = -1;
     if (each < 0) each = ENV("LARECOMP_VK_SUBMIT_EACH") != NULL;
     vk_rfx_render_start();
-    for (int i = 0; i < n; i++) execute_one(handles[i], each || i == n - 1);
+    for (int i = 0; i < n; i++) {
+        list_at[0] = (ListAt){handles, (uint64_t)i + 1, (uint64_t)n, 0, false};
+        execute_one(handles[i], each || i == n - 1);
+    }
 }
 
 // A device fault's address owner (device.c ab_explain): which of this file's buffers (or the guest window import's

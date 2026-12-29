@@ -149,6 +149,8 @@ jobs:
         run: python3 tools/test_pack_names.py
       - name: Vulkan fence sequence regression
         run: python3 tools/test_fence_sequence.py
+      - name: Shadow map layers cleared at once (made-up command lists)
+        run: python3 tools/test_shadow_clear.py
       - name: Guest heap import on low-memory machines
         run: python3 tools/test_gmem_lowmem.py
       - name: Vulkan validation failure regression
@@ -281,6 +283,8 @@ jobs:
         run: python tools/test_pack_names.py
       - name: Vulkan fence sequence regression
         run: python tools/test_fence_sequence.py
+      - name: Shadow map layers cleared at once (made-up command lists)
+        run: python tools/test_shadow_clear.py
       - name: Guest heap import on low-memory machines
         run: python tools/test_gmem_lowmem.py
       - name: Vulkan validation failure regression

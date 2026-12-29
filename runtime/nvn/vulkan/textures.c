@@ -542,6 +542,7 @@ static void create_image(NvnTexture *t, TexBackend *b) {
         if (depthfmt) {
             VkClearDepthStencilValue zero = {0.0f, 0};
             rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &rg);
+            b->blank = (uint8_t)((1u << (layers < 8 ? layers : 8)) - 1), b->blank_val = 0;
             if (levels > 1 && (b->aspect & VK_IMAGE_ASPECT_DEPTH_BIT)) {
                 // Levels below 0 of a depth image (Pokémon Z-A's GPU culling tests small / distant objects against coarse
                 // levels of its scene depth - a hierarchical-Z pyramid nothing here fills in): its depth is reversed, so
@@ -1632,6 +1633,7 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
     }
     if (b->format != mf.vf && !b->astc_bw) return;  // unsupported format: nothing sensible to copy
     slow_note_upload(total);
+    b->blank = 0;
     VkCommandBuffer cb = vk_upload_cmd();
     uint32_t layers = t->layout.layers ? t->layout.layers : 1;
     if (layers > b->layers && b->depth == 1) layers = b->layers;
@@ -1724,10 +1726,14 @@ void backend_prefetch_texture(NvnTexture *t) {
 }
 
 // A GPU write (render target, copy destination): the contents are at the current render scale from here on.
-void renderer_mark_gpu_owned(NvnTexture *t) {
+void renderer_mark_target(NvnTexture *t) {  // (a pass says itself which layers of a depth image it draws: exec.c depth_layers_drawn)
     TexBackend *b = tex_backend(t);
     b->gpu_owned = true;
     if (b->scalable) { bool whole = g_present_full && b->shown; b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
+}
+void renderer_mark_gpu_owned(NvnTexture *t) {
+    renderer_mark_target(t);
+    ((TexBackend *)t->backend)->blank = 0;
 }
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }

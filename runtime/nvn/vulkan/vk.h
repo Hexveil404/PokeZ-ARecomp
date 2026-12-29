@@ -226,6 +226,8 @@ typedef struct TexBackend {
     uint32_t width, height, depth, layers, levels, samples;
     VkImageAspectFlags aspect;
     bool gpu_owned, uploaded, dynamic;
+    uint8_t blank;    // (a depth image: exec.c "one clear for all layers") its layers that hold nothing but blank_val, a bit each
+    float blank_val;
     bool prefetched;  // (uploaded at its registration, not drawn yet: textures.c backend_prefetch_texture)
     uint64_t data_hash, sample_hash, checked_frame, full_frame;
     uint64_t name_hash;  // (textures.c: the name pack textures go by - hash_full; data_hash may be the fast hash)

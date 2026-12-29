@@ -116,7 +116,7 @@ typedef struct {
     uint64_t guest;  // the guest NVNcommandBuffer*
     uint64_t owner;  // in a host overflow chunk (cmdbuf.c): the guest chunk whose list jumped there, else 0
     uint64_t copy_row_stride, copy_image_stride;  // (SetCopyRowStride / SetCopyImageStride: this buffer's own)
-    uint64_t *mark;  // while recording: where the list's next fence or call record goes (LIST_MARKS)
+    uint64_t *mark;  // while recording: where the list's next mark goes (LIST_MARKS)
 } NvnCmdBuf;
 
 // One recorded command: header, the call's integer and float arguments, then copied data.
@@ -126,10 +126,11 @@ typedef struct {
     float f[4];         // s0..s3 of the call
     uint8_t extra[];
 } CmdRec;
-// A list's fence and call records form a chain: its first record (the barrier BeginRecording writes) holds the address
-// of the first in x[5] and LIST_MARKS(its own address) in x[6], each of them the next one's in x[6] (none of these
-// calls has that many arguments). A submission looks for exactly those (rqueue.c prescan), and used to read every
-// record of every list for them.
+// A list's fence, call and render target records form a chain: its first record (the barrier BeginRecording writes) holds
+// the address of the first in x[5] and LIST_MARKS(its own address) in x[6], each of them the next one's in x[6] (none of
+// these calls has that many arguments). A submission looks for the fences and calls (rqueue.c prescan), and used to read
+// every record of every list for them. The word before that address (x[4] of the first record, x[5] of the others): not 0
+// if a command that isn't cmd_in_pass comes before the next of them.
 #define LIST_MARKS(handle) ((handle) ^ 0x6d61726b73ull << 16)
 
 enum {
@@ -153,6 +154,25 @@ enum {
     CMD_SET_DEPTH_CLAMP, CMD_SET_RENDER_ENABLE_CONDITIONAL,
     CMD_COUNT
 };
+
+// State, draws and clears of the bound targets: these touch no other image (vulkan/exec.c cleared_ahead). And what the chain
+// above goes by
+static inline bool cmd_in_pass(uint32_t op) {
+    switch (op) {
+    case CMD_END: case CMD_JUMP: case CMD_CALL: case CMD_SET_RENDER_TARGETS:
+    case CMD_BIND_PROGRAM: case CMD_BIND_BLEND: case CMD_BIND_CHANNEL_MASK: case CMD_BIND_COLOR: case CMD_BIND_DEPTH_STENCIL:
+    case CMD_BIND_MULTISAMPLE: case CMD_BIND_POLYGON: case CMD_BIND_VERTEX_ATTRIB: case CMD_BIND_VERTEX_STREAM:
+    case CMD_BIND_VERTEX_BUFFERS: case CMD_BIND_UNIFORM_BUFFERS: case CMD_BIND_STORAGE_BUFFERS: case CMD_BIND_TEXTURES:
+    case CMD_BIND_IMAGES: case CMD_SET_TEXTURE_POOL: case CMD_SET_SAMPLER_POOL: case CMD_SET_VIEWPORTS: case CMD_SET_SCISSORS:
+    case CMD_SET_DEPTH_RANGES: case CMD_SET_BLEND_COLOR: case CMD_SET_STENCIL: case CMD_SET_PRIMITIVE_RESTART:
+    case CMD_SET_ALPHA_REF: case CMD_SET_DEPTH_BOUNDS: case CMD_SET_POLYGON_OFFSET: case CMD_SET_LINE_WIDTH:
+    case CMD_SET_POINT_SIZE: case CMD_SET_SAMPLE_MASK: case CMD_SET_DEPTH_CLAMP: case CMD_BARRIER:
+    case CMD_CLEAR_COLOR: case CMD_CLEAR_DEPTH_STENCIL:
+    case CMD_DRAW_ARRAYS: case CMD_DRAW_ELEMENTS: case CMD_DRAW_ARRAYS_INDIRECT: case CMD_DRAW_ELEMENTS_INDIRECT:
+    case CMD_MULTI_DRAW_ARRAYS_INDIRECT_COUNT: case CMD_MULTI_DRAW_ELEMENTS_INDIRECT_COUNT: return true;
+    default: return false;
+    }
+}
 
 
 

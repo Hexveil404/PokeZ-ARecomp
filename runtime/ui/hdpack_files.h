@@ -117,9 +117,9 @@ static HdpfRemoved hdpf_remove(const std::string &dir, const std::function<bool(
     return {true, false, left};
 }
 
-// Is a texture there as only --quality good makes it? Asked of the files (.models: "<hash> <model>", with "/good" after it
-// for those; a texture's last line counts), as .made only knows the last run: that may have been one of the menus alone
-static bool hdpf_lower(const std::string &dir) {
+// What was made (.models: "<hash> <model>", with "/good" after it for what only --quality good makes so; a texture's last
+// line counts): hash -> as good?
+static std::map<std::string, bool> hdpf_models(const std::string &dir) {
     std::map<std::string, bool> good;
     if (FILE *f = fopen((dir + "/.models").c_str(), "rb")) {
         char line[256], h[17], how[200];
@@ -130,6 +130,12 @@ static bool hdpf_lower(const std::string &dir) {
             }
         fclose(f);
     }
+    return good;
+}
+
+// Is a texture there as only --quality good makes it? Asked of the files, as .made only knows the last run: that may have
+// been one of the menus alone
+static bool hdpf_lower(const std::string &dir, const std::map<std::string, bool> &good) {
     for (auto &e : good)  // (not one that is gone, or that a player has replaced: it is never made again)
         if (e.second && hdpf_made_by(dir + "/" + e.first + ".dds") == HDPF_OURS) return true;
     return false;
@@ -141,10 +147,41 @@ struct HdpfPack {
     bool lower = false;  // hdpf_lower
     bool ready = false;  // a run finished (.made). It made so many textures, of what (0 menus, 1 everything), in which languages
     bool great = false;  // that run was one as "great"
+    int wrong = 0;       // it isn't ready, but only for so many textures (hdpf_wrong)
     long long made = 0, failed = 0, other = 0;  // (other: made with another model than that run wanted)
     int what = 0;
     std::string langs;
 };
+// Four textures that are the same picture in both channels (hd_pack.py SAME). In the packs made up to v0.1.34 the first one
+// is filled where it should be black: every move in the battle panel was blue, and the rings on the map had a haze (#498).
+// -> how many of them a finished pack has wrong, or lost (players were told to delete the first): "Repair the HD pack" makes
+// these again, as every run does. Only these are asked for: other textures can be missing for good, those of another
+// language for one, and it would ask for ever
+static int hdpf_wrong(const std::string &dir, const std::map<std::string, bool> &models) {
+    int wrong = 0;
+    for (const char *h : {"4d6b3546ad6582bd", "2e75f97eab3e2518", "0b8f9b8da3d63f0c", "84d75585c61ef6f0"}) {
+        const std::string p = dir + "/" + h + ".dds";
+        const long long t = hdpf_time(p);
+        if (t < 0) { wrong += models.empty() || models.count(h); continue; }  // (.models: a version before it has none)
+        const int by = hdpf_made_by(p);
+        if (by == HDPF_OTHER) continue;  // (a player's own)
+        if (by == HDPF_OLDER) {
+            const auto older = hdpf_older(dir);
+            const auto o = older.find(h);
+            if (o == older.end() || llabs(o->second - t) > 2) continue;
+        }
+        unsigned char b[148];
+        FILE *f = fopen(p.c_str(), "rb");
+        if (!f) continue;
+        bool same = fread(b, 1, sizeof b, f) != sizeof b || b[128] != 83;  // (its DXGI format: BC5, or it isn't one of these)
+        if (!same)
+            for (same = true; same && fread(b, 1, 16, f) == 16;) same = !memcmp(b, b + 8, 8);
+        fclose(f);
+        wrong += !same;
+    }
+    return wrong;
+}
+
 static HdpfPack hdpf_look(const std::string &dir, const char *revision, bool parts) {  // (parts: one of --sample counts too)
     HdpfPack p;
     if (FILE *f = fopen((dir + "/.recipe").c_str(), "rb")) {  // (["hd2", {...}], or with a third: "good")
@@ -153,7 +190,8 @@ static HdpfPack hdpf_look(const std::string &dir, const char *revision, bool par
         p.ours = true, p.good = strstr(r, "}, \"good\"]") != NULL;
         fclose(f);
     }
-    if (p.ours) p.lower = hdpf_lower(dir);
+    const auto models = hdpf_models(dir);
+    if (p.ours) p.lower = hdpf_lower(dir, models);
     if (FILE *f = fopen((dir + "/.made").c_str(), "rb")) {
         char rev[16] = "", what[16] = "", langs[64] = "", quality[16] = "great";  // (versions before "good" don't say)
         long long size, made = 0, failed = 0, other = 0;
@@ -163,6 +201,7 @@ static HdpfPack hdpf_look(const std::string &dir, const char *revision, bool par
             p.ready = true, p.made = made, p.failed = failed, p.other = other, p.what = !strcmp(what, "all"), p.langs = langs, p.great = !strcmp(quality, "great");
         fclose(f);
     }
+    if (p.ready && p.ours) p.wrong = hdpf_wrong(dir, models), p.ready = !p.wrong;
     return p;
 }
 
@@ -177,19 +216,20 @@ static double hdpf_left(const HdpfPack &p, double whole, double have, const char
         if (l != lang) left += more(l);
     }
     // (.made names the last run's languages only: with more there, what is missing is still all of this one's)
-    return std::max(left, p.ready && !strstr(p.langs.c_str(), lang) ? more(lang) : 0.1);
+    return std::max(left, (p.ready || p.wrong) && !strstr(p.langs.c_str(), lang) ? more(lang) : 0.1);
 }
 
 struct HdpfPlan {
     bool have;  // all that is asked for is there
     bool part;  // begun and not finished
     bool redo;  // hd_pack.py --redo: some of what is there is made again, better
+    bool mend;  // part, and all that is left to make is HdpfPack.wrong: a run for what the pack was made for, not for the choice
 };
 static HdpfPlan hdpf_plan(const HdpfPack &p, bool all, bool good, const char *lang) {
     // (a pack of everything holds the menus as well; another game language has other lettering)
-    const bool have = p.ready && p.what >= all && strstr(p.langs.c_str(), lang);
+    const bool whole = (p.ready || p.wrong) && p.what >= all && strstr(p.langs.c_str(), lang);
     // A run for just this, as "great", counted what it left in lower quality. (The files alone would ask for ever: those of
     // another game language stay as they are.) After any other run the files say it
-    const bool redo = have && p.great ? p.other > 0 : p.lower;
-    return {have, !p.ready && p.ours, all && !good && redo};
+    const bool redo = all && !good && (whole && p.great ? p.other > 0 : p.lower), mend = whole && p.wrong;
+    return {whole && !mend, mend || (!p.ready && !p.wrong && p.ours), redo && !mend, mend};  // (redo: asked for after it)
 }

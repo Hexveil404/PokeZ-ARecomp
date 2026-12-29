@@ -559,6 +559,36 @@ int main(int argc, char **argv) {
             assert(states > 10);
             if (cap) assert(fabs(turned / ((world_ns - before) / 1e9) / (.05235988 * (cap < 60 ? cap : 60)) - 1) < .02);
         }
+    } else if (which == 25) {  // the scripts' steps (scripts.c): each update up to 60 fps, 60 a second above it, none lost
+        static const int caps[] = {30, 45, 60, 72, 75, 90, 120, 144, 165, 240, 1000};
+        for (size_t k = 0; k < sizeof caps / sizeof caps[0]; k++) {
+            for (int loads = 0; loads < 2; loads++) {
+                rate_start(caps[k]), srand(5);
+                uint64_t from, at, last;
+                rt_za_script_step(&from), last = from;
+                int steps = 0, n = caps[k] * 20;
+                double longest = 0;
+                for (int i = 0; i < n; i++) {
+                    rate_frame(loads && rand() % 40 == 0 ? 4 + 21. * rand() / RAND_MAX : .2);
+                    if (!rt_za_script_step(&at)) continue;
+                    steps++, longest = fmax(longest, (double)(at - last) / 1e6), last = at;
+                }
+                double secs = (double)(at - from) / 1e9, rate = steps / secs;
+                printf("%d fps%s: %.2f steps a second, %.1f ms between two at most\n", caps[k], loads ? ", the load jumps" : "", rate, longest);
+                if (caps[k] <= 60) assert(steps == n);
+                else if (!loads) assert(fabs(rate - 60) < .1 && longest < 1000. / 60 + 1000. / caps[k] + .1);
+                else assert(rate > 55 && rate < 60.1);
+            }
+        }
+        rate_start(165);
+        int steps = 0;
+        uint64_t at;
+        for (int i = 0; i < 165; i++) rt_za_action_clock(0), steps += rt_za_script_step(&at);  // (paused: the scripts go on)
+        assert(steps >= 59 && steps <= 61);
+        pace_mode = 2, g_settings.fps_target = 0, steps = 0;  // (a replay of 165 fps where 60 is chosen: as it was recorded)
+        for (int i = 0; i < 165; i++) g_rate_dur = 6060606, rt_za_action_clock(6060606), steps += rt_za_script_step(&at);
+        pace_mode = 0;
+        assert(steps >= 59 && steps <= 61);
     }
     printf("ok\n");
     return 0;

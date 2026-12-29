@@ -3,7 +3,8 @@
 // the opening is drawn at 0.65 and stretched, blocky at full resolution too, and an upscaler took the picture for one in a part
 // of its image and showed only its corner. One function (0xcf2120) takes what a cutscene asks for; asked for less, it gets what
 // the game passes for all of it. Normal play isn't touched: only cutscenes have the command.
-// F1 > Game's dynamic resolution on, or LARECOMP_CUTSCENE_SCALE=0: as the game asks.
+// LARECOMP_CUTSCENE_SCALE=0: as the game asks. (The game's own dynamic resolution left F1 with #514: Dynamic resolution
+// takes its place, so a cutscene's smaller size is always taken back.)
 #include "../hle.h"
 #include "../settings.h"
 #include <string.h>
@@ -16,7 +17,7 @@ static void set(Cpu *c) {  // x0: the scene's resolution, s0 and s1: the shares,
     static const float one = 1;
     float w, h;
     memcpy(&w, &c->v[0], sizeof w), memcpy(&h, &c->v[1], sizeof h);
-    if (!g_settings.game_drs && (w < 1 || h < 1)) {
+    if (w < 1 || h < 1) {
         c->v[0] = c->v[1] = 0, c->x[1] = 1;  // (as for Type 0)
         memcpy(&c->v[0], &one, sizeof one), memcpy(&c->v[1], &one, sizeof one);
     }

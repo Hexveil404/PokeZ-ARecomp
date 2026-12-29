@@ -7300,6 +7300,7 @@ static int xw_prepare(void) {
         if (!a || !n || GM_IN(a, n) || (ok >> b & 1) || !kernel_mapped(a, n)) continue;
         if (nlog++ < 8) LOG("[vk] transform feedback buffer %llx+%llx outside the import: cleared, not written\n", (unsigned long long)a, (unsigned long long)n);
         memset((void *)(uintptr_t)a, 0, n);
+        ia_cpu_wrote(a, n);
     }
     if (in || !xw_more) return -1;
     int i = __builtin_ctz(xw_more);

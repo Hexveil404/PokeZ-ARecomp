@@ -60,7 +60,7 @@ para *The Legend of Zelda: Link's Awakening*.
 - Resolução de saída: a da sua tela ou um tamanho menor que ela informa, e Escala de renderização de 50% a 200% dela
   (com upscaling: o que o upscaling entrega)
 - A Resolução dinâmica diminui o tamanho só até onde a sua placa de vídeo precisa para segurar o limite de FPS, até um
-  mínimo que você escolhe. Funciona sozinha e com DLSS e FSR, também com a geração de quadros
+  mínimo que você escolhe. Funciona sozinha e com DLSS, FSR e XeSS, também com a geração de quadros
 - V-Sync (Desligado / Ligado / Rápido, os que a sua placa de vídeo oferece); experimente Ligado se o fps parecer irregular
 - Upscaling com AMD FSR 2 ou 3.1 (qualquer placa) ou NVIDIA DLSS (placas RTX), de AA nativo a Ultra desempenho. O DLSS
   precisa do `nvngx_dlss.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
@@ -70,6 +70,10 @@ para *The Legend of Zelda: Link's Awakening*.
   (placas de qualquer marca, Vulkan). Em placas NVIDIA RTX 40 ou mais novas, o DLSS pode gerá-los: coloque o
   `nvngx_dlssg.dll` da NVIDIA (não incluído) ao lado do `lasrecomp.exe` (Linux: veja
   [docs/linux.md](docs/linux.md#nvidia-dlaa-and-dlss-optional-linux))
+- Upscaling com Intel XeSS no Windows, para muitas placas mais novas de qualquer marca (Vulkan): coloque o `libxess.dll` da
+  Intel (não incluído; é o `bin/libxess.dll` do [XeSS SDK](https://github.com/intel/xess/releases)) ao lado do
+  `lasrecomp.exe`. Ele precisa do [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
+  (x64) da Microsoft, versão 14.40 ou mais nova
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas AMD cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
@@ -529,4 +533,6 @@ por `tools/dx12/build_dozen.sh` com as correções de `tools/dx12/dozen-za.patch
 arquivo). Os shaders da geração de quadros (`runtime/nvn/vulkan/framegen_glsl.h`) também são do mkw-recomp, a partir dos
 do [SkyboundTotk](https://github.com/NotRexed/SkyboundTotk) (MIT, © 2026 Adrià, © 2026 NotRexed; o aviso está no
 arquivo). O DLSS Frame Generation (`runtime/nvn/vulkan/dlaa.c`) segue o `vk_temporal.c` do mkw-recomp; o
-`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído.
+`nvngx_dlssg.dll` é da NVIDIA (licença do NVIDIA RTX SDK) e não está incluído. O upscaling com XeSS
+(`runtime/nvn/vulkan/xess.c`) usa o `libxess.dll` da Intel (Intel Simplified Software License), que não está incluído, assim
+como nenhum header da Intel; Intel e XeSS são marcas registradas da Intel Corporation.

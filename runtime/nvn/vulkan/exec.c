@@ -24,7 +24,9 @@
 #include "rscale_limit.h"
 #include "vk_fsr2.h"
 #include "vk_dlaa.h"
+#include "vk_xess.h"
 #include "upscale_rules.h"
+#include "xess_rules.h"
 #include "../output_scale.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
@@ -4238,7 +4240,7 @@ static int fsr2_uneven;      // (so many frames in a row)
 // Counts the changes of what the upscalers' work depends on: after errors one is off until the next (dlaa.c, fsr2.cpp,
 // fsr3.cpp, fsr4.cpp, fsr2_up_broken). A count, so that going to another choice and back is one too
 unsigned vk_taa_settings_key(void) {
-    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.res_mode, g_settings.up_dynamic, g_settings.render_pct,
+    const int v[] = {g_settings.upscaler, g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.dlss_model, g_settings.xess_render, g_settings.res_mode, g_settings.up_dynamic, g_settings.render_pct,
                      g_settings.res_w, g_settings.res_h};
     unsigned k = 2166136261u;
     for (size_t i = 0; i < sizeof v / sizeof v[0]; i++) k = (k ^ (unsigned)v[i]) * 16777619u;
@@ -4261,34 +4263,64 @@ bool vk_upscale_fail_test(void) {
 // RTX GPU: the game's; FSR 3.1 while its DLL loads and its context works, else FSR 2.
 // Upscaler NVIDIA DLSS, when NGX came up: DLSS resolves the scene (dlaa.c) whatever the temporal anti-aliasing says.
 static bool dlss_upscaling(void) { return g_settings.upscaler == UPSCALE_DLSS && vk_dlaa_available(); }
+// Intel XeSS is what should run (LARECOMP_XESS=1: whatever the settings say; LARECOMP_FSR2 goes before both)
+static bool xess_chosen(void) { return !ENV("LARECOMP_FSR2") && (vk_xess_forced() || (g_settings.taa == TAA_XESS && !dlss_upscaling())); }
+// ... and still gets ready, its shaders compiled in the background: the scene is drawn whole and smoothed by the game's own
+// meanwhile, with no other upscaler started in between
+static bool xess_waiting(void) {
+    const int s = vk_xess_state();
+    return (s == XESS_OFF || s == XESS_BUILDING) && xess_chosen();
+}
+// (XeSS that can't run: FSR in its place, as for FSR 4)
+static int xess_kind(void) {
+    return vk_xess_state() == XESS_READY ? TAA_XESS : xess_waiting() ? TAA_GAME : vk_fsr3_available() ? TAA_FSR3 : TAA_FSR2;
+}
 static int taa_kind(void) {
     static int env = -2;
     if (env == -2) env = ENV("LARECOMP_FSR2") ? atoi(ENV("LARECOMP_FSR2")) != 0 : -1;
     if (env >= 0) return env ? TAA_FSR2 : TAA_GAME;
+    if (vk_xess_forced()) return xess_kind();
     if (dlss_upscaling()) return TAA_DLAA;
     switch (g_settings.taa) {
     case TAA_FSR2: return TAA_FSR2;
     case TAA_FSR3: return vk_fsr3_available() ? TAA_FSR3 : TAA_FSR2;
     case TAA_FSR4: return vk_fsr4_available() ? TAA_FSR4 : vk_fsr3_available() ? TAA_FSR3 : TAA_FSR2;
     case TAA_DLAA: return vk_dlaa_available() ? TAA_DLAA : TAA_GAME;
+    case TAA_XESS: return xess_kind();
     default: return TAA_GAME;
     }
 }
+bool vk_taa_xess(void) { return taa_kind() == TAA_XESS; }
+// The two that rebuild the picture with a trained network: they take the characters' own motion as well as the camera's
+static bool taa_ai(int kind) { return kind == TAA_DLAA || kind == TAA_XESS; }
 // F1 > Dynamic resolution with upscaling: the share follows the load (nvn/output_scale.c output_scale_up_share). Not with DLAA, which
 // is DLSS at the full size
 bool vk_taa_dynamic(void) {
     // (DLSS takes no size under its range while it changes, Ultra Performance is under it: drawn at that fixed size)
     if (dlss_upscaling() && g_settings.dlss_render / 100.0 < vk_dlaa_least_share() - 0.005) return false;
     return g_settings.up_dynamic && !ENV("LARECOMP_TAA_RENDER") &&
-           (dlss_upscaling() || (taa_kind() != TAA_DLAA && settings_temporal_upscaling()));
+           (dlss_upscaling() || (taa_kind() != TAA_DLAA && (vk_xess_forced() || settings_temporal_upscaling())));
 }
 // The Upscaling mode's share: Dynamic's top end (nvn/output_scale.c)
 double vk_taa_top_share(void) {
     if (dlss_upscaling()) return fmin(100, fmax(33, g_settings.dlss_render)) / 100.0;
+    if (xess_chosen()) {
+        double ow, oh;
+        output_scale_size(&ow, &oh);
+        return xess_share(g_settings.xess_render, (uint32_t)lround(ow), (uint32_t)lround(oh), 0);
+    }
     return fmin(100, fmax(50, g_settings.taa_render)) / 100.0;
 }
 // The least share of the output's width and height that the running upscaler takes
 double vk_taa_least_share(void) { return dlss_upscaling() ? vk_dlaa_least_share() : 1.0 / 3; }
+static int xess_pct(void) {  // its quality mode (xess_rules.h)
+    double ow, oh;
+    output_scale_size(&ow, &oh);
+    // (Dynamic: the mode whose range goes down to the lowest share. Another one for each size would stop the GPU each time)
+    const int p = vk_taa_dynamic() ? xess_dynamic_pct(g_settings.xess_render, vk_taa_top_share(), output_scale_lowest(oh, true, g_settings.dyn_lowest))
+                : ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : g_settings.xess_render;
+    return p < 33 ? 33 : p > 100 ? 100 : p;
+}
 // The scene's share of the resolution (device.c, each frame, for the next one's render scale): F1 > FSR 2 render
 // resolution (LARECOMP_TAA_RENDER=<percent> overrides it, 50-100). Below 1 the scene is drawn into the top-left part of
 // its images, as with Dynamic resolution, and FSR 2 upscales it to the whole of the shown image, the HUD drawn over it
@@ -4307,7 +4339,8 @@ static float taa_share_wanted(void) {
     pct = pct < 50 ? 50 : pct > 100 ? 100 : pct;
     if (env <= 0 && dlss_upscaling()) pct = g_settings.dlss_render < 33 ? 33 : g_settings.dlss_render > 99 ? 99 : g_settings.dlss_render;
     int kind = taa_kind();
-    const bool dynamic = vk_taa_dynamic();
+    const bool xess = xess_chosen(), dynamic = vk_taa_dynamic();
+    if (xess) pct = xess_pct() < 50 && kind != TAA_XESS && !xess_waiting() ? 50 : xess_pct();  // (FSR in its place: down to half)
     static bool logged;
     if (!logged) {  // (one line: which of the temporal paths the setting chose)
         logged = true;
@@ -4315,6 +4348,14 @@ static float taa_share_wanted(void) {
     }
     // (DLAA chosen in Temporal anti-aliasing: the scene's own size - a temporal_aa_render left from FSR doesn't turn it
     // into DLSS upscaling; TAA_DLAA below 100% only with Upscaler NVIDIA DLSS, dlaa.c)
+    if (xess && (kind == TAA_XESS || xess_waiting()) && !fsr2_up_broken) {
+        // (the output's size, as output_scale.c rounds it into the images'; handheld mode's part of them is rounded once more)
+        double ow, oh;
+        output_scale_size(&ow, &oh);
+        const float least = xess_share(pct, (uint32_t)lround(ow), (uint32_t)lround(oh), mv_fx < 1 || mv_fy < 1);
+        if (!dynamic) return least;
+        return fminf(fmaxf((float)output_scale_up_share(), fmaxf(least, (float)vk_xess_least_share())), 1 - 2 / fmaxf((float)oh, 100));
+    }
     if (dynamic) pct = 99;  // (never the whole: output_scale_up_share)
     if (pct == 100 || kind == TAA_GAME || (kind == TAA_DLAA && !dlss_upscaling()) || fsr2_up_broken ||
         (kind == TAA_FSR2 && vk_fsr2_stopped()))
@@ -4340,6 +4381,7 @@ static void upscalers_idle(void) {
     static int last = -1;
     static uint64_t since;
     static bool done;
+    vk_xess_frame(xess_chosen());
     int kind = taa_kind();
     uint64_t f = vk_frame_counter();
     if (kind != last) last = kind, since = f, done = false;
@@ -4349,13 +4391,14 @@ static void upscalers_idle(void) {
     if (kind != TAA_FSR2) vk_fsr2_destroy(g_vk.dev);
     if (kind != TAA_FSR3) vk_fsr3_destroy(g_vk.dev);
     if (kind != TAA_FSR4) vk_fsr4_destroy(g_vk.dev);
+    if (kind != TAA_XESS) vk_xess_destroy(g_vk.dev);  // (not while its shaders are being built)
 }
 static uint64_t tiny_frame = ~0ull;  // (the last frame with only the menu's scene, mv_note_draw: the share stays for the scene after it)
 float vk_taa_render_share(void) {
     upscalers_idle();
     const float k = taa_share_wanted();
     const uint64_t at = fsr2_ok_frame == ~0ull ? ~0ull : tiny_frame != ~0ull && tiny_frame > fsr2_ok_frame ? tiny_frame : fsr2_ok_frame;
-    return at == ~0ull || at + 30 < vk_frame_counter() || mv_stretched ? 1 : k;
+    return xess_waiting() || at == ~0ull || at + 30 < vk_frame_counter() || mv_stretched ? 1 : k;
 }
 static void fsr2_frame_jitter(void) {
     uint64_t f = vk_frame_counter();
@@ -4377,8 +4420,11 @@ static void fsr2_frame_jitter(void) {
     // sign. Z-A fades objects near the camera with a dither pattern that rounds the pixel position at its centre, so
     // a jitter changing sign moved the pattern of one layer against another's: through a fading umbrella, how much of
     // the background showed changed with the frame - a flicker DLAA and FSR 2 kept. LARECOMP_TAA_JITTER_BIAS=0: as before.
-    static float bias = -9;
-    if (bias < -8) bias = ENV("LARECOMP_TAA_JITTER_BIAS") ? (float)atof(ENV("LARECOMP_TAA_JITTER_BIAS")) : 0.5f;
+    // (Intel XeSS takes none past half a pixel: xess_rules.h xess_jitter hands it over as one it takes, which needs a column
+    // and a row past the picture. Drawn at the full size there is none: without it then)
+    const char *e = ENV("LARECOMP_TAA_JITTER_BIAS");
+    const bool room = fsr2_scene_w < mv_part(db->width, mv_fx) && fsr2_scene_h < mv_part(db->height, mv_fy);
+    const float bias = e ? (float)atof(e) : taa_kind() == TAA_XESS && !room ? 0 : 0.5f;
     fsr2_jx += bias, fsr2_jy += bias;
 }
 // The 3D scene's passes take the jitter: those drawing with the scene's depth (a scalable, non-square depth target
@@ -13119,8 +13165,9 @@ static VkImageView post_view(TexBackend *d) {
 // do of their own, for it (fg_plants)
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
     static TexBackend img[9];
+    static VkImageUsageFlags made[9];
     TexBackend *d = &img[i];
-    if (d->image && (d->width != w || d->height != h)) {
+    if (d->image && (d->width != w || d->height != h || (usage & ~made[i]))) {
         vk_views_forget(d);
         vk_defer_image(d->image, d->mem);
         d->image = VK_NULL_HANDLE;
@@ -13132,6 +13179,7 @@ static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImage
                                 .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage | VK_IMAGE_USAGE_SAMPLED_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { d->image = VK_NULL_HANDLE; return NULL; }
+        made[i] = usage;
         d->format = f; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
         d->samples = 1; d->aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(vk_cmd(), d->image, d->aspect);
@@ -13288,11 +13336,13 @@ static bool fsr2_copy(Prog *pr) {
         return false;
     }
     vk_end_pass();
+    // (XeSS: a column and a row more, read when the jitter is past half a pixel - xess_rules.h xess_jitter)
+    const uint32_t more = !only && taa_kind() == TAA_XESS && w < sb->width && h < sb->height, mw = w + more, mh = h + more;
     // (Dynamic: images for the largest share, the scene in their top-left part. Made again at each step they would stall)
     const bool dynamic = !only && vk_taa_dynamic();
-    const uint32_t iw = dynamic ? ow : w, ih = dynamic ? oh : h;
-    TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
-    TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    const uint32_t iw = dynamic ? ow : w, ih = dynamic ? oh : h, imw = dynamic ? ow : mw, imh = dynamic ? oh : mh;
+    TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | (more ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));
+    TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
     if (!mvb || !rb || (!ob && !only)) return false;
     static const VkComponentMapping id = {0};
@@ -13367,11 +13417,14 @@ static bool fsr2_copy(Prog *pr) {
     if (jittered && (fsr2_jx > 0.5f || fsr2_jy > 0.5f) && w > 1 && h > 1) {
         TexBackend *im[2] = {sb, zb};
         for (int i = 0; i < 2; i++) {
-            VkImageCopy e[2];
+            VkImageCopy e[4];
             uint32_t n = 0;
             VkImageSubresourceLayers l = {im[i]->aspect, 0, 0, 1};
             if (fsr2_jx > 0.5f) e[n++] = (VkImageCopy){l, {1, 0, 0}, l, {0, 0, 0}, {1, h, 1}};
             if (fsr2_jy > 0.5f) e[n++] = (VkImageCopy){l, {0, 1, 0}, l, {0, 0, 0}, {w, 1, 1}};
+            // (and the ones past the last, which XeSS reads then: the last again)
+            if (more && fsr2_jx > 0.5f) e[n++] = (VkImageCopy){l, {(int)w - 1, 0, 0}, l, {(int)w, 0, 0}, {1, h, 1}};
+            if (more && fsr2_jy > 0.5f) e[n++] = (VkImageCopy){l, {0, (int)h - 1, 0}, l, {0, (int)h, 0}, {mw, 1, 1}};
             for (uint32_t k = 0; k < n; k++) {
                 if (g_vk.dozen && (l.aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT)) depth_move_dx12(cb, im[i], &e[k]);
                 else rec_CmdCopyImage(cb, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, im[i]->image, VK_IMAGE_LAYOUT_GENERAL, 1, &e[k]);
@@ -13396,13 +13449,13 @@ static bool fsr2_copy(Prog *pr) {
          .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE},
         {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(rb), .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
          .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE}};
-    VkRenderingInfo rinfo = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+    VkRenderingInfo rinfo = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {mw, mh}}, .layerCount = 1,
                              .colorAttachmentCount = 2, .pColorAttachments = ca};
     rec_CmdBeginRendering(cb, &rinfo);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, NULL);
-    VkViewport vp = {0, 0, (float)w, (float)h, 0, 1};
-    VkRect2D sc = {{0, 0}, {w, h}};
+    VkViewport vp = {0, 0, (float)mw, (float)mh, 0, 1};
+    VkRect2D sc = {{0, 0}, {mw, mh}};
     rec_CmdSetViewport(cb, 0, 1, &vp);
     rec_CmdSetScissor(cb, 0, 1, &sc);
     fullscreen_vertex_bind(cb);
@@ -13411,10 +13464,11 @@ static bool fsr2_copy(Prog *pr) {
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, true);
     cb = vk_cmd();  // (the check may have submitted the command buffer)
-    // DLSS Frame Generation wants the characters' motion with every anti-aliasing; FSR goes on without it (objmv_on)
+    // DLSS Frame Generation wants the characters' motion with every anti-aliasing; FSR goes on without it (objmv_on). XeSS
+    // takes it too, but its image has a column and a row more: frame generation gets one of its own there as well
     TexBackend *full = mvb;
-    if (fg && taa_kind() != TAA_DLAA && !only) {
-        full = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    if (fg && (more || !taa_ai(taa_kind())) && !only) {
+        full = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .extent = {w, h, 1}};
         if (full) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, full->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
@@ -13423,8 +13477,14 @@ static bool fsr2_copy(Prog *pr) {
     if (own) fg_plants_pipe(NULL, NULL);  // (built with the engine's first ones, not at the first plant)
     TexBackend *to = full;  // DLSS Frame Generation's: with the plants', which the upscaler and the built-in engine go on without
     const bool plants = full && objmv_replay(full, zv, w, h, own, u);  // (DLAA: the characters' own motion over the camera's)
+    if (more && full && full != mvb) {  // (XeSS: the characters' motion back into its own)
+        VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                         .extent = {w, h, 1}};
+        vk_full_barrier(cb);
+        rec_CmdCopyImage(cb, full->image, VK_IMAGE_LAYOUT_GENERAL, mvb->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
+    }
     if (plants && full == mvb && !only) {
-        to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+        to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .extent = {w, h, 1}};
         if (to) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
@@ -13461,16 +13521,17 @@ static bool fsr2_copy(Prog *pr) {
                       .color_view = cv, .depth_view = zv, .mv_view = post_view(mvb), .reactive_view = post_view(rb), .out_view = post_view(ob),
                       .color_format = sb->format, .depth_format = zb->format, .out_format = VK_FORMAT_R8G8B8A8_UNORM,
                       .w = w, .h = h, .ow = ow, .oh = oh, .cw = sb->width, .ch = sb->height, .jx = fsr2_jx, .jy = fsr2_jy, .dt_ms = fminf(fmaxf(dt, 1), 100),
-                      .near_z = pa < 1 && pb > 0 ? pb / (1 - pa) : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset,
+                      .near_z = pa < 1 && pb > 0 ? pb / (1 - pa) : 0.1f, .fov_y = p11 > 0 ? 2 * atanf(1 / p11) : 1.0f, .sharpness = 0, .reset = reset, .mw = mw, .mh = mh,
                       .iw = mvb->width, .ih = mvb->height, .dynamic = dynamic};
     // DLAA, FSR 3.1 when chosen and its DLL loads, else FSR 2; a switch between them starts the history again (each has its own)
     int kind = taa_kind();
     static int last_kind;
     if (kind != last_kind) fr.reset = true, last_kind = kind;
-    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : "FSR", w, h, ow, oh);
+    if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : kind == TAA_XESS ? "XeSS" : "FSR", w, h, ow, oh);
     const int gp_before = gp_n;  // (FSR 3.1's passes add rows of their own, in sec)
     VkCommandBuffer sec = fsr2_cmd();
     bool ok = kind == TAA_DLAA ? vk_dlaa_record(g_vk.dev, sec, &fr)
+              : kind == TAA_XESS ? vk_xess_record(sec, &fr, xess_pct())
               : kind == TAA_FSR4 ? vk_fsr4_record(g_vk.phys, g_vk.dev, sec, &fr)
               : kind == TAA_FSR3 ? vk_fsr3_record(g_vk.phys, g_vk.dev, sec, &fr) : vk_fsr2_record(g_vk.phys, g_vk.dev, sec, &fr);
     VK_CHECK(vkEndCommandBuffer(sec));
@@ -13507,7 +13568,7 @@ static bool fsr2_copy(Prog *pr) {
     static uint32_t last_w;  // (and each change of the render size, Dynamic's first ones)
     if (nlog++ < 3 || (w != last_w && (!dynamic || nlog2++ < 50)))
         LOG("[%s] frame %llu: %ux%u -> %ux%u, jitter %.3f %.3f%s\n", kind == TAA_DLAA ? "dlaa" :
-            kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
+            kind == TAA_XESS ? "xess" : kind == TAA_FSR4 ? "fsr4" : kind == TAA_FSR3 ? "fsr3" : "fsr2",
             (unsigned long long)f, w, h, ow, oh, fsr2_jx, fsr2_jy, fr.reset ? ", reset" : "");
     last_w = w;
     fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;
@@ -16253,12 +16314,12 @@ static struct {
 typedef struct { uint64_t key, size, frame[2]; uint32_t mask, len[2][18], cap[2][18]; uint8_t *data[2][18]; } MvCbuf;
 static MvCbuf mo_cb[2048];
 
-// With DLAA only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation, which
+// With DLAA and XeSS only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation, which
 // then gets an image of its own (fsr2_copy); LARECOMP_OBJMV=0: off
 static int objmv_on(void) {
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_OBJMV"); on = !e || atoi(e) != 0; }
-    return on && (taa_kind() == TAA_DLAA || vk_fg_wants_motion());
+    return on && (taa_ai(taa_kind()) || vk_fg_wants_motion());
 }
 
 // An entry not drawn in the last 2 frames is taken for a new mesh. Without that, the table filled up after travelling

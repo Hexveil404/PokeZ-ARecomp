@@ -21,6 +21,9 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
+      - name: No file of Intel's XeSS library in the repository (players bring their own)
+        run: |
+          if git ls-files | grep -iE '(^|/)lib(xess|xell)[^/]*\.(dll|lib)$'; then echo "remove the files above"; exit 1; fi
       - name: Packages (docs/linux.md)
         run: |
           sudo apt-get update
@@ -100,6 +103,10 @@ jobs:
         run: DEPS="$HOME/sdl3" python3 tools/test_delete_guard.py
       - name: Data folder move (cut off at every step)
         run: DEPS="$HOME/sdl3" python3 tools/test_data_move.py
+      - name: Intel XeSS sizes and jitter (without Intel's library)
+        run: |
+          clang -std=gnu11 -O1 -Iruntime tools/test_xess.c -o build/test-xess -lm
+          build/test-xess
       - name: Dynamic resolution controller (simulated GPU)
         run: python3 tools/test_dynres.py
       - name: Frame pacing (simulated frames, hitches and slow machines)
@@ -312,6 +319,10 @@ jobs:
         run: python tools/test_vulkan_validation.py
       - name: Vulkan overlay command buffer (recorder thread)
         run: python tools/test_vulkan_overlay.py
+      - name: Intel XeSS sizes, jitter and the order of its calls (without Intel's library)
+        run: |
+          clang -std=gnu11 -O1 -Iruntime tools/test_xess.c -o build/test-xess.exe -lm
+          build/test-xess.exe
       - name: Windows guest thread stack regression
         run: |
           clang -std=gnu11 -O1 tools/test_windows_thread_stack.c -lpsapi -o build/test-thread-stack.exe

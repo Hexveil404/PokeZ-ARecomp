@@ -87,6 +87,7 @@ Settings g_settings = {
     .tex_hd_cache_mb = 512,
     .taa_render = 100,
     .dlss_render = 67,
+    .xess_render = 59,
     .dlss_model = 0,  // (auto: DLSS's own pick for the quality mode, as before this setting existed)
     .shadow_res = 1,
     .shadow_sharp = 1,
@@ -173,7 +174,7 @@ const char *settings_language_name(void) {
 
 int g_default_upscaler = UPSCALE_SHARP;
 static const char *const sharpen_names[SHARPEN_N] = {"auto", "off", "low", "medium", "high"};  // (the ini)
-static const char *const taa_names[] = {"game", "fsr2", "dlaa", "fsr3", "fsr4"};  // (the ini, TAA_*)
+static const char *const taa_names[] = {"game", "fsr2", "dlaa", "fsr3", "fsr4", "xess"};  // (the ini, TAA_*)
 #define TAA_N (int)(sizeof taa_names / sizeof *taa_names)
 int g_default_res_mode = RES_MATCH;
 bool g_gpu_integrated;
@@ -288,10 +289,10 @@ int settings_aspect_rows(int out[5], int *cur) {
     }
     return n;
 }
-// FSR draws smaller than the picture (at 100%, Native AA, it doesn't)
+// FSR or XeSS draws smaller than the picture (at 100%, Native AA, it doesn't)
 bool settings_temporal_upscaling(void) {
     if (g_settings.taa == TAA_GAME || g_settings.taa == TAA_DLAA) return false;
-    return g_settings.taa_render < 100;
+    return (g_settings.taa == TAA_XESS ? g_settings.xess_render : g_settings.taa_render) < 100;
 }
 static int native_lines(void) {
     int w, h;
@@ -367,21 +368,21 @@ static struct { int res_mode, res_w, res_h, render_pct; bool up_dynamic; char wo
 // An older file (no `render` line: v0.1.34 writes none, and drops one) had two sizes: `resolution`, and output_resolution
 // in its place while upscaling rebuilt the picture. One is taken, once. With DLSS chosen that is known only with the
 // device (settings_dlss_known); till then its lines are written back as read
-static struct { bool pending, res_auto, game_drs; int res_mode, out_mode, dyn_key, shown[9]; char word[16], out_word[16]; } g_old;
+static struct { bool pending, res_auto, game_drs; int res_mode, out_mode, dyn_key, shown[10]; char word[16], out_word[16]; } g_old;
 extern bool vk_dlss_there(void) __attribute__((weak));  // (nvn/vulkan/dlaa.c)
 
 // What the player can change on the start screen
 static void old_shown(int *v) {
-    const int now[9] = {g_settings.res_mode, g_settings.render_pct, g_settings.res_w, g_settings.res_h, g_settings.upscaler,
-                         g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.up_dynamic};
+    const int now[10] = {g_settings.res_mode, g_settings.render_pct, g_settings.res_w, g_settings.res_h, g_settings.upscaler,
+                         g_settings.taa, g_settings.taa_render, g_settings.dlss_render, g_settings.xess_render, g_settings.up_dynamic};
     memcpy(v, now, sizeof now);
 }
 static bool old_untouched(void) {
-    int now[9];
+    int now[10];
     old_shown(now);
     return !memcmp(now, g_old.shown, sizeof now);
 }
-// (v0.1.34 has no FSR on macOS: a copied file's doesn't run there)
+// (v0.1.34 has neither FSR nor XeSS on macOS: a copied file's doesn't run there)
 static bool old_temporal(void) {
 #if defined(__APPLE__) || defined(LARECOMP_NO_TEMPORAL)  // (the second: tools/test_resolution.py)
     return false;
@@ -727,14 +728,15 @@ void settings_aspect_set(int aspect) {
     if (!settings_res_box(w, h, &bw, &bh)) g_settings.res_w = left_w = rw, left_h = rh;
 }
 
-static int fsr_of(int taa) {  // (TAA_* -> VUP_*)
-    return taa == TAA_FSR4 ? VUP_FSR4 : taa == TAA_FSR3 ? VUP_FSR3 : taa == TAA_FSR2 ? VUP_FSR2 : VUP_OFF;
+static int fsr_of(int taa) {  // (TAA_* -> VUP_*, XeSS too: it is chosen as they are)
+    return taa == TAA_FSR4 ? VUP_FSR4 : taa == TAA_FSR3 ? VUP_FSR3 : taa == TAA_FSR2 ? VUP_FSR2 : taa == TAA_XESS ? VUP_XESS : VUP_OFF;
 }
+static int fsr_share(const Settings *s) { return s->taa == TAA_XESS ? s->xess_render : s->taa_render; }
 static VideoChoice choice_of(const Settings *s, bool any_rate) {
     VideoChoice c = {.size = s->res_mode, .up = VUP_OFF, .share = 100};
     if (s->upscaler == UPSCALE_DLSS) c.up = VUP_DLSS, c.share = s->dlss_render;
     else if (s->taa == TAA_DLAA) c.up = VUP_DLSS;
-    else if (s->taa != TAA_GAME) c.up = fsr_of(s->taa), c.share = s->taa_render;
+    else if (s->taa != TAA_GAME) c.up = fsr_of(s->taa), c.share = fsr_share(s);
     if (s->up_dynamic && c.up != VUP_OFF && (c.up != VUP_DLSS || s->upscaler == UPSCALE_DLSS)) c.share = 0;
     if (s->up_dynamic && c.share == 100) c.size = RES_DYNAMIC;
     c.fps = s->fps_target && any_rate ? s->fps_target : s->fps60 ? 60 : 30;
@@ -746,7 +748,7 @@ VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr) {
     VideoChoice c = settings_video_now(any_rate);
     c.size = g_settings.res_mode;
     if (c.up == VUP_DLSS && dlss) c.share = g_settings.upscaler == UPSCALE_DLSS ? g_settings.dlss_render : 100;
-    else c.up = fsr_of(g_settings.taa), c.share = c.up == VUP_OFF ? 100 : g_settings.taa_render;  // (exec.c taa_kind)
+    else c.up = fsr_of(g_settings.taa), c.share = c.up == VUP_OFF ? 100 : fsr_share(&g_settings);  // (exec.c taa_kind)
     if (c.up != VUP_OFF && c.up != VUP_DLSS && c.share < 100 && !fsr) c.up = VUP_OFF, c.share = 100;
     return c;
 }
@@ -832,7 +834,7 @@ void settings_load(void) {
         if (fields != 2) continue;
         // (what the recommendation sets, settings_video_apply_recommended: with one of these lines somebody chose already)
         static const char *const video_keys[] = {"resolution", "output_resolution", "render", "resolution_dynamic", "upscaling_dynamic",
-            "upscaler", "dlss_render", "temporal_aa", "temporal_aa_render", "antialias", "aniso16", "fps60", "fps60_lock", "fps_target"};
+            "upscaler", "dlss_render", "temporal_aa", "temporal_aa_render", "xess_render", "antialias", "aniso16", "fps60", "fps60_lock", "fps_target"};
         for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
         // (a Steam Deck's sets these too: deck_values)
         static const char *const deck_keys[] = {"present_mode", "frame_generation", "full_detail_models", "shadow_resolution",
@@ -953,6 +955,7 @@ void settings_load(void) {
         }
         else if (!strcmp(key, "temporal_aa_render")) { int v = atoi(val); g_settings.taa_render = v >= 50 && v <= 100 ? v : 100; }
         else if (!strcmp(key, "dlss_render")) { int v = atoi(val); g_settings.dlss_render = v >= 33 && v <= 100 ? v : 67; }  // (100: Dynamic's top end)
+        else if (!strcmp(key, "xess_render")) { int v = atoi(val); g_settings.xess_render = v >= 33 && v <= 100 ? v : 59; }
         else if (!strcmp(key, "resolution_dynamic")) dyn_key = atoi(val) != 0;
         else if (!strcmp(key, "upscaling_dynamic")) dyn_old = atoi(val) != 0;
         else if (!strcmp(key, "dynamic_lowest")) { int v = atoi(val); g_settings.dyn_lowest = v >= 33 && v <= 100 ? v : 0; }  // ("auto": 0)
@@ -1090,6 +1093,7 @@ void settings_load(void) {
         // (upscaling_dynamic, before the one switch: up to the whole picture, whatever the quality said)
         const bool whole = dyn_key < 0 && dyn_old && (dlss || temporal);
         if (whole && dlss) g_settings.dlss_render = 100;
+        else if (whole && g_settings.taa == TAA_XESS) g_settings.xess_render = 100;
         else if (whole) g_settings.taa_render = 100;
         if (whole) old_pick(true, true);
         else if (!dlss) old_pick(old_temporal(), false);
@@ -1196,6 +1200,7 @@ void settings_save(void) {
     fprintf(f, "temporal_aa = %s\n", taa_names[g_settings.taa >= 0 && g_settings.taa < TAA_N ? g_settings.taa : TAA_GAME]);
     fprintf(f, "temporal_aa_render = %d\n", g_settings.taa_render);
     fprintf(f, "dlss_render = %d\n", g_settings.dlss_render);
+    fprintf(f, "xess_render = %d\n", g_settings.xess_render);
     fprintf(f, "resolution_dynamic = %d\n", g_old.pending ? g_old.dyn_key > 0 : g_settings.up_dynamic);
     if (g_settings.dyn_lowest) fprintf(f, "dynamic_lowest = %d\n", g_settings.dyn_lowest);
     else fprintf(f, "dynamic_lowest = auto\n");

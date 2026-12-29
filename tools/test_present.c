@@ -25,7 +25,8 @@ int main(void) {
     assert(!up_stopped(&s, 2, F, TAA_GAME, true, false));  // ... then Off
     assert(up_stopped(&s, 3, D, TAA_GAME, true, false));
     assert(!up_stopped(&s, 4, D, TAA_GAME, false, false));  // ... Render scale changed: another chance
-    assert(!up_stopped(&s, 5, F, TAA_FSR3, true, false));   // FSR in its place
+    assert(!up_stopped(&s, 5, F, TAA_XESS, true, false));   // XeSS, still building
+    assert(!up_stopped(&s, 5, F, TAA_XESS, true, false));   // ... and ready
     assert(up_stopped(&s, 6, D, TAA_GAME, true, false));
     assert(!up_stopped(&s, 7, F, TAA_GAME, false, false));
     assert(!up_stopped(&s, 8, D, TAA_GAME, false, false));  // DLSS again

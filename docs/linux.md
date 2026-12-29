@@ -52,6 +52,11 @@ features, the game falls back to FSR 3.1 (built in) and logs why. `LARECOMP_FSR4
 without changing the saved setting. FSR 4 currently receives neutral depth (the provider cannot use PokeZ's D32S8
 depth directly), so depth-based disocclusion is left to the model's color/motion-vector path.
 
+### Intel XeSS
+
+Windows only: Intel has no XeSS library for Linux. With `temporal_aa = xess` in a settings file from Windows, FSR 3.1 (built in)
+runs in its place. The Windows version under Wine or Proton is untested with it.
+
 ### NVIDIA DLAA and DLSS (optional, Linux)
 
 F1 > Display > Upscaling > **NVIDIA DLSS** with its **Upscaling mode** (Native AA is DLAA, anti-aliasing at the scene's

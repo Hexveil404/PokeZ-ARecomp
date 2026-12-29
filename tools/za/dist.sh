@@ -117,6 +117,8 @@ for p in "amd_fidelityfx_loader_vk.dll 38a56a01fb3565c0757d9f5c1e4e69de4b65e5f2e
     cp $FFX/$1 "$D/"
 done
 cp third_party/ffx_api/LICENSE.md "$D/AMD-FSR-LICENSE.md"
+# Intel's XeSS library is the player's own to bring (runtime/nvn/vulkan/xess.c): never in the release
+if find "$D" -iname 'libxess*' -o -iname 'libxell*' | grep .; then echo "dist.sh: Intel's files above don't belong in the release"; exit 1; fi
 # program-files.txt: "<SHA-256> <size> <path>" for every .exe / .dll shipped - the start screen checks them against it
 # (runtime/ui/launcher.mm program_check: a virus that infects programs changed them on #332's PCs). Written last.
 py -3 - "$D" <<'EOF'

@@ -31,6 +31,7 @@ bool devtools_view(double dw, double dh, double *x, double *y, double *w, double
 }
 static double share(void) {  // (exec.c taa_share_wanted)
     if (g_settings.upscaler == UPSCALE_DLSS) return g_settings.dlss_render / 100.0;
+    if (g_settings.taa == TAA_XESS) return g_settings.xess_render / 100.0;
     return g_settings.taa == TAA_GAME || g_settings.taa == TAA_DLAA ? 1 : g_settings.taa_render / 100.0;
 }
 bool vk_taa_upscaling(void) { return share() < 1; }
@@ -41,6 +42,16 @@ static void drawn(int w, int h) {
     // (device.c widescreen_allowed_for)
     output_scale(w, h, g_settings.aspect != ASPECT_ORIGINAL && (w >= h || g_settings.aspect != ASPECT_AUTO), 1, -1, -1, &o);
     printf("|%.0f|%.0f", 1920 * o.sx * share(), 1080 * o.sy * share());
+}
+
+// Intel XeSS is chosen: that is what F1's row says of it, whatever is recommended
+static void xess_named(void) {
+    if (g_settings.taa != TAA_XESS || g_settings.upscaler == UPSCALE_DLSS) return;
+    const bool any = settings_video_any_rate();
+    const VideoChoice now = settings_video_now(any), drawn = settings_video_drawn(any, true, true), stopped = settings_video_drawn(any, true, false);
+    assert(now.up == VUP_XESS && now.share == (g_settings.up_dynamic ? 0 : g_settings.xess_render));
+    assert(drawn.up == VUP_XESS && drawn.share == g_settings.xess_render);
+    assert(g_settings.xess_render == 100 || (stopped.up == VUP_OFF && stopped.share == 100));  // (off after errors: "Intel XeSS (not running)")
 }
 
 static int test_game(void) { const char *e = getenv("TEST_GAME"); return e ? atoi(e) : 1; }  // (VideoPc.game)
@@ -157,6 +168,7 @@ int main(int argc, char **argv) {
     if (!strcmp(mine, "limit")) g_settings.fps60 = g_settings.fps60_lock = true, g_settings.fps_target = 40;
     if (atoi(argv[2]) >= 0) settings_video_game(atoi(argv[2]) != 0);  // (-1: no game yet)
     for (const char *a = getenv("TEST_ASPECT"); a && *a; a++) settings_aspect_set(*a - '0');  // (F1 > Aspect ratio, a digit each)
+    xess_named();
     printf("drawn"), drawn(pc.w, pc.h), printf("\n");  // (in full screen)
     printf("%d %d %d %d\n", g_video_rec.w, g_video_rec.h, g_settings.video_rec,
            settings_video_in_use() ? 2 : settings_video_matches_recommended(atoi(argv[2]) != 0));  // (2: F1's row says In use)

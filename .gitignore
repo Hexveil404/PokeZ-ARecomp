@@ -34,6 +34,11 @@ __pycache__/
 # Private battle UI resource generated from the player's game; never distribute.
 /assets/xbox_attack_layout/
 /tools/hdtools/
+# Intel's XeSS library (runtime/nvn/vulkan/xess.c loads the player's own copy): never in the repository
+libxess*.dll
+libxess*.lib
+libxell*.dll
+libxell*.lib
 # Claude Code: machine-specific notes
 CLAUDE.local.md
 

@@ -79,6 +79,17 @@ with tempfile.TemporaryDirectory() as directory:
             subprocess.run([str(exe), 'people', str(people)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini), LARECOMP_STEAM_DECK=deck), check=True, capture_output=True)
             assert f'\npeople_limit = {people}\n' in ini.read_text(), (lines, people, ini.read_text())
             count += 1
+    # Intel XeSS and its quality beside FSR's and DLSS's: a value out of range or no number is the default, none is too
+    for line, taa, share in [('xess_render = 33', 5, 33), ('xess_render = 100', 5, 100), ('xess_render = 77', 5, 77), ('xess_render = 5', 5, 59),
+                             ('xess_render = 200', 5, 59), ('xess_render = fast', 5, 59), ('volume = 1', 5, 59), ('volume = 1', 3, 59), ('volume = 1', 0, 59)]:
+        name = {5: 'xess', 3: 'fsr3', 0: 'game'}[taa]
+        ini = directory / 'test.ini'
+        ini.write_text(f'temporal_aa = {name}\ntemporal_aa_render = 67\ndlss_render = 50\n{line}\n')
+        subprocess.run([str(exe), 'upscaling', str(taa), str(share)], env=dict(os.environ, LARECOMP_SETTINGS=str(ini)), check=True, capture_output=True)
+        saved = ini.read_text()
+        for kept in [f'temporal_aa = {name}', 'temporal_aa_render = 67', 'dlss_render = 50', f'xess_render = {share}']:
+            assert kept + '\n' in saved, (kept, saved)
+        count += 1
     # likewise the resolution: Match display until the player picks one (also on integrated GPUs); a saved one is kept
     for lines, mode, saved in [(['resolution = auto'], 'res-auto', 'auto'), (['volume = 1'], 'res-auto', 'auto'),
                                (['resolution = match'], 'res-chosen', 'match'), (['resolution = 1x'], 'res-chosen', '1x'),

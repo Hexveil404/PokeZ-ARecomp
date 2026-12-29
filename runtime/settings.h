@@ -48,7 +48,7 @@ void gpu_compat_note(int feature, bool on);
 extern signed char g_gpu_compat_auto[];  // (per GPU_*: what Auto came to, 0 / 1; -1: not decided yet, or not on Auto)
 enum { GPU_AUTO = 0, GPU_ON = 1, GPU_OFF = 2 };
 enum { FG_ENGINE_AUTO, FG_ENGINE_DLSS, FG_ENGINE_BUILTIN };  // (Settings.fg_engine; auto: DLSS where it runs and makes as many)
-enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4 };  // (Settings.taa)
+enum { TAA_GAME = 0, TAA_FSR2 = 1, TAA_DLAA = 2, TAA_FSR3 = 3, TAA_FSR4 = 4, TAA_XESS = 5 /* Windows: Intel XeSS */ };  // (Settings.taa)
 enum { TIMER_POS_LEFT = 0, TIMER_POS_RIGHT = 1 };  // the run timer's corner (bottom left / right)
 enum { CHAOS_LETTERS_OFF = 0, CHAOS_LETTERS_EXPLORED = 1, CHAOS_LETTERS_MAP = 2 /* explored, all with the Map */ };
 // System language served to the game (runtime/services/am.c GetDesiredLanguage, services/hid_set.c GetLanguageCode):
@@ -77,11 +77,13 @@ typedef struct {
     bool upscaler_auto;  // never chosen: the default for this GPU (settings_resolve_defaults); saved as "auto"
     int antialias;       // AA_*: anti-aliasing of the game image before it is scaled to the window
     int sharpen;         // SHARPEN_*: sharpening of the image in the window (Vulkan)
-    int taa;             // Pokémon Z-A: TAA_*: AMD FSR 2's, FSR 3.1's or NVIDIA DLAA's temporal anti-aliasing in place of the game's
-                         // own (vulkan/exec.c fsr2_copy, vulkan/fsr3.cpp, vulkan/dlaa.c)
+    int taa;             // Pokémon Z-A: TAA_*: AMD FSR 2's, FSR 3.1's, NVIDIA DLAA's or Intel XeSS's temporal anti-aliasing in place of the
+                         // game's own (vulkan/exec.c fsr2_copy, vulkan/fsr3.cpp, vulkan/dlaa.c, vulkan/xess.c)
     int taa_render;      // with it: the scene's share of the resolution in percent, 50-100 (F1: 67 / 59 / 50, FSR upscales it; 100: anti-aliasing only)
     int dlss_render;     // Upscaler NVIDIA DLSS: the scene's share of the internal resolution in percent, 33-99 (F1 DLSS mode:
                          // 67 Quality, 58 Balanced, 50 Performance, 33 Ultra Performance); DLSS replaces the temporal AA
+    int xess_render;     // Temporal AA Intel XeSS: the same for it, 33-100, by its modes' names (vulkan/xess_rules.h; F1: 100 Native Anti-Aliasing,
+                         // 77 Ultra Quality Plus, 67 Ultra Quality, 59 Quality, 50 Balanced, 43 Performance, 33 Ultra Performance)
     bool up_dynamic;     // F1 > Dynamic resolution (nvn/output_scale.c): the size follows the load, from Render scale's (with
                          // upscaling: its quality's) down to dyn_lowest. ini: resolution_dynamic; without upscaling
                          // `resolution = dynamic` says it
@@ -266,7 +268,7 @@ void settings_hud_game(bool is_202);  // the game's version, as far as known: an
 enum { VREC_AUTO = 0, VREC_ASK = 1, VREC_DONE = 2 };
 enum { VPROF_LIGHT = 0, VPROF_MEDIUM, VPROF_HIGH, VPROF_ULTRA, VPROF_DECK, VPROF_N };
 enum { DECK_NO = 0, DECK_LCD, DECK_OLED };
-enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS };  // (F1 > Upscaling's choices, several settings each)
+enum { VUP_OFF = 0, VUP_FSR2, VUP_FSR3, VUP_FSR4, VUP_DLSS, VUP_XESS };  // (F1 > Upscaling's choices, several settings each)
 typedef struct {         // the PC, as the rules see it
     unsigned vendor;     // the GPU's PCI vendor
     const char *gpu;     // ... its name
@@ -300,7 +302,7 @@ void settings_video_apply_recommended(void);  // the recommended values into g_s
 void settings_aspect_set(int aspect);
 VideoChoice settings_video_now(bool any_rate);  // what g_settings has
 // ... and what comes of it, with the saved size and quality where Dynamic moves them. dlss: DLSS runs, or starts with the
-// game (else FSR behind it does, if there is one); fsr: FSR isn't off after errors
+// game (else FSR or XeSS behind it does, if there is one); fsr: that one isn't off after errors
 VideoChoice settings_video_drawn(bool any_rate, bool dlss, bool fsr);
 bool settings_video_matches_recommended(bool any_rate);  // (the picture drawn in full screen, not the words)
 bool settings_video_any_rate(void);           // the game version runs at any rate (settings_video_game; true: not known yet)
@@ -338,7 +340,7 @@ bool settings_native(int *w, int *h);  // Native on this display (false: not kno
 bool settings_aspect_offered(int aspect);
 // ... the row's ratios (ASPECT_*, in its order), the one in use among them however it got there; returns how many
 int settings_aspect_rows(int out[5], int *cur);
-// FSR drawing smaller than the picture is what the settings ask for
+// FSR or XeSS drawing smaller than the picture is what the settings ask for
 bool settings_temporal_upscaling(void);
 // Once, as soon as it is known whether DLSS runs (nvn/vulkan/device.c): an older file with DLSS chosen gets its one size
 void settings_dlss_known(bool runs);

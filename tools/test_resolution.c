@@ -38,10 +38,10 @@ bool vk_taa_upscaling(void) { return s_share < 100; }
 // (exec.c: what the settings ask of an upscaler that runs; s_running false: one whose library or card is missing)
 static bool s_running = true;
 static int quality(void) {
-    return g_settings.upscaler == UPSCALE_DLSS && s_running ? g_settings.dlss_render : g_settings.taa_render;
+    return g_settings.upscaler == UPSCALE_DLSS && s_running ? g_settings.dlss_render : g_settings.taa == TAA_XESS ? g_settings.xess_render : g_settings.taa_render;
 }
 bool vk_dlss_there(void) { return !getenv("TEST_NOFILE"); }  // (NVIDIA's library, as settings_load sees it)
-// (FSR behind a DLSS that isn't running runs in its place)
+// (FSR or XeSS behind a DLSS that isn't running runs in its place)
 static bool upscales(void) { return (s_running && g_settings.upscaler == UPSCALE_DLSS) || settings_temporal_upscaling(); }
 static bool s_stopped;  // (exec.c vk_taa_up_stopped: off after errors)
 bool vk_taa_up_stopped(void) { return s_stopped; }
@@ -91,7 +91,7 @@ static void run(void) {
             int upscaler, taa, share, dynamic;
             assert(sscanf(line + 7, "%d %d %d %d", &upscaler, &taa, &share, &dynamic) == 4);
             g_settings.upscaler = upscaler, g_settings.taa = taa, g_settings.up_dynamic = dynamic;
-            g_settings.taa_render = g_settings.dlss_render = share;
+            g_settings.taa_render = g_settings.dlss_render = g_settings.xess_render = share;
         }
         else if (!strcmp(cmd, "window")) settings_window(dw = a, dh = b);
         else if (!strcmp(cmd, "fixed")) g_settings.res_mode = a;
@@ -116,7 +116,7 @@ static void run(void) {
             for (int i = 0; i < n; i++) printf("%s%s%s", i ? " " : "", i == cur ? "*" : "", name[order[i]]);
             printf("\n");
         } else if (!strcmp(cmd, "state"))  // (Dynamic, the upscaling qualities, Render scale)
-            printf("%d %d %d %s %dx%d\n", g_settings.up_dynamic, g_settings.taa_render, g_settings.dlss_render,
+            printf("%d %d %d %d %s %dx%d\n", g_settings.up_dynamic, g_settings.taa_render, g_settings.dlss_render, g_settings.xess_render,
                    settings_res_name(g_settings.res_mode), g_settings.res_w, g_settings.res_h);
         else if (!strcmp(cmd, "save")) settings_save();
         else if (!strcmp(cmd, "recommend")) {

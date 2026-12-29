@@ -433,6 +433,60 @@ with tempfile.TemporaryDirectory() as directory:
         fresh = start(release, 0, display=tv, TEST_GPU='NVIDIA GeForce RTX 2060')[2]
         assert pictures(got) == pictures(fresh), (late, got, fresh)
 
+    # Intel XeSS, which is never recommended. The .c looks at how F1 names it at each of these starts (xess_named). A yes leaves it
+    # on as the player set it. The rest is what a new player gets on this PC, Output resolution Native too
+    def with_xess(text, quality, dynamic=0):
+        for key, value in [('upscaler', 'fsr1'), ('temporal_aa', 'xess'), ('xess_render', quality), ('resolution_dynamic', dynamic)]:
+            text, n = re.subn(rf'^{key} = .*$', f'{key} = {value}', text, flags=re.M)
+            assert n == 1, (key, text)
+        return text
+    def on(got, quality, dynamic):
+        return (got['upscaler'], got['temporal_aa'], got['xess_render'], got['resolution_dynamic']) == ('fsr1', 'xess', str(quality), str(dynamic))
+    for pc in pcs:
+        for display in (fhd, qhd, tv):
+            for any_rate in (1, 0):
+                fresh = start(release, any_rate, display=display, **pc)[2]
+                asked = re.sub(r'^render = \S+ 100 ', 'render = 1280x720 90 ', ini.read_text().replace('video_recommended = done', 'video_recommended = none'), flags=re.M)
+                for quality, dynamic in [(100, 0), (77, 0), (59, 0), (59, 1), (33, 0)]:
+                    text = with_xess(asked, quality, dynamic)
+                    rec, same, got, _ = start(text, any_rate, display=display, **pc)
+                    assert rec == 1 and same == 0 and on(got, quality, dynamic), (pc, display, quality, rec, same)
+                    got = start(text, any_rate, display=display, TEST_YES='1', **pc)[2]
+                    assert on(got, quality, dynamic) and got['render'].startswith('native 100 '), (pc, display, quality, got)
+                    rest = {k for k in fresh if got[k] != fresh[k]} - {'upscaler', 'temporal_aa', 'xess_render', 'resolution_dynamic', 'video_recommended_for'}
+                    assert not rest, (pc, display, quality, rest, got, fresh)
+    # ... and who chose it after a recommendation keeps it on another display, with its quality and the size: only the frame
+    # limit and the filtering follow. Back on the first one too
+    for pc in pcs:
+        for here, there in [(fhd, tv), (laptop, qhd), (tv, deck), (qhd, laptop)]:
+            for quality, dynamic in [(100, 0), (77, 0), (50, 0), (59, 1)]:
+                fresh = pictures(start(release, display=there, **pc)[2])
+                start(release, display=here, **pc)
+                mine = with_xess(ini.read_text(), quality, dynamic)
+                had = values(ini)
+                for display in (there, here):
+                    rec, same, got, _ = start(mine if display == there else ini.read_text(), display=display, **pc)
+                    assert rec == 2 and same == 2 and on(got, quality, dynamic), (pc, here, there, quality, rec, same, got)
+                    assert (got['render'].split()[:2], got['antialias']) == (had['render'].split()[:2], had['antialias']), (pc, here, there, got)
+                    if display == there:
+                        assert (got['fps_target'], got['aniso16']) == (fresh['fps_target'], fresh['aniso16']), (pc, here, there, got)
+    # ... also where the other display's recommendation is the very one that was taken: back and forth, and after a yes
+    for pc, here, there in [(dict(), laptop, (2560, 1440, 165)), (dict(LARECOMP_VIDEO_PROFILE='high'), fhd, (1366, 768, 60)),
+                            (dict(LARECOMP_VIDEO_PROFILE='medium'), fhd, deck)]:
+        there_too, taken = [start(release, display=d, **pc)[2]['video_recommended_for'].split()[1:] for d in (there, here)]
+        assert there_too == taken and len(taken) == 2, (pc, there_too, taken)
+        taken_here = ini.read_text()
+        for quality, dynamic in [(100, 0), (77, 0), (50, 0), (59, 1)]:
+            for late in (1, -1):
+                text = with_xess(taken_here, quality, dynamic)
+                for d in (there, here, there, here):
+                    rec, same, got, _ = start(text, late, display=d, **pc)
+                    text = ini.read_text()
+                    assert rec == 2 and same == 2 and on(got, quality, dynamic), (pc, d, late, got)
+                    assert got['video_recommended_for'] == '%dx%d ' % d[:2] + ' '.join(taken), (pc, d, late, got)
+                got = start(text, late, display=here, TEST_SCREEN='u', **pc)[2]
+                assert on(got, quality, dynamic), (pc, late, got)
+
     # F1 > Aspect ratio: Output resolution keeps its lines in the new shape, or Native would be drawn - and F1's row goes by that
     shapes = {'auto': 0, 'original': 1, '4:3': 2, '16:10': 3, '21:9': 4}
     done = 'video_recommended = done\n' + old
@@ -587,7 +641,7 @@ with tempfile.TemporaryDirectory() as directory:
     # a file that says nothing about the picture (a launcher's, which starts the game with --play): a first start too
     said = ['resolution = 1.5x', 'resolution = auto', 'output_resolution = match', 'render = native 100 match', 'resolution_dynamic = 0',
             'upscaling_dynamic = 0', 'upscaler = fsr1', 'upscaler = auto', 'temporal_aa = game', 'temporal_aa_render = 100',
-            'dlss_render = 67', 'antialias = off', 'aniso16 = 1', 'fps60 = 0', 'fps60_lock = 0', 'fps_target = 0']
+            'dlss_render = 67', 'temporal_aa = xess', 'xess_render = 59', 'antialias = off', 'aniso16 = 1', 'fps60 = 0', 'fps60_lock = 0', 'fps_target = 0']
     for text in ['', 'fullscreen = 0\n', 'volume = 0.5\nfullscreen = 1\ndraw_distance = 150\nshadow_resolution = 2\n']:
         rec, same, got, _ = start(text)
         assert rec == 2 and same and got['video_recommended'] == 'done', (text, got)

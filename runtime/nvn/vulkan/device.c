@@ -22,6 +22,7 @@
 #include "bad_shaders.h"
 #include "record.h"
 #include "vk_dlaa.h"
+#include "vk_xess.h"
 #include "vk_framegen.h"
 #include "vk_reflex.h"
 #include "vrr.h"
@@ -188,6 +189,8 @@ static void create_instance(void) {
         free(av);
     }
     if (ab_inst_ext && !validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
+    vk_xess_prepare();
+    vk_xess_instance_exts(ext, &n_ext, 18);  // (XeSS, when it is chosen: what its library asks for)
     vk_dlaa_instance_exts(ext, &n_ext, 19);  // (DLAA: what NGX needs; one place kept for the validation layer's)
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;  // (last: dropped below when the layer is missing)
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
@@ -892,6 +895,7 @@ static void create_device(void) {
     const uint32_t ngx_at = n_ext;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
     const uint32_t ngx_n = n_ext - ngx_at;
+    vk_xess_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (Intel XeSS, with its file there; its features further down)
     free(ep);
     bool ngx_bda = false;  // (NGX asks for the extension; using it, as DLSS does, takes the feature too: f12 below)
     for (uint32_t i = 0; i < n_ext; i++) ngx_bda |= !strcmp(ext[i], VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
@@ -1196,6 +1200,7 @@ static void create_device(void) {
     if (g_vk.fsr4) LOG("[vk] FSR 4.1.2: cooperative matrix and shader float8 enabled on this device\n");
     if (g_vk.fp16) b->shaderInt16 = h->shaderInt16;  // (FSR 2 and 3.1 in 16 bits)
     b->shaderStorageImageExtendedFormats = h->shaderStorageImageExtendedFormats;  // (their images' formats too)
+    vk_xess_features(g_vk.phys, &f, v13 ? &f13 : NULL);
     if (!h->shaderInt64) LOG("[vk] warning: no shaderInt64 (64-bit address math in shaders)\n");
     float prio[2] = {1.0f, 1.0f};
     // frame generation's presents get a queue of their own where the family has one (fg_present.c). Asked for with it off as
@@ -1261,6 +1266,7 @@ static void create_device(void) {
 #endif
     if (created != VK_SUCCESS)
         FATAL("vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev) failed: %d (%s:%d)\n", created, __FILE__, __LINE__);
+    vk_xess_device(g_vk.inst, g_vk.phys, g_vk.dev, &di);
     vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 0, &g_vk.queue);
 #define VK_LOAD_COMMAND(f)                                                                                            \
     if (!(vkp_##f = (PFN_##f)vkGetDeviceProcAddr(g_vk.dev, #f)))                                                     \
@@ -2529,9 +2535,9 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
             float k = vk_taa_render_share();
             // (the textures' mip bias: log2(render / display) - 1, as AMD and NVIDIA advise. DLSS gets half a step less, in the
             // range NVIDIA gives for fine patterns that flicker: with the whole one, dark patches came and went on far
-            // roofs' tiles while the camera moved)
-            extern bool vk_taa_dlss(void);
-            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * (vk_taa_dlss() ? 0.7071f : 0.5f);
+            // roofs' tiles while the camera moved. Intel wants it without the 1 for XeSS)
+            extern bool vk_taa_dlss(void), vk_taa_xess(void);
+            if (k < 1) os.sx *= k, os.sy *= k, os.lines *= k * (vk_taa_xess() ? 1 : vk_taa_dlss() ? 0.7071f : 0.5f);
             renderer_set_present_full(k < 1);
         }
         double sx = os.sx, sy = os.sy, vx = os.vx, vy = os.vy, vw = os.vw, vh = os.vh, shape = os.shape;

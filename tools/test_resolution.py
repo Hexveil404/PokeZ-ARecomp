@@ -51,23 +51,26 @@ with tempfile.TemporaryDirectory() as directory:
     def drawn(line):  # (the finished picture)
         return tuple(int(v) for v in line.split()[:2])
 
-    # v0.1.34's files, against what it drew: upscaling (DLSS running, FSR below 100%) at output_resolution, else at
+    # v0.1.34's files, against what it drew: upscaling (DLSS running, FSR or XeSS below 100%) at output_resolution, else at
     # `resolution`, with Dynamic only there. name: (keys, quality %, running)
-    fsr, dlss = 'temporal_aa = fsr3\ntemporal_aa_render = 59\n', 'upscaler = dlss\ndlss_render = 50\n'
+    fsr, dlss, xess = 'temporal_aa = fsr3\ntemporal_aa_render = 59\n', 'upscaler = dlss\ndlss_render = 50\n', 'temporal_aa = xess\nxess_render = 59\n'
     ups = {'off': ('upscaler = fsr1\ntemporal_aa = game\n', 100, 0),
            'fsr': ('upscaler = fsr1\ntemporal_aa = fsr3\ntemporal_aa_render = 67\n', 67, 1),
            'fsr2': ('upscaler = fsr1\ntemporal_aa = fsr2\ntemporal_aa_render = 50\n', 50, 1),
+           'xess': ('upscaler = fsr1\ntemporal_aa = xess\nxess_render = 59\n', 59, 1),
            'aa': ('upscaler = fsr1\ntemporal_aa = fsr3\ntemporal_aa_render = 100\n', 100, 1),
+           'xessaa': ('upscaler = fsr1\ntemporal_aa = xess\nxess_render = 100\n', 100, 1),
            'dlaa': ('upscaler = fsr1\ntemporal_aa = dlaa\n', 100, 1),
            'dlss': ('upscaler = dlss\ndlss_render = 33\ntemporal_aa = game\n', 33, 1),
            'nodlss': ('upscaler = dlss\ndlss_render = 67\ntemporal_aa = game\n', 67, 0)}
-    UPSCALING = ['fsr', 'fsr2', 'dlss']
+    UPSCALING = ['fsr', 'fsr2', 'xess', 'dlss']
     # DLSS chosen with another choice behind it (F1 leaves temporal_aa alone when DLSS is picked): where DLSS doesn't run,
     # that one does
-    behind = [('game', 100), ('dlaa', 100)] + [(t, q) for t in ('fsr2', 'fsr3', 'fsr4') for q in (100, 67, 59, 50)]
+    behind = [('game', 100), ('dlaa', 100), ('xess', 59), ('xess', 100)] + [(t, q) for t in ('fsr2', 'fsr3', 'fsr4') for q in (100, 67, 59, 50)]
     for (temporal, q), running in itertools.product(behind, [0, 1]):
         name = f'dlss-{temporal}{q}-{running}'
-        ups[name] = (f'upscaler = dlss\ndlss_render = 50\ntemporal_aa = {temporal}\ntemporal_aa_render = {q}\n', 50 if running else q, running)
+        quality = f'xess_render = {q}' if temporal == 'xess' else f'temporal_aa_render = {q}'
+        ups[name] = (f'upscaler = dlss\ndlss_render = 50\ntemporal_aa = {temporal}\n{quality}\n', 50 if running else q, running)
         if running or (temporal not in ('game', 'dlaa') and q < 100):
             UPSCALING.append(name)
     shapes = {AUTO: None, A43: 4 / 3, A169: 16 / 9, A219: 64 / 27}
@@ -209,7 +212,7 @@ with tempfile.TemporaryDirectory() as directory:
     # Output resolution x Render scale with each of them. (UPSCALE_*, TAA_*, quality, Dynamic)
     FSR1, DLSS = 1, 3
     modes = [(FSR1, 0, 100, 0), (FSR1, 0, 100, 1), (FSR1, 3, 100, 0), (FSR1, 3, 100, 1), (FSR1, 3, 67, 0), (FSR1, 3, 50, 1),
-             (FSR1, 2, 100, 1), (DLSS, 0, 67, 0), (DLSS, 0, 100, 1), (DLSS, 0, 33, 1)]
+             (FSR1, 2, 100, 1), (FSR1, 5, 59, 0), (DLSS, 0, 67, 0), (DLSS, 0, 100, 1), (DLSS, 0, 33, 1)]
     for pct, (rw, rh) in itertools.product([50, 75, 100, 150, 200], [(0, 0), (1920, 1080), (1600, 900)]):
         lines = (rh or 2160) * pct / 100
         commands = ['known', f'res {rw} {rh}', f'scale {pct}']
@@ -277,20 +280,21 @@ with tempfile.TemporaryDirectory() as directory:
         assert saved()['aspect'] == want and ('*16:9' in got[0]) == (want == 'original'), (word, got, saved())
         count += 1
 
-    # Dynamic resolution from older files: (file) -> Dynamic, the two qualities, the word saved
+    # Dynamic resolution from older files: (file) -> Dynamic, the three qualities, the word saved
     for text, state, word in [
-            ('resolution = dynamic\n', '1 100 67', 'dynamic'),
-            ('resolution = dynamic\nupscaling_dynamic = 0\n', '1 100 67', 'dynamic'),
-            ('resolution = match\nupscaling_dynamic = 1\n', '0 100 67', 'match'),  # (it did nothing without upscaling)
-            ('resolution = dynamic\n' + fsr, '0 59 67', 'match'),                  # (nor this with it)
-            ('resolution = match\nupscaling_dynamic = 1\n' + fsr, '1 100 67', 'dynamic'),
-            ('resolution = match\nupscaling_dynamic = 1\n' + dlss, '1 100 100', 'dynamic'),
-            ('resolution = match\nupscaling_dynamic = 0\n' + fsr, '0 59 67', 'match'),
+            ('resolution = dynamic\n', '1 100 67 59', 'dynamic'),
+            ('resolution = dynamic\nupscaling_dynamic = 0\n', '1 100 67 59', 'dynamic'),
+            ('resolution = match\nupscaling_dynamic = 1\n', '0 100 67 59', 'match'),  # (it did nothing without upscaling)
+            ('resolution = dynamic\n' + fsr, '0 59 67 59', 'match'),                  # (nor this with it)
+            ('resolution = match\nupscaling_dynamic = 1\n' + fsr, '1 100 67 59', 'dynamic'),
+            ('resolution = match\nupscaling_dynamic = 1\n' + dlss, '1 100 100 59', 'dynamic'),
+            ('resolution = match\nupscaling_dynamic = 1\n' + xess, '1 100 67 100', 'dynamic'),
+            ('resolution = match\nupscaling_dynamic = 0\n' + fsr, '0 59 67 59', 'match'),
             # the game's own dynamic resolution, a setting up to v0.1.34: Dynamic resolution in its place
-            ('resolution = match\ndynamic_res = off\n', '0 100 67', 'match'),
-            ('resolution = match\ndynamic_res = game\n', '1 100 67', 'dynamic'),
-            ('resolution = match\ndynamic_res = game\nresolution_dynamic = 0\nrender = native 100 match\n', '1 100 67', 'dynamic'),
-            ('resolution = match\ndynamic_res = game\n' + fsr, '1 59 67', 'match')]:
+            ('resolution = match\ndynamic_res = off\n', '0 100 67 59', 'match'),
+            ('resolution = match\ndynamic_res = game\n', '1 100 67 59', 'dynamic'),
+            ('resolution = match\ndynamic_res = game\nresolution_dynamic = 0\nrender = native 100 match\n', '1 100 67 59', 'dynamic'),
+            ('resolution = match\ndynamic_res = game\n' + fsr, '1 59 67 59', 'match')]:
         for _ in range(2):  # (what was saved is read again the same)
             got = run(text, display(tv), 'known', 'state', 'save')
             assert got[0].rsplit(' ', 2)[0] == state and saved()['resolution'] == word, (text, got, saved())
@@ -303,7 +307,7 @@ with tempfile.TemporaryDirectory() as directory:
         got = run(text, display(tv), 'state', 'save')
         assert got[0].startswith('1 ') and saved()['render'] == text.split('render = ')[1].strip(), (text, got, saved())
         count += 1
-    # macOS: v0.1.34 has no FSR there, a copied file's doesn't count
+    # macOS: v0.1.34 has no FSR or XeSS there, a copied file's doesn't count
     mac = directory / ('mac.exe' if os.name == 'nt' else 'mac')
     subprocess.run(shlex.split(os.environ.get('CC', 'clang')) +
                    ['-std=gnu11', '-DLARECOMP_NO_TEMPORAL', '-Iruntime', *(['-I' + os.environ['DEPS'] + '/include'] if os.environ.get('DEPS') else []),
@@ -338,7 +342,8 @@ with tempfile.TemporaryDirectory() as directory:
         got = run('', display((d, [])), *([f'window {wnd[0]} {wnd[1]}'] if wnd else []), *commands, 'shown')[0].split()
         assert got[0:2] + got[4:5] == want.split(), (d, wnd, commands, got)
         count += 1
-    kinds = [f'upscale {FSR1} 0 100 0', f'upscale {FSR1} 3 67 0', f'upscale {DLSS} 0 50 0', f'upscale {DLSS} 0 67 1', f'upscale {DLSS} 3 59 0']
+    kinds = [f'upscale {FSR1} 0 100 0', f'upscale {FSR1} 3 67 0', f'upscale {DLSS} 0 50 0', f'upscale {DLSS} 0 67 1', f'upscale {DLSS} 3 59 0',
+             f'upscale {FSR1} 5 59 0']
     for d in [(3840, 2160), (3440, 1440), (2560, 1600), (1920, 1080), (1366, 768)]:
         for wnd in [d, (1280, 720), (1280, 800), (1920, 1001)]:
             for state in [[], ['norun'], ['stop'], ['handheld 1']]:

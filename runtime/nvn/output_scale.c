@@ -658,7 +658,7 @@ static void dyn_update(double now, double game_ms, double win_ms, double lines) 
 double output_scale_dynamic_factor(void) { return g_dyn; }
 static double last_w, last_h;
 // (never quite the whole: at 1 the scene fills its images, and what upscaling does with a part of them - the HUD over it at
-// the full size - would be switched off and on around it)
+// the full size, the column and row more that XeSS reads - would be switched off and on around it)
 double output_scale_up_share(void) {
     // LARECOMP_SHARE_TEST=<low>,<high>,<frames>: another share between the two every so many frames; =<frames>:<share>,<share>...:
     // these in turn

@@ -22,16 +22,18 @@ bool video_dlss_runs(bool in_game) {
 int video_size_lines(int size, bool whole) {
     return size == RES_X15 || (size >= 1 && size <= 4) ? settings_fixed_lines(size, !whole, am_wants_handheld()) : 0;
 }
-// "Quality"
+// "Quality", with XeSS Intel's names (menu_video.h)
 static const char *mode_name(int up, int share) {
-    return !share ? TR("Dynamic", "Dinâmico") : share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
+    if (up == VUP_XESS && share && share < 100) share = share >= 72 ? 101 : share >= 63 ? 102 : share >= 55 ? 63 : share >= 47 ? 54 : share >= 38 ? 42 : 33;  // (Intel's names are one step off: menu_video.h)
+    return !share ? TR("Dynamic", "Dinâmico") : share == 101 ? TR("Ultra Quality Plus", "Ultra Quality Plus") : share == 102 ? TR("Ultra Quality", "Ultra Quality")
+         : share >= 100 ? TR("Native AA", "AA nativo") : share >= 63 ? TR("Quality", "Qualidade")
          : share >= 54 ? TR("Balanced", "Equilibrado") : share >= 42 ? TR("Performance", "Desempenho")
                                                        : TR("Ultra Performance", "Ultra desempenho");
 }
 std::string video_up_text(int up, int share, bool full) {
-    static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS"};
+    static const char *const names[] = {"", "FSR 2", "FSR 3.1", "FSR 4.1.2", "DLSS", "XeSS"};
     if (up == VUP_OFF) return TR("Off", "Desligado");
-    if (full) return std::string(up == VUP_DLSS ? "NVIDIA " : "AMD ") + names[up];
+    if (full) return std::string(up == VUP_DLSS ? "NVIDIA " : up == VUP_XESS ? "Intel " : "AMD ") + names[up];
     return std::string(names[up]) + " " + mode_name(up, share);
 }
 static std::string dims_text(double w, double h) {

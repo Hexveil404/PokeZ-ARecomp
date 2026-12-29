@@ -32,6 +32,8 @@ static bool requested_validation;
 // (ZA Recomp's create_instance: ENV caches getenv, and DLAA's NGX may add instance extensions - none here)
 #define ENV(name) getenv(name)
 static void vk_dlaa_instance_exts(const char **ext, uint32_t *n, uint32_t max) { (void)ext; (void)n; (void)max; }
+static void vk_xess_prepare(void) {}
+static void vk_xess_instance_exts(const char **ext, uint32_t *n, uint32_t max) { (void)ext; (void)n; (void)max; }
 // (and asks the loader for HDR colour spaces / debug utils for the address binding report: none offered here)
 VKAPI_ATTR VkResult VKAPI_CALL vkEnumerateInstanceExtensionProperties(const char *layer, uint32_t *n, VkExtensionProperties *p) { (void)layer; (void)p; *n = 0; return VK_SUCCESS; }
 static void ab_messenger_create(void) {}

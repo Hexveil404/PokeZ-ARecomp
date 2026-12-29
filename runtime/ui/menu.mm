@@ -103,9 +103,11 @@ extern "C" bool vk_fsr4_available(void);
 #endif
 #ifdef _WIN32
 #include "../nvn/vulkan/vk_fsr2.h"  // (vk_fsr3_state)
+#include "../nvn/vulkan/vk_xess.h"  // (vk_xess_why)
 extern "C" int vk_dx12_state(void);  // (vulkan/device.c: 1 runs, -1 its files weren't there at the start, 0 Vulkan)
 #endif
 }
+#include "../nvn/vulkan/xess_rules.h"  // (every system: menu_video.h has the modes' names and sizes)
 
 #define TR(en, pt) UI_TR(en, pt)  // (runtime/settings.h: English, or Portuguese as the start screen's PT | EN)
 
@@ -291,7 +293,7 @@ static void set_open(bool open) {
         g_settings.dx12 = !g_rs.dx12;
     g_open.store(open);
 #ifdef _WIN32
-    if (open) g_menu_opens++, vk_fsr3_look_again();  // (the DLLs looked for again)
+    if (open) g_menu_opens++, vk_fsr3_look_again(), vk_xess_look_again();  // (the DLLs looked for again)
 #endif
     input_reset();  // nothing held while the menu had focus leaks into the game
     bind_capture_cancel();
@@ -717,10 +719,10 @@ static void dlss_model_choice(void) {
 
 #ifdef _WIN32
 // ---- options that can't run: the DLL, its folder and what is wrong with it, under the option (opt_note) and in the log
-enum { DLL_DLSS, DLL_DLSSG, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_N };
+enum { DLL_DLSS, DLL_DLSSG, DLL_FFX_LOADER, DLL_FFX_UPSCALER, DLL_DZN, DLL_DXIL, DLL_D3D12CORE, DLL_XESS, DLL_N };
 static const char *const dll_files[DLL_N][2] = {  // (subfolder of the program's folder, name)
     {"", "nvngx_dlss.dll"}, {"", "nvngx_dlssg.dll"}, {"", "amd_fidelityfx_loader_vk.dll"}, {"", "amd_fidelityfx_upscaler_vk.dll"},
-    {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}};
+    {"dx12", "vulkan_dzn.dll"}, {"dx12", "dxil.dll"}, {"D3D12", "D3D12Core.dll"}, {"", "libxess.dll"}};
 
 // dll_check's answer, asked again when F1 opens or one of these options changes (not every frame)
 static unsigned dll_error(int i) {
@@ -751,9 +753,11 @@ static void file_note(const char *what, int i, unsigned err) {
     if (strlen(dll_folder()) <= 80) snprintf(dir, sizeof dir, "%s%s%s", dll_folder(), sub[0] ? "\\" : "", sub);
     else if (sub[0]) snprintf(dir, sizeof dir, TR("the %s folder next to lasrecomp.exe", "a pasta %s ao lado do lasrecomp.exe"), sub);
     else snprintf(dir, sizeof dir, "%s", TR("the folder of lasrecomp.exe", "a pasta do lasrecomp.exe"));
-    // (NVIDIA's two aren't shipped: README.md; the others are in the release, tools/za/dist.sh)
+    // (NVIDIA's two and Intel's aren't shipped: README.md; the others are in the release, tools/za/dist.sh)
     const char *from = i == DLL_DLSS || i == DLL_DLSSG ? TR("It is NVIDIA's file and doesn't come with ZA Recomp.",
                                           "É um arquivo da NVIDIA e não vem com o ZA Recomp.")
+                     : i == DLL_XESS ? TR("It is Intel's file and doesn't come with ZA Recomp.",
+                                          "É um arquivo da Intel e não vem com o ZA Recomp.")
                                      : TR("It comes with ZA Recomp. Unzip the download again.",
                                           "Ele vem com o ZA Recomp. Extraia o download de novo.");
     if (err == DLL_MISSING)
@@ -879,6 +883,65 @@ static void fsr3_note(void) {
         if (state < 0 && err) file_note(what, DLL_FFX_LOADER, err);
         return;
     }
+    problem_note(text);
+}
+
+// Intel XeSS chosen: a note while it gets ready, or why FSR runs in its place. (On the start screen it isn't started yet:
+// only its files can be told there)
+static void xess_note(void) {
+    int code;
+    const int state = vk_xess_state(), why = vk_xess_why(&code);
+    if (state == XESS_READY) return;
+    if (state == XESS_BUILDING) {
+        opt_note(TR("XeSS is getting ready.", "O XeSS está se preparando."));
+        return;
+    }
+    const char *what = TR("XeSS isn't running (FSR is used).", "O XeSS não está ativo (o FSR é usado).");
+    const char *say = NULL;
+    char text[900];
+    if (why == XESS_WHY_NEVER)
+        say = TR("LARECOMP_XESS=0 turns it off.", "LARECOMP_XESS=0 o desliga.");
+    else if (why == XESS_WHY_DX12 || (why == XESS_WHY_NONE && g_settings.dx12))
+        say = TR("It needs Graphics API set to Vulkan.", "Ele precisa da API gráfica em Vulkan.");
+    else if (dll_error(DLL_XESS)) {
+        file_note(what, DLL_XESS, dll_error(DLL_XESS));
+        return;
+    } else if ((why == XESS_WHY_D3D12 || why == XESS_WHY_NONE) && dll_error(DLL_D3D12CORE)) {
+        file_note(what, DLL_D3D12CORE, dll_error(DLL_D3D12CORE));
+        return;
+    } else if (why == XESS_WHY_NONE || why == XESS_WHY_FILE)  // (not started yet; there by now: looked at again in a moment)
+        return;
+    else if (why == XESS_WHY_LOAD) {
+        file_note(what, DLL_XESS, (unsigned)code);
+        return;
+    } else if (why == XESS_WHY_RUNTIME)
+        say = TR("libxess.dll needs Microsoft's Visual C++ Redistributable (x64), version 14.40 or newer. Install the latest one.",
+                 "O libxess.dll precisa do Visual C++ Redistributable (x64) da Microsoft, versão 14.40 ou mais nova. Instale o mais recente.");
+    else if (why == XESS_WHY_OLD)
+        say = TR("libxess.dll is too old or not the right file. Replace it with the one from Intel's XeSS SDK.",
+                 "O libxess.dll é antigo demais ou não é o arquivo certo. Substitua-o pelo do XeSS SDK da Intel.");
+    else if (why == XESS_WHY_RESTART)
+        say = TR("It needs a game restart.", "Precisa reiniciar o jogo.");
+    else if (why == XESS_WHY_UNKNOWN)
+        say = TR("This libxess.dll asks for something this version of ZA Recomp doesn't know. Try a newer ZA Recomp or an older libxess.dll.",
+                 "Este libxess.dll pede algo que esta versão do ZA Recomp não conhece. Tente um ZA Recomp mais novo ou um libxess.dll mais antigo.");
+    else if (why == XESS_WHY_STOPPED)
+        say = TR("It stopped after errors. Change its settings to start it again.",
+                 "Parou após erros. Mude as configurações dele para iniciar de novo.");
+    else if (why == XESS_WHY_CARD)
+        say = TR("This card or its driver doesn't have what it needs. A newer driver may help.",
+                 "Esta placa ou o driver dela não tem o que ele precisa. Um driver mais novo pode ajudar.");
+    else {
+        snprintf(text, sizeof text,
+                 why == XESS_WHY_D3D12
+                     ? TR("%s D3D12\\D3D12Core.dll doesn't work here (error %08x). It comes with ZA Recomp. Unzip the download again.",
+                          "%s O D3D12\\D3D12Core.dll não funciona aqui (erro %08x). Ele vem com o ZA Recomp. Extraia o download de novo.")
+                     : TR("%s This card or driver didn't start it (error %d).", "%s Esta placa ou driver não o iniciou (erro %d)."),
+                 what, code);
+        problem_note(text);
+        return;
+    }
+    snprintf(text, sizeof text, "%s %s", what, say);
     problem_note(text);
 }
 

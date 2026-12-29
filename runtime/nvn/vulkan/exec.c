@@ -8992,6 +8992,17 @@ static void mr_bind(void) {
     if (b[1].addr < gwin_base || b[1].addr + MR_SIZE > gwin_base + snap_base || !GM_IN(own, MR_SIZE)) return;
     b[1].addr = own;
     mr_due = true;
+    // The list of the frame's batches (storage 0: which record each one is) is the CPU's alone, one for even and one for odd frames.
+    // snap_storage leaves a new one in place for its first two uses, until it knows that the writes keep coming, and the list of the next
+    // but one frame can land in it around a dispatch: a batch's invocations then find different records, or two batches the same one,
+    // word 0 doesn't end at 0, and it all goes as above. Trees, hedges and lamps missing until the area is left. So: a copy from the start
+    if (b[0].addr == st.sbuf[5][0].addr) {
+        uint64_t at = ring_take((b[0].size + 255) & ~255ull);
+        if (!at) return;
+        memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)b[0].addr, b[0].size);
+        b[0].addr = at;
+        stat_snap_bytes += b[0].size, stat_snap_copies++;
+    }
 }
 static VkDescriptorBufferInfo mr_info(void) {  // (records in place, no copy in use: no address of theirs leads here)
     return mr_vram || !mr_due ? (VkDescriptorBufferInfo){mr_vbuf, 0, MR_SIZE} : (VkDescriptorBufferInfo){gmem_buf, GM_OFF(sbufs(5)[1].addr), MR_SIZE};

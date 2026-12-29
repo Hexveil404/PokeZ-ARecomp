@@ -9309,7 +9309,8 @@ static void keep_through(Prog *pr) {
         const NvnTexture *k = shader_texture_object(1, &pr->fi->tex[i]);
         const TexBackend *b = k ? k->backend : NULL;
         if (!b || !b->kept || k == t || k->width != t->width || k->height != t->height || b->sx != b->ax || b->sy != b->ay) continue;
-        if (!vk_tex(t, true)->scalable) renderer_texture_keep(t, true);
+        const TexBackend *tb = vk_tex(t, true);
+        if (!tb->scalable || tb->kept) renderer_texture_keep(t, true);  // (kept: made anew when the output resolution changed)
         return;
     }
 }
@@ -11176,9 +11177,8 @@ static void copy_texture_gpu(const TexRefRec *src, const TexRefRec *dst, uint64_
     const bool all = s->scalable && s->format == d->format && s->aspect == VK_IMAGE_ASPECT_COLOR_BIT && st_->width == dt->width &&
                      st_->height == dt->height && !sr0[0] && !sr0[1] && !dr0[0] && !dr0[1] && (!sr0[3] || sr0[3] == (int)st_->width) &&
                      (!sr0[4] || sr0[4] == (int)st_->height) && (!dr0[3] || dr0[3] == (int)dt->width) && (!dr0[4] || dr0[4] == (int)dt->height);
-    if (all && !d->scalable && !dt->stride) renderer_texture_keep(dt, true);
+    if (all && (!d->scalable || d->kept) && !dt->stride) renderer_texture_keep(dt, true);
     renderer_mark_gpu_owned(dt);
-    if (all && d->kept && s->sx == s->ax && s->sy == s->ay) d->sx = d->ax, d->sy = d->ay;  // (all of it, not the scene's share)
     if (renderer_texture_presented(dt) && st_->width == dt->width && st_->height == dt->height) renderer_texture_mark_presented(st_);
     renderer_texture_first_write(dt);
     renderer_texture_level_fresh(dt);

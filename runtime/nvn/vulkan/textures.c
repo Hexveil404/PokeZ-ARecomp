@@ -287,7 +287,7 @@ bool renderer_texture_frame_fresh(NvnTexture *t) {
     TexBackend *b = t ? (TexBackend *)t->backend : NULL;
     extern uint64_t renderer_exec_frame(void);
     uint64_t total_frames = renderer_exec_frame();  // (the frame being translated)
-    if (!b || !b->scalable || b->frame_cleared == total_frames + 1) return false;
+    if (!b || !b->scalable || b->kept || b->frame_cleared == total_frames + 1) return false;
     // LARECOMP_NO_FRAME_CLEAR skips the clear only while the contents cover the whole target: below 1x a frame draws
     // into part of it, and the rest would show what an earlier frame left there (issue #205: the upper part flickered)
     // (Dynamic: the contents cover the whole target only at the factor 1 - its render scale is the allocation's)
@@ -301,7 +301,7 @@ bool renderer_texture_level_fresh(NvnTexture *t) {
     static int keep = -1;
     if (keep < 0) keep = ENV("LARECOMP_KEEP_TARGETS") != NULL;
     if (!b || keep || b->level_gen == g_level_gen) return false;
-    if (!b->scalable) { b->level_gen = g_level_gen; return false; }
+    if (!b->scalable || b->kept) { b->level_gen = g_level_gen; return false; }
     bool fresh = b->level_gen != 0;
     b->level_gen = g_level_gen;
     return fresh;
@@ -627,7 +627,8 @@ int vk_textures_live(void) { return g_nlive; }
 static TexBackend *tex_backend(NvnTexture *t) {
     TexBackend *b = t->backend;
     if (b) {
-        if (b->scalable && (b->ax != g_al_x || b->ay != g_al_y)) {  // output resolution changed: reallocate
+        // output resolution changed: reallocate (not a menu's picture, copied once: it stays as it is until the next copy)
+        if (b->scalable && !b->kept && (b->ax != g_al_x || b->ay != g_al_y)) {
             destroy_image(b);
             create_image(t, b);
         }
@@ -658,11 +659,13 @@ static int g_kept;
 int renderer_textures_kept(void) { return g_kept; }
 void renderer_texture_keep(NvnTexture *t, bool on) {
     TexBackend *b = tex_backend(t);
-    if (b->kept == on || (on && (b->scalable || b->hd || b->shadow_k > 1 || b->levels > 1 || b->layers > 1 || b->samples > 1 || t->target != 1 ||
+    if (b->kept && on) {
+        if (b->ax == g_al_x && b->ay == g_al_y) return;  // (else made for another output resolution)
+    } else if (b->kept == on || (on && (b->scalable || b->hd || b->shadow_k > 1 || b->levels > 1 || b->layers > 1 || b->samples > 1 || t->target != 1 ||
                                  (b->aspect & ~VK_IMAGE_ASPECT_COLOR_BIT))))
         return;
+    g_kept += (int)on - (int)b->kept;
     b->kept = b->scalable = on;
-    g_kept += on ? 1 : -1;
     destroy_image(b);
     create_image(t, b);
 }
@@ -1720,7 +1723,10 @@ static void upload_texture(NvnTexture *t, TexBackend *b) {
 
 TexBackend *vk_tex(NvnTexture *t, bool for_render) {
     TexBackend *b = tex_backend(t);
-    if (b->pending_rgba) upload_pending(b);
+    if (b->pending_rgba) {
+        if (b->kept) renderer_texture_keep(t, false);  // (a picture of its own at the game's size)
+        upload_pending(b);
+    }
     if (for_render) b->gpu_owned = true;
     else if (!b->gpu_owned) {
         extern uint64_t prof_up_ns;
@@ -1748,7 +1754,7 @@ void backend_prefetch_texture(NvnTexture *t) {
 void renderer_mark_gpu_owned(NvnTexture *t) {
     TexBackend *b = tex_backend(t);
     b->gpu_owned = true;
-    if (b->scalable) { bool whole = g_present_full && b->shown; b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
+    if (b->scalable) { bool whole = b->kept || (g_present_full && b->shown); b->sx = whole ? b->ax : g_rs_x; b->sy = whole ? b->ay : g_rs_y; }
 }
 bool renderer_is_gpu_owned(NvnTexture *t) { return tex_backend(t)->gpu_owned; }
 void backend_pool_written(uint64_t addr, uint64_t size) { (void)addr; (void)size; }

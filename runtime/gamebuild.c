@@ -212,7 +212,7 @@ typedef struct { char **v; int n, cap; } Args;
 static void add(Args *a, const char *s) {
     if (a->n + 2 > a->cap) {
         a->cap = a->cap ? a->cap * 2 : 32;
-        a->v = (char **)realloc(a->v, sizeof *a->v * a->cap);
+        a->v = (char **)rt_grow(a->v, sizeof *a->v * a->cap);
     }
     a->v[a->n++] = strdup(s);
     a->v[a->n] = NULL;
@@ -463,7 +463,7 @@ typedef struct {
 static void add_unit(Units *us, const char *src, const char *work, const char *stem) {
     if (us->n == us->cap) {
         us->cap = us->cap ? us->cap * 2 : 64;
-        us->u = (Unit *)realloc(us->u, sizeof *us->u * us->cap);
+        us->u = (Unit *)rt_grow(us->u, sizeof *us->u * us->cap);
     }
     Unit *u = &us->u[us->n++];
     u->tries = 0;

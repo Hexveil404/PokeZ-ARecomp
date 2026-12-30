@@ -668,15 +668,17 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     }
     free(known);
     if (!n) return;
-    rom_files = realloc(rom_files, sizeof(RomFile) * (rom_nfiles + n));
+    rom_files = rt_grow(rom_files, sizeof(RomFile) * (rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6], dhoff = h[1], dhsz = h[2];
     uint64_t dcap = dsz;
     for (int i = 0; i < n; i++) dcap += 0x1C * 16 + strlen(nf[i].rel);  // (room for every directory it could need)
     uint8_t *dcopy = malloc(dcap), *hcopy = malloc(hsz), *dhcopy = malloc(dhsz), *head = malloc(0x50);
     memcpy(dcopy, dmeta, dsz);
     if (base_pread(hcopy, hsz, hoff) != (ssize_t)hsz || base_pread(dhcopy, dhsz, dhoff) != (ssize_t)dhsz ||
-        base_pread(head, 0x50, 0) != 0x50)
+        base_pread(head, 0x50, 0) != 0x50) {
+        free(dcopy), free(hcopy), free(dhcopy), free(head);
         return;
+    }
     // directories first (the new file entries name them), then the file-meta table to extend: the override-patched
     // copy if there is one
     uint64_t dnow = dsz;
@@ -726,7 +728,7 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         memcpy(dcopy + d32 + 0xC, &entry, 4);
         memcpy(hcopy + 4 * bucket, &entry, 4);
         o += 0x20 + ((nl + 3) & ~3u);
-        if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
+        if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = rt_grow(ov, sizeof *ov * ov_cap); }
         ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), false, NULL};
         rom_files[rom_nfiles++] = (RomFile){data_at, size, strdup(nf[i].rel), entry};
         data_at = (data_at + size + 0xF) & ~0xFull;
@@ -734,7 +736,7 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     }
     // the new tables go before the new data (keep the overlay list sorted by start)
     int tables = dirs ? 2 : 1;
-    if (ov_n + tables > ov_cap) { ov_cap = ov_n + tables + 256; ov = realloc(ov, sizeof *ov * ov_cap); }
+    if (ov_n + tables > ov_cap) { ov_cap = ov_n + tables + 256; ov = rt_grow(ov, sizeof *ov * ov_cap); }
     memmove(ov + (ov_n - added) + tables, ov + (ov_n - added), sizeof *ov * added);
     ov[ov_n - added] = (Overlay){meta_at, nsz, NULL, false, meta};
     if (dirs) ov[ov_n - added + 1] = (Overlay){dmeta_at, dnow, NULL, false, dcopy};
@@ -818,7 +820,7 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     if (!ov_end) ov_end = (base_size() + 0xF) & ~0xFull;
     uint64_t rel = ov_end - rom_data_off;
     memcpy(ov_meta + rf->meta + 8, &rel, 8);
-    if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
+    if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = rt_grow(ov, sizeof *ov * ov_cap); }
     ov[ov_n++] = (Overlay){ov_end, rf->size, NULL, false, d};
     ov_end = (ov_end + rf->size + 0xF) & ~0xFull;
     LOG("[fs] arc/data.trpfd: %u files the mods have taken out of the packs' list\n", n0 - k);
@@ -909,7 +911,7 @@ static void rom_index(void) {
         if (nl > fsz - o - 0x20) nl = (uint32_t)(fsz - o - 0x20);  // (a name past the table's end: cut at it)
         memcpy(name, fmeta + o + 0x20, nl);
         name[nl] = 0;
-        if (rom_nfiles == cap) { cap *= 2; rom_files = realloc(rom_files, sizeof(RomFile) * cap); }
+        if (rom_nfiles == cap) { cap *= 2; rom_files = rt_grow(rom_files, sizeof(RomFile) * cap); }
         char *path = malloc(strlen(dir) + nl + 1);
         strcpy(path, dir);
         strcat(path, name);
@@ -934,7 +936,7 @@ static void rom_index(void) {
         uint64_t rel = ov_end - rom_data_off, size = (uint64_t)sb.st_size;
         memcpy(ov_meta + rom_files[i].meta + 8, &rel, 8);
         memcpy(ov_meta + rom_files[i].meta + 0x10, &size, 8);
-        if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
+        if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = rt_grow(ov, sizeof *ov * ov_cap); }
         ov[ov_n].start = ov_end;
         ov[ov_n].size = size;
         ov[ov_n].path = strdup(host);
@@ -1186,7 +1188,7 @@ static uint64_t oodle_native(uint64_t src, uint64_t n, uint64_t dst, uint64_t ra
     uint64_t r = 0;
     FILE *f = fopen(in, "wb");
     bool wrote = f && fwrite((const void *)(uintptr_t)src, 1, (size_t)n, f) == n;
-    if (f) fclose(f);
+    if (f && fclose(f) != 0) wrote = false;
     if (wrote) {
         const char *argv[] = {tool, in, out, size, NULL};
         uint64_t t0 = plat_now_ns();

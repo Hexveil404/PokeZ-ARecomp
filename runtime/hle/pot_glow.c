@@ -47,7 +47,7 @@ static void load(void) {
             Pot p = {.cut = -1};
             if (sscanf(line, "%39s %f %f %f %d %d %f %f %15s", p.level, &p.x, &p.y, &p.z, &p.flag, &p.cut, &p.small,
                        &p.full, p.room) < 5) continue;
-            if (g_npots == cap) g_pots = realloc(g_pots, sizeof(Pot) * (cap = cap ? cap * 2 : 256));
+            if (g_npots == cap) g_pots = rt_grow(g_pots, sizeof(Pot) * (cap = cap ? cap * 2 : 256));
             g_pots[g_npots++] = p;
         }
         fclose(f);

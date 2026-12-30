@@ -82,7 +82,7 @@ static void load(void) {
             j.tside = j.side == 'N' ? 'S' : j.side == 'S' ? 'N' : j.side == 'W' ? 'E' : 'W';
         }
         j.still = 0;
-        if (g_njumps == cap) g_jumps = realloc(g_jumps, sizeof(Jump) * (cap = cap ? cap * 2 : 64));
+        if (g_njumps == cap) g_jumps = rt_grow(g_jumps, sizeof(Jump) * (cap = cap ? cap * 2 : 64));
         g_jumps[g_njumps++] = j;
     }
     fclose(f);

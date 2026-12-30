@@ -980,7 +980,7 @@ static Chunk *chunks;
 static int nchunks, active = -1;
 
 static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    chunks = rt_grow(chunks, (nchunks + 1) * sizeof *chunks);
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
@@ -6573,7 +6573,8 @@ static void gc_remembered_save(void) {
     if (!f) return;
     for (int k = 0; k < gc_n; k++)
         if (gc_remembered[k]) fprintf(f, "%llx\n", (unsigned long long)((uint64_t)k << gc_shift));
-    fclose(f);
+    bool bad = ferror(f) != 0;
+    if (fclose(f) != 0 || bad) { remove("cache/gmem_chunks.txt.tmp"); return; }  // (a full disk: the list from before is kept)
     remove("cache/gmem_chunks.txt");
     rename("cache/gmem_chunks.txt.tmp", "cache/gmem_chunks.txt");
 }
@@ -16497,7 +16498,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
 static bool mo_ident(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 typedef struct { char *s; size_t n, cap; } MoStr;
 static void mo_put(MoStr *o, const char *p, size_t n) {
-    if (o->n + n + 1 > o->cap) { o->cap = (o->n + n + 1) * 2; o->s = realloc(o->s, o->cap); }
+    if (o->n + n + 1 > o->cap) { o->cap = (o->n + n + 1) * 2; o->s = rt_grow(o->s, o->cap); }
     memcpy(o->s + o->n, p, n);
     o->n += n;
     o->s[o->n] = 0;

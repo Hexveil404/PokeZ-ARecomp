@@ -253,7 +253,7 @@ void shader_seen_note(const ShaderRec *r) {
     shader_rec_format(r, line, sizeof line);
     pthread_mutex_lock(&q_lock);
     if (hs_add(&q_seen, line_hash(line, strlen(line)))) {
-        if (q_n == q_cap) q_tab = realloc(q_tab, sizeof *q_tab * (q_cap = q_cap ? q_cap * 2 : 256));
+        if (q_n == q_cap) q_tab = rt_grow(q_tab, sizeof *q_tab * (q_cap = q_cap ? q_cap * 2 : 256));
         q_tab[q_n++] = strdup(line);
         writer_kick();
     }
@@ -268,7 +268,7 @@ void shader_seen_code(uint64_t hash, const NvnShaderStage *s) {
         uint8_t *d = malloc(size);
         if (d) {
             memcpy(d, (const void *)(uintptr_t)s->code_addr, size);
-            if (c_n == c_cap) c_tab = realloc(c_tab, sizeof *c_tab * (c_cap = c_cap ? c_cap * 2 : 256));
+            if (c_n == c_cap) c_tab = rt_grow(c_tab, sizeof *c_tab * (c_cap = c_cap ? c_cap * 2 : 256));
             c_tab[c_n++] = (CodeEnt){{hash, size, s->const_offset, s->const_size, 0}, d};
             writer_kick();
         }

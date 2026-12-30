@@ -53,6 +53,7 @@
 #include <time.h>
 
 #include "../../platform.h"
+#include "../../rt.h"  // (rt_grow)
 #include "../rqueue.h"
 
 // ================================================================== the ring
@@ -431,7 +432,7 @@ static VkDescriptorSet pools_alloc(Pools *s, VkDescriptorSetLayout layout) {
         if (e->count + want > e->cap) {
             uint32_t nc = e->cap ? e->cap * 2 : 32;
             while (nc < e->count + want) nc *= 2;
-            e->sets = realloc(e->sets, nc * sizeof *e->sets);
+            e->sets = rt_grow(e->sets, nc * sizeof *e->sets);
             e->cap = nc;
         }
         if (!alloc_sets(s, layout, want, e->sets + e->count)) {  // (pools exhausted for a batch: one)

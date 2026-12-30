@@ -1026,7 +1026,7 @@ void input_frame(uint64_t frame) {
             } else
                 for (int i = 0; i < 16; i++) if (!strcmp(name, input_names[i])) e.b |= 1ull << i;
             e.start = start, e.len = len;
-            if (nev == cap) ev = realloc(ev, (cap = cap ? cap * 2 : 64) * sizeof *ev);
+            if (nev == cap) ev = rt_grow(ev, (cap = cap ? cap * 2 : 64) * sizeof *ev);
             ev[nev++] = e;
         }
         free(buf);
@@ -1109,13 +1109,13 @@ static void record_state(uint64_t read, uint64_t *b, int32_t *lx, int32_t *ly, i
                 if (line[0] == 'S' && sscanf(line, "S %llu %n", &rd, &off) == 1 && off > 0) {
                     const char *h = line + off;
                     if (strlen(h) < 2 * sizeof(Settings)) continue;
-                    if (sn == scap) stab = realloc(stab, (scap = scap ? scap * 2 : 16) * sizeof *stab);
+                    if (sn == scap) stab = rt_grow(stab, (scap = scap ? scap * 2 : 16) * sizeof *stab);
                     stab[sn].read = rd;
                     for (size_t i = 0; i < sizeof(Settings); i++)
                         ((uint8_t *)&stab[sn].s)[i] = (uint8_t)(hexval(h[2 * i]) << 4 | hexval(h[2 * i + 1]));
                     sn++;
                 } else if (sscanf(line, "%llu %llx %d %d %d %d", &rd, &bb, &e.lx, &e.ly, &e.rx, &e.ry) == 6) {
-                    if (n == cap) tab = realloc(tab, (cap = cap ? cap * 2 : 4096) * sizeof *tab);
+                    if (n == cap) tab = rt_grow(tab, (cap = cap ? cap * 2 : 4096) * sizeof *tab);
                     e.read = rd, e.b = bb;
                     tab[n++] = e;
                 }

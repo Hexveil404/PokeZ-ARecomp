@@ -44,7 +44,7 @@ static void load(const char *dir) {
         Quick q;
         if (sscanf(line, "%47[^\t]\t%d\t%d\t%d\t%d\t%39s", q.entry, &q.flag, &q.item, &q.count, &q.index, q.se) != 6) continue;
         if (q.se[0] == '-') q.se[0] = 0;
-        if (g_nq == cap) g_q = realloc(g_q, sizeof *g_q * (size_t)(cap = cap ? cap * 2 : 512));
+        if (g_nq == cap) g_q = rt_grow(g_q, sizeof *g_q * (size_t)(cap = cap ? cap * 2 : 512));
         g_q[g_nq++] = q;
     }
     fclose(f);

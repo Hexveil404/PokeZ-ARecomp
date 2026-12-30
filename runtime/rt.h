@@ -4,6 +4,7 @@
 #include <stdarg.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "cpu.h"
 #include "platform.h"
@@ -87,6 +88,13 @@ void hle_alias(uint64_t guest_addr, uint64_t stub);  // a call to guest_addr run
 void rt_fatal_trace(void) __attribute__((noreturn));
 // runtime/crash_explain.c: the fatal line / crash spot, and the player's explanation of it (the crash dialog)
 void rt_fatal_msg(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
+// realloc for a table that has to grow: no memory left ends the program with that as the reason, not with a crash at
+// address 0 wherever the table is written next
+static inline void *rt_grow(void *p, size_t n) {
+    void *q = realloc(p, n);
+    if (!q && n) FATAL("out of memory (%zu bytes for a table)\n", n);
+    return q;
+}
 void rt_crash_fault(const char *what, uint64_t fa, uint64_t pc);
 void rt_stopped_at(uint64_t guest_pc);  // (before a FATAL: the code that stops itself, the game's or a mod's)
 void rt_crash_explain(char *out, size_t n, const char *log_path);

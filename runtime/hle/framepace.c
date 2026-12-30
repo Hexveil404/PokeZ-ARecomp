@@ -441,7 +441,7 @@ static void pace_init(void) {
         size_t cap = 0;
         unsigned n, on, vs;
         while (fscanf(f, "%u %u %u", &n, &on, &vs) == 3) {
-            if (pace_n == cap) pace_tab = realloc(pace_tab, (cap = cap ? cap * 2 : 65536) * sizeof *pace_tab);
+            if (pace_n == cap) pace_tab = rt_grow(pace_tab, (cap = cap ? cap * 2 : 65536) * sizeof *pace_tab);
             pace_tab[pace_n++] = (PaceRec){(uint8_t)n, (uint8_t)on, (uint8_t)vs};
         }
         int rate;  // (then, with fps_target: "rate <n>" where it was set, and the length of every update after it, ns)
@@ -450,7 +450,7 @@ static void pace_init(void) {
         for (;;) {
             if (fscanf(f, " rate %d", &rate) == 1) pace_rate = true;
             else if (pace_rate && fscanf(f, "%llu", &d) == 1) {
-                if (pace_nd == cap_d) pace_dur = realloc(pace_dur, (cap_d = cap_d ? cap_d * 2 : 65536) * sizeof *pace_dur);
+                if (pace_nd == cap_d) pace_dur = rt_grow(pace_dur, (cap_d = cap_d ? cap_d * 2 : 65536) * sizeof *pace_dur);
                 pace_dur[pace_nd++] = d;
             } else break;
         }

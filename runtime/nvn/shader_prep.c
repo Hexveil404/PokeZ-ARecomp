@@ -407,7 +407,7 @@ static void idx_file(const char *path) {
         for (size_t i = 0; i + 8 <= (size_t)n; i += 8)  // (containers are aligned)
             if (!memcmp(d + i, "BNSH\0\0\0\0", 8)) { any = true; idx_bnsh(d, (size_t)n, i, file); }
         if (any) {
-            idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+            idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
             idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
         }
     }
@@ -439,7 +439,7 @@ static void idx_nso(const char *path) {
             for (size_t i = 0; ok && i + 8 <= size; i += 8)
                 if (!memcmp(seg + i, "BNSH\0\0\0\0", 8)) { any = true; idx_bnsh(seg, size, i, file); }
             if (any) {
-                idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+                idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
                 idx_files[idx_nfiles++] = (IdxSrc){NULL, seg};
             } else free(seg);
         }
@@ -467,7 +467,7 @@ static void idx_store(const char *path) {
     }
     fclose(f);
     if (any) {
-        idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+        idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
         idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
     }
 }
@@ -748,7 +748,7 @@ static bool files_run(const FilesList *l, FILE **files, int before, int total, v
     files_done(l, saved, l->tries + 1);
     for (; *p && !stopped(cancel); FILES_NEXT(p)) {
         if (!(n = files_line_states(p, false)) || i++ < l->from) continue;
-        if (n > cap) r = realloc(r, (size_t)(cap = n) * sizeof *r);
+        if (n > cap) r = rt_grow(r, (size_t)(cap = n) * sizeof *r);
         const int got = files_line_records(p, false, r);
         const IdxEnt *ev = got ? idx_find(r[0].vs) : NULL, *ef = got ? idx_find(r[0].fs) : NULL;
         ShaderBlob bv = {0}, bf = {0};

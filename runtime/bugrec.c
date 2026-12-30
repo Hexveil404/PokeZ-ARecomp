@@ -1,5 +1,7 @@
 // Player bug recordings: see bugrec.h
 #include "bugrec.h"
+#include "platform.h"
+#include "rt.h"
 #include <dirent.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -25,7 +27,7 @@ static uint32_t crc32_of(const uint8_t *p, size_t n) {
 }
 typedef struct { uint8_t *p; size_t n, cap; } Buf;
 static void put(Buf *b, const void *d, size_t n) {
-    if (b->n + n > b->cap) b->p = realloc(b->p, b->cap = (b->n + n) * 2 + 4096);
+    if (b->n + n > b->cap) b->p = rt_grow(b->p, b->cap = (b->n + n) * 2 + 4096);
     memcpy(b->p + b->n, d, n), b->n += n;
 }
 static void put16(Buf *b, uint32_t v) { uint8_t x[2] = {(uint8_t)v, (uint8_t)(v >> 8)}; put(b, x, 2); }
@@ -102,8 +104,6 @@ bool bugrec_zip_dir(const char *dir, const char *zip_path) {
 // .pace from framepace.c; the clock from LARECOMP_CLOCK_START) writes there - the folder is a ZA DevTools repro's
 // layout, so tools/za/bug-replay.sh and DevTools replay it as it is. Packed into bug-reports/<stamp>.zip when the
 // window closes, or at the next start after a crash or a kill (bugrec_pack_pending: the recording is flushed as it goes).
-#include "platform.h"
-#include "rt.h"
 #include "profiles.h"
 #include "settings.h"
 #ifdef _WIN32

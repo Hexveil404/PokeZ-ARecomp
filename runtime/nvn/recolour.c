@@ -122,7 +122,7 @@ static void add(uint16_t w, uint16_t h, uint16_t levels, uint32_t size, uint64_t
         if (g_cr[i].hash == hash && g_cr[i].size == size && g_cr[i].w == w && g_cr[i].h == h) return;
     if (g_ncr == g_cap) {
         g_cap = g_cap ? g_cap * 2 : 256;
-        g_cr = realloc(g_cr, sizeof *g_cr * (size_t)g_cap);
+        g_cr = rt_grow(g_cr, sizeof *g_cr * (size_t)g_cap);
     }
     g_cr[g_ncr] = (CRef){w, h, levels, (uint16_t)cls, size, hash, {0}};
     snprintf(g_cr[g_ncr++].name, sizeof g_cr->name, "%s", name);

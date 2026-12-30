@@ -16731,10 +16731,11 @@ typedef struct { uint32_t off; float w, h, eps, to_prev[16], own; } MoPc;
 static VkDescriptorSetLayout mo_set_layout;
 // The variants are built on threads of their own (a vertex shader's: ~5 ms to translate and compile; a pipeline: 30-45
 // ms on an RTX 4060): until a draw's is ready it keeps the camera's motion, as without these. state: 0 building, 1
-// ready, 2 failed.
-typedef struct { Prog *pr; bool wind; VkShaderModule vs; VkPipelineLayout layout; _Atomic int state; } MoProg;
+// ready, 2 failed. Materials with the same vertex shader share a variant, and their draws its pipelines (same: the entry
+// that is built for this one too, NULL: its own): the street's 31 programs and 46 pipelines are 14 of each.
+typedef struct MoProg { Prog *pr; bool wind; VkShaderModule vs; VkPipelineLayout layout; _Atomic int state; struct MoProg *same; } MoProg;
 static MoProg mo_progs[256];
-typedef struct { Pipe *pp; MoProg *mp; VkPipeline pipe; _Atomic int state; } MoPipe;
+typedef struct MoPipe { Pipe *pp; MoProg *mp; VkPipeline pipe; _Atomic int state; struct MoPipe *same; } MoPipe;
 static MoPipe mo_pipes[1024];
 static int mo_nprogs, mo_npipes;
 static VkShaderModule mo_fs;
@@ -16836,13 +16837,39 @@ static void mo_spawn(void *(*fn)(void *), void *arg) {
     else fn(arg);
 }
 
+// Vertex sets that a pipeline layout made for one takes from the other: the same buffers of the same kinds
+static bool mo_same_set(const Prog *a, const Prog *b) {
+    int i = 0, k = 0;
+    for (;; i++, k++) {
+        while (i < a->nbinds && a->binds[i].set) i++;
+        while (k < b->nbinds && b->binds[k].set) k++;
+        if (i == a->nbinds || k == b->nbinds) return i == a->nbinds && k == b->nbinds;
+        if (a->binds[i].binding != b->binds[k].binding || a->binds[i].type != b->binds[k].type) return false;
+    }
+}
+// (their variants come from the same text; mv_prev: set by the capture)
+static bool mo_same_prog(const Prog *a, const Prog *b) {
+    return a->vi->cbuf_mask == b->vi->cbuf_mask && mo_same_set(a, b) && mo_same_set(a->mv_prev, b->mv_prev) && !strcmp(a->vi->msl, b->vi->msl);
+}
+// What mo_build_pipe leaves of a pipeline's key
+static bool mo_same_key(const PipeKey *a, const PipeKey *b) {
+    return a->attr_mask == b->attr_mask && a->used_streams == b->used_streams && a->topo_class == b->topo_class && a->poly_fill == b->poly_fill &&
+           a->depth_clamp == b->depth_clamp && a->restart == b->restart && !memcmp(a->attr_fmt, b->attr_fmt, sizeof a->attr_fmt) &&
+           !memcmp(a->attr_off, b->attr_off, sizeof a->attr_off) && !memcmp(a->attr_bind, b->attr_bind, sizeof a->attr_bind) &&
+           !memcmp(a->stride, b->stride, sizeof a->stride) && !memcmp(a->divisor, b->divisor, sizeof a->divisor) &&
+           !memcmp(&a->fx, &b->fx, sizeof a->fx);
+}
+
 static MoProg *objmv_prog(Prog *pr, bool wind) {
-    for (int i = 0; i < mo_nprogs; i++) if (mo_progs[i].pr == pr && mo_progs[i].wind == wind) return &mo_progs[i];
+    for (int i = 0; i < mo_nprogs; i++)
+        if (mo_progs[i].pr == pr && mo_progs[i].wind == wind) return mo_progs[i].same ? mo_progs[i].same : &mo_progs[i];
     if (mo_nprogs == 256) return NULL;
     mo_layout_init();
     MoProg *mp = &mo_progs[mo_nprogs++];
-    mp->pr = pr, mp->wind = wind, mp->vs = VK_NULL_HANDLE, mp->layout = VK_NULL_HANDLE;
+    mp->pr = pr, mp->wind = wind, mp->vs = VK_NULL_HANDLE, mp->layout = VK_NULL_HANDLE, mp->same = NULL;
     atomic_store(&mp->state, 0);
+    for (MoProg *o = mo_progs; o < mp; o++)
+        if (!o->same && o->wind == wind && mo_same_prog(o->pr, pr)) return mp->same = o;
     mo_spawn(mo_build_prog, mp);
     return mp;
 }
@@ -16851,11 +16878,19 @@ static MoProg *objmv_prog(Prog *pr, bool wind) {
 static VkPipeline objmv_pipe(MoProg *mp, Pipe *pp) {
     if (atomic_load(&mp->state) != 1) return VK_NULL_HANDLE;
     for (int i = 0; i < mo_npipes; i++)
-        if (mo_pipes[i].pp == pp && mo_pipes[i].mp == mp) return atomic_load(&mo_pipes[i].state) == 1 ? mo_pipes[i].pipe : VK_NULL_HANDLE;
+        if (mo_pipes[i].pp == pp && mo_pipes[i].mp == mp) {
+            MoPipe *e = mo_pipes[i].same ? mo_pipes[i].same : &mo_pipes[i];
+            return atomic_load(&e->state) == 1 ? e->pipe : VK_NULL_HANDLE;
+        }
     if (mo_npipes == 1024) return VK_NULL_HANDLE;
     MoPipe *e = &mo_pipes[mo_npipes++];
-    e->pp = pp, e->mp = mp, e->pipe = VK_NULL_HANDLE;
+    e->pp = pp, e->mp = mp, e->pipe = VK_NULL_HANDLE, e->same = NULL;
     atomic_store(&e->state, 0);
+    for (MoPipe *o = mo_pipes; o < e; o++)
+        if (!o->same && o->mp == mp && mo_same_key(&o->pp->k, &pp->k)) {
+            e->same = o;
+            return atomic_load(&o->state) == 1 ? o->pipe : VK_NULL_HANDLE;
+        }
     mo_spawn(mo_build_pipe, e);
     return VK_NULL_HANDLE;
 }

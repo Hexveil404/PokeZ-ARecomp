@@ -1187,27 +1187,32 @@ static void last_run_report(unsigned long pid) {
         : NULL;
     static wchar_t xml[16384];
     static char s[32768];
-    char want[32];
+    char want[32], want10[32];
     snprintf(want, sizeof want, ">0x%lx<", pid);  // (<Data Name='ProcessId'>0x1a2b</Data>)
+    snprintf(want10, sizeof want10, "<data>%lx</data>", pid);  // (Windows 10: <Data>1a2b</Data>, the fields without names)
     HANDLE ev;
     DWORD got;
     for (int seen = 0; q && !found && seen < 200 && next(q, 1, &ev, 1000, 0, &got) && got; seen++) {
         DWORD used = 0, props = 0;
         if (render(NULL, ev, 1 /* EvtRenderEventXml */, sizeof xml - 2, xml, &used, &props)) {
-            WideCharToMultiByte(CP_UTF8, 0, xml, -1, s, sizeof s, NULL, NULL);
+            if (!WideCharToMultiByte(CP_UTF8, 0, xml, -1, s, sizeof s, NULL, NULL)) s[0] = 0;  // (too long: no end)
             for (char *c = s; *c; c++) *c = (char)tolower((unsigned char)*c);
-            if (strstr(s, "lasrecomp") && strstr(s, want)) {
+            if (strstr(s, "lasrecomp") && (strstr(s, want) || strstr(s, want10))) {
                 found = true;
                 char out[1024];
                 int n = snprintf(out, sizeof out, "[system] the last run (process %lu) ended without a report; Windows "
                                  "recorded %s", pid, strstr(s, "<eventid>1002<") ? "it not responding (a hang)" : "a crash");
                 static const char *const keys[] = {"modulename", "exceptioncode", "faultingoffset"};
+                static const int nth[] = {4, 7, 8};  // (their places in an Application Error event without names)
+                bool crash = strstr(s, "<eventid>1000<") != NULL || strstr(s, ">1000</eventid>") != NULL;
                 for (int k = 0; k < 3; k++) {
                     char tag[48];
                     snprintf(tag, sizeof tag, "name='%s'>", keys[k]);
                     const char *v = strstr(s, tag);
+                    if (v) v += strlen(tag);
+                    else if (crash)
+                        for (int i = 0; i < nth[k] && (v = strstr(v ? v : s, "<data>")); i++) v += 6;
                     if (!v) continue;
-                    v += strlen(tag);
                     n += snprintf(out + n, sizeof out - n, ", %s %.*s", keys[k], (int)strcspn(v, "<"), v);
                 }
                 fprintf(stderr, "%s\n", out);
@@ -1662,9 +1667,9 @@ void plat_keep_crash_log(void) {
     FILE *pf = fopen("logs/play.log", "rb");
     if (!pf) return;
     static char tail[8193];
-    fseek(pf, 0, SEEK_END);
-    long sz = ftell(pf);
-    fseek(pf, sz > 8192 ? sz - 8192 : 0, SEEK_SET);
+    _fseeki64(pf, 0, SEEK_END);
+    long long sz = _ftelli64(pf);  // (a long is 32 bits here, and a log left running can be larger)
+    _fseeki64(pf, sz > 8192 ? sz - 8192 : 0, SEEK_SET);
     size_t got = fread(tail, 1, 8192, pf);
     fclose(pf);
     tail[got] = 0;

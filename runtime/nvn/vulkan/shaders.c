@@ -87,7 +87,8 @@ static uint32_t *cache_load(uint64_t h, size_t *nwords) {
     const bool old = fstat(fileno(f), &st) == 0 && time(NULL) - st.st_mtime > CACHE_SEEN;
     fclose(f);
     if (old) utime(path, NULL);  // (still in use: cache_open)
-    if (d && d[0] != 0x07230203) { free(d); d = NULL; }
+    // (cut short by a full disk: a module ends with its last function's end, one word. Compiled again, then)
+    if (d && (d[0] != 0x07230203 || d[n / 4 - 1] != 0x00010038)) { free(d); d = NULL; }
     if (d) *nwords = (size_t)n / 4;
     return d;
 }
@@ -101,7 +102,7 @@ static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     bool ok = fwrite(spv, 4, nwords, f) == nwords;
-    fclose(f);
+    ok = fclose(f) == 0 && ok;  // (a full disk can fail only at the flush)
     if (!ok || rename(tmp, path) != 0) remove(tmp);  // (another thread may have stored it first)
 }
 

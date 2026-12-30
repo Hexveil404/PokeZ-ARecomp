@@ -2985,8 +2985,38 @@ static void translate_program(void *arg) {
 // are looked up by code address, and nothing checked that the code there was still the one they were built from - a
 // game can load other shaders where old ones were (upstream LAS Recomp's stale-program detector, c93564d, logs it).
 // The fingerprint is part of the lookup: other code, its own program (the same code again finds its translation in
-// cache/maxwell); "[shader] code changed" says when it happens.
-static uint64_t code_fp(const NvnShaderStage *s) {
+// cache/maxwell); "[shader] code changed" says when it happens. Two shaders of one length can have the same four words, so a
+// hash of the whole code goes with them. Hashing it at every lookup would take milliseconds a frame: it is taken again when the
+// words change, and when the address wasn't used in the frame before (code that goes and other code that comes in its
+// place leave frames without it).
+static uint64_t code_words(const NvnShaderStage *s) {  // (8 bytes a step: a cut to another scene takes hundreds at once)
+    const uint8_t *c = (const uint8_t *)(uintptr_t)s->code_addr;
+    size_t n = (size_t)s->const_offset + s->const_size;
+    uint64_t h = 0xcbf29ce484222325ull ^ n, w;
+    for (; n >= 8; c += 8, n -= 8) { memcpy(&w, c, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    if (n) { w = 0; memcpy(&w, c, n); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    return h;
+}
+extern uint64_t renderer_exec_frame(void);
+static uint64_t code_full(const NvnShaderStage *s, uint64_t brief) {
+    enum { N = 4096, PROBES = 16 };
+    static struct { uint64_t addr, brief, full, frame; } known[N];
+    const uint64_t frame = renderer_exec_frame();
+    const uint32_t at = (uint32_t)((s->code_addr >> 4) * 0x9E3779B1u) >> 20;
+    uint32_t i = at, old = at;
+    for (int k = 0; k < PROBES && known[i].addr && known[i].addr != s->code_addr; k++) {
+        if (known[i].frame < known[old].frame) old = i;
+        i = (at + k + 1) & (N - 1);
+    }
+    if (known[i].addr && known[i].addr != s->code_addr) i = old;  // (no room: the one not used for longest goes)
+    if (known[i].addr != s->code_addr || known[i].brief != brief || frame - known[i].frame > 1) {
+        known[i].addr = s->code_addr, known[i].brief = brief;
+        known[i].full = code_words(s);
+    }
+    known[i].frame = frame;
+    return known[i].full;
+}
+static uint64_t code_brief(const NvnShaderStage *s) {  // (0: no code)
     uint32_t len = s->const_offset ? s->const_offset + s->const_size : 0;
     if (!s->code_addr || len < 4) return 0;
     const uint32_t *c = (const uint32_t *)(uintptr_t)s->code_addr;
@@ -2994,6 +3024,10 @@ static uint64_t code_fp(const NvnShaderStage *s) {
     uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < 5; i++) { h ^= w[i]; h *= 0x100000001B3ull; }
     return h;
+}
+static uint64_t code_fp(const NvnShaderStage *s) {
+    const uint64_t h = code_brief(s);
+    return h ? h ^ code_full(s, h) : 0;
 }
 // A new program's code: logged when the address held other code before (render thread)
 static void note_code(const NvnShaderStage *s, uint64_t fp, const char *stage) {
@@ -3136,36 +3170,38 @@ static bool key_memo_on(void) {
     return key_memo;
 }
 
-static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey);
+static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey, const uint64_t fp[2]);
 static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     // (everything get_program_'s key holds of the fragment key: its render target kinds and its integer texture slots -
     // the slots were left out, so a draw that changed only them reused the previous draw's variant and sampled a
     // stencil / integer texture through a float sampler, or the other way round)
-    static struct { uint64_t code[2], fp[2]; ShaderKey vkey; uint8_t rt[8]; uint32_t stencil, sint, gen; Prog *prog; } m;
+    static struct { uint64_t code[2], brief[2], frame; ShaderKey vkey; uint8_t rt[8]; uint32_t stencil, sint, gen; Prog *prog; } m;
     bool on = key_memo_on();
-    // (the code fingerprints too: other code at the same address is another program - code_fp)
-    uint64_t fp0 = code_fp(&np->stages[0]), fp1 = code_fp(&np->stages[1]);
+    // (the code too: other code at the same address is another program. In brief, as code_full takes it for a code that
+    // was in use in this frame or the last)
+    const uint64_t b0 = code_brief(&np->stages[0]), b1 = code_brief(&np->stages[1]), frame = renderer_exec_frame();
     if (on && m.prog && m.gen == key_gen && (np->stage_mask & 3) == 3 && m.code[0] == np->stages[0].code_addr &&
-        m.code[1] == np->stages[1].code_addr && m.fp[0] == fp0 && m.fp[1] == fp1 && !memcmp(&m.vkey, vkey, sizeof *vkey) &&
+        m.code[1] == np->stages[1].code_addr && m.brief[0] == b0 && m.brief[1] == b1 && frame - m.frame <= 1 && !memcmp(&m.vkey, vkey, sizeof *vkey) &&
         !memcmp(m.rt, fkey->rt_kind, 8) && m.stencil == fkey->stencil_slots && m.sint == fkey->sint_slots) {
         prof_prog_memo++;
+        m.frame = frame;
         return m.prog;
     }
-    Prog *p = get_program_(np, vkey, fkey);
+    const uint64_t fp[2] = {b0 ? b0 ^ code_full(&np->stages[0], b0) : 0, b1 ? b1 ^ code_full(&np->stages[1], b1) : 0};
+    Prog *p = get_program_(np, vkey, fkey, fp);
     if (on && p) {
-        m.code[0] = np->stages[0].code_addr; m.code[1] = np->stages[1].code_addr; m.fp[0] = fp0; m.fp[1] = fp1;
+        m.code[0] = np->stages[0].code_addr; m.code[1] = np->stages[1].code_addr; m.brief[0] = b0; m.brief[1] = b1; m.frame = frame;
         m.vkey = *vkey; memcpy(m.rt, fkey->rt_kind, 8); m.stencil = fkey->stencil_slots; m.sint = fkey->sint_slots;
         m.gen = key_gen; m.prog = p;
     }
     return p;
 }
 
-static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
+static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey, const uint64_t fp[2]) {
     if (!(np->stage_mask & 1)) return NULL;  // (no fragment stage: depth only - maxwell_empty_fragment)
-    uint64_t h = 0xcbf29ce484222325ull, fp[2];
+    uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < 2; i++) {
         uint64_t a = np->stages[i].code_addr;
-        fp[i] = code_fp(&np->stages[i]);
         for (int k = 0; k < 8; k++) { h ^= (a >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
         for (int k = 0; k < 8; k++) { h ^= (fp[i] >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
     }

@@ -634,7 +634,13 @@ void vk_present_watch(uint64_t id);  // (device.c)
 // The present itself, on queue q; shared: one that the recorder submits to as well, from another thread (fg_present.c)
 VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &a->id};
-    VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = a->id ? &pid : NULL,
+    const void *next = a->id ? &pid : NULL;
+#ifdef VK_EXT_swapchain_maintenance1
+    VkSwapchainPresentFenceInfoEXT pf = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT, .pNext = next,
+                                         .swapchainCount = 1, .pFences = &a->done};
+    if (a->done) next = &pf;
+#endif
+    VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = next,
                            .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
                            .swapchainCount = 1, .pSwapchains = &a->swapchain, .pImageIndices = &a->image};
     vk_rfx_lock();  // (Reflex's sleep request, on the game's thread, names the swapchain too)

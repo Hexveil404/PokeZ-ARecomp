@@ -166,10 +166,11 @@ static void ab_messenger_create(void);
 // through buffer addresses, bad indirect arguments, unwritten descriptors. Its core checks are off (=2: on as well, much
 // slower): a run with _VALIDATION has them. A few fps. The layer must be found: VK_LAYER_PATH=C:\msys64\ucrt64\bin.
 static bool validating;  // the validation layer is on (validation_exit)
+static bool surface_maint1;  // VK_EXT_surface_maintenance1 is on
 static void create_instance(void) {
     Uint32 n_sdl = 0;
     const char *const *sdl_ext = SDL_Vulkan_GetInstanceExtensions(&n_sdl);
-    const char *ext[20];
+    const char *ext[24];
     uint32_t n_ext = 0;
     for (Uint32 i = 0; i < n_sdl && n_ext < 14; i++) ext[n_ext++] = sdl_ext[i];
     bool strict = getenv("LARECOMP_VK_VALIDATION_STOP") != NULL;
@@ -186,12 +187,27 @@ static void create_instance(void) {
             if (!strcmp(av[i].extensionName, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) ext[n_ext++] = VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME;
             if (!strcmp(av[i].extensionName, VK_EXT_DEBUG_UTILS_EXTENSION_NAME) && want_ab) ab_inst_ext = true;
         }
+#ifdef VK_EXT_swapchain_maintenance1
+        // (what VK_EXT_swapchain_maintenance1 needs of the instance: present_fence)
+        bool caps2 = false, maint1 = false;
+        for (uint32_t i = 0; i < na; i++) {
+            caps2 |= !strcmp(av[i].extensionName, VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+            maint1 |= !strcmp(av[i].extensionName, VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME);
+        }
+        if (caps2 && maint1) {
+            bool there = false;
+            for (uint32_t i = 0; i < n_ext; i++) there |= !strcmp(ext[i], VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME);
+            if (!there) ext[n_ext++] = VK_KHR_GET_SURFACE_CAPABILITIES_2_EXTENSION_NAME;
+            ext[n_ext++] = VK_EXT_SURFACE_MAINTENANCE_1_EXTENSION_NAME;
+            surface_maint1 = true;
+        }
+#endif
         free(av);
     }
     if (ab_inst_ext && !validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;
     vk_xess_prepare();
-    vk_xess_instance_exts(ext, &n_ext, 18);  // (XeSS, when it is chosen: what its library asks for)
-    vk_dlaa_instance_exts(ext, &n_ext, 19);  // (DLAA: what NGX needs; one place kept for the validation layer's)
+    vk_xess_instance_exts(ext, &n_ext, 22);  // (XeSS, when it is chosen: what its library asks for)
+    vk_dlaa_instance_exts(ext, &n_ext, 23);  // (DLAA: what NGX needs; one place kept for the validation layer's)
     if (validate) ext[n_ext++] = VK_EXT_DEBUG_UTILS_EXTENSION_NAME;  // (last: dropped below when the layer is missing)
     const char *layers[] = {"VK_LAYER_KHRONOS_validation"};
     VkApplicationInfo app = {.sType = VK_STRUCTURE_TYPE_APPLICATION_INFO, .pApplicationName = "LARecomp",
@@ -504,6 +520,45 @@ static void ab_explain(uint64_t addr, uint64_t prec) {
 }
 
 static PFN_vkWaitForPresentKHR g_present_wait;  // (VK_KHR_present_wait: present_watch)
+
+// ---- presents and their fences (VK_EXT_swapchain_maintenance1)
+// The queue being idle says nothing about the window system: a swapchain made again (the window resized, V-Sync switched)
+// had its old one destroyed, and its semaphores used again, while a present could still be reading them. With a fence for
+// each present the old swapchain goes once the last of them is through. Without the extension: as before.
+static bool present_fences_on;
+static struct { VkFence f; bool out; } present_fences[48];  // (out: given to a present. More than there are window images)
+static VkFence present_fence(void) {
+    if (!present_fences_on) return VK_NULL_HANDLE;
+    for (int i = 0; i < (int)(sizeof present_fences / sizeof *present_fences); i++) {
+        VkFence *f = &present_fences[i].f;
+        if (!*f) {
+            VkFenceCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+            if (vkCreateFence(g_vk.dev, &ci, NULL, f) != VK_SUCCESS) { *f = VK_NULL_HANDLE; break; }
+        } else if (present_fences[i].out) {
+            if (vkGetFenceStatus(g_vk.dev, *f) != VK_SUCCESS || vkResetFences(g_vk.dev, 1, f) != VK_SUCCESS) continue;
+        }
+        present_fences[i].out = true;
+        return *f;
+    }
+    return VK_NULL_HANDLE;
+}
+// Every present made so far is through (rec_idle came first, so the driver has them all)
+static void present_fences_wait(void) {
+    const uint64_t t0 = plat_now_ns(), most = 1000000000;
+    for (int i = 0; i < (int)(sizeof present_fences / sizeof *present_fences); i++) {
+        if (!present_fences[i].out) continue;
+        const uint64_t gone = plat_now_ns() - t0;
+        VkResult r = vkWaitForFences(g_vk.dev, 1, &present_fences[i].f, VK_TRUE, gone < most ? most - gone : 0);
+        if (r != VK_SUCCESS) {  // (a present the driver refused never signals it: no fences from here on, rather than waits)
+            LOG("[vk] a present's fence did not come (%d): going on without them\n", r);
+            present_fences_on = false;
+            for (int k = 0; k < (int)(sizeof present_fences / sizeof *present_fences); k++) present_fences[k].out = false;
+            return;
+        }
+        vkResetFences(g_vk.dev, 1, &present_fences[i].f);
+        present_fences[i].out = false;
+    }
+}
 static bool g_present_fifo;  // (present_watch gave up on the default present mode)
 static _Atomic uint32_t g_img_changes;  // (probe_check: the game's presented image changed - screen_watch)
 static _Atomic bool g_screen_stale;     // (screen_watch -> vk_frame_end: the window stopped showing the frames)
@@ -755,7 +810,7 @@ static void create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[44];
+    const char *ext[56];
     uint32_t n_ext = 0;
     // Vulkan 1.2: the 1.3 features the driver has as extensions. LARECOMP_VK_COMPAT=1 takes none of them (the compat.c
     // ways), =<names> only leaves out those: rendering, sync, eds, eds2 (e.g. =sync)
@@ -858,6 +913,21 @@ static void create_device(void) {
         : !ab_inst_ext ? "off (no debug utils, or LARECOMP_VK_ADDR_REPORT=0)"
         : ab_amd_off ? "off on AMD GPUs (it slows their driver more the longer one plays, #340; LARECOMP_VK_ADDR_REPORT=1: on)"
         : "not offered by this driver");
+    // A fence for each present (present_fence)
+    bool x_scm = false;
+#ifdef VK_EXT_swapchain_maintenance1
+    VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT scm_feat = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT};
+    const char *sme = ENV("LARECOMP_VK_PRESENT_FENCE");  // (=0: without, as before)
+    if (surface_maint1 && !(sme && *sme && !atoi(sme)) && has_ext(ep, ne, VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &scm_feat};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        scm_feat.pNext = NULL;
+        x_scm = scm_feat.swapchainMaintenance1;
+        if (x_scm) ext[n_ext++] = VK_EXT_SWAPCHAIN_MAINTENANCE_1_EXTENSION_NAME;
+    }
+#endif
+    LOG("[vk] present fences: %s\n", x_scm ? "yes" : "no");
     // (LARECOMP_VK_DEVLOST_TRACE: the last draw / dispatch reached, from the driver)
     g_ckpt = ENV("LARECOMP_VK_DEVLOST_TRACE") && has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
     if (g_ckpt) ext[n_ext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
@@ -901,9 +971,9 @@ static void create_device(void) {
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
     const uint32_t ngx_at = n_ext;
-    vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
+    vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 44);  // (DLAA: what NGX needs; room left for the ones added below)
     const uint32_t ngx_n = n_ext - ngx_at;
-    vk_xess_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (Intel XeSS, with its file there; its features further down)
+    vk_xess_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 44);  // (Intel XeSS, with its file there; its features further down)
     free(ep);
     bool ngx_bda = false;  // (NGX asks for the extension; using it, as DLSS does, takes the feature too: f12 below)
     for (uint32_t i = 0; i < n_ext; i++) ngx_bda |= !strcmp(ext[i], VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
@@ -1154,6 +1224,9 @@ static void create_device(void) {
         mr_feat.pNext = f.pNext, qc_feat.pNext = &mr_feat, f.pNext = &qc_feat;
     }
     if (m5_feat.maintenance5) m5_feat.pNext = f.pNext, f.pNext = &m5_feat;
+#ifdef VK_EXT_swapchain_maintenance1
+    if (x_scm) scm_feat.pNext = f.pNext, f.pNext = &scm_feat;
+#endif
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT,
                                                          .memoryMapPlaced = VK_TRUE, .memoryUnmapReserve = g_vk.unmap_reserve,
@@ -1321,6 +1394,7 @@ static void create_device(void) {
     gpu_compat_note(GPU_DYN_VERTEX, g_vk.vids);
     gpu_compat_note(GPU_ROBUST2, x_rb2);
     g_present_wait = x_pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR") : NULL;
+    present_fences_on = x_scm;
     LOG("[vk] present watch: %s\n", g_present_wait ? "yes" : "no (no VK_KHR_present_wait)");
     vk_rfx_device(rfx_rev);
     VkQueue second = VK_NULL_HANDLE;
@@ -1712,6 +1786,7 @@ static void recreate_swapchain(void) {
     atomic_fetch_add(&g_window_stalls, 1);
     rec_idle();  // (every queued present and submission made: the queue is idle for the wait)
     vkDeviceWaitIdle(g_vk.dev);
+    present_fences_wait();
     create_swapchain();
 }
 
@@ -2320,6 +2395,7 @@ void vk_frame_end(const char *shot_path) {
     static uint64_t present_id;  // (VK_KHR_present_id: increasing over all swapchains)
     shown.wait = done_sem[img], shown.swapchain = g_vk.swapchain, shown.image = img, shown.seq = seq;
     shown.id = g_present_wait ? ++present_id : 0;
+    shown.done = present_fence();
     rec_QueuePresentKHR(&shown);
     shown = (FgPresent){0};
     atomic_fetch_add(&g_window_frames, 1);

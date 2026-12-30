@@ -630,7 +630,7 @@ with tempfile.TemporaryDirectory() as directory:
         got = start(had, display=fhd, TEST_SCREEN='dD', **asked, **more)[2]  # (the effects are the next preset's to set)
         assert pictures(got) == pictures(before) and got['video_recommended_for'] == before['video_recommended_for'], (more, got)
         got = start(had, display=fhd, TEST_SCREEN='d', **asked, **more)[2]
-        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '1' and got['indirect_light'] == '2' and got['resolution'] == 'match', (more, got)
+        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '1' and got['indirect_light'] == '2' and got['anti_lag'] == '1' and got['resolution'] == 'match', (more, got)
         chosen = ini.read_text()
         same = start(chosen, display=tv, **asked, **more)[1]
         assert ini.read_text() == chosen and world == tv[:2] and same == (2 if more else 0), (more, same, world)

@@ -837,7 +837,7 @@ void settings_load(void) {
             "upscaler", "dlss_render", "temporal_aa", "temporal_aa_render", "xess_render", "antialias", "aniso16", "fps60", "fps60_lock", "fps_target"};
         for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
         // (a Steam Deck's sets these too: deck_values)
-        static const char *const deck_keys[] = {"present_mode", "frame_generation", "full_detail_models", "shadow_resolution",
+        static const char *const deck_keys[] = {"present_mode", "frame_generation", "anti_lag", "full_detail_models", "shadow_resolution",
             "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "ambient_occlusion_range", "indirect_light",
             "water_reflections", "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
             "people_limit"};
@@ -1410,6 +1410,8 @@ static void deck_values(Settings *s) {
     s->fps60 = s->fps60_lock = false, s->fps_target = deck_rate(deck_kind());
     // (Fast, the default everywhere: On slows the game with the desktop)
     s->vsync = VSYNC_FAST, s->frame_generation = 0;
+    // (controller to picture 53 -> 39 ms at the limit, the frames as even as without it; other cards than AMD's ignore it)
+    s->anti_lag = 1;
     s->aniso16 = true, s->full_detail = g_game_202;  // (before 2.0.2 it goes through changed game files as well)
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = true, s->contact_shadows = true;
     s->gtao = 1, s->gtao_range = 1, s->ssgi = 2;
@@ -1459,7 +1461,7 @@ void settings_deck_leave(void) {
         if (b->upscaler == UPSCALE_DLSS) s->upscaler = b->upscaler;  // (else it wasn't replaced: a filter chosen since stays)
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
         s->vsync = b->vsync, s->frame_generation = b->frame_generation;
-        s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode, s->gtao_range = b->gtao_range;
+        s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode, s->gtao_range = b->gtao_range, s->anti_lag = b->anti_lag;
         g_taken = g_deck_taken;
         if (s->aspect != b->aspect) {  // (Aspect ratio changed meanwhile: that size takes the new shape as well)
             const int aspect = s->aspect;

@@ -2068,8 +2068,13 @@ static void import_fonts() {
         if (in && out) {
             char buf[65536];
             size_t n;
-            while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
-            ok++;
+            bool whole = true;
+            while ((n = fread(buf, 1, sizeof buf, in)) > 0) whole &= fwrite(buf, 1, n, out) == n;
+            whole &= !ferror(in);
+            whole &= fclose(out) == 0;
+            out = NULL;
+            if (whole) ok++;
+            else remove(("fonts/" + low).c_str());  // (a full disk: half a font isn't one)
         }
         if (in) fclose(in);
         if (out) fclose(out);

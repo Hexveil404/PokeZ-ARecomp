@@ -5762,11 +5762,17 @@ static VkResult host_import_ptr(void *host, uint64_t size, VkBuffer *out_buf, Vk
     VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &mp) != VK_SUCCESS || !mp.memoryTypeBits)
         return VK_ERROR_INITIALIZATION_FAILED;
+    // (the first coherent type: nothing here flushes or invalidates the game's memory. Every driver so far offers only those)
+    VkPhysicalDeviceMemoryProperties mt;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mt);
+    uint32_t type = (uint32_t)__builtin_ctz(mp.memoryTypeBits);
+    for (uint32_t i = type; i < mt.memoryTypeCount; i++)
+        if (mp.memoryTypeBits >> i & 1 && mt.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) { type = i; break; }
     VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                                             .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, .pHostPointer = host};
     VkMemoryAllocateFlagsInfo fl = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = &imp, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = bda ? (void *)&fl : (void *)&imp, .allocationSize = size,
-                               .memoryTypeIndex = (uint32_t)__builtin_ctz(mp.memoryTypeBits)};
+                               .memoryTypeIndex = type};
     // (Dozen rounds a heap of 4 MB or more up to 4 MB and opens that much at the pointer: the guest window's 3285 MB
     // asked Direct3D 12 for 3288, the last 3 uncommitted - refused, VK_ERROR_INVALID_EXTERNAL_HANDLE, and the world drew
     // nothing. The tail is committed and the size rounded the same way; the buffer stays the window's size)

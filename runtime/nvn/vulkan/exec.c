@@ -5366,6 +5366,12 @@ static void bind_note(int kind, uint64_t addr, uint64_t size) {
 // longer writes the game's, which so holds the CPU's words alone: what differs there from the submission before is what the
 // CPU wrote for this one (mr_scan, on the game's thread before the lists are queued), and goes into the copy on the GPU, between
 // two dispatches (mr_apply). LARECOMP_MESH_RECORDS=0: in place, as before.
+// Nor does anything set back a count that has gone wrong in the copy: one mesh whose word 0 stays past word 2 is enough for the
+// lists to grow as above. (In place that ended when the CPU next wrote the mesh's record; in the copy only words that differ from
+// the CPU's own last ones are written, and its zeros never do.) So the records a dispatch is about to use go into the copy as the
+// CPU has them, but for word 27 before the camera's second look: the first one leaves the meshes for it there. That changes
+// nothing as long as the counts are right: the words the GPU writes are 0 then.
+// LARECOMP_CULL_RESET=0: only what changed.
 #define MR_SIZE 0x40000u
 #define MR_REC 128u
 #define MR_N (MR_SIZE / MR_REC)
@@ -9802,7 +9808,8 @@ static VkDescriptorBufferInfo mr_info(void) {  // (records in place, no copy in 
 }
 // (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item.
 // knows: the dispatch's shader finds the copy in video memory
-static void mr_apply(VkCommandBuffer cb, bool knows) {
+// reset: this many words of the records it uses start as the CPU has them
+static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
     if (!mr_due) return;
     if (!knows && mr_vram) mr_novram = true, LOG("[vk] a culling shader reads the mesh records in the ring: their copy goes back there\n");
     bool vram = knows && !mr_novram && cull_records() > 0;
@@ -9854,8 +9861,20 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
             mask[c->rec] |= c->mask;
         }
         atomic_store_explicit(&mr_tail, t, memory_order_release);
-        if (!nrec) return;
-        VkSpan sp = vk_transient((uint64_t)nrec * MR_REC, 16);
+        static int on = -1;
+        if (on < 0) on = !(ENV("LARECOMP_CULL_RESET") && !atoi(ENV("LARECOMP_CULL_RESET")));
+        static uint8_t used[MR_N];  // (the records of this dispatch's batches)
+        uint32_t nused = 0;
+        memset(used, 0, sizeof used);
+        if (on && reset) {
+            const uint32_t *list = (const uint32_t *)(uintptr_t)sbufs(5)[0].addr, room = (uint32_t)(sbufs(5)[0].size / 32) - 1;
+            for (uint32_t i = 0; i < list[0] && i < room; i++) {
+                const uint32_t m = list[8 + 8 * i];
+                if (m < MR_N && !used[m]) used[m] = 1, nused++;
+            }
+        }
+        if (!nrec && !nused) return;
+        VkSpan sp = vk_transient((uint64_t)(nrec + nused) * MR_REC, 16);
         for (uint32_t i = 0; i < nrec; i++) {
             uint32_t m = recs[i], bits = mask[m];
             memcpy((uint8_t *)sp.ptr + i * MR_REC, val[m], MR_REC);
@@ -9865,13 +9884,20 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
                 uint32_t e = w + 1;
                 while (e < MR_REC / 4 && (bits >> e & 1)) e++;
                 memcpy(mr_cpu + m * (MR_REC / 4) + w, val[m] + w, (e - w) * 4);
+                if (used[m] && e <= reset) { w = e; continue; }  // (follows below)
                 if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
                 rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, at + m * MR_REC + w * 4, (e - w) * 4};
                 w = e;
             }
         }
         stat_mr_recs += nrec;
-        rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
+        for (uint32_t m = 0, o = nrec; nused && m < MR_N; m++) {
+            if (!used[m]) continue;
+            memcpy((uint8_t *)sp.ptr + o * MR_REC, mr_cpu + m * (MR_REC / 4), MR_REC);
+            if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
+            rg[n++] = (VkBufferCopy){sp.off + o++ * MR_REC, at + m * MR_REC, reset * 4};
+        }
+        if (n) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
     }
     vk_full_barrier(cb);
 }
@@ -9920,7 +9946,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     gfast_particles = particles_fast(cp);
     if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
     mr_cs = cp->records != 0;
-    mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
+    mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr,
+             cp->hash == 0x4c5d6d7796545cefull || cp->hash == 0x9a12db944c6b4c38ull ? MR_REC / 4 : cp->hash == 0x826ecaa3e76a5962ull ? 27 : 0);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);

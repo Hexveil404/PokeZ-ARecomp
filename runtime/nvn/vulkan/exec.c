@@ -8614,13 +8614,13 @@ static int cull_wide(void) {
 // buffer: every load then goes across PCIe, 0.09 -> 0.32 ms on an RTX 4070.)
 // The guest memory is one buffer, or windows of it behind functions (AMD, Intel: gmem_chunk_decide), which take every
 // word by itself - loads, stores and atomics by the same rule, so nothing lies across two. Two forms of atomics:
-// t: the shader's text (freed). NULL: the counter isn't found as expected (t is kept).
-static char *cull_wide_order(char *t) {
+// t: the shader's text (freed). places: how often it has the counter. NULL: not found as expected (t is kept).
+static char *cull_wide_order(char *t, int places) {
     const bool win = !strstr(t, "atomicAdd(gmem_.w[uint(ga >> 2)]");
     const char *add = win ? "old = GMA_ADD(uint(ga >> 2), " : "old = atomicAdd(gmem_.w[uint(ga >> 2)], ";
     static const char zero[] = "GMW(uint(ga >> 2) + 0u, 0u);", lead[] = "  if (p0) {\n";
     static const char mb[] = "    memoryBarrierBuffer();\n";
-    enum { ED = 6 };
+    enum { ED = 12 };
     struct { size_t at; int cut; char put[64]; } ed[ED];  // (edits, in text order)
     int ne = 0, found = 0;
     for (const char *a = t; (a = strstr(a, add)); a++) {
@@ -8649,7 +8649,7 @@ static char *cull_wide_order(char *t) {
         }
         found++;
     }
-    if (found != 1) return NULL;
+    if (found != places) return NULL;
     char *o = malloc(strlen(t) + (size_t)ne * sizeof ed[0].put + 1), *w = o;
     size_t from = 0;
     for (int i = 0; i < ne; i++) {
@@ -8703,7 +8703,7 @@ static bool cull_wide_patch(CsProg *cp) {
         *w++ = *q++;
     }
     *w = 0;
-    char *c = cull_wide_order(o);
+    char *c = cull_wide_order(o, 1);
     if (!c) {
         LOG("[compute] culling shader %016llx: its counters aren't where they were, large batches one turn after the other\n", (unsigned long long)cp->hash);
         free(o);
@@ -8857,6 +8857,11 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     }
     maxwell_cs_no_gfast = maxwell_cs_uniform_pc = false;
     if (cp->si->msl && cull_wide() != 0) cp->wide = cull_wide_patch(cp);
+    if (cp->si->msl && cp->hash == 0x826ecaa3e76a5962ull) {  // (the camera's second pass: one group a batch, but the same plain loads)
+        char *o = cull_wide_order((char *)cp->si->msl, 2);
+        if (o) cp->si->msl = o;
+        LOG("[compute] culling shader %016llx: %s\n", (unsigned long long)cp->hash, o ? "its counts are read in order" : "its counters aren't where they were, left as it is");
+    }
     if (cp->si->msl && cull_records() != 0) cull_records_patch(cp);
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.comp
         mkdir("build/glsl", 0755);

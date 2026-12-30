@@ -1308,6 +1308,34 @@ typedef struct { HANDLE process, job; } WinProcess;
 #define PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_OFF (0x00000002ull << 40)
 #endif
 
+#ifndef PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+#define PROC_THREAD_ATTRIBUTE_HANDLE_LIST 0x00020002
+#endif
+// Starts a helper suspended, with log as its only inherited handle: it kept every other file this program had open at
+// that moment open too (fopen's handles are inherited), and renaming or deleting one failed until the helper ended.
+// policy: a mitigation policy for it, or NULL. Returns 0, or Windows' error
+static DWORD start_helper(const wchar_t *app, wchar_t *cmd, const STARTUPINFOW *si, HANDLE log, DWORD64 *policy,
+                          PROCESS_INFORMATION *pi) {
+    STARTUPINFOEXW six = {.StartupInfo = *si};
+    six.StartupInfo.cb = sizeof six;
+    SIZE_T size = 0;
+    DWORD n = policy ? 2 : 1, err = 0;
+    InitializeProcThreadAttributeList(NULL, n, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST list = size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size) : NULL;
+    if (!list) return ERROR_NOT_ENOUGH_MEMORY;
+    if (!InitializeProcThreadAttributeList(list, n, 0, &size)) { err = GetLastError(); free(list); return err; }
+    six.lpAttributeList = list;
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &log, sizeof log, NULL, NULL) ||
+        (policy && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, policy, 2 * sizeof *policy,
+                                              NULL, NULL)) ||
+        !CreateProcessW(app, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, NULL,
+                        NULL, &six.StartupInfo, pi))
+        err = GetLastError();
+    DeleteProcThreadAttributeList(list);
+    free(list);
+    return err;
+}
+
 // no_cfg: NULL = a plain start; else *no_cfg = 0 when the child runs with CFG off, or the error that prevented it
 // (then it is started without the policy)
 static PlatProc spawn_child(const char *const argv[], const char *log_path, bool append_log, unsigned long *no_cfg) {
@@ -1332,31 +1360,11 @@ static PlatProc spawn_child(const char *const argv[], const char *log_path, bool
     const wchar_t *app = GetFullPathNameW(wprog, MAX_PATH, wfull, NULL) ? wfull : NULL;
     BOOL ok = FALSE;
     if (no_cfg) {
-        *no_cfg = ERROR_NOT_SUPPORTED;
-        STARTUPINFOEXW six = {.StartupInfo = si};
-        six.StartupInfo.cb = sizeof six;
         DWORD64 policy[2] = {PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_OFF, 0};
-        SIZE_T size = 0;
-        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
-        six.lpAttributeList = size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size) : NULL;
-        if (!six.lpAttributeList || !InitializeProcThreadAttributeList(six.lpAttributeList, 1, 0, &size)) {
-            *no_cfg = six.lpAttributeList ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
-            free(six.lpAttributeList);
-            six.lpAttributeList = NULL;
-        } else if (!UpdateProcThreadAttribute(six.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, policy,
-                                              sizeof policy, NULL, NULL)) {
-            *no_cfg = GetLastError();
-        } else {
-            ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE,
-                                CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
-                                &six.StartupInfo, &pi);
-            *no_cfg = ok ? 0 : GetLastError();  // (older Windows: ERROR_INVALID_PARAMETER; or a policy refuses it)
-        }
-        if (six.lpAttributeList) {
-            DeleteProcThreadAttributeList(six.lpAttributeList);
-            free(six.lpAttributeList);
-        }
+        *no_cfg = start_helper(app, wcmd, &si, log, policy, &pi);
+        ok = !*no_cfg;  // (older Windows: ERROR_INVALID_PARAMETER; or a policy refuses it)
     }
+    if (!ok) ok = !start_helper(app, wcmd, &si, log, NULL, &pi);
     if (!ok) ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     if (!ok) rt_launcher_log("[plat] could not start %s (error %lu)\n", argv[0], GetLastError());
     CloseHandle(log);

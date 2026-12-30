@@ -1142,7 +1142,7 @@ static void create_device(void) {
 #undef VK_WANT12
     }
     VkPhysicalDeviceVulkan11Features f11 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES,
-                                            .storageBuffer16BitAccess = VK_TRUE,
+                                            .storageBuffer16BitAccess = have11.storageBuffer16BitAccess,  // (FSR 4 alone needs it)
                                             .variablePointers = g_vk.fsr4 && have11.variablePointers,
                                             .variablePointersStorageBuffer = g_vk.fsr4 && have11.variablePointersStorageBuffer,
                                             .pNext = &f12};

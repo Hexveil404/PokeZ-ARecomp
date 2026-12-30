@@ -891,12 +891,25 @@ void plat_system_info(PlatSysInfo *si) {
 #endif
 }
 
+// Started by plat_relaunch: the process that did is still ending (GPU idle, pipeline cache). Side by side, both wrote
+// logs/play.log, the new one found cache/running and logged a last run without an end, and the old one's exit removed
+// the new one's mark. Not for good: a process that hangs on its way out doesn't keep the new one from starting.
+static void relaunch_wait(void) {
+    const char *e = getenv("LARECOMP_RELAUNCH_PID");
+    DWORD pid = e ? strtoul(e, NULL, 10) : 0;
+    if (!pid) return;
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (h) WaitForSingleObject(h, 10000), CloseHandle(h);
+    _putenv_s("LARECOMP_RELAUNCH_PID", "");
+}
+
 void plat_init(void) {
     // abort() (rt_fatal_trace, after the crash dialog) without the C runtime's own "Microsoft Visual C++ Runtime
     // Library - abort() has been called" box and the Windows error report: the player sees only LAS Recomp's dialog
 #ifdef _WRITE_ABORT_MSG  // (MinGW's stdlib.h declares it with these flags)
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
+    relaunch_wait();
     log_to_file_without_console();
     if (getenv("LARECOMP_SAMPLE")) CreateThread(NULL, 0, sampler_main, getenv("LARECOMP_SAMPLE"), 0, NULL);
     require_cpu();
@@ -969,9 +982,15 @@ bool plat_relaunch(void) {
     PROCESS_INFORMATION pi;
     fflush(stdout);
     fflush(stderr);
-    if (!CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) &&
-        !CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
-        return false;
+    // (the new process waits for the end of this one - relaunch_wait - before it touches the logs and cache/running)
+    char pid[16];
+    snprintf(pid, sizeof pid, "%lu", GetCurrentProcessId());
+    _putenv_s("LARECOMP_RELAUNCH_PID", pid);
+    bool ok = CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) ||
+              CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    _putenv_s("LARECOMP_RELAUNCH_PID", "");
+    if (!ok) return false;
+    run_end();  // (this run's end, whatever happens on the way out: from here on the mark is the new process's)
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
@@ -984,22 +1003,23 @@ void plat_exec(char *const argv[]) {
     fflush(stdout);
     fflush(stderr);
     if (!argv) {
-        ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     } else {
         static char cmd[32768];
         cmd[0] = 0;
         for (int i = 0; argv[i]; i++) append_arg(cmd, sizeof cmd, argv[i]);
         static wchar_t wcmd[32768];
         MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, 32768);
-        ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     }
     if (!ok) return;
+    run_end();  // (before the new process looks for a mark: it makes its own, this one only waits for it)
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     if (!GetExitCodeProcess(pi.hProcess, &code)) code = 1;
     CloseHandle(pi.hProcess);
-    run_end();  // (an end the log tells; the new process marks its own run)
     ExitProcess(code);
 }
 
@@ -1144,7 +1164,10 @@ void plat_dump_threads(void) {
 // the log tells (a closed window, back to the start screen, our crash report). Still there at the next start: that
 // run ended without a word, and what Windows' event log recorded about it (Application Error / Hang: the exception and
 // the module) goes into this log.
-static void run_end(void) { remove("cache/running"); }
+static char run_mark[1024];  // (this process's cache/running, the whole path: a restart changes the folder first)
+static void run_end(void) {
+    if (*run_mark) remove(run_mark), *run_mark = 0;
+}
 
 static void last_run_report(unsigned long pid) {
     typedef HANDLE(WINAPI * QueryFn)(HANDLE, LPCWSTR, LPCWSTR, DWORD);
@@ -1207,7 +1230,7 @@ void plat_run_begin(void) {
         fclose(f);
         if (last) last_run_report(last);
     }
-    if ((f = fopen("cache/running", "wb"))) fprintf(f, "%lu\n", GetCurrentProcessId()), fclose(f);
+    if ((f = fopen("cache/running", "wb"))) fprintf(f, "%lu\n", GetCurrentProcessId()), fclose(f), _fullpath(run_mark, "cache/running", sizeof run_mark);
     atexit(run_end);
 }
 
@@ -1526,6 +1549,7 @@ void rt_log_moved(const char *path) {
     DWORD n = GetFullPathNameA(path, sizeof full, full, NULL);
     if (!g_log_path[0] || !n || n >= sizeof full || !lock_logs()) return;
     snprintf(g_log_path, sizeof g_log_path, "%s", full);
+    fputs(g_log_tag, stderr);  // (publish_log looks for it in lasrecomp.log: after a restart that is the first run's copy)
     ReleaseMutex(g_log_mutex);
 }
 

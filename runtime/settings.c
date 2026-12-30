@@ -1126,10 +1126,12 @@ void settings_load(void) {
         if (g_settings.gpu_name[0]) LOG("[settings] graphics card chosen in F1: %s\n", g_settings.gpu_name);
     }
 #ifdef __linux__
-    // AMD Anti-Lag 2 on Mesa is a layer the Vulkan loader looks for with this set (antilag.c). Here and not there: this runs
-    // before the start screen has threads that read the environment
+    // AMD Anti-Lag 2 on Mesa 25.3 to 26.2 is a layer the Vulkan loader looks for with this set (antilag.c; from 26.3 on the
+    // driver has it). Whether the option is on or not, so that it can be switched on without a restart: the layer passes
+    // everything straight on until then. Here and not there: this runs before the start screen has threads that read the
+    // environment
     const char *al = getenv("LARECOMP_ANTI_LAG");
-    if (al ? atoi(al) != 0 : g_settings.anti_lag != 0) setenv("ENABLE_LAYER_MESA_ANTI_LAG", "1", 0);
+    if (!al || atoi(al)) setenv("ENABLE_LAYER_MESA_ANTI_LAG", "1", 0);
 #endif
 }
 

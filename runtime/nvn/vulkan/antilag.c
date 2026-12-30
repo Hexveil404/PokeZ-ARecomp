@@ -31,16 +31,6 @@ static _Atomic int due;            // INPUT calls since the last present: with t
                                    // more of them (as for Reflex's sleep_due: up to two frames are on their way at any time)
 #endif
 
-// Linux: Mesa's driver doesn't have the extension itself, a layer that comes with Mesa adds it, and that one is only
-// loaded with this variable set: at the start, for who turned Anti-Lag on in F1 (settings_load)
-static bool layer(void) {
-#ifdef __linux__
-    return ENV("ENABLE_LAYER_MESA_ANTI_LAG") != NULL;
-#else
-    return true;
-#endif
-}
-
 void vk_alag_device(bool enabled) {
     ready = false;
 #ifdef VK_AMD_anti_lag
@@ -55,14 +45,14 @@ void vk_alag_device(bool enabled) {
              vk_alag_state() == ALAG_NOT_AMD ? "not an AMD GPU" :
              ENV("LARECOMP_ANTI_LAG") && !atoi(ENV("LARECOMP_ANTI_LAG")) ? "LARECOMP_ANTI_LAG=0" :
 #ifdef VK_AMD_anti_lag
-             layer() ? "no VK_AMD_anti_lag in this driver" : "no VK_AMD_anti_lag in this driver (Mesa's layer for it: from the next start on, once F1 > AMD Anti-Lag 2 is on)");
+             "no VK_AMD_anti_lag in this driver");
 #else
              "not in this build's headers");
 #endif
 }
 
 int vk_alag_state(void) {
-    return ready ? ALAG_READY : g_vk.dozen ? ALAG_DX12 : g_vk.props.vendorID != 0x1002 ? ALAG_NOT_AMD : layer() ? ALAG_OLD_DRIVER : ALAG_RESTART;
+    return ready ? ALAG_READY : g_vk.dozen ? ALAG_DX12 : g_vk.props.vendorID != 0x1002 ? ALAG_NOT_AMD : ALAG_OLD_DRIVER;
 }
 
 bool vk_alag_on(void) {

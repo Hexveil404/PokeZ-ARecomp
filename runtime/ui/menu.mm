@@ -1674,16 +1674,14 @@ static void row_anti_lag(bool in_game, bool la) {
     if (g_gpu_vendor != 0x1002) return;  // (AMD's cards only)
     if (!menu_la_rows()) {  // AMD Anti-Lag 2 (runtime/nvn/vulkan/antilag.c): applies at once
         const int st = vk_alag_state();
-        const bool can = st == ALAG_READY || st == ALAG_RESTART;
+        const bool can = st == ALAG_READY;
         int m = can && g_settings.anti_lag ? 1 : 0;
-        const bool made = m && st == ALAG_READY && vk_fg_want() > 1;  // (frames are being made: inactive, antilag.c)
+        const bool made = m && vk_fg_want() > 1;  // (frames are being made: inactive, antilag.c)
         const char *modes[] = {TR("Off", "Desligado"),
                                made ? TR("On (no effect)", "Ligado (sem efeito)") : TR("On", "Ligado")};
         const char *text =
             st == ALAG_DX12 ? TR("Shortens the delay between pressing a button and seeing the result. Needs Graphics API set to Vulkan.",
                                  "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
-            : st == ALAG_RESTART ? TR("Shortens the delay between pressing a button and seeing the result. It needs a game restart.",
-                                      "Reduz o atraso entre apertar um botão e ver o resultado. Precisa reiniciar o jogo.")
             : st != ALAG_READY ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer AMD driver (on Windows, 24.9.1 or newer).",
                                     "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver AMD mais novo (no Windows, 24.9.1 ou mais novo).")
             : made ? TR("Shortens the delay between pressing a button and seeing the result. It has no effect while Frame generation is making frames.",

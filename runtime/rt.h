@@ -124,6 +124,7 @@ void rt_request_reboot(int kind);  // any thread; the window loop (ui_run) retur
 int rt_reboot_requested(void);
 extern volatile int g_rt_unwind;   // set while guest threads are being stopped (kernel.c)
 void rt_unwind_point(void);        // guest threads: unwind to thread_main if a reboot is stopping them
+extern void (*rt_unwind_home)(void);  // back to the calling thread's own stack first (hle/fiber.c)
 
 // ---- ui (runtime/nvn/metal.m)
 int ui_run(void);  // window loop; returns the reboot kind requested (the window stays open)

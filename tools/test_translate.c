@@ -23,6 +23,8 @@
 #include <shaderc/shaderc.h>
 #include <spirv-tools/libspirv.h>
 #endif
+void rt_fatal_msg(const char *fmt, ...) { (void)fmt; }  // (rt_grow, out of memory)
+void rt_fatal_trace(void) { abort(); }
 
 // the reference translator (same ShaderKey prefix and ShaderInfo layout)
 ShaderInfo *old_maxwell_translate(const uint8_t *code, size_t max_size, int stage, const ShaderKey *key);

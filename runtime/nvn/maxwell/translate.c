@@ -28,6 +28,7 @@
 #include <string.h>
 
 #include "shader.h"
+#include "../../rt.h"  // (rt_grow)
 
 // (these four: per thread - each translation sets its own; the shader preparation translates on several threads)
 __thread uint64_t maxwell_gmem_base, maxwell_gmem_size;
@@ -87,7 +88,7 @@ static void sp(Str *s, const char *fmt, ...) {
     va_end(ap);
     if (s->len + n + 1 > s->cap) {
         s->cap = (s->len + n + 1) * 2;
-        s->buf = realloc(s->buf, s->cap);
+        s->buf = rt_grow(s->buf, s->cap);
     }
     vsnprintf(s->buf + s->len, n + 1, fmt, ap2);
     va_end(ap2);
@@ -2887,7 +2888,7 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
     for (const char *p = body; *p;) {
         const char *e = strchr(p, '\n');
         size_t n = e ? (size_t)(e - p) : strlen(p);
-        if (nl == cap) L = realloc(L, (cap *= 2) * sizeof *L);
+        if (nl == cap) L = rt_grow(L, (cap *= 2) * sizeof *L);
         L[nl] = malloc(n + 1);
         memcpy(L[nl], p, n);
         L[nl++][n] = 0;
@@ -2940,7 +2941,7 @@ static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
     size_t nw = 0, wcap = 64;
     Work *W = ok ? malloc(wcap * sizeof *W) : NULL;
 #define LABEL_TOK(addr, outk) do { outk = (size_t)-1; for (size_t q_ = 0; q_ < nt; q_++) if (T[q_].kind == FT_LABEL && T[q_].arg == (addr)) { outk = q_; break; } } while (0)
-#define PUSH_WORK(kk, ss) do { if (nw == wcap) W = realloc(W, (wcap *= 2) * sizeof *W); W[nw].k = (kk); W[nw].st = (ss); nw++; } while (0)
+#define PUSH_WORK(kk, ss) do { if (nw == wcap) W = rt_grow(W, (wcap *= 2) * sizeof *W); W[nw].k = (kk); W[nw].st = (ss); nw++; } while (0)
     if (ok) { St s0 = {0}; PUSH_WORK(0, s0); }
     while (ok && nw) {
         Work w = W[--nw];
@@ -3620,7 +3621,7 @@ static uint32_t *resolve_pops(Ctx *c, const uint64_t *code, size_t end) {
     size_t nw = 0, cap = 64, nseen = 0, scap = 256;
     PopSt *W = malloc(cap * sizeof *W), *seen = malloc(scap * sizeof *seen);
     bool ok = true;
-#define PUSH(s_) do { if (nw == cap) W = realloc(W, (cap *= 2) * sizeof *W); W[nw++] = (s_); } while (0)
+#define PUSH(s_) do { if (nw == cap) W = rt_grow(W, (cap *= 2) * sizeof *W); W[nw++] = (s_); } while (0)
     PopSt s0 = {8, 0, {0}};
     PUSH(s0);
     while (ok && nw) {
@@ -3642,7 +3643,7 @@ static uint32_t *resolve_pops(Ctx *c, const uint64_t *code, size_t end) {
                 been = seen[k].pc == s.pc && seen[k].n == s.n && !memcmp(seen[k].e, s.e, s.n * sizeof s.e[0]);
             if (been) break;
             if (nseen == 20000) { ok = false; break; }
-            if (nseen == scap) seen = realloc(seen, (scap *= 2) * sizeof *seen);
+            if (nseen == scap) seen = rt_grow(seen, (scap *= 2) * sizeof *seen);
             seen[nseen++] = s;
             uint32_t to = norm_target((int64_t)s.pc + 8 + sbits(w, 20, 24));
             if (ssy || pbk || pcnt) {

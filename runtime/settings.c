@@ -1321,7 +1321,13 @@ void settings_save(void) {
         return;
     }
 #ifdef _WIN32
-    bool moved = !bad && MoveFileExA(tmp, SETTINGS_FILE, MOVEFILE_REPLACE_EXISTING);
+    // (no file another program has open can be replaced, whatever it shares: a few tries, then written over in place)
+    bool moved = false;
+    for (int i = 0; !bad && !moved && i < 5; i++) {
+        if (i) Sleep(10);
+        moved = MoveFileExA(tmp, SETTINGS_FILE, MOVEFILE_REPLACE_EXISTING);
+    }
+    if (!bad && !moved && CopyFileA(tmp, SETTINGS_FILE, FALSE)) moved = true, remove(tmp);
 #else
     bool moved = !bad && !rename(tmp, SETTINGS_FILE);
 #endif

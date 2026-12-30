@@ -19,6 +19,8 @@
 #include <string.h>
 
 #include "../runtime/nvn/maxwell/shader.h"
+void rt_fatal_msg(const char *fmt, ...) { (void)fmt; }  // (rt_grow, out of memory)
+void rt_fatal_trace(void) { abort(); }
 
 #define PT_GUARD (7ull << 16)  // @PT
 #define NOP 0x50b0000000070f00ull

@@ -299,7 +299,7 @@ void shader_first_visit(const char *what, uint64_t a, uint64_t b, uint64_t id) {
 typedef struct { uint64_t hash; uint32_t file, off, size, const_offset, const_size; } IdxEnt;
 static IdxEnt *idx_tab;
 static size_t idx_cap, idx_n;
-typedef struct { char *path; uint8_t *mem; } IdxSrc;  // a game file, or (the main module's read-only data) memory
+typedef struct { char *path; uint8_t *mem; bool kept; } IdxSrc;  // a game file, or (the main module's read-only data) memory; kept: idx_store's
 static IdxSrc *idx_files;
 static int idx_nfiles;
 
@@ -468,7 +468,7 @@ static void idx_store(const char *path) {
     fclose(f);
     if (any) {
         idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
-        idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
+        idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL, true};
     }
 }
 
@@ -499,6 +499,13 @@ static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
         FILE **f = &files[e->file];
         if (!*f && !(*f = fopen(idx_files[e->file].path, "rb"))) { free(d); return NULL; }
         if (fseek(*f, (long)e->off, SEEK_SET) || fread(d, 1, e->size, *f) != e->size) { free(d); return NULL; }
+        // (the hash of a kept shader stands beside it, read as it is: a damaged one would be built as the good one)
+        if (idx_files[e->file].kept && shader_code_hash(d, e->size) != e->hash) {
+            static atomic_int told;
+            if (atomic_fetch_add(&told, 1) < 3) LOG("[shader] %s: %016" PRIx64 " is damaged, left out\n", idx_files[e->file].path, e->hash);
+            free(d);
+            return NULL;
+        }
     }
     *b = (ShaderBlob){d, e->size, NULL, e->const_offset, e->const_size};
     return d;

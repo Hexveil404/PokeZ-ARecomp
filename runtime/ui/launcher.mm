@@ -420,6 +420,7 @@ static std::string check_copied_files(const std::string &root) {
     // runtime/services/fs.c serves itself)
     if (!file_exists(root + "/romfs.bin") && !file_exists(root + (build_is_za(id) ? "/romfs" : "/romfs/region_common")))
         return "Game data missing";
+    if (file_exists(root + "/.incomplete")) return "Game data missing";  // (a set-up cut short: extract_thread, zaimport)
     return "";
 }
 
@@ -777,6 +778,7 @@ static bool import_packages(const std::vector<std::string> &pkgs, const std::str
     }
     std::string log = g_root + "/import.log";
     std::vector<const char *> argv = {tool};
+    if (check_copied_files(g_root).empty()) argv.push_back("--installed");  // (a folder with only the DLC: added to it)
     if (!title_keys.empty()) argv.push_back("--title-keys"), argv.push_back(title_keys.c_str());
     if (keys.empty()) argv.push_back("--no-keys");  // (.nup-only: no prod.keys needed)
     else argv.push_back(keys.c_str());
@@ -1746,7 +1748,9 @@ static void *extract_thread(void *) {
         rt_launcher_log("[launcher] %zu package(s), keys %s, title keys %s\n", pkgs.size(), keys.c_str(),
                 title_keys.empty() ? "-" : title_keys.c_str());
         stop_game_file_helpers();
-        rt_remove_game_files(g_root.c_str());
+        // (nothing removed here: zaimport takes the old files away once it knows the packages are good. Before, a folder with
+        // only the DLC deleted the game and then said the base game is missing; and the compiled game code stays, which
+        // build_game_code uses again when the game's version is the same - adding the DLC compiled everything again, #570)
         mkdir(g_root.c_str(), 0755);
         g_import_mode = true;
         set_job("Reading your game files...");
@@ -1771,7 +1775,9 @@ static void *extract_thread(void *) {
             goto done;
         }
         stop_game_file_helpers();
-        rt_remove_game_files(g_root.c_str());  // (an earlier or interrupted setup's; removes the folder too)
+        // (an earlier or interrupted setup's; the compiled game code stays, as above)
+        if (FILE *f = fopen((g_root + "/.incomplete").c_str(), "wb")) fclose(f);
+        for (const char *old : {"exefs", "romfs", "romfs.bin", ".extract"}) rt_remove_game_file(g_root.c_str(), old);
         mkdir(g_root.c_str(), 0755);
         unsigned long long rbytes = romfs_dir_bytes(romfs.c_str());
         g_total = rbytes;
@@ -1781,6 +1787,7 @@ static void *extract_thread(void *) {
             set_failure(FAIL_COPY);
             goto done;
         }
+        remove((g_root + "/.incomplete").c_str());
         g_phase_base = rbytes, g_done = rbytes;
         // (no data image: runtime/services/fs.c serves the copied romfs/ folder itself.) Retrying a cancelled
         // compilation then uses the copied files and their build cache.

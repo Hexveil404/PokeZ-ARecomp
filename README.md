@@ -212,8 +212,8 @@ DLC 2 `.nsp` (`0100F43008C45002`) and your `prod.keys` / `title.keys` in the sam
 **+ DLC**. The game data is kept as a `romfs/` folder, so the button icons and the Xbox battle layout are made from it
 just like from an extracted game.
 
-Already set up without the DLC? Click **Change game folder**, choose the folder again with the DLC added and set it up
-again. Your saves and settings are kept.
+Already set up without the DLC? Click **Change game folder** and choose a folder with just the DLC `.nsp` and your
+`prod.keys`: it is added to the game in seconds, and nothing is compiled again. Your saves and settings are kept.
 
 ### Linux (experimental)
 

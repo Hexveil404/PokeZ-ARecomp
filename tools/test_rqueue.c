@@ -64,6 +64,7 @@ static _Alignas(8) uint8_t lists[ROUNDS][3][2 * sizeof(CmdRec)];
 void backend_execute(uint64_t handle) { item_runs((uint32_t)((const CmdRec *)(uintptr_t)handle)->x[2]); }
 void backend_execute_batch(const uint64_t *handles, int n) { (void)n; backend_execute(handles[0]); }
 void backend_present_now(NvnTexture *t, uint64_t frame) { (void)t, (void)frame; atomic_fetch_add(&presents, 1); }
+void present_pace_done(uint64_t frame, uint64_t done) { (void)frame, (void)done; }  // (objects.c: called once the input delay change is in)
 void nvn_sync_set_seq(uint64_t guest_sync, uint64_t seq) { (void)guest_sync; fence_value = seq; }
 static bool regs_wait;
 void *nvn_pool_regs_take(void) { bool r = regs_wait; regs_wait = false; return r ? &regs_wait : NULL; }

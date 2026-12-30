@@ -220,6 +220,11 @@ static void lock_timed(void) {  // (LARECOMP_LOG_PACE: the game thread's time wa
     g_rq_lock_ns += plat_now_ns() - t0;
 }
 
+// (exec.c: the GPU-filled indirect parameters' submit-time snapshot, ia_snap_submit) Called on the game's thread as
+// its lists are queued: what it wrote for them, before it goes on to the next frame (under the GPU overlap it rewrites
+// them while the render thread may be items behind) - and before the render thread can start on them (under the lock)
+void (*rq_submit_hook)(uint64_t q);
+
 // Queue an item. A list's fences (prescan) get its number in the same step, under the lock: no other thread's item
 // (a texture destruction, a movie frame, a present) can take the number they were given.
 static uint64_t enqueue(const Item *it, const uint64_t *fences, int nfences) {
@@ -253,6 +258,7 @@ static uint64_t enqueue(const Item *it, const uint64_t *fences, int nfences) {
         extern void nvn_sync_set_seq(uint64_t guest, uint64_t seq);
         for (int i = 0; i < nfences; i++) nvn_sync_set_seq(fences[i], q);
     }
+    if (it->kind == IT_EXEC && rq_submit_hook) rq_submit_hook(q);
     pthread_cond_signal(&cv_work);
     pthread_mutex_unlock(&lock);
     return q;
@@ -405,10 +411,6 @@ static void prescan(uint64_t handle, Fences *f, int depth) {
 // ~100 small lists over a frame at a time; one submission each cost ~20% of the translating thread). Every fence in
 // them names this item, so a wait on any of them waits for the whole call's submission - later than its own list's
 // end at most, never earlier.
-// (exec.c: the GPU-filled indirect parameters' submit-time snapshot, ia_snap_submit) Called on the game's thread after
-// its lists are queued, before nvnQueueSubmitCommands returns: what the game wrote for them, before it goes on to the
-// next frame (under the GPU overlap it rewrites them while the render thread may be items behind)
-void (*rq_submit_hook)(uint64_t q);
 // (exec.c: Z-A's mesh records, mr_scan) The same, before they are queued, with the number of the last item queued: the render thread
 // may start on them at once
 void (*rq_presubmit_hook)(uint64_t queued);
@@ -424,7 +426,6 @@ uint64_t rq_submit_lists(const uint64_t *handles, int n) {
     if (rq_presubmit_hook) rq_presubmit_hook(rq_queued_relaxed());
     uint64_t q = enqueue(&it, f.p, f.n);
     if (f.p != f.v) free(f.p);
-    if (rq_submit_hook) rq_submit_hook(q);
     return q;
 }
 
@@ -436,7 +437,6 @@ uint64_t rq_submit(uint64_t handle) {
     if (rq_presubmit_hook) rq_presubmit_hook(rq_queued_relaxed());
     uint64_t q = enqueue(&it, f.p, f.n);
     if (f.p != f.v) free(f.p);
-    if (rq_submit_hook) rq_submit_hook(q);
     return q;
 }
 

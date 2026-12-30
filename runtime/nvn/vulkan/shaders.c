@@ -90,6 +90,7 @@ static uint32_t *cache_load(uint64_t h, size_t *nwords) {
     // (cut short by a full disk: a module ends with its last function's end, one word. Compiled again, then)
     if (d && (d[0] != 0x07230203 || d[n / 4 - 1] != 0x00010038)) { free(d); d = NULL; }
     if (d) *nwords = (size_t)n / 4;
+    else remove(path);  // (Windows' rename puts no file in the place of another: cache_store)
     return d;
 }
 

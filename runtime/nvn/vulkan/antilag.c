@@ -26,9 +26,11 @@ static _Atomic bool quit;
 #ifdef VK_AMD_anti_lag
 static PFN_vkAntiLagUpdateAMD update;
 static _Atomic bool told;          // (the driver was last told: on)
+static _Atomic bool logged;        // (the log's last word on it: on)
 static _Atomic uint64_t given[16]; // the ids given an INPUT call, by id % 16 (others get no PRESENT)
 static _Atomic int due;            // INPUT calls since the last present: with the window minimised or hidden none comes, then no
                                    // more of them (as for Reflex's sleep_due: up to two frames are on their way at any time)
+static _Atomic int bare;           // presents since the last INPUT call: see vk_alag_present
 #endif
 
 void vk_alag_device(bool enabled) {
@@ -72,18 +74,19 @@ static void alag_call(VkAntiLagModeAMD mode, VkAntiLagStageAMD stage, uint64_t i
 void vk_alag_frame_start(uint64_t id) {
 #ifdef VK_AMD_anti_lag
     if (!vk_alag_on()) {
-        if (!atomic_load(&quit) && atomic_exchange(&told, false)) {
-            alag_call(VK_ANTI_LAG_MODE_OFF_AMD, VK_ANTI_LAG_STAGE_INPUT_AMD, 0);
-            LOG("[antilag] off\n");
-        }
+        if (!atomic_load(&quit) && atomic_exchange(&told, false)) alag_call(VK_ANTI_LAG_MODE_OFF_AMD, VK_ANTI_LAG_STAGE_INPUT_AMD, 0);
+        if (atomic_exchange(&logged, false)) LOG("[antilag] off\n");
         return;
     }
     if (!id || atomic_load(&due) >= 3) return;
     atomic_fetch_add(&due, 1);
-    if (!atomic_exchange(&told, true)) LOG("[antilag] on: the driver's wait and the frame rate cap come before the game reads the controller\n");
+    atomic_store(&bare, 0);
+    atomic_store(&told, true);
+    if (!atomic_exchange(&logged, true)) LOG("[antilag] on: the driver's wait and the frame rate cap come before the game reads the controller\n");
     uint64_t t0 = plat_now_ns();
     rq_watch("Anti-Lag's wait", id);
     alag_call(VK_ANTI_LAG_MODE_ON_AMD, VK_ANTI_LAG_STAGE_INPUT_AMD, id);
+    atomic_store(&told, true);  // (again: a present may have switched it off since the line above, before this call)
     rq_watch(NULL, 0);
     g_blocked_ns += plat_now_ns() - t0;
     atomic_store(&given[id % 16], id);
@@ -92,11 +95,20 @@ void vk_alag_frame_start(uint64_t id) {
 #endif
 }
 
-// An id is marked once: a repeated present (backend_represent), or one of a frame that began before it was on, gets none
+// Every present, id 0: none of a frame of the game's. An id is marked once: a repeated present (backend_represent), or one of
+// a frame that began before it was on, gets none.
+// Presents without an INPUT call in between (the start screen after a game, a movie): off at the fourth, until the next INPUT
+// call. Mesa's layer takes one of 8 frames for each present while it is on, whoever it is from, gives them back in the INPUT
+// call or when it is switched off, and writes through NULL when none is left.
 void vk_alag_present(uint64_t id) {
 #ifdef VK_AMD_anti_lag
     static uint64_t last;
     atomic_store(&due, 0);
+    if (!atomic_load(&told) || atomic_load(&quit)) return;
+    if (atomic_fetch_add(&bare, 1) >= 3) {
+        if (atomic_exchange(&told, false)) alag_call(VK_ANTI_LAG_MODE_OFF_AMD, VK_ANTI_LAG_STAGE_INPUT_AMD, 0);
+        return;
+    }
     if (!vk_alag_on() || id <= last || atomic_load(&given[id % 16]) != id) return;
     last = id;
     alag_call(VK_ANTI_LAG_MODE_ON_AMD, VK_ANTI_LAG_STAGE_PRESENT_AMD, id);

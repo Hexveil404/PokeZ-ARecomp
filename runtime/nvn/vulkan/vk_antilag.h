@@ -13,7 +13,7 @@ enum { ALAG_READY, ALAG_NOT_AMD, ALAG_DX12, ALAG_OLD_DRIVER };
 int vk_alag_state(void);                // whether it can work here, or why not (menu.mm)
 bool vk_alag_on(void);                  // on, and no frames are being made
 void vk_alag_frame_start(uint64_t id);  // every frame clock, before the controller is read; id 0: this tick starts no frame
-void vk_alag_present(uint64_t id);      // (the recorder) right before the game's frame is presented
+void vk_alag_present(uint64_t id);      // (whoever presents) right before every present; id: the game's frame, 0: none
 void vk_alag_quit(void);                // no driver call after this (backend_quit)
 
 #ifdef __cplusplus

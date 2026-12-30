@@ -533,7 +533,7 @@ static void layer_init(void) {
     const char *seed = rando_seed_dir();
     if (seed) snprintf(layer_root[nlayers++], sizeof *layer_root, "%s/romfs", seed);
     DIR *d = opendir("mods");
-    if (!d) { maxlod_layer(); distances_layers(); content_layer(); return; }  // (no mods folder: ours still)
+    if (!d) { LOG("[fs] mods with files: none\n"); maxlod_layer(); distances_layers(); content_layer(); return; }  // (no mods folder: ours still)
     char names[15][256];
     int n = 0;
     settings_load();  // (the start screen's Mods page: mods_off, mods_order)
@@ -548,6 +548,7 @@ static void layer_init(void) {
     }
     closedir(d);
     qsort(names, n, sizeof *names, mod_cmp);
+    if (!n) LOG("[fs] mods with files: none\n");
     for (int i = 0; i < n; i++) {
         char p[1100];
         snprintf(p, sizeof p, "mods/%s", names[i]);
@@ -559,6 +560,9 @@ static void layer_init(void) {
     distances_layers();
     content_layer();
 }
+
+// (the log: a player's mod, or a layer of the port's own - F1 > Content alone used to read as "the mods have taken out")
+static bool from_mods(const char *path) { return !strncmp(path, "mods/", 5); }
 
 static bool layer_file(const char *path, char *out, size_t cap) {
     layer_init();
@@ -768,17 +772,27 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     if (!rf || !nlayers) return;
     NewFile *all = NULL;
     int n = 0, cap = 0;
-    for (int r = 0; r < nlayers; r++) walk_new(layer_root[r], "", NULL, 0, &all, &n, &cap);
-    uint64_t *hs = malloc(sizeof *hs * (n + 1));
+    int mod_lo = 0, mod_hi = 0;  // (all[mod_lo..mod_hi): the mods' files, whose layers are next to each other)
+    for (int r = 0; r < nlayers; r++) {
+        int was = n;
+        walk_new(layer_root[r], "", NULL, 0, &all, &n, &cap);
+        if (!from_mods(layer_root[r])) continue;
+        if (mod_hi == mod_lo) mod_lo = was;
+        mod_hi = n;
+    }
+    uint64_t *hs = malloc(sizeof *hs * (n + 1)), *mods = malloc(sizeof *mods * (mod_hi - mod_lo + 1));
     for (int i = 0; i < n; i++) {
         uint64_t x = 0xCBF29CE484222645ull;
         for (const char *p = all[i].rel; *p; p++) x = (x ^ (uint8_t)*p) * 0x100000001B3ull;
         hs[i] = x;
     }
     free(all);
+    int nmods = mod_hi - mod_lo;
+    memcpy(mods, hs + mod_lo, sizeof *mods * nmods);
     qsort(hs, n, sizeof *hs, u64_cmp);
+    qsort(mods, nmods, sizeof *mods, u64_cmp);
     uint8_t *d = malloc(rf->size);
-    if (base_pread(d, rf->size, rf->off) != (ssize_t)rf->size) { free(d); free(hs); return; }
+    if (base_pread(d, rf->size, rf->off) != (ssize_t)rf->size) { free(d); free(hs); free(mods); return; }
     uint32_t root, f0, f2, n0, n2;
     int32_t so;
     memcpy(&root, d, 4);
@@ -792,12 +806,12 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     uint64_t v0 = root + fo0 + f0, v2 = root + fo2 + f2;
     memcpy(&n0, d + v0, 4);
     memcpy(&n2, d + v2, 4);
-    if (n0 != n2) { LOG("[fs] arc/data.trpfd: unexpected layout\n"); free(d); free(hs); return; }
-    uint32_t k = 0;
+    if (n0 != n2) { LOG("[fs] arc/data.trpfd: unexpected layout\n"); free(d); free(hs); free(mods); return; }
+    uint32_t k = 0, by_mods = 0;
     for (uint32_t i = 0; i < n0; i++) {
         uint64_t x;
         memcpy(&x, d + v0 + 4 + 8 * i, 8);
-        if (n && bsearch(&x, hs, n, sizeof *hs, u64_cmp)) continue;
+        if (n && bsearch(&x, hs, n, sizeof *hs, u64_cmp)) { by_mods += nmods && bsearch(&x, mods, nmods, sizeof *mods, u64_cmp); continue; }
         uint32_t e;
         memcpy(&e, d + v2 + 4 + 4 * i, 4);
         e += 4 * (i - k);  // (the entry moves 4 * (i - k) bytes closer: same target)
@@ -805,7 +819,7 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
         memcpy(d + v2 + 4 + 4 * k, &e, 4);
         k++;
     }
-    free(hs);
+    free(hs); free(mods);
     if (k == n0) { free(d); return; }
     memcpy(d + v0, &k, 4);
     memcpy(d + v2, &k, 4);
@@ -821,7 +835,7 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = realloc(ov, sizeof *ov * ov_cap); }
     ov[ov_n++] = (Overlay){ov_end, rf->size, NULL, false, d};
     ov_end = (ov_end + rf->size + 0xF) & ~0xFull;
-    LOG("[fs] arc/data.trpfd: %u files the mods have taken out of the packs' list\n", n0 - k);
+    LOG("[fs] arc/data.trpfd: %u files taken out of the packs' list: %u for mods, %u for the port's own options\n", n0 - k, by_mods, n0 - k - by_mods);
 }
 
 // Button prompts (runtime/hle/pl.c pl_prompt_set): textures/prompts/<style>/romfs.patch, made by
@@ -943,7 +957,9 @@ static void rom_index(void) {
         ov_n++;
         ov_end = (ov_end + size + 0xF) & ~0xFull;
     }
-    if (ov_n) LOG("[fs] %d romfs files replaced (mods / randomizer)\n", ov_n);
+    int by_mods = 0;
+    for (int i = 0; i < ov_n; i++) by_mods += ov[i].path && from_mods(ov[i].path);
+    if (ov_n) LOG("[fs] %d romfs files outside the packs replaced: %d by mods, %d by the port (the packs' list above, its options, a randomizer seed)\n", ov_n, by_mods, ov_n - by_mods);
     prompt_patch();
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     rt_romfs_files = rom_nfiles;  // (the game's own: before a seed's added files; the crash dialog checks it)

@@ -990,8 +990,8 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
     if (!trace_svc) return svc_impl(c, imm, pc);
     uint64_t in[4] = {c->x[0], c->x[1], c->x[2], c->x[3]};
     svc_impl(c, imm, pc);
-    LOG("[svc] %02x(%llx, %llx, %llx, %llx) -> %llx %llx %llx  @%llx\n", imm, in[0], in[1], in[2], in[3], c->x[0],
-        c->x[1], c->x[2], pc);
+    LOG("[svc] %02x(%llx, %llx, %llx, %llx) -> %llx %llx %llx  @%llx\n", imm, (unsigned long long)in[0], (unsigned long long)in[1], (unsigned long long)in[2], (unsigned long long)in[3], (unsigned long long)c->x[0],
+        (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)pc);
 }
 
 static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
@@ -1040,7 +1040,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x08: {  // CreateThread(_, entry, arg, stack_top, prio, core)
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
         t->handle = kernel_new_handle(&t->obj);
-        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", x[1], x[3], (int)x[4], t->handle);
+        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", (unsigned long long)x[1], (unsigned long long)x[3], (int)x[4], t->handle);
         x[0] = R_OK;
         x[1] = t->handle;
         break;
@@ -1186,7 +1186,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x26:  // Break
-        if (x[0] & 0x80000000u) { LOG("[kernel] Break notification %llx\n", x[0]); x[0] = R_OK; break; }
+        if (x[0] & 0x80000000u) { LOG("[kernel] Break notification %llx\n", (unsigned long long)x[0]); x[0] = R_OK; break; }
         if (x[2] == 4 && x[1] >= GUEST_LO && x[1] < GUEST_HI) {  // an abort: info is the failed Result (module, description)
             uint32_t rc = LD32(x[1]);  // (no info pointer: reading address 0 crashed here, hiding the abort's own report)
             LOG("[kernel] abort on result 0x%x (%u-%u)\n", rc, 2000 + (rc & 0x1FF), (rc >> 9) & 0x1FFF);
@@ -1197,7 +1197,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
                 LOG("  guest #%d %llx\n", i, (unsigned long long)LD64(fp + 8));
         }
         rt_stopped_at(pc);
-        FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", x[0], x[1], x[2], pc);
+        FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2], (unsigned long long)pc);
     case 0x27: debug_string(x[0], x[1]); x[0] = R_OK; break;
     case 0x29: {  // GetInfo(_, id0, handle, id1)
         uint32_t id0 = (uint32_t)x[1];
@@ -1240,19 +1240,19 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             v = kernel_new_handle(&proc);
             break;
         }
-        default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
+        default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, (unsigned long long)x[3]);
         }
         x[0] = r;
         x[1] = v;
         break;
     }
     case 0x2C:  // MapPhysicalMemory(addr, size)
-        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] MapPhysicalMemory %llx +%llx\n", x[0], x[1]);
+        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] MapPhysicalMemory %llx +%llx\n", (unsigned long long)x[0], (unsigned long long)x[1]);
         pthread_mutex_lock(&g_mlock);
         if (used_memory() && phys_limit && used_memory() + phys_new_bytes(x[0], x[1]) > APP_MEMORY) {
             pthread_mutex_unlock(&g_mlock);
             static int nlog;
-            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: LimitReached (used %llu MB)\n", x[0], x[1],
+            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: LimitReached (used %llu MB)\n", (unsigned long long)x[0], (unsigned long long)x[1],
                                 (unsigned long long)(used_memory() >> 20));
             x[0] = R_LIMIT_REACHED;
             break;
@@ -1260,7 +1260,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         if (phys_ring_hi && x[0] < phys_ring_hi && phys_ring_lo < x[0] + x[1]) {  // (kernel_phys_ring: the runtime's)
             pthread_mutex_unlock(&g_mlock);
             static int nlog;
-            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: into the runtime's storage copies - LimitReached\n", x[0], x[1]);
+            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: into the runtime's storage copies - LimitReached\n", (unsigned long long)x[0], (unsigned long long)x[1]);
             x[0] = R_LIMIT_REACHED;
             break;
         }
@@ -1269,7 +1269,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[0] = R_OK;
         break;
     case 0x2D:  // UnmapPhysicalMemory(addr, size)
-        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] UnmapPhysicalMemory %llx +%llx\n", x[0], x[1]);
+        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] UnmapPhysicalMemory %llx +%llx\n", (unsigned long long)x[0], (unsigned long long)x[1]);
         pthread_mutex_lock(&g_mlock);
         phys_unmap(x[0], x[1]);
         pthread_mutex_unlock(&g_mlock);
@@ -1302,13 +1302,13 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         memcpy((void *)x[0], (void *)x[2], x[3]);
         code_alias[ncode_alias++] = (CodeAlias){x[0], x[2], x[3]};
         pthread_mutex_unlock(&g_mlock);
-        LOG("[kernel] MapProcessMemory %llx <- %llx +%llx (lr %llx)\n", x[0], x[2], x[3], x[30]);
+        LOG("[kernel] MapProcessMemory %llx <- %llx +%llx (lr %llx)\n", (unsigned long long)x[0], (unsigned long long)x[2], (unsigned long long)x[3], (unsigned long long)x[30]);
         x[0] = R_OK;
         break;
     }
     case 0x61: case 0x6F: {  // BreakDebugProcess, GetSystemInfo: a code mod (Hakkun's debug tools) asks; refused
         static int nlog;
-        if (nlog++ < 4) LOG("[kernel] svc 0x%x (a code mod's, lr %llx): refused\n", imm, x[30]);
+        if (nlog++ < 4) LOG("[kernel] svc 0x%x (a code mod's, lr %llx): refused\n", imm, (unsigned long long)x[30]);
         x[0] = R_INVALID_ENUM;
         break;
     }
@@ -1324,7 +1324,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     default:
-        FATAL("unimplemented svc 0x%x at %llx (x0=%llx x1=%llx x2=%llx)\n", imm, pc, x[0], x[1], x[2]);
+        FATAL("unimplemented svc 0x%x at %llx (x0=%llx x1=%llx x2=%llx)\n", imm, (unsigned long long)pc, (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2]);
     }
 }
 

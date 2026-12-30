@@ -1374,7 +1374,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
             if (at < 0) at = getenv("LARECOMP_FS_RECENT_AT") ? atol(getenv("LARECOMP_FS_RECENT_AT")) : 0;
             if (at > 0 && recent_n == (unsigned)at) fs_log_recent_reads();
         }
-        if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", off, strerror(errno));
+        if (n < 0) LOG("[fs] storage read failed at %llx: %s\n", (unsigned long long)off, strerror(errno));
         {   // (test) LARECOMP_FS_MBPS=<MB/s>: each read takes as long as at that speed (the console's storage: tens of MB/s;
             // ours is instant, which may expose races in the game's streaming)
             static double mbps = -1;
@@ -1409,7 +1409,7 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         static uint64_t reads, bytes;
         reads++;
         bytes += size;
-        if ((reads & (reads - 1)) == 0) LOG("[fs] romfs reads: %llu (%llu KB)\n", reads, bytes >> 10);
+        if ((reads & (reads - 1)) == 0) LOG("[fs] romfs reads: %llu (%llu KB)\n", (unsigned long long)reads, (unsigned long long)bytes >> 10);
         break;
     }
     case 4: OUT(uint64_t, 0) = ov_n ? ov_end : st->size; resp_size(resp, 8); break;  // GetSize

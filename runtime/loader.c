@@ -105,7 +105,7 @@ static void load_nso(Module *m, const char *path, uint64_t base) {
         case DT_FINI_ARRAYSZ: m->fini_array_sz = d[1]; break;
         }
     }
-    LOG("loaded %-5s at %llx size %llx syms %llu\n", m->name, base, size, m->nsyms);
+    LOG("loaded %-5s at %llx size %llx syms %llu\n", m->name, (unsigned long long)base, (unsigned long long)size, (unsigned long long)m->nsyms);
 }
 
 static Elf64Sym *sym(Module *m, uint64_t i) { return (Elf64Sym *)m->symtab + i; }

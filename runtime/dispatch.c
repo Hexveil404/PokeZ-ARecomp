@@ -89,8 +89,8 @@ static int unimpl_counts[MAX_HLE];
 static void hle_unimplemented(Cpu *c) {
     int i = (int)((unimpl_pc - HLE_BASE) / 16);
     if (unimpl_counts[i]++ < 3)
-        LOG("[hle] UNIMPLEMENTED %s (x0=%llx x1=%llx lr=%llx) -> returning 0\n", hle_slots[i].name, c->x[0],
-            c->x[1], c->x[30]);
+        LOG("[hle] UNIMPLEMENTED %s (x0=%llx x1=%llx lr=%llx) -> returning 0\n", hle_slots[i].name, (unsigned long long)c->x[0],
+            (unsigned long long)c->x[1], (unsigned long long)c->x[30]);
     c->x[0] = 0;
 }
 
@@ -469,7 +469,7 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
         LOG("no function at %llx: where every thread is:\n", pc);
         plat_dump_threads();
 #endif
-        FATAL("no function at %llx (lr=%llx %s+%llx)\n", pc, c->x[30], s ? s : "?", off);
+        FATAL("no function at %llx (lr=%llx %s+%llx)\n", (unsigned long long)pc, (unsigned long long)c->x[30], s ? s : "?", (unsigned long long)off);
     }
     if (g_mg_trace && g_nmodules && pc >= g_modules[0].base && pc < g_modules[0].base + g_modules[0].size)
         return f;  // (tracing: main's calls stay uncached, so every caller -> callee pair passes mg_trace)
@@ -591,10 +591,10 @@ void rt_fatal_trace(void) {
     plat_print_backtrace();
     Cpu *c = kernel_current_cpu();
     if (c) {
-        fprintf(stderr, "guest: sp=%llx lr=%llx\n", c->sp, c->x[30]);
+        fprintf(stderr, "guest: sp=%llx lr=%llx\n", (unsigned long long)c->sp, (unsigned long long)c->x[30]);
         for (int i = 0; i < 31; i += 4)
-            fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, c->x[i], i + 1,
-                    c->x[i + 1], i + 2, c->x[i + 2], i + 3, c->x[i + 3]);
+            fprintf(stderr, "  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx  x%-2d %016llx\n", i, (unsigned long long)c->x[i], i + 1,
+                    (unsigned long long)c->x[i + 1], i + 2, (unsigned long long)c->x[i + 2], i + 3, (unsigned long long)c->x[i + 3]);
         dump_guest(c);
         // (#359: the data these point into, where it was read from - a mod's file, or the game's own)
         extern void fs_log_origins(const char *prefix, const uint64_t *x, uint64_t sp);
@@ -608,13 +608,13 @@ void rt_fatal_trace(void) {
 
 void rt_udf(Cpu *c, uint64_t pc) {
     (void)c;
-    FATAL("undefined instruction / trap at %llx\n", pc);
+    FATAL("undefined instruction / trap at %llx\n", (unsigned long long)pc);
 }
 
 void rt_brk(Cpu *c, uint32_t imm, uint64_t pc) {
     (void)c;
     rt_stopped_at(pc);
-    FATAL("brk #%u at %llx\n", imm, pc);
+    FATAL("brk #%u at %llx\n", imm, (unsigned long long)pc);
 }
 
 // ---- crash reporting
@@ -679,7 +679,7 @@ bool rt_fault_watch(uint64_t fa, uint64_t pc) {
         for (int i = 0; i < nseen; i++) found |= !strcmp(seen[i], key);
         if (!found && nseen < 64) {
             snprintf(seen[nseen++], 48, "%s", key);
-            fprintf(stderr, "[watch] %s +%#llx by %s (host pc %llx)\n", g_watch_write ? "write" : "read ", fa - g_watch_lo, nm, (unsigned long long)pc);
+            fprintf(stderr, "[watch] %s +%#llx by %s (host pc %llx)\n", g_watch_write ? "write" : "read ", (unsigned long long)fa - g_watch_lo, nm, (unsigned long long)pc);
         }
     }
     plat_protect(watch_page, PLAT_PAGE, PLAT_PROT_RW);

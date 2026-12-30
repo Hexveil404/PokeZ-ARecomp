@@ -202,7 +202,7 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
     static int flush = -1;
     static uint64_t n;
     if (flush < 0) flush = ENV("LARECOMP_SYNC_FLUSH") ? 1 : 0;
-    if (ENV("LARECOMP_LOG_SYNC") && n++ % 60 == 0) LOG("[nvn] SyncWait #%llu (lr %llx)\n", (unsigned long long)n, c->x[30]);
+    if (ENV("LARECOMP_LOG_SYNC") && n++ % 60 == 0) LOG("[nvn] SyncWait #%llu (lr %llx)\n", (unsigned long long)n, (unsigned long long)c->x[30]);
     static int whole = -1;  // LARECOMP_SYNC_ALL=1: old behaviour, wait for all submitted work
     if (whole < 0) whole = getenv("LARECOMP_SYNC_ALL") ? 1 : 0;
     uint64_t t0 = 0;
@@ -459,7 +459,7 @@ static void builder_layout(uint64_t b, TexLayout *t) {
     if (pl && (uint32_t)pl <= 5) t->block_height_log2 = (uint32_t)pl;
     if (pl && ENV("LARECOMP_LOG_PACKAGED")) {
         static int n;
-        if (n++ < 4000) LOG("[nvn] packaged layout %016llx fmt %#x %ux%u lv %u -> default bh %u\n", pl, G(uint32_t, b, 0x20), t->width, t->height, t->levels, t->block_height_log2);
+        if (n++ < 4000) LOG("[nvn] packaged layout %016llx fmt %#x %ux%u lv %u -> default bh %u\n", (unsigned long long)pl, G(uint32_t, b, 0x20), t->width, t->height, t->levels, t->block_height_log2);
     }
 }
 
@@ -554,7 +554,7 @@ NVN(nvnTextureInitialize) {
     tex_set_put(t, 1);
     if (t->flags & 2)
         LOG("[nvn] video texture %p: %ux%u fmt %#x flags %#x target %u addr %llx stride %llu\n", t, t->width, t->height,
-            t->format, t->flags, t->target, t->addr, t->stride);
+            t->format, t->flags, t->target, (unsigned long long)t->addr, (unsigned long long)t->stride);
     SET_HOST(A(0), t);
     RET(1);
 }

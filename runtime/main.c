@@ -89,7 +89,7 @@ static void module_init(Cpu *c, Module *m) {
         static bool once;
         if (!once) once = true, rt_watch_poll_start();
     }
-    LOG("init %s (DT_INIT %llx, %llu init_array entries)\n", m->name, m->init, m->init_array_sz / 8);
+    LOG("init %s (DT_INIT %llx, %llu init_array entries)\n", m->name, (unsigned long long)m->init, (unsigned long long)m->init_array_sz / 8);
     if (m->init) guest_call(c, m->init);
     else run_array(c, m->init_array, m->init_array_sz);
 }

@@ -13348,7 +13348,8 @@ static bool fsr2_copy(Prog *pr) {
     const uint32_t iw = dynamic ? ow : w, ih = dynamic ? oh : h, imw = dynamic ? ow : mw, imh = dynamic ? oh : mh;
     TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | (more ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                              (taa_kind() == TAA_DLAA ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));  // (the DLSS library clears it)
     if (!mvb || !rb || (!ob && !only)) return false;
     static const VkComponentMapping id = {0};
     VkImageView zv = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);

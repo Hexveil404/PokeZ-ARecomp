@@ -1259,7 +1259,7 @@ static void create_device(void) {
         g_settings.dx12 = false;
         settings_save();
         _putenv_s("VK_DRIVER_FILES", "");
-        _putenv_s("LARECOMP_DX12", "0");
+        if (getenv("LARECOMP_DX12")) _putenv_s("LARECOMP_DX12", "0");  // (else a DirectX 12 chosen later stayed off)
         if (plat_relaunch()) exit(0);
         LOG("[vk] could not start the game again: close it and start it (Graphics API is now Vulkan)\n");
     }
@@ -1585,7 +1585,7 @@ static void create_swapchain(void) {
             g_settings.dx12 = false;
             settings_save();
             _putenv_s("VK_DRIVER_FILES", "");
-            _putenv_s("LARECOMP_DX12", "0");
+            if (getenv("LARECOMP_DX12")) _putenv_s("LARECOMP_DX12", "0");
             if (plat_relaunch()) exit(0);
             LOG("[vk] could not start the game again: close it and start it (Graphics API is now Vulkan)\n");
         }
@@ -2956,8 +2956,11 @@ void ui_window_init(void) {
     bool dx12_chosen = false;
 #ifdef _WIN32
     {
+        // (a run started by this one - Restart now, another profile, an update - has its environment: a driver chosen
+        // here for DirectX 12 isn't the player's own VK_DRIVER_FILES, and would load Dozen with Vulkan in the settings)
+        if (getenv("LARECOMP_DX12_ICD")) _putenv_s("VK_DRIVER_FILES", ""), _putenv_s("LARECOMP_DX12_ICD", "");
         const char *e = ENV("LARECOMP_DX12");
-        bool dx = e ? atoi(e) != 0 : g_settings.dx12;
+        bool dx = e ? atoi(e) != 0 : g_settings.dx12 && !getenv("LARECOMP_DX12_SWITCHED");  // (just switched to Vulkan)
         char icd[1100];
         if (dx && !getenv("VK_DRIVER_FILES") && !getenv("VK_ICD_FILENAMES")) {
             // (vulkan_dzn.dll missing or damaged: the loader found no driver and the start ended in a fatal error)
@@ -2971,6 +2974,7 @@ void ui_window_init(void) {
                 // the last backslash, and a mixed path loaded nothing: "doesn't implement VK_KHR_surface")
                 for (char *q = icd; *q; q++) if (*q == '/') *q = '\\';
                 _putenv_s("VK_DRIVER_FILES", icd);
+                _putenv_s("LARECOMP_DX12_ICD", "1");
                 LOG("[vk] graphics API: DirectX 12 (Dozen, %s)\n", icd);
                 dx12_chosen = g_settings.dx12 && !e;
             } else {

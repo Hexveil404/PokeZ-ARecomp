@@ -6,6 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 #include <ctype.h>
+#include <sys/stat.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "hle.h"
 #include "input_bind.h"
@@ -1126,8 +1130,20 @@ void settings_load(void) {
     }
 }
 
+// Written beside the file, then put in its place: a full disk or a crash halfway used to leave a cut-off file, and every
+// setting after the cut at its default from then on. Where no file can be made beside it (or it is a link, which would
+// be replaced by a file), it is written in place.
 void settings_save(void) {
-    FILE *f = fopen(SETTINGS_FILE, "w");
+    char tmp[1100];
+    struct stat st;
+    bool aside = (size_t)snprintf(tmp, sizeof tmp, "%s.new", SETTINGS_FILE) < sizeof tmp;
+#ifndef _WIN32
+    if (!lstat(SETTINGS_FILE, &st) && !S_ISREG(st.st_mode)) aside = false;
+#else
+    (void)st;
+#endif
+    FILE *f = aside ? fopen(tmp, "w") : NULL;
+    if (!f) aside = false, f = fopen(SETTINGS_FILE, "w");
     if (!f) { LOG("[settings] cannot write %s\n", SETTINGS_FILE); return; }
     fprintf(f, "# ZA Recomp settings (edited from the in-game menu: F1, Esc, or Minus+Plus on a controller)\n");
     fprintf(f, "aspect = %s\n", k_aspects[g_settings.aspect >= 0 && g_settings.aspect < 5 ? g_settings.aspect : 0]);
@@ -1298,7 +1314,21 @@ void settings_save(void) {
     fprintf(f, "launcher_language = %s\n", ui_lang[g_settings.ui_lang >= 0 && g_settings.ui_lang <= UI_LANG_ZH ? g_settings.ui_lang : 0]);
     fprintf(f, "mods_order = %s\nmods_off = %s\nmods_code_on = %s\n", g_settings.mods_order, g_settings.mods_off,
             g_settings.mods_code_on);
-    fclose(f);
+    bool bad = ferror(f) != 0;
+    if (fclose(f)) bad = true;
+    if (!aside) {
+        if (bad) LOG("[settings] %s could not be written whole (disk full?)\n", SETTINGS_FILE);
+        return;
+    }
+#ifdef _WIN32
+    bool moved = !bad && MoveFileExA(tmp, SETTINGS_FILE, MOVEFILE_REPLACE_EXISTING);
+#else
+    bool moved = !bad && !rename(tmp, SETTINGS_FILE);
+#endif
+    if (!moved) {
+        LOG("[settings] cannot write %s%s: the one from before is kept\n", SETTINGS_FILE, bad ? " (disk full?)" : "");
+        remove(tmp);
+    }
 }
 
 #ifdef _WIN32

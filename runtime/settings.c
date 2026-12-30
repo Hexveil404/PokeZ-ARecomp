@@ -1393,12 +1393,12 @@ static int deck_kind(void) {
 }
 bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 
-// Measured on a Steam Deck OLED: native resolution at 45 fps, the camera turning. A busy park, its paths and a wild
-// zone hold it, and without the limit their slowest seconds still make 46. A fight beside a canal is the tight one: 45
-// on average, with a few seconds at 42 to 44 while the GPU is at its power limit (such seconds were there without the
-// three below as well). What each costs, standing in the park, in ms a frame of the 22.2: Wide ambient occlusion 0.6,
-// soft shadows 0.3, full-detail models nothing that shows. Left out, more than there is room for: Medium indirect light
-// 0.9, shadows at 3x 0.5 and at 4x 1.3, 30 people instead of the game's own 20 1.3, and more while they move
+// Measured on a Steam Deck OLED: native resolution at 45 fps, the camera turning. Fights, a busy park, a wild zone, the
+// Battle Zone, the streets and the city at night hold it, and without the limit the park's slowest second still makes 50.
+// One second beside a canal, as the road ahead loads, is at 42 to 44 (with cheaper settings too).
+// Ambient occlusion Low and not Medium: that pays for most of Medium indirect light, which shows more. Left out, more than
+// there is room for: City detail distance 150%, 1.5 to 2.5 ms a frame of the render thread (a street then drops to 43),
+// shadows at 3x 0.5 ms and at 4x 1.3, 30 people instead of the game's own 20 1.3, and more while they move
 // (hle/characters.c). FSR's softer picture gains nothing where the CPU is the limit. People and Pokémon appear from
 // twice as far. The LCD model: 40 (deck_rate).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
@@ -1412,7 +1412,7 @@ static void deck_values(Settings *s) {
     s->vsync = VSYNC_FAST, s->frame_generation = 0;
     s->aniso16 = true, s->full_detail = g_game_202;  // (before 2.0.2 it goes through changed game files as well)
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = true, s->contact_shadows = true;
-    s->gtao = 2, s->gtao_range = 1, s->ssgi = 0;
+    s->gtao = 1, s->gtao_range = 1, s->ssgi = 2;
     s->water_ssr = true, s->water_mode = 0, s->water_depth = s->water_caustics = true;
     // (longer distances were never checked before 2.0.2, where they go through changed game files)
     s->draw_dist = g_game_202 ? 150 : 100, s->appear_dist = g_game_202 ? 200 : 100, s->load_dist = 100;

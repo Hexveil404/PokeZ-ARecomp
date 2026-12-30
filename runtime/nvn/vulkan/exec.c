@@ -4924,7 +4924,7 @@ static bool copy_ring_on(void) {
             snap_base = base;
             plat_commit(gwin_base + snap_base, SNAP_RING);
             uring_state = 1;
-            LOG("[vk] compute uniform buffers outside the guest memory window: copies at %llx\n", (unsigned long long)(gwin_base + snap_base));
+            LOG("[vk] buffers outside the guest memory window: copies at %llx\n", (unsigned long long)(gwin_base + snap_base));
         }
     }
     return uring_state == 1;
@@ -5138,6 +5138,14 @@ static bool below_window(uint64_t a, uint64_t n);  // (with below_prepare)
 // was gone 40 % of the way down). The GPU makes the copies of these itself, at the dispatch (below_prepare).
 static uint64_t cs_particles;
 static uint8_t rs_drawn[4096];  // (by the hash of address and size: a draw has read such a range as storage)
+static uint64_t draw_storage_copy(uint64_t addr, uint64_t size) {
+    uint64_t at = ring_take((size + 255) & ~255ull);
+    if (!at) return addr;
+    memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)addr, size);
+    stat_snap_bytes += size;
+    stat_snap_copies++;
+    return at;
+}
 // The address a binder of [addr, addr+size) uses: the original or its copy (cs_slot: bound by a compute dispatch)
 static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
     if (!snap_on() || !addr || !size || addr < gwin_base || addr - gwin_base + size > snap_base) return addr;
@@ -5185,14 +5193,7 @@ static uint64_t snap_storage(uint64_t addr, uint64_t size, bool cs_slot) {
     // table in a few minutes, and the table starting over remade every copy from its original - the exposure list's
     // GPU state with it (one dark frame per list buffer, see rs_copy_make). Its slot is free again at once: reused only
     // after the half is left and taken again (the wait in ring_take), as a remade copy's old slot.
-    if (!cs_slot && (pf & 0x13) == 0x12 && size <= 65536) {
-        uint64_t at = ring_take((size + 255) & ~255ull);
-        if (!at) return addr;
-        memcpy((void *)(uintptr_t)at, (const void *)(uintptr_t)addr, size);
-        stat_snap_bytes += size;
-        stat_snap_copies++;
-        return at;
-    }
+    if (!cs_slot && (pf & 0x13) == 0x12 && size <= 65536) return draw_storage_copy(addr, size);
     RangeState *e = NULL;
     uint32_t h12 = (uint32_t)(((addr >> 4) ^ (size * 0x9E3779B1u)) * 0x9E3779B97F4A7C15ull >> 52) & 4095;
     if (!cs_slot) rs_drawn[h12] = 1;
@@ -5562,9 +5563,11 @@ static VkDescriptorBufferInfo cbuf_info(int stage, ShaderInfo *si, int k, uint32
         uint32_t drv[0x800 / 4] = {0};
         if (si->uses_gmem) {  // storage buffers outside the guest memory window: their shader accesses read zero
             static int nlog;
+            uint64_t lo, len;
+            if (nlog < 30) gmem_window_get(&lo, &len);
             for (int i = 0; i < 16 && nlog < 30; i++) {
-                uint64_t a = st.sbuf[stage][i].addr, sz = st.sbuf[stage][i].size;
-                if (a && (a < gwin_base || a + sz > gwin_base + gwin_max)) {
+                uint64_t a = sb[i].addr, sz = sb[i].size;
+                if (a && (a < gwin_base + lo || a + sz > gwin_base + lo + len)) {
                     nlog++;
                     LOG("[vk] storage buffer outside the gmem window: stage %d sb%d %llx+%llx (program %llx)\n", stage, i,
                         (unsigned long long)a, (unsigned long long)sz, (unsigned long long)st.program->stages[stage].code_addr);
@@ -7629,7 +7632,19 @@ static bool vc_drop(VcEnt *e) {  // (freed once the submissions that may read it
     return true;
 }
 
-// The page tables (vc_page_gen / vc_page_gpu) exist whenever the OS gives write tracking over the window: the vertex cache and the
+// GPU writes are known from the commands even on hosts without OS page tracking. A narrow
+// shader window needs these marks too, so a draw never takes a CPU copy of recent GPU output.
+static bool vc_gpu_marks(void) {
+    static bool tried;
+    if (!tried) {
+        tried = true;
+        vc_page_gpu = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gpu);
+        vc_page_lines = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_lines);
+    }
+    return vc_page_gpu && vc_page_lines;
+}
+
+// The page generations exist whenever the OS gives write tracking over the window: the vertex cache and the
 // texture upload checks (vk_pages_changed) share them. Each write tracking query resets the OS bits, so every query
 // stamps the pages it saw written with a new generation, and each user compares against the generation it last saw.
 static int pt_state = -1;  // 1: tracking, 0: none
@@ -7647,9 +7662,8 @@ static bool pt_init(void) {
     if (!pt_state) { LOG("[vk] no page write tracking (%d, page %llu)\n", n, (unsigned long long)pg); return false; }
     if (!vc_page_gen) {  // (there already after a reset: vk_exec_reset asks again)
         vc_page_gen = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gen);
-        vc_page_gpu = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_gpu);
-        vc_page_lines = calloc(HEAP_MAX / VC_PAGE, sizeof *vc_page_lines);
     }
+    if (!vc_page_gen || !vc_gpu_marks()) return pt_state = 0;
     vc_page_gen[0] = ++vc_gen;  // (the probe took page 0's tracking)
     gmir_dirty(0);
     return true;
@@ -7755,7 +7769,11 @@ static bool vc_range_gpu(uint64_t lo, uint64_t hi, uint32_t now) {
 // Heap bytes [lo, hi) (offsets) written by the GPU: not served from the cache while their mark lasts
 static void vc_mark_gpu(uint64_t lo, uint64_t hi) {
     gmir_back_add(lo, hi);  // (the copy in video memory: these go back to guest memory at the submission's end)
-    if (!pt_init()) return;
+    if (!pt_init()) {
+        uint64_t base, len;
+        gmem_window_get(&base, &len);
+        if (lo >= base || !vc_gpu_marks()) return;
+    }
     uint32_t now = (uint32_t)vk_frame_counter() + 1;
     for (uint64_t p = lo / VC_PAGE; p < (hi + VC_PAGE - 1) / VC_PAGE && p < gwin_max / VC_PAGE; p++) {
         if (!vc_page_gpu[p] || now >= vc_page_gpu[p] + VC_GPU_HOLD) vc_page_lines[p] = 0;  // (a lapsed mark starts again)
@@ -7763,6 +7781,40 @@ static void vc_mark_gpu(uint64_t lo, uint64_t hi) {
         vc_page_gpu[p] = now;
     }
     vc_epoch++;
+}
+
+// With the overlap off (no snapshots) a small block the CPU fills for a draw read zero when it lay below the window of
+// guest memory the shaders see: the text of the Boxes (#398). The draw gets a copy in the ring instead, one for all draws
+// of a submission that read the block. What the GPU wrote in this frame or the last, or the CPU can't read (pool flag 1), stays in place.
+static void draw_storage_below(uint32_t vs, uint32_t fs) {
+    static struct { uint64_t addr, size, seq, copy, moved; uint32_t gen; } made[256];
+    uint64_t lo, len;
+    gmem_window_get(&lo, &len);
+    if (!lo) return;
+    uint32_t held = (uint32_t)vk_frame_counter() + 1 + VC_GPU_HOLD - 2;  // (vc_range_gpu: marks at most a frame old)
+    for (int stage = 0; stage < 2; stage++) {
+        for (uint32_t mask = (stage ? fs : vs) & 0xffff; mask; mask &= mask - 1) {
+            int i = __builtin_ctz(mask);
+            Range r = st.sbuf[stage][i];
+            uint64_t off = r.addr - gwin_base;
+            if (off >= lo || !r.size || r.size > 65536 || r.size > lo - off) continue;
+            extern int nvn_pool_flags_at(uint64_t addr);
+            if ((nvn_pool_flags_at(r.addr) & 1) || ind_pages_hit(r.addr, r.size) ||
+                !vc_gpu_marks() || vc_range_gpu(off, off + r.size, held) || !copy_ring_on()) continue;
+            __typeof__(made[0]) *m = &made[(off >> 6 ^ off >> 14) % 256];
+            uint64_t seq = vk_pending_seq();
+            if (m->addr != r.addr || m->size != r.size || m->seq != seq || m->gen != snap_gen || m->moved != gcopy_gen) {
+                uint64_t copy = draw_storage_copy(r.addr, r.size);
+                if (copy == r.addr) continue;
+                *m = (__typeof__(*m)){r.addr, r.size, seq, copy, gcopy_gen, snap_gen};
+            }
+            if (!sb_eff_on) {
+                memcpy(sb_eff, st.sbuf, 2 * sizeof sb_eff[0]);
+                sb_eff_on = true;
+            }
+            sb_eff[stage][i].addr = m->copy;
+        }
+    }
 }
 
 // A storing shader (stage 0 / 1 / 5) may write any of its bound storage buffers.
@@ -10667,6 +10719,9 @@ static void draw_(CmdRec *r, bool indexed) {
     }
     snap_apply(0, pr->vi->ssbo_read);  // (overlap) the storage slots the shaders read: a copy where the CPU rewrites the range
     snap_apply(1, pr->fi->ssbo_read);
+    if (!sb_eff_on && gmem_window && (pr->vi->ssbo_read || pr->fi->ssbo_read) &&
+        !pr->vi->uses_gmem_store && !pr->fi->uses_gmem_store)
+        draw_storage_below(pr->vi->ssbo_read, pr->fi->ssbo_read);
     {   // fragment-shader hash: interior backdrop detection (widescreen), skip lists, item twinkle (renderer.m)
         // (kept with the program: hashed again at every change of shader, 1000 times a frame in a busy street, it was 5 %
         // of this thread)

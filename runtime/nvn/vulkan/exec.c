@@ -12185,12 +12185,14 @@ static bool ia_init(void) {
 
 // (a new import of the window: every source offset is stale) The slots are reused from 0: a refresh rewriting one comes
 // after a full barrier, so after every draw already recorded that read it
+static uint64_t ia_first, ia_end;  // (below)
 static void ia_check_window(void) {
     if (ia_gm == gmem_buf && ia_lo == gmem_lo) return;
     memset(ia_key, 0, sizeof ia_key);
     atomic_store(&ia_npub, 0);
     atomic_fetch_add(&ia_gen, 1);  // (snapshots taken by the old slots: ignored)
     ia_n = ia_ready = 0;
+    ia_first = ~0ull, ia_end = 0;
     ia_gm = gmem_buf;
     ia_lo = gmem_lo;
 }
@@ -12229,7 +12231,10 @@ static void ia_refresh(VkCommandBuffer cb) {
     sn_n = ia_snap_get(rq_current_item(), 0, sn_n, sn.ptr);
 
     VkDescriptorSet set = vk_alloc_set(ia_set_layout);
-    VkDescriptorBufferInfo bi[3] = {{gmem_buf, 0, gmem_size}, {ia_buf, 0, IA_BUF_SIZE}, {sn.buf, sn.off, (uint64_t)(ia_n < IS_SLOTS ? ia_n : IS_SLOTS) * 20 + 16}};
+    // (the blocks' part of the window only: a storage buffer may not reach all of it, maxStorageBufferRange, and on AMD's
+    // own drivers offsets past 2 GB go wrong - gmem_chunk_decide. ia_claim keeps the part small enough)
+    const uint64_t lo = GM_OFF(ia_first) & ~255ull, hi = (GM_OFF(ia_end) + 255) & ~255ull;
+    VkDescriptorBufferInfo bi[3] = {{gmem_buf, lo, (hi < gmem_size ? hi : gmem_size) - lo}, {ia_buf, 0, IA_BUF_SIZE}, {sn.buf, sn.off, (uint64_t)(ia_n < IS_SLOTS ? ia_n : IS_SLOTS) * 20 + 16}};
     VkWriteDescriptorSet wr[3];  // (one descriptor a write: record.c)
     for (uint32_t k = 0; k < 3; k++)
         wr[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = k,
@@ -12238,7 +12243,7 @@ static void ia_refresh(VkCommandBuffer cb) {
     vk_full_barrier(cb);  // (after the dispatch's writes, and after every earlier draw that read these records)
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ia_pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ia_layout, 0, 1, &set, 0, NULL);
-    uint32_t pc[8] = {ia_n, work, IA_CAP, (uint32_t)ia_snap_use(), sn_n, 0, 0, 0};
+    uint32_t pc[8] = {ia_n, work, IA_CAP, (uint32_t)ia_snap_use(), sn_n, (uint32_t)(lo / 4), 0, 0};
     rec_CmdPushConstants(cb, ia_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     rec_CmdDispatch(cb, (ia_n + 63) / 64, 1, 1);
     vk_full_barrier(cb);  // (the records before the draws read them as indirect parameters)
@@ -12292,7 +12297,8 @@ static bool ia_claim(uint64_t pa) {
     uint32_t k;
     if (ia_key[h]) k = ia_val[h];
     else {
-        if (ia_n >= IA_CAP) { stat_ia_place++; return false; }
+        const uint64_t lo = pa < ia_first ? pa : ia_first, hi = pa + 20 > ia_end ? pa + 20 : ia_end;
+        if (ia_n >= IA_CAP || hi - lo + 512 > g_vk.props.limits.maxStorageBufferRange || hi - lo + 512 > 1ull << 31) { stat_ia_place++; return false; }
         k = ia_n++;
         ia_key[h] = pa;
         ia_val[h] = k;

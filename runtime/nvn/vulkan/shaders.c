@@ -2594,11 +2594,11 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(std430, set = 0, binding = 0) readonly buffer G { uint g[]; };\n"
                "layout(std430, set = 0, binding = 1) buffer S { uint s[]; };\n"
                "layout(std430, set = 0, binding = 2) readonly buffer N { uint sn[]; };\n"
-               "layout(push_constant) uniform P { uint n; uint work; uint cap; uint flags; uint snap_n; } pc;\n"
+               "layout(push_constant) uniform P { uint n; uint work; uint cap; uint flags; uint snap_n; uint base; } pc;\n"
                "void main() {\n"
                "  uint i = gl_GlobalInvocationID.x;\n"
                "  if (i >= pc.n) return;\n"
-               "  uint src = s[pc.cap * 5u + i], d = i * 5u, c = pc.cap * 6u + i * 2u;\n"
+               "  uint src = s[pc.cap * 5u + i] - pc.base, d = i * 5u, c = pc.cap * 6u + i * 2u;\n"
                "  uint v[5] = uint[5](g[src], g[src + 1u], g[src + 2u], g[src + 3u], g[src + 4u]);\n"
                "  if (i < pc.snap_n) {\n"
                "    uint dg = pc.cap * 8u;\n"  // (diagnostics: words the GPU sees other than the game had at submission)

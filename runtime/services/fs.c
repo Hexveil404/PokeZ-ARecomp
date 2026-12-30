@@ -236,6 +236,7 @@ static int ov_file_fd(int i) {
 
 // Reboot: the next seed builds its own index / overlay when the game opens the RomFS again.
 static void mounts_reset(void);
+static void aoc_close(void);
 RT_ON_RESET(fs_reset) {
     pthread_mutex_lock(&g_ov_lock);
     ov_fds_close();
@@ -249,6 +250,7 @@ RT_ON_RESET(fs_reset) {
     npatches = 0;
     rom_files = NULL, rom_nfiles = 0, rom_data_off = 0;
     base_close();
+    aoc_close();
     mounts_reset();  // (the old boot's mounts are gone with it)
     g_save_dir = "save";
 }
@@ -1348,7 +1350,15 @@ void fs_log_recent_reads(void) {  // (services/am.c: the game's decompressor sai
 }
 
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
-typedef struct { uint64_t size; int fd; } Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
+typedef struct Storage { uint64_t size; int fd; struct Storage *next; } Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
+// The add-on content the game opened: closed on the way back to the start screen, where a set-up replaces the files (Windows
+// doesn't replace an open one)
+static Storage *g_aoc_open;  // (g_base_lock)
+static void aoc_close(void) {
+    pthread_mutex_lock(&g_base_lock);
+    for (; g_aoc_open; g_aoc_open = g_aoc_open->next) close(g_aoc_open->fd), g_aoc_open->fd = -1;
+    pthread_mutex_unlock(&g_base_lock);
+}
 
 static void storage(Service *s, IpcReq *req, IpcResp *resp) {
     Storage *st = s->state;
@@ -2105,6 +2115,9 @@ SERVICE("fsp-srv", fsp_srv) {
         struct stat sb;
         fstat(fd, &sb);
         st->size = sb.st_size;
+        pthread_mutex_lock(&g_base_lock);
+        st->next = g_aoc_open, g_aoc_open = st;
+        pthread_mutex_unlock(&g_base_lock);
         extern const char *aoc_guest_chain(void);
         LOG("[fs] add-on content %016llx: %s (%s)\n", (unsigned long long)id, path, aoc_guest_chain());
         ipc_return_object(resp, service_new("IStorage(aoc)", plain_storage, st));

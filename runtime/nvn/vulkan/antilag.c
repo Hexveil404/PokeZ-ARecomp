@@ -98,8 +98,8 @@ void vk_alag_frame_start(uint64_t id) {
 // Every present, id 0: none of a frame of the game's. An id is marked once: a repeated present (backend_represent), or one of
 // a frame that began before it was on, gets none.
 // Presents without an INPUT call in between (the start screen after a game, a movie): off at the fourth, until the next INPUT
-// call. Mesa's layer takes one of 8 frames for each present while it is on, whoever it is from, gives them back in the INPUT
-// call or when it is switched off, and writes through NULL when none is left.
+// call. Mesa 26.2's layer takes one of 8 frames for each present while it is on, whoever it is from, gives them back in the
+// INPUT call or when it is switched off, and writes through NULL when none is left (25.3 to 26.1: one for each INPUT call).
 void vk_alag_present(uint64_t id) {
 #ifdef VK_AMD_anti_lag
     static uint64_t last;

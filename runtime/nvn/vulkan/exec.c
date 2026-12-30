@@ -17740,6 +17740,7 @@ static void hdr_snapshot(NvnTexture *t) {
         d->image = VK_NULL_HANDLE;
         d->mem = VK_NULL_HANDLE;
     }
+    vk_end_pass();  // (before a new copy's first layout too: no barrier inside a pass)
     if (!d->image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
                                 .extent = {b->width, b->height, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
@@ -17751,7 +17752,6 @@ static void hdr_snapshot(NvnTexture *t) {
         d->samples = 1; d->aspect = VK_IMAGE_ASPECT_COLOR_BIT; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
         vk_image_init_layout(vk_cmd(), d->image, d->aspect);
     }
-    vk_end_pass();
     VkCommandBuffer cb = vk_cmd();
     gp_mark(cb, "the picture kept from before the HUD %ux%u", b->width, b->height);
     vk_full_barrier(cb);

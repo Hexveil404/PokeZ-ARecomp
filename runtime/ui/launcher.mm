@@ -4115,6 +4115,9 @@ extern "C" void launcher_run(const char *root) {
                         // (not for any aoc/ folder: a .nup's holds its Switch 2 Edition upgrade, and players without the DLC
                         // looked for its mission, #570)
                         cx += chip(dl, cx, ty, IC_CHECK, ver + (dlc == DLC_OFFICIAL ? " + DLC" : "")) + 8;
+                    if (dlc == DLC_NONE && hd_doing.empty() && file_exists(g_root + "/aoc/0100f43008c45001.bin"))  // (#570)
+                        bar = {C_TEAL, TR("Switch 2 Edition upgrade found · the Mega Dimension DLC is separate and isn't installed",
+                                          "Upgrade do Switch 2 Edition encontrado · o DLC Mega Dimension é separado e não está instalado")};
                     int on = mods_on_count();
                     char mods_t[64];
                     snprintf(mods_t, sizeof mods_t, on == 1 ? TR("1 mod on", "1 mod ativo") : TR("%d mods on", "%d mods ativos"), on);

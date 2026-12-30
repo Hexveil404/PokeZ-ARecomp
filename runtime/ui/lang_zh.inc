@@ -268,6 +268,7 @@
 {"Version ", "版本 "},
 {" + DLC not official", " + DLC 非官方"},
 {"The Mega Dimension DLC file isn't the official one: its mission won't start · Change game folder and pick the official DLC .nsp", "超级次元 DLC 文件不是官方版本：其任务无法开始 · 请更改游戏文件夹并选择官方 DLC .nsp"},
+{"Switch 2 Edition upgrade found · the Mega Dimension DLC is separate and isn't installed", "已找到 Switch 2 Edition 升级包 · 超级次元 DLC 需另行添加，目前未安装"},
 {"1 mod on", "已开启 1 个模组"},
 {"%d mods on", "已开启 %d 个模组"},
 {"Save from ", "存档于 "},

@@ -1447,8 +1447,18 @@ void vk_pipeline_cache_save(void) {
     pthread_mutex_lock(&lock);
     size_t sz = 0;
     if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) == VK_SUCCESS && sz && sz != pcache_saved) {
-        void *data = malloc(sz);
-        if (vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, data) == VK_SUCCESS && shader_cache_write(PCACHE_FILE, data, sz)) {
+        // (a pipeline built between the two calls makes it larger than asked for, and nothing was saved: room for some,
+        // and asked again)
+        void *data = NULL;
+        VkResult got = VK_INCOMPLETE;
+        for (int i = 0; got == VK_INCOMPLETE && i < 4; i++) {
+            if (i && vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, NULL) != VK_SUCCESS) break;
+            free(data);
+            sz += sz / 16 + (1u << 20);
+            if (!(data = malloc(sz))) break;
+            got = vkGetPipelineCacheData(g_vk.dev, g_vk.pcache, &sz, data);
+        }
+        if (data && got == VK_SUCCESS && shader_cache_write(PCACHE_FILE, data, sz)) {
             char tag[512];
             pipeline_cache_tag(tag, sizeof tag);
             if (!shader_cache_tag_ok(PCACHE_TAG, tag)) shader_cache_tag_write(PCACHE_TAG, tag);

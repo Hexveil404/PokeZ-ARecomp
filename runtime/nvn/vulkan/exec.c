@@ -8453,7 +8453,10 @@ typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], sha
 // whole parts of a scene (walls, arches, lamps, their shadows) were culled, and the translated shader could hang the GPU. Vulkan 1.3 requires the subgroup size control;
 // where the device cannot run 32 lanes (min > 32) nothing changes. LARECOMP_VK_CS_SUBGROUP=0: the driver's choice.
 static bool cs_subgroup32(void) {
-    static int ok = -1;
+    // (asked by all the build threads at once: the answer is written once it is known. A "no" written first and corrected
+    // after the query let another thread build its program in the driver's 64 lanes)
+    static _Atomic int known = -1;
+    int ok = atomic_load_explicit(&known, memory_order_relaxed);
     if (ok < 0) {
         const char *e = ENV("LARECOMP_VK_CS_SUBGROUP");
         ok = 0;
@@ -8464,6 +8467,7 @@ static bool cs_subgroup32(void) {
             ok = sgp.minSubgroupSize <= 32 && sgp.maxSubgroupSize >= 32 && (sgp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
             LOG("[vk] compute subgroup sizes %u..%u: %s\n", sgp.minSubgroupSize, sgp.maxSubgroupSize, ok ? "compute programs run in 32 lanes" : "left to the driver");
         }
+        atomic_store_explicit(&known, ok, memory_order_relaxed);
     }
     return ok;
 }

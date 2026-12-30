@@ -7,6 +7,7 @@
 #include <string.h>
 #include <ctype.h>
 #include <sys/stat.h>
+#include <pthread.h>
 #ifdef _WIN32
 #include <windows.h>
 #endif
@@ -1133,7 +1134,7 @@ void settings_load(void) {
 // Written beside the file, then put in its place: a full disk or a crash halfway used to leave a cut-off file, and every
 // setting after the cut at its default from then on. Where no file can be made beside it (or it is a link, which would
 // be replaced by a file), it is written in place.
-void settings_save(void) {
+static void settings_write(void) {
     char tmp[1100];
     struct stat st;
     bool aside = (size_t)snprintf(tmp, sizeof tmp, "%s.new", SETTINGS_FILE) < sizeof tmp;
@@ -1335,6 +1336,13 @@ void settings_save(void) {
         LOG("[settings] cannot write %s%s: the one from before is kept\n", SETTINGS_FILE, bad ? " (disk full?)" : "");
         remove(tmp);
     }
+}
+// One at a time: the window's thread saves (F11, the menu closed) and so does the thread that draws the menu
+void settings_save(void) {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&lock);
+    settings_write();
+    pthread_mutex_unlock(&lock);
 }
 
 #ifdef _WIN32

@@ -52,12 +52,18 @@ HostFn hle_lookup_impl(const char *name) {
 static void hle_unimplemented(Cpu *c);
 
 uint64_t hle_register(const char *name, HostFn fn) {
-    for (int i = 0; i < hle_count; i++)
-        if (!strcmp(hle_slots[i].name, name)) return HLE_BASE + 16ull * i;
-    if (hle_count == MAX_HLE) FATAL("too many HLE stubs\n");
-    hle_slots[hle_count].name = strdup(name);
-    hle_slots[hle_count].fn = fn;
-    return HLE_BASE + 16ull * hle_count++;
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;  // (guest threads register too, while others call: dispatch_slow)
+    pthread_mutex_lock(&lock);
+    int i = 0;
+    while (i < hle_count && strcmp(hle_slots[i].name, name)) i++;
+    if (i == hle_count) {
+        if (hle_count == MAX_HLE) FATAL("too many HLE stubs\n");
+        hle_slots[i].name = strdup(name);
+        hle_slots[i].fn = fn;
+        __atomic_store_n(&hle_count, i + 1, __ATOMIC_RELEASE);  // (the slot filled first)
+    }
+    pthread_mutex_unlock(&lock);
+    return HLE_BASE + 16ull * i;
 }
 
 // (diagnostics) the host function behind an HLE stub address, NULL if pc isn't one

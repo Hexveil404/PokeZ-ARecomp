@@ -599,7 +599,7 @@ static void mutex_release(uint64_t addr) {
         return;
     }
     __atomic_store_n(u32p(addr), next->handle | (count > 1 ? WAITERS_BIT : 0), __ATOMIC_SEQ_CST);
-    next->wait_kind = WAIT_NONE;
+    __atomic_store_n(&next->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
     next->wait_result = R_OK;
     wake(next);
 }
@@ -686,13 +686,13 @@ static uint32_t block_current(int64_t timeout_ns) {
     }
     while (t->wait_kind != WAIT_NONE) {
         if (g_rt_unwind) {  // reboot: give up the wait (the thread unwinds when its svc returns)
-            t->wait_kind = WAIT_NONE;
+            __atomic_store_n(&t->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
             t->wait_result = R_CANCELLED;
             break;
         }
         if (!kwait(timeout_ns, &ts)) {
             if (t->wait_kind == WAIT_NONE) break;  // (woken just as the time ran out: the waker's result stands)
-            t->wait_kind = WAIT_NONE;
+            __atomic_store_n(&t->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
             t->wait_result = R_TIMEOUT;
             break;
         }
@@ -737,7 +737,7 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) 
         return R_OK;
     }
     KThread *t = t_cur;
-    t->wait_kind = WAIT_MUTEX;
+    __atomic_store_n(&t->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
     t->wait_addr = addr;
     t->wait_tag = tag;
     uint32_t r = block_current(-1);
@@ -768,7 +768,7 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     mutex_release(mutex);
     bool traced = !kt_timed_key(key, timeout >= 0);
     if (traced) kt(KT_WAIT, key, mutex, kbefore, mbefore, rdw(mutex), 0xffffffffu);
-    t->wait_kind = WAIT_CONDVAR;
+    __atomic_store_n(&t->wait_kind, WAIT_CONDVAR, __ATOMIC_RELEASE);
     t->wait_addr = key;
     t->wait_mutex = mutex;
     t->wait_tag = tag;
@@ -777,7 +777,7 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
         // signaled (moved to the mutex's waiters) before the timeout: the kernel hands it the mutex as usual
         r = R_OK;
         if ((LD32(mutex) & ~WAITERS_BIT) != tag && !mutex_acquire_or_mark(mutex, tag)) {
-            t->wait_kind = WAIT_MUTEX;
+            __atomic_store_n(&t->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
             block_current(-1);
         }
     }
@@ -802,11 +802,11 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
         uint64_t m = best->wait_mutex;
         best->wait_result = R_OK;
         if (mutex_acquire_or_mark(m, best->wait_tag)) {
-            best->wait_kind = WAIT_NONE;
+            __atomic_store_n(&best->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
             wake(best);
         } else {
             waiters_unlink(best);
-            best->wait_kind = WAIT_MUTEX;
+            __atomic_store_n(&best->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
             best->wait_addr = m;
             waiters_link(best);
         }
@@ -837,7 +837,7 @@ static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value
     else { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
     if (!wait) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
     if (timeout == 0) { pthread_mutex_unlock(&g_klock); return R_TIMEOUT; }
-    t_cur->wait_kind = WAIT_ARBITER;
+    __atomic_store_n(&t_cur->wait_kind, WAIT_ARBITER, __ATOMIC_RELEASE);
     t_cur->wait_addr = addr;
     uint32_t r = block_current(timeout);
     pthread_mutex_unlock(&g_klock);
@@ -849,7 +849,7 @@ static int arbiter_wake(uint64_t addr, int32_t count) {  // (the most urgent wai
     while (count <= 0 || woken < count) {
         KThread *best = waiters_best(WAIT_ARBITER, addr, NULL);
         if (!best) break;
-        best->wait_kind = WAIT_NONE;
+        __atomic_store_n(&best->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
         best->wait_result = R_OK;
         wake(best);
         woken++;

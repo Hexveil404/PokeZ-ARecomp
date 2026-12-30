@@ -4112,7 +4112,9 @@ extern "C" void launcher_run(const char *root) {
                                           "O arquivo do DLC Mega Dimension não é o oficial: a missão dele não começa · "
                                           "Trocar pasta do jogo e escolha o .nsp oficial do DLC")};
                     } else
-                        cx += chip(dl, cx, ty, IC_CHECK, ver + (is_dir(g_root + "/aoc") ? " + DLC" : "")) + 8;
+                        // (not for any aoc/ folder: a .nup's holds its Switch 2 Edition upgrade, and players without the DLC
+                        // looked for its mission, #570)
+                        cx += chip(dl, cx, ty, IC_CHECK, ver + (dlc == DLC_OFFICIAL ? " + DLC" : "")) + 8;
                     int on = mods_on_count();
                     char mods_t[64];
                     snprintf(mods_t, sizeof mods_t, on == 1 ? TR("1 mod on", "1 mod ativo") : TR("%d mods on", "%d mods ativos"), on);

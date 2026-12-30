@@ -4,6 +4,9 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifdef _WIN32
 #include "platform/win_compat.h"
@@ -115,6 +118,15 @@ bool plat_is_link(const char *path);
 int plat_open_file(const char *path, int flags);
 int plat_rename(const char *from, const char *to);
 int plat_unlink(const char *path);
+// A system font's path: Windows' own folder instead of "C:/Windows" (it can be on another drive); others as they are.
+static inline const char *plat_font(const char *path) {
+#ifdef _WIN32
+    static __thread char p[300];
+    const char *w = getenv("SystemRoot");
+    if (path && w && *w && !strncmp(path, "C:/Windows/", 11) && snprintf(p, sizeof p, "%s/%s", w, path + 11) < (int)sizeof p) return p;
+#endif
+    return path;
+}
 // dir is synced by OneDrive (Windows: under a OneDrive folder, or a cloud file); false on other systems
 bool plat_onedrive_synced(const char *dir);
 #ifdef _WIN32

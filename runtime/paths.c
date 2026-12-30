@@ -24,9 +24,16 @@ static char g_root[1024], g_start[1024], g_exe_dir[1024];
 
 #ifdef _WIN32
 #define SEP "\\"
-static bool is_link(const char *p) {  // symlink or junction
+// Symlink or junction. OneDrive's cloud files and folders are reparse points too, but plain files and folders: taken for
+// links, the game files in a synced folder were never deleted and the next setup mixed with them
+static bool is_link(const char *p) {
     DWORD a = GetFileAttributesA(p);
-    return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_REPARSE_POINT);
+    if (a == INVALID_FILE_ATTRIBUTES || !(a & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA(p, &fd);
+    if (h == INVALID_HANDLE_VALUE) return true;  // (can't tell which: not touched)
+    FindClose(h);
+    return !(fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) || IsReparseTagNameSurrogate(fd.dwReserved0);
 }
 // The final path, junctions and symlinks followed (GetFinalPathNameByHandle); _fullpath (lexical, as before) only
 // where the file system can't say
@@ -176,6 +183,10 @@ static bool within(const char *child, const char *parent) {
     size_t n = strlen(parent);
     while (n > 1 && (parent[n - 1] == '/' || parent[n - 1] == '\\')) n--;
     return path_prefix(child, parent, n) && (!child[n] || child[n] == '/' || child[n] == '\\');
+}
+bool rt_path_within(const char *child, const char *parent) {
+    char a[1100], b[1100];
+    return resolve(child, a, sizeof a) && resolve(parent, b, sizeof b) && within(a, b);
 }
 static bool overlap(const char *a, const char *b) {
     char ra[1100], rb[1100];
@@ -435,22 +446,9 @@ bool rt_remove_game_files(const char *game_dir) {
     return ok;
 }
 
-#ifdef _WIN32
-// Sizes skip only real links (symlinks, junctions): OneDrive's cloud files are reparse points too, but they're files
-static bool size_link(const char *p) {
-    WIN32_FIND_DATAA fd;
-    HANDLE h = FindFirstFileA(p, &fd);
-    if (h == INVALID_HANDLE_VALUE) return false;
-    FindClose(h);
-    return (fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(fd.dwReserved0);
-}
-#else
-#define size_link is_link
-#endif
-
 static unsigned long long tree_size(const char *p) {
     struct stat st;
-    if (size_link(p) || stat(p, &st) != 0) return 0;
+    if (is_link(p) || stat(p, &st) != 0) return 0;
     if (!S_ISDIR(st.st_mode)) return (unsigned long long)st.st_size;
     unsigned long long n = 0;
     DIR *d = opendir(p);

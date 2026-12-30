@@ -87,6 +87,7 @@ bool controls_ui_took_back(void);
 bool rando_tab_took_back(void);  // rando_tab.mm: B went back from the Triforce hunt's count
 #include "../input_bind.h"
 #include "../paths.h"
+#include "../platform.h"
 extern "C" bool vk_dlaa_wanted(void);  // (runtime/nvn/vulkan/dlaa.c: F1 > Temporal anti-aliasing DLAA)
 extern "C" bool vk_dlaa_available(void);
 extern "C" bool vk_dlaa_stopped(void);    // (errors in a row: off until the settings change)
@@ -622,6 +623,8 @@ static void menu_fonts(void) {
                            "/usr/share/fonts/TTF/DejaVuSans.ttf", "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf", bundled};
     for (const char *p : paths) {
         if (!p) continue;
+        std::string at = plat_font(p);
+        p = at.c_str();
         if (FILE *f = fopen(p, "rb")) fclose(f);  // a missing file is an assertion in ImGui, not a NULL return
         else continue;
         if (!g_font) g_font = io.Fonts->AddFontFromFileTTF(p, 34, &cfg), cjk(34);
@@ -632,12 +635,12 @@ static void menu_fonts(void) {
             if (g_font_big) cjk(56);
 #ifdef _WIN32
             if (g_font_big) {
-                if (FILE *f = fopen("C:/Windows/Fonts/meiryo.ttc", "rb")) {
+                if (FILE *f = fopen(plat_font("C:/Windows/Fonts/meiryo.ttc"), "rb")) {
                     fclose(f);
                     ImFontConfig jp;
                     jp.MergeMode = true;
                     jp.OversampleH = jp.OversampleV = 1;
-                    io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 56,
+                    io.Fonts->AddFontFromFileTTF(plat_font("C:/Windows/Fonts/meiryo.ttc"), 56,
                                                  &jp, io.Fonts->GetGlyphRangesJapanese());
                 }
             }

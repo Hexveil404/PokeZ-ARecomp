@@ -38,6 +38,11 @@ static bool find_subsdk(const char *exefs, char *out, size_t n) {
 
 static const ModLibTables *open_modlib(const char *path) {
 #ifdef _WIN32
+    // (a full path, as gamelib.c open_lib: a relative one is looked for in the program's folder first, and with a data
+    // folder elsewhere that found an older build's library of the same mod)
+    char full[MAX_PATH];
+    DWORD fn = GetFullPathNameA(path, sizeof full, full, NULL);
+    if (fn && fn < sizeof full) path = full;
     HMODULE h = LoadLibraryA(path);
     ModLibEntry entry = h ? (ModLibEntry)(void *)GetProcAddress(h, MODLIB_ENTRY) : NULL;
     if (!h) LOG("[mods] can't load %s (error %lu)\n", path, GetLastError());

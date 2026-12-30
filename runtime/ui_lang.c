@@ -121,7 +121,7 @@ const char *ui_zh_font(int *face) {
             static const int faces[] = {2, 2, 2, 0, 0, 0, 0};
 #endif
             for (size_t i = 0; !found[0] && i < sizeof paths / sizeof *paths; i++)
-                if (exists(paths[i])) snprintf(found, sizeof found, "%s", paths[i]), found_face = faces[i];
+                if (exists(plat_font(paths[i]))) snprintf(found, sizeof found, "%s", plat_font(paths[i])), found_face = faces[i];
         }
     }
     if (face) *face = found_face;

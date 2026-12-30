@@ -932,12 +932,6 @@ static void bar_frame(void) {
 CMD_ARGS(CmdDispatch, uint32_t x, y, z;)
 static void CmdDispatch_run(const void *p) { const CmdDispatchArgs *a = p; vkCmdDispatch(a->cb, a->x, a->y, a->z); }
 void rec_CmdDispatch(VkCommandBuffer cb, uint32_t x, uint32_t y, uint32_t z) { bar_all_in(cb); CMD_QUEUE(CmdDispatch, cb, x, y, z); }
-CMD_ARGS(CmdDispatchBase, uint32_t bx, by, bz, x, y, z;)
-static void CmdDispatchBase_run(const void *p) { const CmdDispatchBaseArgs *a = p; vkCmdDispatchBase(a->cb, a->bx, a->by, a->bz, a->x, a->y, a->z); }
-void rec_CmdDispatchBase(VkCommandBuffer cb, uint32_t bx, uint32_t by, uint32_t bz, uint32_t x, uint32_t y, uint32_t z) {
-    bar_all_in(cb);
-    CMD_QUEUE(CmdDispatchBase, cb, bx, by, bz, x, y, z);
-}
 
 CMD_ARGS(CmdBindIndexBuffer, VkBuffer buf; VkDeviceSize off; VkIndexType type;)
 static void CmdBindIndexBuffer_run(const void *p) { const CmdBindIndexBufferArgs *a = p; vkCmdBindIndexBuffer(a->cb, a->buf, a->off, a->type); }

@@ -545,7 +545,7 @@ with tempfile.TemporaryDirectory() as directory:
                 rec, same, *_ = start(had, any_rate, **dict(deck, display=there))
                 assert rec == 2 and same == 2 and world == screens[there] and ini.read_text() == had, (here, there, same, world)
             # ... with a limit, an effect or a size of the player's own: theirs, on every display, and never in use then
-            for change, drawn in [(('fps_target = 45', 'fps_target = 40'), screens[there]), (('ambient_occlusion = 2', 'ambient_occlusion = 3'), screens[there]),
+            for change, drawn in [(('fps_target = 45', 'fps_target = 40'), screens[there]), (('ambient_occlusion = 1', 'ambient_occlusion = 3'), screens[there]),
                                   (('resolution = match\nrender = native 100 match', 'resolution = 75%\nrender = 1280x720 100 75%'), None)]:
                 assert change[0] in had, (change, had)
                 rec, same, *_ = start(had.replace(*change), **dict(deck, display=there))
@@ -587,7 +587,7 @@ with tempfile.TemporaryDirectory() as directory:
     for text in (old, old + 'video_recommended = none\n', 'resolution = auto\n'):
         rec, *_ = start(text, **deck, TEST_YES='1')
         got = values(ini)
-        assert rec == 1 and (got['resolution'], got['fps_target'], got['ambient_occlusion'], got['fullscreen']) == ('match', '45', '2', '1'), got
+        assert rec == 1 and (got['resolution'], got['fps_target'], got['ambient_occlusion'], got['fullscreen']) == ('match', '45', '1', '1'), got
         assert 'video_recommended_for' not in got and got['video_recommended'] == 'done', got
         assert start(ini.read_text(), **deck)[1] == 2
     # What a Deck took as another PC, by its GPU alone in a version without the preset or with a copied file, stays that until its
@@ -630,7 +630,7 @@ with tempfile.TemporaryDirectory() as directory:
         got = start(had, display=fhd, TEST_SCREEN='dD', **asked, **more)[2]  # (the effects are the next preset's to set)
         assert pictures(got) == pictures(before) and got['video_recommended_for'] == before['video_recommended_for'], (more, got)
         got = start(had, display=fhd, TEST_SCREEN='d', **asked, **more)[2]
-        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '2' and got['resolution'] == 'match', (more, got)
+        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '1' and got['indirect_light'] == '2' and got['resolution'] == 'match', (more, got)
         chosen = ini.read_text()
         same = start(chosen, display=tv, **asked, **more)[1]
         assert ini.read_text() == chosen and world == tv[:2] and same == (2 if more else 0), (more, same, world)

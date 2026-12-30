@@ -828,6 +828,14 @@ static void create_device(void) {
         ext[n_ext++] = VK_KHR_SHADER_QUAD_CONTROL_EXTENSION_NAME;
         ext[n_ext++] = VK_KHR_SHADER_MAXIMAL_RECONVERGENCE_EXTENSION_NAME;
     }
+    // The game draws points with vertex shaders that write no size for them. By VK_KHR_maintenance5 that is one pixel, without
+    // it the size is undefined
+    VkPhysicalDeviceMaintenance5FeaturesKHR m5_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR};
+    if (v13 && has_ext(ep, ne, VK_KHR_MAINTENANCE_5_EXTENSION_NAME)) {
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &m5_feat};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        if (m5_feat.maintenance5) ext[n_ext++] = VK_KHR_MAINTENANCE_5_EXTENSION_NAME;
+    }
     VkPhysicalDeviceAddressBindingReportFeaturesEXT ab_feat = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT};
     // Not on AMD GPUs unless asked (LARECOMP_VK_ADDR_REPORT=1): the feature turns on the AMD driver's GPU memory event
     // handler (xgl gpumemory_event_handler.cpp), which takes one device-wide mutex for every GPU memory allocation,
@@ -1145,6 +1153,7 @@ static void create_device(void) {
         qc_feat.shaderQuadControl = VK_TRUE, mr_feat.shaderMaximalReconvergence = VK_TRUE;
         mr_feat.pNext = f.pNext, qc_feat.pNext = &mr_feat, f.pNext = &qc_feat;
     }
+    if (m5_feat.maintenance5) m5_feat.pNext = f.pNext, f.pNext = &m5_feat;
 #if defined(__linux__) && defined(VK_EXT_map_memory_placed)
     VkPhysicalDeviceMapMemoryPlacedFeaturesEXT placed = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT,
                                                          .memoryMapPlaced = VK_TRUE, .memoryUnmapReserve = g_vk.unmap_reserve,

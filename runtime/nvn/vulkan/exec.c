@@ -7159,6 +7159,31 @@ static bool xm_on(void) {
 
 static bool xm_inside(uint64_t a, uint64_t n) { return xm_lo && a >= xm_lo && a + n <= xm_lo + XM_SIZE; }
 
+// With the mirror off the characters' positions are in the game's own memory only: what transform feedback wrote in this
+// frame, so that a draw reading there is known for a character's (objmv_skinned)
+static struct { uint64_t lo, hi; } xo[1024];
+static int xo_n, xo_at;
+static uint64_t xo_frame = ~0ull, xo_lo, xo_hi;
+static void xo_note(void) {
+    uint64_t f = vk_frame_counter();
+    if (xo_frame != f) xo_frame = f, xo_n = xo_at = 0, xo_lo = ~0ull, xo_hi = 0;
+    for (int b = 0; b < 4 && xo_n < 1024; b++) {
+        if (!xfb_addr[b] || !xfb_size[b]) continue;
+        const uint64_t lo = xfb_addr[b], hi = lo + xfb_size[b];
+        xo[xo_n].lo = lo, xo[xo_n++].hi = hi;
+        if (lo < xo_lo) xo_lo = lo;
+        if (hi > xo_hi) xo_hi = hi;
+    }
+}
+static bool xo_wrote(uint64_t a, uint64_t n) {
+    if (xo_frame != vk_frame_counter() || a < xo_lo || a + n > xo_hi) return false;
+    for (int k = 0; k < xo_n; k++) {  // (from the last one found: they are drawn about in the order they were written)
+        const int i = (xo_at + k) % xo_n;
+        if (a >= xo[i].lo && a + n <= xo[i].hi) { xo_at = i; return true; }
+    }
+    return false;
+}
+
 static bool xm_all_written(uint64_t a, uint64_t n) {
     if (!n || !xm_inside(a, n)) return false;
     uint32_t now = (uint32_t)vk_frame_counter() + 1;
@@ -10496,6 +10521,7 @@ static void draw(CmdRec *r, bool indexed) {
                 vc_mark_gpu(xfb_addr[b] - gwin_base, xfb_addr[b] - gwin_base + xfb_size[b]);
         if (xm_before && xm_clash()) xm_end_shared(xm_back_n);
         xm_draw = xm_prepare();
+        if (!xm_on()) xo_note();
         xw_more = 0;
         // (buffers below the import get imports of their own on 2.0.2 only. Where the other versions put the characters'
         // buffers was never checked: their transform feedback stays as in v0.1.34)
@@ -16356,7 +16382,7 @@ typedef struct {
     __typeof__(ss) s;
     VkDescriptorSet sets[2];  // this frame's vertex set, last frame's
     uint32_t ndyn, dyn[4 * MAX_BIND];
-    uint32_t off;             // stream 0's offset in the arena (the mirror), bytes
+    uint32_t off;             // last frame's positions in mo.prev, bytes (the mirror: as in the arena)
     bool wind;                // a plant in the wind, not a character
     PlDrawCall dc;
 } MvDraw;
@@ -16366,8 +16392,13 @@ static struct {
     uint64_t frame, seq;
     uint64_t lo, hi;          // the arena range this frame's captured draws read (copied to the previous-frame arena)
     uint64_t plo, phi;        // last frame's
-    VkBuffer prev;            // the previous frame's arena (as large as the mirror)
+    VkBuffer prev;            // the previous frame's arena (as large as the mirror; without one: each mesh, one after the other)
     VmaAllocation prev_mem;
+    uint64_t prev_size;
+    VkBufferCopy *keep;       // (without the mirror) this frame's meshes for the next: from the buffers of the game's memory
+    VkBuffer *keep_of;
+    int keep_n, keep_cap;
+    uint32_t keep_at;         // where the next one goes
     uint64_t prev_frame;      // the frame whose arena is in prev
     uint32_t prev_moves;      // xm_moves when it was copied (the mirror's window moved since: its offsets are stale)
     int again;                // so many of d are still there for objmv_plants_into, with set2 and eps
@@ -16377,13 +16408,14 @@ static struct {
 } mo;
 
 // last frame's constant buffers, per arena address (one entry per character mesh)
-typedef struct { uint64_t key, size, frame[2]; uint32_t mask, len[2][18], cap[2][18]; uint8_t *data[2][18]; } MvCbuf;
+typedef struct { uint64_t key, size, frame[2]; uint32_t mask, at[2], len[2][18], cap[2][18]; uint8_t *data[2][18]; } MvCbuf;  // (at: mo_keep)
 static MvCbuf mo_cb[2048];
 
 // With DLAA and XeSS only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation, which
 // then gets an image of its own (fsr2_copy); LARECOMP_OBJMV=0: off
 static int objmv_on(void) {
-    // (FSR has been tried with it since, and gets it as well: taa_ai)
+    // (FSR has been tried with it since, and gets it as well: taa_ai. Not on DirectX 12, nor without dynamic rendering: untried)
+    if (g_vk.dozen || g_vkc.render_pass) return 0;
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_OBJMV"); on = !e || atoi(e) != 0; }
     return on && (taa_ai(taa_kind()) || vk_fg_wants_motion());
@@ -16407,11 +16439,38 @@ static MvCbuf *mo_cbuf(uint64_t key, uint64_t f) {
     return stale;
 }
 
+// Without the mirror (AMD's default): a mesh of this frame, copied from the game's memory for the next one (objmv_replay).
+// Its place in mo.prev, or ~0: no room
+#define MO_KEEP_SIZE (32u << 20)
+static uint32_t mo_keep(VkBuffer of, uint64_t off, uint64_t size) {
+    if (size > MO_KEEP_SIZE - mo.keep_at) return ~0u;
+    if (mo.keep_n == mo.keep_cap) {
+        const int cap = mo.keep_cap ? mo.keep_cap * 2 : 256;
+        VkBufferCopy *k = realloc(mo.keep, (size_t)cap * sizeof *k);
+        if (k) mo.keep = k;
+        VkBuffer *b = realloc(mo.keep_of, (size_t)cap * sizeof *b);
+        if (b) mo.keep_of = b;
+        if (!k || !b) return ~0u;
+        mo.keep_cap = cap;
+    }
+    const uint32_t at = mo.keep_at;
+    mo.keep[mo.keep_n] = (VkBufferCopy){off, at, size}, mo.keep_of[mo.keep_n++] = of;
+    mo.keep_at += (uint32_t)((size + 15) & ~15ull);
+    return at;
+}
+// One of the buffers over the game's memory
+static bool mo_guest_buf(VkBuffer b) {
+    if (b && b == gmem_buf) return true;
+    for (int i = 0; i < xw_n; i++) if (b && b == xw[i].buf) return true;
+    return false;
+}
+
 // The draw's positions are the skinning pass's, as a character's are (stream 0 in the arena)
 static bool objmv_skinned(const Prog *pr) {
-    if (!st.nstream || ss.vb[0] != xm_buf || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return false;
+    if (!st.nstream || !(ss.vb_known & 1) || st.stream[0][0] != 12 || st.stream[0][1]) return false;
     if ((st.attrib[0] & 0xFF) != 0x22 || (st.attrib[0] >> 8 & 0x1F) != 0 || (st.attrib[0] >> 13) != 0) return false;
-    return (pr->vi->attr_mask & 1) && st.vbuf[0].addr && st.vbuf[0].size;
+    if (!(pr->vi->attr_mask & 1) || !st.vbuf[0].addr || !st.vbuf[0].size) return false;
+    return xm_on() ? xm_buf && ss.vb[0] == xm_buf : mo_guest_buf(ss.vb[0]) && xo_wrote(st.vbuf[0].addr, st.vbuf[0].size);
 }
 // The plants' motion in this frame: 0 not wanted, 1 into the motion image as it is, 2 for DLSS Frame Generation (fg_plants)
 // in an image of its own as well (while the built-in engine stands in for it, as always in handheld mode: 1 or 0)
@@ -16480,12 +16539,13 @@ static void objmv_frame(uint64_t f) {
     mo.frame = f, mo.seq = submit_seq, mv_lost = false;
     mo.plo = mo.lo, mo.phi = mo.hi;
     mo.lo = ~0ull, mo.hi = 0;
+    mo.keep_n = 0, mo.keep_at = 0;
     mo.captured = mo.no_prev = mo.wind = 0;
 }
 
 static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn,
                           uint32_t nv_dyn, bool gmem, const PlDrawCall *dc) {
-    if (!objmv_on() || gmem || !xm_buf || !fsr2_scene_pass() || raster_discard) return;
+    if (!objmv_on() || (gmem && gc_lazy) || !fsr2_scene_pass() || raster_discard) return;
     if (!pr->vi || !pr->vi->msl || pp->k.samples != 1) return;
     const bool wind = !objmv_skinned(pr);
     if (wind && (!objmv_sways(pr) || !objmv_main_view())) return;
@@ -16494,9 +16554,10 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
     uint64_t f = renderer_exec_frame();
     objmv_frame(f);
     if (mv_lost) return;
-    uint64_t off = wind ? 0 : ss.vo[0];
-    if (!wind && off < mo.lo) mo.lo = off;
-    if (!wind && off + v0.size > mo.hi) mo.hi = off + v0.size;
+    const bool own = !wind && !xm_on();  // (its positions kept one by one: mo_keep)
+    uint64_t off = wind || own ? 0 : ss.vo[0];
+    if (!wind && !own && off < mo.lo) mo.lo = off;
+    if (!wind && !own && off + v0.size > mo.hi) mo.hi = off + v0.size;
     // this frame's constant buffers kept for the next; last frame's, if this mesh was drawn then
     MvCbuf *e = mo_cbuf(wind ? 1 : v0.addr, f);  // (1: no address, all the plants')
     if (!e) {
@@ -16513,6 +16574,11 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
         if (copied && wind_at[i] != st.ubuf[0][i + 1].addr) return;
         wind_at[i] = st.ubuf[0][i + 1].addr;
     }
+    if (own) {
+        if (e->frame[cur] != f) e->at[cur] = mo_keep(ss.vb[0], ss.vo[0], v0.size);
+        else if (e->size != v0.size) return;  // (the same mesh again, read further: only the first one's part is kept)
+        off = e->at[prv];
+    }
     e->frame[cur] = f;
     for (int i = 0; i < 18 && !copied; i++) {
         if (!(mask >> i & 1)) continue;
@@ -16527,7 +16593,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
         e->len[cur][i] = len;
     }
     mo.captured++, mo.wind += wind;
-    bool have_prev = e->frame[prv] + 1 == f && (wind || (e->size == v0.size && mo.prev_frame + 1 == f && mo.prev_moves == xm_moves));
+    bool have_prev = e->frame[prv] + 1 == f && (wind || (e->size == v0.size && mo.prev_frame + 1 == f && mo.prev_moves == xm_moves && off != ~0u));
     e->size = wind ? 0 : v0.size, e->mask = mask;
     if (!have_prev) { mo.no_prev++; return; }
     if (!mv_pin) mv_pin = vk_pending_seq(), mv_pin_frame = f, mo.seq = submit_seq;  // (its copies stay until objmv_replay)
@@ -16595,7 +16661,8 @@ static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {  // (wind: 
     }
     // (the locations: 30 and 31 are past what the limits leave beside the built-in outputs, 128 components on most GPUs, and
     // past the 116 a fragment shader may read with Intel's Mesa driver; 27 is the last that fits both. The game's known ones end at 10)
-    mo_puts(&o, "layout(std430, set = 2, binding = 0) readonly buffer MvPrevPos { float mvpp_[]; };\n"
+    mo_puts(&o, gc_shift ? "layout(std430, set = 3, binding = 0) " : "layout(std430, set = 2, binding = 0) ");  // (mo_sets)
+    mo_puts(&o, "readonly buffer MvPrevPos { float mvpp_[]; };\n"
                 "layout(push_constant) uniform MvPc { uint off; float w, h, eps; } mvpc;\n"
                 "layout(location = 26) out vec4 mv_prev_;\n"
                 "layout(location = 27) out vec4 mv_cur_;\n"
@@ -16640,11 +16707,10 @@ static char *objmv_glsl(const char *src, uint32_t mask, bool wind) {  // (wind: 
     return o.s;
 }
 
-static const char *objmv_frag_src =
-    "#version 450\n"
+static const char *objmv_frag_src =  // (after "#version 450" and MO_SET: mo_fs_init)
     "layout(location = 26) in vec4 mp;\n"
     "layout(location = 27) in vec4 mc;\n"
-    "layout(set = 2, binding = 1) uniform sampler2D sdepth;\n"
+    "layout(set = MO_SET, binding = 1) uniform sampler2D sdepth;\n"
     "layout(push_constant) uniform MvPc { uint off; float w, h, eps; mat4 to_prev; float own; } mvpc;\n"
     "layout(location = 0) out vec2 mv;\n"
     "void main() {\n"
@@ -16680,6 +16746,7 @@ static void mo_layout_init(void) {
                                           {1, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL}};
     VkDescriptorSetLayoutCreateInfo li = {.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO, .bindingCount = 2, .pBindings = bd};
     VK_CHECK(vkCreateDescriptorSetLayout(g_vk.dev, &li, NULL, &mo_set_layout));
+    if (gc_shift) gmem_chunk_layout();  // (made here, not first by a variant's thread)
 }
 
 static void *mo_build_prog(void *arg) {
@@ -16709,9 +16776,10 @@ static void *mo_build_prog(void *arg) {
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nw * 4, .pCode = spv};
     VkResult r = vkCreateShaderModule(g_vk.dev, &mi, NULL, &mp->vs);
     free(spv);
-    VkDescriptorSetLayout sl[3] = {pr->set_layout[0], ((Prog *)pr->mv_prev)->set_layout[0], mo_set_layout};  // (set by the capture)
+    VkDescriptorSetLayout sl[4] = {pr->set_layout[0], ((Prog *)pr->mv_prev)->set_layout[0], mo_set_layout, mo_set_layout};  // (mv_prev: set by the capture)
+    if (gc_shift) sl[2] = gmem_chunk_layout();
     VkPushConstantRange pc = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(MoPc)};
-    VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 3, .pSetLayouts = sl,
+    VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = gc_shift ? 4 : 3, .pSetLayouts = sl,
                                      .pushConstantRangeCount = 1, .pPushConstantRanges = &pc};
     if (r != VK_SUCCESS || vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &mp->layout) != VK_SUCCESS) {
         LOG("[objmv] vertex shader %llx: no module or pipeline layout for the variant\n", (unsigned long long)pr->code[0]);
@@ -16725,7 +16793,11 @@ static void *mo_build_prog(void *arg) {
 
 static void mo_fs_init(void) {
     size_t nw = 0;
-    uint32_t *spv = vk_glsl_to_spirv(objmv_frag_src, STAGE_FRAGMENT, "objmv fs", &nw);
+    MoStr src = {0};
+    mo_puts(&src, gc_shift ? "#version 450\n#define MO_SET 3\n" : "#version 450\n#define MO_SET 2\n");
+    mo_puts(&src, objmv_frag_src);
+    uint32_t *spv = vk_glsl_to_spirv(src.s, STAGE_FRAGMENT, "objmv fs", &nw);
+    free(src.s);
     if (!spv) return;
     VkShaderModuleCreateInfo mi = {.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = nw * 4, .pCode = spv};
     if (vkCreateShaderModule(g_vk.dev, &mi, NULL, &mo_fs) != VK_SUCCESS) mo_fs = VK_NULL_HANDLE;
@@ -16821,12 +16893,21 @@ static void mv_draw(VkCommandBuffer cb, const MvDraw *d) {
     else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
 }
 
+// A kept draw's sets: this frame's and last frame's vertex set, then our own (set2). Where the game's memory is bound to
+// shaders in windows (gc_shift: AMD), those are set 2, as in the draw's own shaders, and ours is set 3
+static VkDescriptorSet mo_windows(void) { return gc_shift ? gmem_chunk_set((const int[GMEM_DIRECT_MAX]){-1, -1, -1, -1}) : VK_NULL_HANDLE; }
+static void mo_sets(VkCommandBuffer cb, const MoProg *mp, const MvDraw *d, VkDescriptorSet windows, VkDescriptorSet set2) {
+    const VkDescriptorSet sets[4] = {d->sets[0], d->sets[1], windows ? windows : set2, set2};
+    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, windows ? 4 : 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
+}
+
 // The plants' motion as it is into the upscaler's image too, once DLSS Frame Generation has its copy without (objmv_plants: 2)
 static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h) {
     if (!mo.again) return;
     VkCommandBuffer cb = vk_cmd();
     vk_full_barrier(cb);
     if (g_gpuprof_frame) gp_mark(cb, "motion of plants for the upscaler");
+    const VkDescriptorSet windows = mo_windows();
     VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(mvb), .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
     VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
@@ -16838,7 +16919,7 @@ static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h) {
         VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
         if (!pipe) continue;
         rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, 3, (VkDescriptorSet[]){d->sets[0], d->sets[1], mo.set2}, d->ndyn, d->ndyn ? d->dyn : NULL);
+        mo_sets(cb, mp, d, windows, mo.set2);
         MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = mo.eps};
         rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
         mv_draw(cb, d);
@@ -16855,7 +16936,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
     extern uint64_t renderer_exec_frame(void);
     uint64_t f = renderer_exec_frame();
     mo.again = 0;
-    if (!objmv_on() || !xm_buf) return false;
+    if (!objmv_on()) return false;
     bool plants = false;
     VkCommandBuffer cb = vk_cmd();
     int n = mo.frame == f ? mo.n : 0;
@@ -16867,7 +16948,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
         mo_layout_init();
         VkDescriptorSet set2 = vk_alloc_set(mo_set_layout);
         if (set2) {
-            VkDescriptorBufferInfo bi = {mo.prev, 0, XM_SIZE};
+            VkDescriptorBufferInfo bi = {mo.prev, 0, mo.prev_size};
             VkDescriptorImageInfo ii = {vk_default_sampler(false), zv, VK_IMAGE_LAYOUT_GENERAL};
             VkWriteDescriptorSet wr[2] = {
                 {.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set2, .dstBinding = 0, .descriptorCount = 1,
@@ -16877,6 +16958,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
             rec_UpdateDescriptorSets(2, wr);
             vk_full_barrier(cb);
             if (own) mo.again = n, mo.set2 = set2, mo.eps = eps;
+            const VkDescriptorSet windows = mo_windows();
             const bool calm = own || objmv_plants() == 2;  // (at a cut without own: they keep the camera's motion, like the rest)
             if (g_gpuprof_frame) gp_mark(cb, "motion of characters%s: %d draws", own ? " and plants" : "", n);
             for (int pass = 0; pass < (own ? 2 : 1); pass++) {
@@ -16893,8 +16975,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                     VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
                     if (!pipe) { mo.failed++; continue; }
                     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
-                    VkDescriptorSet sets[3] = {d->sets[0], d->sets[1], set2};
-                    rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, 3, sets, d->ndyn, d->ndyn ? d->dyn : NULL);
+                    mo_sets(cb, mp, d, windows, set2);
                     MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = eps, .own = pass ? 1.0f : 0.0f};
                     if (pass) memcpy(pc.to_prev, to_prev, sizeof pc.to_prev), plants = true;
                     rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
@@ -16908,8 +16989,9 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
         }
     }
     // this frame's arena, for the next frame's motion (after the draws above read last frame's)
-    if (!mo.prev) {
-        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = XM_SIZE,
+    if (!mo.prev && mo.frame == f && mo.captured) {
+        mo.prev_size = xm_on() ? XM_SIZE : MO_KEEP_SIZE;
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = mo.prev_size,
                                  .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &mo.prev, &mo.prev_mem, NULL) != VK_SUCCESS) mo.prev = VK_NULL_HANDLE;
@@ -16920,6 +17002,15 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
         rec_CmdCopyBuffer(cb, xm_buf, mo.prev, 1, &c);
         vk_full_barrier(cb);
         mo.prev_frame = f, mo.prev_moves = xm_moves;
+    } else if (mo.prev && mo.frame == f && mo.keep_n) {
+        vk_full_barrier(cb);
+        for (int i = 0, k; i < mo.keep_n; i = k) {
+            for (k = i + 1; k < mo.keep_n && mo.keep_of[k] == mo.keep_of[i]; k++) {}
+            rec_CmdCopyBuffer(cb, mo.keep_of[i], mo.prev, (uint32_t)(k - i), mo.keep + i);
+        }
+        vk_full_barrier(cb);
+        mo.prev_frame = f, mo.prev_moves = xm_moves;
+        mo.keep_n = 0;
     }
     static int nlog;
     static uint64_t last_log;
@@ -16928,7 +17019,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
         nlog++, last_log = now;
         LOG("[objmv] frame %llu: %d draws kept (%d of them plants in the wind; %d without last frame's), %d drawn again, %d without a variant; "
             "arena %llx-%llx copied; %d variants built\n", (unsigned long long)f, mo.captured, mo.wind, mo.no_prev, mo.replayed, mo.failed,
-            (unsigned long long)mo.lo, (unsigned long long)mo.hi, mo.built);
+            (unsigned long long)(xm_on() ? mo.lo : 0), (unsigned long long)(xm_on() ? mo.hi : mo.keep_at), mo.built);
     }
     return plants;
 }

@@ -264,6 +264,7 @@ static void *run(void *arg) {
     plat_thread_perf_core(PLAT_PERF_RENDER);
     is_render = true;
     rq_watch(NULL, 0);  // (registers this thread for the hang dump)
+    uint64_t lists_done = 0;
     for (;;) {
         pthread_mutex_lock(&lock);
         wait_until(&cv_work, has_work, 0, false, NULL);
@@ -290,6 +291,9 @@ static void *run(void *arg) {
             else backend_execute(it.handle);
             break;
         case IT_PRESENT: {
+            extern void present_pace_done(uint64_t frame, uint64_t done);  // (objects.c)
+            // A keyboard redraw reuses the next frame's number, but not its timing record.
+            if (it.advance) present_pace_done(it.frame, lists_done);
             backend_present_now(it.tex, it.frame);
             // (vulkan/device.c: F9's frame, as translated; weak - the Metal backend decides it on the game thread)
             extern void debug_frame_after_present(uint64_t frame) __attribute__((weak));
@@ -332,6 +336,7 @@ static void *run(void *arg) {
         pthread_mutex_lock(&lock);
         gpu_seq_of[q % RQ_HIST] = gs;
         done_ns[q % RQ_HIST] = plat_now_ns();
+        if (it.kind == IT_EXEC) lists_done = done_ns[q % RQ_HIST];
         if (it.kind == IT_PRESENT) {
             presents_pending--;
             atomic_fetch_add(&presents_done, 1);

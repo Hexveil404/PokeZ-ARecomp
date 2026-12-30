@@ -2,7 +2,7 @@
 vk_fg_period), also with a variable, a fixed and an unknown refresh rate (vrr.h), when its frames are shown (batch_start) for
 games at the cap, below it, uneven and after a load, and the camera's jumps (exec.c vk_camera_cut). No GPU, no game data.
 
-Then the wait for a window image (device.c acquire_image, framepace.c za_pace_wait): one that isn't free, and the lock.
+Then the wait for a window image (device.c acquire_image, framepace.c za_pace_turn): one that isn't free, and the lock.
 And what the built-in engine carries to a made frame (framegen_glsl.h fg_carry and fg_near, run as C++): the nearest is kept,
 whatever the order, at every size, and from the picture's edge on. (Not that a graphics card's atomics and barriers hold.)
 
@@ -292,7 +292,7 @@ uint64_t g_blocked_ns, g_vk_frame_waits[4];
 static bool swapchain_synced;
 static uint64_t now_ns = 1000000000, locked_until, image_at;
 static uint64_t plat_now_ns(void) { return now_ns; }
-static void plat_sleep_until_ns(uint64_t t) { now_ns = t; }
+static void plat_sleep_until_ns(uint64_t t) { if (t > now_ns) now_ns = t; }
 static uint64_t za_frame_period(void) { return 16666667; }
 static int vk_fg_n(void) { return 3; }
 static bool vk_fg_lost(void) { return false; }
@@ -308,13 +308,14 @@ static void vk_rfx_unlock(void) {}
 static VkResult vkAcquireNextImageKHR(int d, int s, uint64_t t, int sem, int f, uint32_t *i) { return now_ns < image_at ? VK_NOT_READY : VK_SUCCESS; }
 ''' + '\n'.join((
     cut(pacing, 'static bool za_resync;', '\n// vi.c').split('uint64_t za_frame_period(void)')[0],
-    cut(pacing, 'void za_pace_wait(void) {', '\n}\n'),
+    cut(pacing, 'uint64_t za_pace_turn(bool again, bool *even) {', '\n}\n'),
     cut(device, 'static VkResult acquire_image(void) {', '\n}\n'))) + r'''
 // a frame, with a window image that comes free after `image` ms and a lock held for `lock` ms: when the next one starts
 static double frame(double lock, double image) {
     uint64_t start = now_ns;
     locked_until = now_ns + (uint64_t)(lock * 1e6), image_at = now_ns + (uint64_t)(image * 1e6);
-    acquire_image(), za_pace_wait();
+    bool even;
+    acquire_image(), plat_sleep_until_ns(za_pace_turn(false, &even));
     return (double)(now_ns - start) / 1e6;
 }
 static void waits(const char *what, double lock, double image, double takes, double then) {

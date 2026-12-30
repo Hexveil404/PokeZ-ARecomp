@@ -13176,7 +13176,7 @@ static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImage
     if (!d->image) {
         VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f,
                                 .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
-                                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage | VK_IMAGE_USAGE_SAMPLED_BIT};
+                                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = usage | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT};
         VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
         if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { d->image = VK_NULL_HANDLE; return NULL; }
         made[i] = usage;
@@ -13185,6 +13185,64 @@ static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImage
         vk_image_init_layout(vk_cmd(), d->image, d->aspect);
     }
     return d;
+}
+
+// FSR takes a jitter of -0.5 to 0.5 pixel, as XeSS does; ours is 0 to 1 (fsr2_frame_jitter). Handed over as it is, the
+// samples FSR weighs around a pixel lie up to half a pixel off to one side, and fine patterns shimmer while the camera
+// turns. Past half a pixel it gets the picture moved by one and the jitter less one: the same samples. XeSS and DLSS can
+// read from one pixel further in themselves, FSR can't: copies, their last column and row twice.
+static TexBackend *fsr2_moved(int i, const TexBackend *of, uint32_t w, uint32_t h) {  // (of's format, w x h)
+    static TexBackend img[4];
+    TexBackend *d = &img[i];
+    if (d->image && (d->width != w || d->height != h || d->format != of->format)) {
+        vk_views_forget(d);
+        vk_defer_image(d->image, d->mem);
+        d->image = VK_NULL_HANDLE;
+        d->mem = VK_NULL_HANDLE;
+    }
+    if (!d->image) {
+        VkImageCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = of->format,
+                                .extent = {w, h, 1}, .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT,
+                                .tiling = VK_IMAGE_TILING_OPTIMAL, .usage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        if (vmaCreateImage(g_vk.vma, &ci, &ai, &d->image, &d->mem, NULL) != VK_SUCCESS) { d->image = VK_NULL_HANDLE; return NULL; }
+        d->format = of->format; d->width = w; d->height = h; d->depth = 1; d->layers = 1; d->levels = 1;
+        d->samples = 1; d->aspect = of->aspect; d->base_type = VK_IMAGE_VIEW_TYPE_2D;
+        vk_image_init_layout(vk_cmd(), d->image, d->aspect);
+    }
+    return d;
+}
+static void fsr2_centre(VkCommandBuffer cb, VkFsr2Frame *fr, TexBackend *sb, TexBackend *zb, TexBackend *mvb, TexBackend *rb) {
+    uint32_t dx, dy;
+    const float jx = xess_jitter(fr->jx, &dx), jy = xess_jitter(fr->jy, &dy);
+    const uint32_t w = fr->w, h = fr->h;
+    static int on = -1;
+    if (on < 0) on = !ENV("LARECOMP_FSR_CENTRE") || atoi(ENV("LARECOMP_FSR_CENTRE"));
+    if (!on || !(dx | dy) || w < 2 || h < 2 || g_vk.dozen) return;  // (Dozen: no plain copy of a depth image, depth_move_dx12)
+    TexBackend *from[4] = {sb, zb, mvb, rb}, *to[4];
+    for (int i = 0; i < 4; i++) {
+        if (!(to[i] = fsr2_moved(i, from[i], fr->iw, fr->ih))) return;
+    }
+    static const VkComponentMapping id = {0};
+    VkImageView cv = vk_image_view(to[0], VK_IMAGE_VIEW_TYPE_2D, to[0]->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    VkImageView zv = vk_image_view(to[1], VK_IMAGE_VIEW_TYPE_2D, to[1]->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
+    if (!cv || !zv) return;
+    if (g_gpuprof_frame) gp_mark(cb, "picture moved by a pixel for FSR %ux%u", w, h);
+    vk_full_barrier(cb);
+    for (int i = 0; i < 4; i++) {
+        const VkImageSubresourceLayers l = {i == 1 ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        const int x = (int)dx, y = (int)dy, r = (int)w - 1, b = (int)h - 1;
+        VkImageCopy e[4] = {{l, {x, y, 0}, l, {0, 0, 0}, {w - dx, h - dy, 1}}};
+        uint32_t n = 1;
+        if (dx) e[n++] = (VkImageCopy){l, {r, y, 0}, l, {r, 0, 0}, {1, h - dy, 1}};
+        if (dy) e[n++] = (VkImageCopy){l, {x, b, 0}, l, {0, b, 0}, {w - dx, 1, 1}};
+        if (dx && dy) e[n++] = (VkImageCopy){l, {r, b, 0}, l, {r, b, 0}, {1, 1, 1}};
+        rec_CmdCopyImage(cb, from[i]->image, VK_IMAGE_LAYOUT_GENERAL, to[i]->image, VK_IMAGE_LAYOUT_GENERAL, n, e);
+    }
+    vk_full_barrier(cb);
+    fr->color = to[0]->image, fr->depth = to[1]->image, fr->mv = to[2]->image, fr->reactive = to[3]->image;
+    fr->color_view = cv, fr->depth_view = zv, fr->mv_view = post_view(to[2]), fr->reactive_view = post_view(to[3]);
+    fr->cw = fr->iw, fr->ch = fr->ih, fr->jx = jx, fr->jy = jy;
 }
 
 // A command buffer for FSR 2 to record into itself (a secondary one the recorder executes in its place). Four in turn:
@@ -13527,6 +13585,7 @@ static bool fsr2_copy(Prog *pr) {
     int kind = taa_kind();
     static int last_kind;
     if (kind != last_kind) fr.reset = true, last_kind = kind;
+    if (kind == TAA_FSR2 || kind == TAA_FSR3 || kind == TAA_FSR4) fsr2_centre(cb, &fr, sb, zb, mvb, rb);
     if (g_gpuprof_frame) gp_mark(cb, "%s %ux%u -> %ux%u", kind == TAA_DLAA ? "DLSS" : kind == TAA_XESS ? "XeSS" : "FSR", w, h, ow, oh);
     const int gp_before = gp_n;  // (FSR 3.1's passes add rows of their own, in sec)
     VkCommandBuffer sec = fsr2_cmd();

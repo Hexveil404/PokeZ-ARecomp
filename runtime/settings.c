@@ -883,6 +883,7 @@ void settings_load(void) {
         else if (!strcmp(key, "frame_generation_engine"))
             g_settings.fg_engine = !strcmp(val, "dlss") ? FG_ENGINE_DLSS : !strcmp(val, "builtin") ? FG_ENGINE_BUILTIN : FG_ENGINE_AUTO;
         else if (!strcmp(key, "reflex")) { int n = atoi(val); g_settings.reflex = n < 0 ? 0 : n > 2 ? 2 : n; }
+        else if (!strcmp(key, "anti_lag")) g_settings.anti_lag = atoi(val) != 0;
         else if (!strcmp(key, "graphics_card")) strlcpy(g_settings.gpu_name, val, sizeof g_settings.gpu_name);
         else if (!strcmp(key, "graphics_api")) g_settings.dx12 = !strcmp(val, "dx12");
         else if (!strncmp(key, "gpu_", 4)) {  // Compatibility: gpu_dynamic_vertex / gpu_overlap / ... = auto|on|off
@@ -1124,6 +1125,12 @@ void settings_load(void) {
         if (n) LOG("[settings] F1 > Compatibility, not Auto:%s\n", line);
         if (g_settings.gpu_name[0]) LOG("[settings] graphics card chosen in F1: %s\n", g_settings.gpu_name);
     }
+#ifdef __linux__
+    // AMD Anti-Lag 2 on Mesa is a layer the Vulkan loader looks for with this set (antilag.c). Here and not there: this runs
+    // before the start screen has threads that read the environment
+    const char *al = getenv("LARECOMP_ANTI_LAG");
+    if (al ? atoi(al) != 0 : g_settings.anti_lag != 0) setenv("ENABLE_LAYER_MESA_ANTI_LAG", "1", 0);
+#endif
 }
 
 void settings_save(void) {
@@ -1162,6 +1169,7 @@ void settings_save(void) {
     fprintf(f, "frame_generation = %d\n", g_settings.frame_generation);
     fprintf(f, "frame_generation_engine = %s\n", g_settings.fg_engine == FG_ENGINE_DLSS ? "dlss" : g_settings.fg_engine == FG_ENGINE_BUILTIN ? "builtin" : "auto");
     fprintf(f, "reflex = %d\n", g_settings.reflex);
+    fprintf(f, "anti_lag = %d\n", g_settings.anti_lag);
     fprintf(f, "graphics_card = %s\n", g_settings.gpu_name);  // (empty: Auto)
     fprintf(f, "graphics_api = %s\n", g_settings.dx12 ? "dx12" : "vulkan");
     {

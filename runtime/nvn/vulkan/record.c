@@ -43,6 +43,7 @@
 //                       written by the build worker before the state's release store
 #include "record.h"
 #include "barrier_rules.h"
+#include "vk_antilag.h"
 #include "vk_reflex.h"
 #include "vrr.h"
 
@@ -642,6 +643,7 @@ VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     if (shared) vk_fg_queue_lock();
     uint64_t t0 = NOW();
     rq_watch("vkQueuePresentKHR", a->image);
+    if (!a->n) vk_alag_present(a->frame_id);  // (AMD Anti-Lag 2)
     VkResult r = vkQueuePresentKHR(q, &pi);
     rq_watch(NULL, 0);
     uint64_t dt = NOW() - t0;

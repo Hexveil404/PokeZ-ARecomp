@@ -41,6 +41,7 @@
 // Threads. vkSetLatencyMarkerNV and vkSetLatencySleepModeNV may name the swapchain while others use it, anything but its
 // destruction; vkLatencySleepNV has no such exception, so it takes sc_lock, which the acquire and the present hold.
 //   tick           the id of the frame the game makes now: its frame thread counts it up at a frame clock
+//                  (tick / handed / id_of are counted while Reflex or Anti-Lag 2 is on: antilag.c uses the same ids)
 //   handed         the last one whose lists were submitted; id_of: which one each present (by its number) shows
 //   open / users   calls are let in while `open`; vk_rfx_detach closes and waits for those inside (never the wait on
 //                  the semaphore, which names no swapchain and may take a while)
@@ -64,6 +65,7 @@
 #include "../../settings.h"
 #include "../rqueue.h"
 #include "vk.h"
+#include "vk_antilag.h"
 #include "vk_framegen.h"
 
 uint64_t renderer_present_count(void);
@@ -114,6 +116,7 @@ static bool enter(void) {
     return false;
 }
 static void leave(void) { atomic_fetch_sub(&users, 1); }
+static bool counting(void) { return atomic_load(&open_) || vk_alag_on(); }  // (whether frame ids are counted)
 
 // ================================================================== device, swapchain
 void vk_rfx_device(uint32_t revision) {
@@ -247,18 +250,20 @@ static bool sleep_ask(VkSemaphore *s, uint64_t *value) {
 
 // The game's frame clock, on its frame thread. A tick while the last frame's lists aren't submitted yet belongs to that
 // frame (a loading screen runs many ticks for a present): no second sleep, no second start.
-bool vk_rfx_new_frame(void) { return atomic_load(&open_) && atomic_load(&tick) == atomic_load(&handed); }
+bool vk_rfx_new_frame(void) { return counting() && atomic_load(&tick) == atomic_load(&handed); }
+uint64_t vk_rfx_tick(void) { return atomic_load(&tick); }
 
 void vk_rfx_frame_start(bool cap_waited) {
-    if (!enter()) return;
-    int m = atomic_load(&mode), w = wanted();
+    bool rfx = enter();
+    if (!rfx && !vk_alag_on()) return;
+    int m = rfx ? atomic_load(&mode) : 0, w = wanted();
     if (m && w && m != w) {  // (On <-> On + Boost; off needs a new swapchain, vk_rfx_stale)
         tell_mode(w), m = atomic_load(&mode);
         LOG("[reflex] %s\n", mode_name(m));
     }
     VkSemaphore s;
     uint64_t value;
-    if (!m) leave();
+    if (!m) { if (rfx) leave(); }
     else if (sleep_ask(&s, &value)) {
         VkSemaphoreWaitInfo wi = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO, .semaphoreCount = 1, .pSemaphores = &s, .pValues = &value};
         uint64_t t0 = plat_now_ns();
@@ -273,7 +278,7 @@ void vk_rfx_frame_start(bool cap_waited) {
         if (n == 600 || (next && t0 > next)) log_counts(), next = t0 + 300000000000ull;
     }
     uint64_t id = atomic_load(&tick) + 1;
-    atomic_store(&begun[id % 16], id);
+    if (rfx) atomic_store(&begun[id % 16], id);
     atomic_store(&paced[id % 16], cap_waited ? id : 0);
     atomic_store(&tick, id);
     mark(VK_LATENCY_MARKER_SIMULATION_START_NV, id);
@@ -301,7 +306,7 @@ uint64_t vk_rfx_frame_id_now(void) { return vk_rfx_on() ? vk_rfx_frame_id(vk_fra
 void vk_rfx_submitted(void) {
     static uint64_t last = ~0ull;
     uint64_t frame = renderer_present_count(), id = atomic_load(&tick);
-    if (frame == last || !atomic_load(&open_)) return;
+    if (frame == last || !counting()) return;
     last = frame;
     atomic_store(&id_of[frame % 16], id);
     atomic_store(&handed, id);
@@ -311,7 +316,7 @@ void vk_rfx_submitted(void) {
 bool vk_rfx_paced(void) {
     static uint64_t last;
     uint64_t id = vk_rfx_frame_id(renderer_present_count());
-    if (!vk_rfx_on() || id <= last || atomic_load(&paced[id % 16]) != id) return false;
+    if (!(vk_rfx_on() || vk_alag_on()) || id <= last || atomic_load(&paced[id % 16]) != id) return false;
     last = id;
     return true;
 }

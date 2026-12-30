@@ -75,6 +75,7 @@ para *The Legend of Zelda: Link's Awakening*.
   `lasrecomp.exe`. Ele precisa do [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist)
   (x64) da Microsoft, versão 14.40 ou mais nova
 - NVIDIA Reflex (Desligado / Ligado / Ligado + Boost): menos atraso entre o controle e a imagem (placas NVIDIA, Vulkan)
+- AMD Anti-Lag 2 (Desligado / Ligado): menos atraso entre o controle e a imagem (placas AMD, Vulkan)
 - API gráfica (Windows): Vulkan, ou DirectX 12 para placas AMD cujo driver Vulkan trava o jogo (veja
   [DirectX 12](#directx-12))
 

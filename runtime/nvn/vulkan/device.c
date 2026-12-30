@@ -24,6 +24,7 @@
 #include "vk_dlaa.h"
 #include "vk_xess.h"
 #include "vk_framegen.h"
+#include "vk_antilag.h"
 #include "vk_reflex.h"
 #include "vrr.h"
 int background_fps(void);  // (../objects.c: the limit without the focus, 0: none now)
@@ -892,6 +893,10 @@ static void create_device(void) {
     uint32_t rfx_rev = 0;
     for (uint32_t i = 0; x_pw && i < ne && !(ENV("LARECOMP_REFLEX") && !atoi(ENV("LARECOMP_REFLEX"))); i++)
         if (!strcmp(ep[i].extensionName, VK_NV_LOW_LATENCY_2_EXTENSION_NAME)) rfx_rev = ep[i].specVersion;
+    bool x_alag = false;  // (AMD Anti-Lag 2, antilag.c; its feature is asked further down. LARECOMP_ANTI_LAG=0: not enabled)
+#ifdef VK_AMD_anti_lag
+    x_alag = !(ENV("LARECOMP_ANTI_LAG") && !atoi(ENV("LARECOMP_ANTI_LAG"))) && has_ext(ep, ne, VK_AMD_ANTI_LAG_EXTENSION_NAME);
+#endif
     const uint32_t ngx_at = n_ext;
     vk_dlaa_device_exts(g_vk.inst, g_vk.phys, ep, ne, ext, &n_ext, 36);  // (DLAA: what NGX needs; room left for the ones added below)
     const uint32_t ngx_n = n_ext - ngx_at;
@@ -1159,6 +1164,16 @@ static void create_device(void) {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, .graphicsPipelineLibrary = VK_TRUE};
     if (g_vk.gpl_probe) en_gpl.pNext = f.pNext, f.pNext = &en_gpl;
 #endif
+#ifdef VK_AMD_anti_lag
+    VkPhysicalDeviceAntiLagFeaturesAMD en_alag = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD};
+    x_alag = x_alag && !g_vk.dozen && g_vk.props.vendorID == 0x1002;
+    if (x_alag) {
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &en_alag};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        x_alag = en_alag.antiLag;
+    }
+    if (x_alag) ext[n_ext++] = VK_AMD_ANTI_LAG_EXTENSION_NAME, en_alag.pNext = f.pNext, f.pNext = &en_alag;
+#endif
 #if defined(VK_KHR_cooperative_matrix) && defined(VK_EXT_shader_float8)
     VkPhysicalDeviceCooperativeMatrixFeaturesKHR en_cm = {
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR,
@@ -1314,6 +1329,7 @@ static void create_device(void) {
     g_present_wait = x_pw ? (PFN_vkWaitForPresentKHR)vkGetDeviceProcAddr(g_vk.dev, "vkWaitForPresentKHR") : NULL;
     LOG("[vk] present watch: %s\n", g_present_wait ? "yes" : "no (no VK_KHR_present_wait)");
     vk_rfx_device(rfx_rev);
+    vk_alag_device(x_alag);
     VkQueue second = VK_NULL_HANDLE;
     if (nq > 1) vkGetDeviceQueue(g_vk.dev, g_vk.qfam, 1, &second);
     vk_fg_device(second);
@@ -2835,6 +2851,7 @@ void backend_quit(void) {
     static int trace = -1;
     if (trace < 0) trace = getenv("LARECOMP_VK_TRACE") != NULL;
     vk_rfx_quit();  // (the game's threads go on until the process ends: no Reflex call from them any more)
+    vk_alag_quit();
     if (trace) LOG("[vk] quit: stopping the render thread\n");
     rq_stop();
     if (trace) LOG("[vk] quit: stopping the recorder\n");

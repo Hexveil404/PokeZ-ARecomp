@@ -83,6 +83,15 @@ static void handle_close(uint32_t h) {
     o->refs--;
 }
 
+// The clock of the timed waits. The time of day can be set back (by hand, or by the time service after a sleep), and a
+// wait then under way lasted that much longer; Linux' conditions can wait by one that only goes forward. Windows waits
+// by a length, not by a clock (kwait); macOS' conditions know the time of day only.
+#ifdef __linux__
+#define KCLOCK CLOCK_MONOTONIC
+#else
+#define KCLOCK CLOCK_REALTIME
+#endif
+
 // Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
 static KThread *g_syncwaiters;
 
@@ -97,7 +106,16 @@ static void wake_free(KThread *t) {
 }
 #else
 static void wake(KThread *t) { if (!t->watching) pthread_cond_signal(&t->cond); }
-static void wake_init(KThread *t) { pthread_cond_init(&t->cond, NULL); }
+static void cond_init(pthread_cond_t *cv) {  // (its timed waits by KCLOCK: deadline)
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+#ifdef __linux__
+    pthread_condattr_setclock(&a, KCLOCK);
+#endif
+    pthread_cond_init(cv, &a);
+    pthread_condattr_destroy(&a);
+}
+static void wake_init(KThread *t) { cond_init(&t->cond); }
 static void wake_free(KThread *t) { pthread_cond_destroy(&t->cond); }
 #endif
 
@@ -131,7 +149,7 @@ uint64_t rt_ticks(void) {
 }
 
 static void deadline(struct timespec *ts, int64_t timeout_ns) {
-    clock_gettime(CLOCK_REALTIME, ts);
+    clock_gettime(KCLOCK, ts);
     ts->tv_sec += timeout_ns / 1000000000;
     ts->tv_nsec += timeout_ns % 1000000000;
     if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
@@ -139,6 +157,9 @@ static void deadline(struct timespec *ts, int64_t timeout_ns) {
 
 // Sleep on the current thread's condition. Returns false on timeout. Caller holds g_klock.
 static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
+#ifdef __linux__
+__attribute__((constructor)) static void nothread_cond_init(void) { cond_init(&g_nothread_cond); }
+#endif
 // Time this thread spent blocked in the kernel (waits, sleeps): idle, not work. Frame pacing (nvn/pace.c)
 // takes the presenting thread's: a frame's busy time is its period minus this.
 __thread uint64_t g_blocked_ns;
@@ -152,7 +173,7 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
         HANDLE h[2] = {t_cur->wake_event, NULL};
         if (timeout_ns >= 0) {  // (never before its time: up to the next 0.1 us of a timer, or the next millisecond without one)
             struct timespec now;
-            clock_gettime(CLOCK_REALTIME, &now);
+            clock_gettime(KCLOCK, &now);
             int64_t left = (int64_t)((uint64_t)(ts->tv_sec - now.tv_sec) * 1000000000 + (uint64_t)(ts->tv_nsec - now.tv_nsec));
             if (!t_cur->wake_timer) t_cur->wake_timer = CreateWaitableTimerExW(NULL, NULL, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
             LARGE_INTEGER due = {.QuadPart = -(left / 100 + (left % 100 != 0))};

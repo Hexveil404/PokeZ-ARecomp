@@ -1942,7 +1942,7 @@ static void filesystem(Service *s, IpcReq *req, IpcResp *resp) {
         break;
     }
     case 1:
-        if (unlink(p) && !(clear_read_only(p) && !unlink(p))) resp->result = errno_result_at("delete file", p);
+        if (plat_unlink(p) && !(clear_read_only(p) && !plat_unlink(p))) resp->result = errno_result_at("delete file", p);
         break;
     case 2: if (mkdir(p, 0755)) resp->result = errno_result_at("create folder", p); break;
     case 3:

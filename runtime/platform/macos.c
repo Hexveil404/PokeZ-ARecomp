@@ -328,6 +328,7 @@ bool plat_is_link(const char *path) {
 }
 
 int plat_open_file(const char *path, int flags) { return open(path, flags, 0644); }
+int plat_unlink(const char *path) { return unlink(path); }
 int plat_rename(const char *from, const char *to) {
     if (!access(to, F_OK)) { errno = EEXIST; return -1; }
     return rename(from, to);

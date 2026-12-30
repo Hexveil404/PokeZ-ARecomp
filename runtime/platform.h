@@ -111,9 +111,10 @@ bool plat_remove_tree(const char *dir);      // rm -rf
 bool plat_is_link(const char *path);
 // A game file opened the way the console's file systems allow: it can be renamed or deleted while open (Windows:
 // shared delete access). flags: O_RDONLY / O_RDWR, O_CREAT, O_EXCL; errno set on failure. Rename: fails if the target
-// exists (EEXIST), as the console's does.
+// exists (EEXIST), as the console's does. All three try again for a moment while another program holds the file (Windows).
 int plat_open_file(const char *path, int flags);
 int plat_rename(const char *from, const char *to);
+int plat_unlink(const char *path);
 // dir is synced by OneDrive (Windows: under a OneDrive folder, or a cloud file); false on other systems
 bool plat_onedrive_synced(const char *dir);
 #ifdef _WIN32

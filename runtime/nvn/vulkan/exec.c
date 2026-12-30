@@ -6629,7 +6629,10 @@ static void gmem_chunk_decide(void) {
         // crowd shaders (#154 #159 #162, a TDR) are Dozen's endless loop on reads that came back wrong. With 512 MB
         // windows no offset reaches 2 GB: #151's RX 9060 XT played 31 min on Vulkan past its old crash, test-amd-windows.
         // =0 above: one buffer, as before)
-        else if (g_vk.props.vendorID == 0x1002) sh = 29;
+        // (Not on the Steam Deck: only the window's top 577 MB are imported there (gmem_window_init), no offset gets near
+        // 2 GB. As one buffer a read is one load; which of the two windows it was in had to be asked each time, and the
+        // GPU and the render thread were 0.2 to 0.6 ms a frame slower)
+        else if (g_vk.props.vendorID == 0x1002 && (!strstr(g_vk.props.deviceName, "RADV VANGOGH") || ENV("LARECOMP_VK_GMEM_WINDOW"))) sh = 29;
         // (also wherever one storage buffer can't reach the whole window: binding past maxStorageBufferRange is out of
         // spec, and a driver may read 0 there as Dozen did - the crowd shaders' endless loop. Intel: 1 GB, #153)
         uint64_t lim = g_vk.props.limits.maxStorageBufferRange;

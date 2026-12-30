@@ -571,9 +571,12 @@ static void create_image(NvnTexture *t, TexBackend *b) {
                 // 0 is far and hides nothing (1.0 culled the gate, lamp posts and planters). LARECOMP_HIZ_FAR=<value>.
                 static float far = -1;
                 if (far < 0) far = ENV("LARECOMP_HIZ_FAR") ? (float)atof(ENV("LARECOMP_HIZ_FAR")) : 0.0f;
-                VkClearDepthStencilValue fv = {far, 0};
-                VkImageSubresourceRange r1 = {VK_IMAGE_ASPECT_DEPTH_BIT, 1, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-                rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &fv, 1, &r1);
+                if (far != 0) {  // (else they have it from the clear above)
+                    VkClearDepthStencilValue fv = {far, 0};
+                    VkImageSubresourceRange r1 = {VK_IMAGE_ASPECT_DEPTH_BIT, 1, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
+                    vk_full_barrier(cb);
+                    rec_CmdClearDepthStencilImage(cb, b->image, VK_IMAGE_LAYOUT_GENERAL, &fv, 1, &r1);
+                }
             }
         } else {
             static int fill = -1;

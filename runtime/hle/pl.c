@@ -95,17 +95,22 @@ static size_t bfttf_decode(uint8_t *d, size_t len) {
 static uint8_t *ttc_face0(const uint8_t *f, size_t len, size_t *out_len) {
     if (len < 16 || memcmp(f, "ttcf", 4)) return NULL;
     uint32_t o = be32(f + 12);
-    if (o + 12 > len) return NULL;
+    if ((size_t)o + 12 > len) return NULL;
     uint32_t nt = (uint32_t)f[o + 4] << 8 | f[o + 5];
     size_t total = 12 + 16 * nt;
-    for (uint32_t i = 0; i < nt; i++) total += (be32(f + o + 12 + 16 * i + 12) + 3) & ~3u;
+    if (o + total > len) return NULL;  // (the table list itself is cut off)
+    for (uint32_t i = 0; i < nt; i++) {
+        size_t off = be32(f + o + 12 + 16 * i + 8), n = be32(f + o + 12 + 16 * i + 12);
+        if (off + n > len) return NULL;
+        total += (n + 3) & ~(size_t)3;
+    }
     uint8_t *out = calloc(1, total);
+    if (!out) return NULL;
     memcpy(out, f + o, 12);
     size_t pos = 12 + 16 * nt;
     for (uint32_t i = 0; i < nt; i++) {
         const uint8_t *e = f + o + 12 + 16 * i;
         uint32_t off = be32(e + 8), n = be32(e + 12);
-        if ((size_t)off + n > len) { free(out); return NULL; }
         memcpy(out + 12 + 16 * i, e, 8);  // tag, checksum
         put32(out + 12 + 16 * i + 8, (uint32_t)pos);
         put32(out + 12 + 16 * i + 12, n);

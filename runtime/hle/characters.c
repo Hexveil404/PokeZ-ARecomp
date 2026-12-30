@@ -274,6 +274,7 @@ static void characters_points(Cpu *c) {  // (the object, characters, their place
         }
         p->points += a + (AT(uint8_t, who[p->index] + C_WANTED) == WANTED ? KEEP * middle : 0);
     }
+    if (e == end) return;
     qsort(e, end - e, sizeof *e, by_group);
     for (Entry *p = e, *q; p < end; p = q) {
         float most = p->points;

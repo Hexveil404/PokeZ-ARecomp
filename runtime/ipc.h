@@ -54,8 +54,9 @@ typedef struct {
 } KSession;
 
 // payload helpers
-#define IN(type, off) (*(const type *)(req->data + (off)))
-#define OUT(type, off) (*(type *)(resp->data + (off)))
+// (the payload starts at a multiple of 4: 8-byte fields aren't aligned)
+#define IN(type, off) (*({ typedef type unaligned_ __attribute__((aligned(1))); (const unaligned_ *)(req->data + (off)); }))
+#define OUT(type, off) (*({ typedef type unaligned_ __attribute__((aligned(1))); (unaligned_ *)(resp->data + (off)); }))
 static inline void resp_size(IpcResp *resp, uint32_t n) { if (n > resp->data_size) resp->data_size = n; }
 
 // Buffers may be sent as a pair (auto-select): use whichever one is non-empty.

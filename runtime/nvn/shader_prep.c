@@ -364,6 +364,8 @@ static bool off_add(uint64_t o) {  // false: seen
     return true;
 }
 
+// (offsets are the file's own 64 bits: added up first, a huge one wrapped around and passed)
+static bool within(uint64_t at, uint64_t n, uint64_t size) { return at <= size && n <= size - at; }
 // One BNSH container at d[b..]: its shader programs' stage codes. Every offset is checked against the container.
 static void idx_bnsh(const uint8_t *d, size_t n, size_t b, uint32_t file) {
     if (b + 0x20 > n || memcmp(d + b + 0xC, "\xff\xfe", 2)) return;
@@ -377,13 +379,13 @@ static void idx_bnsh(const uint8_t *d, size_t n, size_t b, uint32_t file) {
     if (pvar >= fsz || nvar > (fsz - pvar) / 0x40) return;
     for (uint32_t v = 0; v < nvar; v++) {
         uint64_t pbin = rd64(d, b + pvar + (uint64_t)v * 0x40 + 0x10);  // variation: binary program
-        if (!pbin || pbin + 0x38 > fsz) continue;
+        if (!pbin || !within(pbin, 0x38, fsz)) continue;
         for (int s = 0; s < 6; s++) {                                     // program: stage codes +8 (VS..CS)
             uint64_t pc = rd64(d, b + pbin + 8 + 8 * (uint64_t)s);
-            if (!pc || pc + 0x20 > fsz) continue;
+            if (!pc || !within(pc, 0x20, fsz)) continue;
             uint64_t pctl = rd64(d, b + pc + 8), pcode = rd64(d, b + pc + 0x10);
             uint32_t csz = rd32(d, b + pc + 0x18);
-            if (pctl + 0x750 > fsz || pcode >= fsz || csz > fsz - pcode) continue;
+            if (!within(pctl, 0x750, fsz) || pcode >= fsz || csz > fsz - pcode) continue;
             uint32_t coff = rd32(d, b + pctl + 0x700), cs = rd32(d, b + pctl + 0x6FC);
             if (!coff || coff > csz || cs > csz - coff) continue;
             uint32_t len = coff + cs;

@@ -3502,6 +3502,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
                            uint32_t nv_dyn, bool gmem, const PlDrawCall *dc);
 static int objmv_plants(void);
 static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev);
+static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h);
 static void fxmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn, bool gmem,
                          const PlDrawCall *dc);
 static TexBackend *fxmv_without(TexBackend *mvb);
@@ -4291,8 +4292,9 @@ static int taa_kind(void) {
     }
 }
 bool vk_taa_xess(void) { return taa_kind() == TAA_XESS; }
-// The two that rebuild the picture with a trained network: they take the characters' own motion as well as the camera's
-static bool taa_ai(int kind) { return kind == TAA_DLAA || kind == TAA_XESS; }
+// Those that take what characters and plants do of their own as well as the camera's motion: all of ours. (FSR too: told only
+// how the camera moves, it let more of the grass shimmer - 0.69 of its fine detail changed from frame to frame, now 0.52)
+static bool taa_ai(int kind) { return kind != TAA_GAME; }
 // F1 > Dynamic resolution with upscaling: the share follows the load (nvn/output_scale.c output_scale_up_share). Not with DLAA, which
 // is DLSS at the full size
 bool vk_taa_dynamic(void) {
@@ -13533,7 +13535,7 @@ static bool fsr2_copy(Prog *pr) {
     }
     TexBackend *own = fg && full && !reset && objmv_plants() == 2 ? fsr2_image(8, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) : NULL;
     if (own) fg_plants_pipe(NULL, NULL);  // (built with the engine's first ones, not at the first plant)
-    TexBackend *to = full;  // DLSS Frame Generation's: with the plants', which the upscaler and the built-in engine go on without
+    TexBackend *to = full;  // DLSS Frame Generation's: with the plants' calmed (fg_plants), the upscaler gets them as they are
     const bool plants = full && objmv_replay(full, zv, w, h, own, u);  // (DLAA: the characters' own motion over the camera's)
     if (more && full && full != mvb) {  // (XeSS: the characters' motion back into its own)
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
@@ -13547,6 +13549,7 @@ static bool fsr2_copy(Prog *pr) {
                          .extent = {w, h, 1}};
         if (to) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
     }
+    if (to && to != mvb && !only && taa_ai(taa_kind())) objmv_plants_into(mvb, w, h);
     vk_full_barrier(cb);
     if (fg && to == mvb && vk_fg_dlss(vk_fg_n())) to = fxmv_without(mvb);
     fxmv_replay(mvb, zv, w, h, u);  // (the barrier's lines, for the upscaler and the built-in engine)
@@ -16341,10 +16344,11 @@ static void planar_emit(VkCommandBuffer cb, const PlDraw *d, float s, uint32_t w
 // scene's constants (buffer 4) move along. The mesh and its instances stay as they are, so last frame's blade is the same
 // draw with last frame's buffers 4 (wind), 5 (camera) and 6, one copy for all of them. With the camera's motion alone,
 // blades next to the player were up to 10 pixels off at 4K from one frame to the next, and Frame generation drew them twice.
-// Only while it makes frames. The built-in engine takes the motion as it is - with DLSS or DLAA the upscaler reads the same
-// motion image, so the game's own frames get the plants' motion then too. DLSS Frame Generation gets it calmed, in an image of
-// its own (fg_plants), and the upscaler goes on without. LARECOMP_WINDMV=0: off, 2: as it is, wherever the characters' is.
-// With DLAA only; LARECOMP_OBJMV=0: off. LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
+// So do the upscalers: told only how the camera moves, they put a blade's last picture where it no longer was, and grass
+// shimmered while the camera turned (4K at 50 %, a slow turn in the street, a frame laid over the next by the real motion: with
+// DLSS 0.51 to 0.55 of the plants' fine detail changed, now 0.36 to 0.42). They and the built-in engine take the motion as it is,
+// DLSS Frame Generation gets it calmed in an image of its own (fg_plants). LARECOMP_WINDMV=0: off, 2: as it is for all.
+// LARECOMP_OBJMV=0: off. LARECOMP_OBJMV_EPS: the depth match (relative, default 1e-4).
 typedef struct {
     Prog *pr;
     Pipe *pp;
@@ -16366,6 +16370,9 @@ static struct {
     VmaAllocation prev_mem;
     uint64_t prev_frame;      // the frame whose arena is in prev
     uint32_t prev_moves;      // xm_moves when it was copied (the mirror's window moved since: its offsets are stale)
+    int again;                // so many of d are still there for objmv_plants_into, with set2 and eps
+    VkDescriptorSet set2;
+    float eps;
     int captured, wind, no_prev, replayed, failed, built;  // (the frame's counts, logged; wind: the plants among the captured)
 } mo;
 
@@ -16376,6 +16383,7 @@ static MvCbuf mo_cb[2048];
 // With DLAA and XeSS only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation, which
 // then gets an image of its own (fsr2_copy); LARECOMP_OBJMV=0: off
 static int objmv_on(void) {
+    // (FSR has been tried with it since, and gets it as well: taa_ai)
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_OBJMV"); on = !e || atoi(e) != 0; }
     return on && (taa_ai(taa_kind()) || vk_fg_wants_motion());
@@ -16405,8 +16413,8 @@ static bool objmv_skinned(const Prog *pr) {
     if ((st.attrib[0] & 0xFF) != 0x22 || (st.attrib[0] >> 8 & 0x1F) != 0 || (st.attrib[0] >> 13) != 0) return false;
     return (pr->vi->attr_mask & 1) && st.vbuf[0].addr && st.vbuf[0].size;
 }
-// The plants' motion in this frame: 0 not wanted, 1 into the motion image as it is, 2 for DLSS Frame Generation (fg_plants;
-// 0 while the built-in engine stands in for it, as always in handheld mode)
+// The plants' motion in this frame: 0 not wanted, 1 into the motion image as it is, 2 for DLSS Frame Generation (fg_plants)
+// in an image of its own as well (while the built-in engine stands in for it, as always in handheld mode: 1 or 0)
 static int objmv_plants(void) {
     extern uint64_t renderer_exec_frame(void);
     static uint64_t at = ~0ull;
@@ -16417,7 +16425,9 @@ static int objmv_plants(void) {
     if (at == f) return now;  // (the same for all of a frame's draws)
     int n = vk_fg_n();
     at = f;
-    return now = n <= 1 ? 0 : !vk_fg_dlss(n) ? 1 : vk_fg_engine_now() != FG_ENGINE_BUILTIN ? 2 : 0;
+    const bool dlss = n > 1 && vk_fg_dlss(n);
+    if (dlss && vk_fg_engine_now() != FG_ENGINE_BUILTIN) return now = 2;
+    return now = (n > 1 && !dlss) || taa_ai(taa_kind());
 }
 // Its vertex shader bends the mesh in the wind: it reads a texture (the wind's) and the constant buffers 4, 5 and 6, and not
 // through an index the variant below couldn't follow
@@ -16811,12 +16821,40 @@ static void mv_draw(VkCommandBuffer cb, const MvDraw *d) {
     else rec_CmdDraw(cb, d->dc.a, d->dc.b, d->dc.c, d->dc.e);
 }
 
+// The plants' motion as it is into the upscaler's image too, once DLSS Frame Generation has its copy without (objmv_plants: 2)
+static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h) {
+    if (!mo.again) return;
+    VkCommandBuffer cb = vk_cmd();
+    vk_full_barrier(cb);
+    if (g_gpuprof_frame) gp_mark(cb, "motion of plants for the upscaler");
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(mvb), .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
+                                    .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE};
+    VkRenderingInfo ri = {.sType = VK_STRUCTURE_TYPE_RENDERING_INFO, .renderArea = {{0, 0}, {w, h}}, .layerCount = 1,
+                          .colorAttachmentCount = 1, .pColorAttachments = &ca};
+    rec_CmdBeginRendering(cb, &ri);
+    for (int k = 0; k < mo.again; k++) {
+        MvDraw *d = &mo.d[k];
+        MoProg *mp = d->wind ? objmv_prog(d->pr, true) : NULL;
+        VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
+        if (!pipe) continue;
+        rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, mp->layout, 0, 3, (VkDescriptorSet[]){d->sets[0], d->sets[1], mo.set2}, d->ndyn, d->ndyn ? d->dyn : NULL);
+        MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = mo.eps};
+        rec_CmdPushConstants(cb, mp->layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof pc, &pc);
+        mv_draw(cb, d);
+    }
+    rec_CmdEndRendering(cb);
+    mo.again = 0;
+    ss_forget();
+}
+
 // After the camera's motion pass (fsr2_copy, outside any pass): the kept draws into mvb (this frame's motion, render
 // size w x h) where the scene depth (zv) shows them; then this frame's arena range copied for the next frame. With own, the
 // plants go there instead, without the camera's motion (to_prev: fsr2_copy's); true: there are some
 static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, TexBackend *own, const float *to_prev) {
     extern uint64_t renderer_exec_frame(void);
     uint64_t f = renderer_exec_frame();
+    mo.again = 0;
     if (!objmv_on() || !xm_buf) return false;
     bool plants = false;
     VkCommandBuffer cb = vk_cmd();
@@ -16838,6 +16876,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                  .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, .pImageInfo = &ii}};
             rec_UpdateDescriptorSets(2, wr);
             vk_full_barrier(cb);
+            if (own) mo.again = n, mo.set2 = set2, mo.eps = eps;
             const bool calm = own || objmv_plants() == 2;  // (at a cut without own: they keep the camera's motion, like the rest)
             if (g_gpuprof_frame) gp_mark(cb, "motion of characters%s: %d draws", own ? " and plants" : "", n);
             for (int pass = 0; pass < (own ? 2 : 1); pass++) {
@@ -16900,7 +16939,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
 // drawn once more where they show, with the camera's motion at their own distance. (They stand still: this frame's vertices
 // are last frame's.) A pixel has one motion only, so the faint glow between the lines keeps the background's, and so does a
 // line over something brighter. DLSS Frame Generation goes on without: it tore windows and lamps behind the lines to pieces.
-// (The built-in engine takes them: without, it left gaps in the lines.) So does FSR, as without the characters' motion: it
+// (The built-in engine takes them: without, it left gaps in the lines.) So does FSR: it
 // showed no gain. Known by its shader, that of game version 2.0.2. LARECOMP_FXMV=0: off.
 static struct { MvDraw d[64]; int n; uint64_t frame, seq; NvnTexture *lit; } fx;  // lit: the picture they are drawn into, before the tone mapping
 static VkDescriptorSetLayout fx_set_layout;

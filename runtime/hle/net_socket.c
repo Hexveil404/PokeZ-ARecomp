@@ -8,6 +8,9 @@
 #include <winsock2.h>
 #include <ws2tcpip.h>
 typedef int socklen_t;
+#ifndef SIO_UDP_CONNRESET
+#define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
+#endif
 #else
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -101,6 +104,11 @@ HLE_FUNC("_ZN2nn6socket6SocketENS0_6FamilyENS0_4TypeENS0_8ProtocolE", net_socket
     pthread_mutex_lock(&lock);
     if (net_start() && family == 2 && type == 2 && (proto == 0 || proto == 17)) {  // AF_INET, SOCK_DGRAM, UDP
         SOCKET s = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
+#ifdef _WIN32  // (a packet to a port nobody listens on made the next recvfrom fail - WSAECONNRESET; not on other systems)
+        BOOL report = FALSE;
+        DWORD got;
+        if (s != INVALID_SOCKET) WSAIoctl(s, SIO_UDP_CONNRESET, &report, sizeof report, NULL, 0, &got, NULL, NULL);
+#endif
         for (int i = 0; s != INVALID_SOCKET && i < NET_FDS; i++)
             if (fds[i] == INVALID_SOCKET) { fds[i] = s, fd = i; break; }
         if (fd < 0 && s != INVALID_SOCKET) closesocket(s);

@@ -67,6 +67,7 @@ static void to_calendar(int64_t t, IpcResp *resp, int utc) {
     time_t tt = (time_t)t;
     struct tm tm;
     if (utc) gmtime_r(&tt, &tm); else localtime_r(&tt, &tm);
+    int isdst = tm.tm_isdst;  // (_mkgmtime below clears it)
     uint8_t *o = resp->data;
     *(uint16_t *)o = (uint16_t)(tm.tm_year + 1900);
     o[2] = (uint8_t)(tm.tm_mon + 1); o[3] = (uint8_t)tm.tm_mday;
@@ -82,7 +83,7 @@ static void to_calendar(int64_t t, IpcResp *resp, int utc) {
     long gmtoff = tm.tm_gmtoff;
     memcpy(o + 16, utc ? "UTC" : tm.tm_zone, 4);
 #endif
-    *(uint32_t *)(o + 24) = (uint32_t)tm.tm_isdst;
+    *(uint32_t *)(o + 24) = (uint32_t)isdst;
     *(int32_t *)(o + 28) = utc ? 0 : (int32_t)gmtoff;
     resp_size(resp, 0x20);
 }

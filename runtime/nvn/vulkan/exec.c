@@ -17213,7 +17213,7 @@ static void mblur_note(const MblurIn *in, const float *u, bool reset) {
     memcpy(pc, u, 20 * sizeof *pc);
     pc[20] = share, pc[21] = mb_set.dead * (float)in->oh / 1080, pc[22] = mb_set.most / 100 * (float)in->ow, pc[23] = mb_set.turn;
     pc[24] = (float)in->ow / (float)in->w, pc[25] = (float)in->oh / (float)in->h;
-    pc[26] = !chars || !known || mv_lost, pc[27] = objmv_plants() == 1;
+    pc[26] = !chars || !known || mv_lost, pc[27] = objmv_plants() != 0;
     mblur.in = *in;
     mblur_pending = true;
     static uint32_t lw, low;

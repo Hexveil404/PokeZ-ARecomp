@@ -17,6 +17,8 @@
 #include <string.h>
 
 #include "../runtime/nvn/maxwell/shader.h"
+void rt_fatal_msg(const char *fmt, ...) { (void)fmt; }  // (rt_grow, out of memory)
+void rt_fatal_trace(void) { abort(); }
 
 enum { MAX_OPS = 900, INPUTS = 12, STEPS = 3000, MAX_TABLES = 24, TABLE = 17 };  // (a table: 16 entries, then a word that is no address)
 typedef enum { ADD, SHL1, MOVI, SETLT, BRA, SSY, SYNC, PBK, BRK, EXIT, LDC, BRX, POSW, RCP, IPA } Kind;

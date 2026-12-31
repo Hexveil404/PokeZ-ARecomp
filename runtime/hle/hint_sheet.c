@@ -93,7 +93,7 @@ static void load(void) {
         int k = 0;
         for (char *s = line, *t; k < 6 && (t = strsep(&s, "\t"));) c[k++] = t;
         if (k >= 5 && c[0][0] == 'S') {
-            if (g_nsteps == cap) g_steps = realloc(g_steps, (cap = cap ? cap * 2 : 64) * sizeof *g_steps);
+            if (g_nsteps == cap) g_steps = rt_grow(g_steps, (cap = cap ? cap * 2 : 64) * sizeof *g_steps);
             Step *st = &g_steps[g_nsteps++];
             memset(st, 0, sizeof *st);
             strlcpy(st->entry, c[1], sizeof st->entry);
@@ -125,7 +125,7 @@ static void load(void) {
         char name[128];
         int idx, fcap = 0;
         while (fscanf(f, "%127s %d", name, &idx) == 2) {
-            if (g_nflags == fcap) g_flags = realloc(g_flags, (fcap = fcap ? fcap * 2 : 256) * sizeof *g_flags);
+            if (g_nflags == fcap) g_flags = rt_grow(g_flags, (fcap = fcap ? fcap * 2 : 256) * sizeof *g_flags);
             strlcpy(g_flags[g_nflags].name, name, sizeof g_flags[0].name);
             g_flags[g_nflags++].idx = idx;
         }

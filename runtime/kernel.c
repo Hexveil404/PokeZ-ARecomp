@@ -83,6 +83,15 @@ static void handle_close(uint32_t h) {
     o->refs--;
 }
 
+// The clock of the timed waits. The time of day can be set back (by hand, or by the time service after a sleep), and a
+// wait then under way lasted that much longer; Linux' conditions can wait by one that only goes forward. Windows waits
+// by a length, not by a clock (kwait); macOS' conditions know the time of day only.
+#ifdef __linux__
+#define KCLOCK CLOCK_MONOTONIC
+#else
+#define KCLOCK CLOCK_REALTIME
+#endif
+
 // Threads blocked in WaitSynchronization; object signals wake only these (caller holds g_klock).
 static KThread *g_syncwaiters;
 
@@ -97,7 +106,16 @@ static void wake_free(KThread *t) {
 }
 #else
 static void wake(KThread *t) { if (!t->watching) pthread_cond_signal(&t->cond); }
-static void wake_init(KThread *t) { pthread_cond_init(&t->cond, NULL); }
+static void cond_init(pthread_cond_t *cv) {  // (its timed waits by KCLOCK: deadline)
+    pthread_condattr_t a;
+    pthread_condattr_init(&a);
+#ifdef __linux__
+    pthread_condattr_setclock(&a, KCLOCK);
+#endif
+    pthread_cond_init(cv, &a);
+    pthread_condattr_destroy(&a);
+}
+static void wake_init(KThread *t) { cond_init(&t->cond); }
 static void wake_free(KThread *t) { pthread_cond_destroy(&t->cond); }
 #endif
 
@@ -131,7 +149,7 @@ uint64_t rt_ticks(void) {
 }
 
 static void deadline(struct timespec *ts, int64_t timeout_ns) {
-    clock_gettime(CLOCK_REALTIME, ts);
+    clock_gettime(KCLOCK, ts);
     ts->tv_sec += timeout_ns / 1000000000;
     ts->tv_nsec += timeout_ns % 1000000000;
     if (ts->tv_nsec >= 1000000000) { ts->tv_sec++; ts->tv_nsec -= 1000000000; }
@@ -139,6 +157,9 @@ static void deadline(struct timespec *ts, int64_t timeout_ns) {
 
 // Sleep on the current thread's condition. Returns false on timeout. Caller holds g_klock.
 static pthread_cond_t g_nothread_cond = PTHREAD_COND_INITIALIZER;
+#ifdef __linux__
+__attribute__((constructor)) static void nothread_cond_init(void) { cond_init(&g_nothread_cond); }
+#endif
 // Time this thread spent blocked in the kernel (waits, sleeps): idle, not work. Frame pacing (nvn/pace.c)
 // takes the presenting thread's: a frame's busy time is its period minus this.
 __thread uint64_t g_blocked_ns;
@@ -152,7 +173,7 @@ static bool kwait(int64_t timeout_ns, const struct timespec *ts) {
         HANDLE h[2] = {t_cur->wake_event, NULL};
         if (timeout_ns >= 0) {  // (never before its time: up to the next 0.1 us of a timer, or the next millisecond without one)
             struct timespec now;
-            clock_gettime(CLOCK_REALTIME, &now);
+            clock_gettime(KCLOCK, &now);
             int64_t left = (int64_t)((uint64_t)(ts->tv_sec - now.tv_sec) * 1000000000 + (uint64_t)(ts->tv_nsec - now.tv_nsec));
             if (!t_cur->wake_timer) t_cur->wake_timer = CreateWaitableTimerExW(NULL, NULL, 2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION */, TIMER_ALL_ACCESS);
             LARGE_INTEGER due = {.QuadPart = -(left / 100 + (left % 100 != 0))};
@@ -602,7 +623,7 @@ static void mutex_release(uint64_t addr) {
         return;
     }
     __atomic_store_n(u32p(addr), next->handle | (count > 1 ? WAITERS_BIT : 0), __ATOMIC_SEQ_CST);
-    next->wait_kind = WAIT_NONE;
+    __atomic_store_n(&next->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
     next->wait_result = R_OK;
     wake(next);
 }
@@ -689,13 +710,13 @@ static uint32_t block_current(int64_t timeout_ns) {
     }
     while (t->wait_kind != WAIT_NONE) {
         if (g_rt_unwind) {  // reboot: give up the wait (the thread unwinds when its svc returns)
-            t->wait_kind = WAIT_NONE;
+            __atomic_store_n(&t->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
             t->wait_result = R_CANCELLED;
             break;
         }
         if (!kwait(timeout_ns, &ts)) {
             if (t->wait_kind == WAIT_NONE) break;  // (woken just as the time ran out: the waker's result stands)
-            t->wait_kind = WAIT_NONE;
+            __atomic_store_n(&t->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
             t->wait_result = R_TIMEOUT;
             break;
         }
@@ -740,7 +761,7 @@ static uint32_t svc_arbitrate_lock(uint32_t owner, uint64_t addr, uint32_t tag) 
         return R_OK;
     }
     KThread *t = t_cur;
-    t->wait_kind = WAIT_MUTEX;
+    __atomic_store_n(&t->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
     t->wait_addr = addr;
     t->wait_tag = tag;
     uint32_t r = block_current(-1);
@@ -771,7 +792,7 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
     mutex_release(mutex);
     bool traced = !kt_timed_key(key, timeout >= 0);
     if (traced) kt(KT_WAIT, key, mutex, kbefore, mbefore, rdw(mutex), 0xffffffffu);
-    t->wait_kind = WAIT_CONDVAR;
+    __atomic_store_n(&t->wait_kind, WAIT_CONDVAR, __ATOMIC_RELEASE);
     t->wait_addr = key;
     t->wait_mutex = mutex;
     t->wait_tag = tag;
@@ -780,7 +801,7 @@ static uint32_t svc_wait_process_wide_key(uint64_t mutex, uint64_t key, uint32_t
         // signaled (moved to the mutex's waiters) before the timeout: the kernel hands it the mutex as usual
         r = R_OK;
         if ((LD32(mutex) & ~WAITERS_BIT) != tag && !mutex_acquire_or_mark(mutex, tag)) {
-            t->wait_kind = WAIT_MUTEX;
+            __atomic_store_n(&t->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
             block_current(-1);
         }
     }
@@ -805,11 +826,11 @@ static void svc_signal_process_wide_key(uint64_t key, int32_t count) {
         uint64_t m = best->wait_mutex;
         best->wait_result = R_OK;
         if (mutex_acquire_or_mark(m, best->wait_tag)) {
-            best->wait_kind = WAIT_NONE;
+            __atomic_store_n(&best->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
             wake(best);
         } else {
             waiters_unlink(best);
-            best->wait_kind = WAIT_MUTEX;
+            __atomic_store_n(&best->wait_kind, WAIT_MUTEX, __ATOMIC_RELEASE);
             best->wait_addr = m;
             waiters_link(best);
         }
@@ -840,7 +861,7 @@ static uint32_t svc_wait_for_address(uint64_t addr, uint32_t type, int32_t value
     else { pthread_mutex_unlock(&g_klock); return R_INVALID_ENUM; }
     if (!wait) { pthread_mutex_unlock(&g_klock); return R_INVALID_STATE; }
     if (timeout == 0) { pthread_mutex_unlock(&g_klock); return R_TIMEOUT; }
-    t_cur->wait_kind = WAIT_ARBITER;
+    __atomic_store_n(&t_cur->wait_kind, WAIT_ARBITER, __ATOMIC_RELEASE);
     t_cur->wait_addr = addr;
     uint32_t r = block_current(timeout);
     pthread_mutex_unlock(&g_klock);
@@ -852,7 +873,7 @@ static int arbiter_wake(uint64_t addr, int32_t count) {  // (the most urgent wai
     while (count <= 0 || woken < count) {
         KThread *best = waiters_best(WAIT_ARBITER, addr, NULL);
         if (!best) break;
-        best->wait_kind = WAIT_NONE;
+        __atomic_store_n(&best->wait_kind, WAIT_NONE, __ATOMIC_RELEASE);
         best->wait_result = R_OK;
         wake(best);
         woken++;
@@ -993,8 +1014,8 @@ static void svc_entry(Cpu *c, uint32_t imm, uint64_t pc) {
     if (!trace_svc) return svc_impl(c, imm, pc);
     uint64_t in[4] = {c->x[0], c->x[1], c->x[2], c->x[3]};
     svc_impl(c, imm, pc);
-    LOG("[svc] %02x(%llx, %llx, %llx, %llx) -> %llx %llx %llx  @%llx\n", imm, in[0], in[1], in[2], in[3], c->x[0],
-        c->x[1], c->x[2], pc);
+    LOG("[svc] %02x(%llx, %llx, %llx, %llx) -> %llx %llx %llx  @%llx\n", imm, (unsigned long long)in[0], (unsigned long long)in[1], (unsigned long long)in[2], (unsigned long long)in[3], (unsigned long long)c->x[0],
+        (unsigned long long)c->x[1], (unsigned long long)c->x[2], (unsigned long long)pc);
 }
 
 static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
@@ -1043,7 +1064,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
     case 0x08: {  // CreateThread(_, entry, arg, stack_top, prio, core)
         KThread *t = thread_new(x[1], x[2], x[3], (int)x[4], (int)(int32_t)x[5]);
         t->handle = kernel_new_handle(&t->obj);
-        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", x[1], x[3], (int)x[4], t->handle);
+        LOG("[kernel] CreateThread entry=%llx stack=%llx prio=%d -> %x\n", (unsigned long long)x[1], (unsigned long long)x[3], (int)x[4], t->handle);
         x[0] = R_OK;
         x[1] = t->handle;
         break;
@@ -1189,7 +1210,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x26:  // Break
-        if (x[0] & 0x80000000u) { LOG("[kernel] Break notification %llx\n", x[0]); x[0] = R_OK; break; }
+        if (x[0] & 0x80000000u) { LOG("[kernel] Break notification %llx\n", (unsigned long long)x[0]); x[0] = R_OK; break; }
         if (x[2] == 4 && x[1] >= GUEST_LO && x[1] < GUEST_HI) {  // an abort: info is the failed Result (module, description)
             uint32_t rc = LD32(x[1]);  // (no info pointer: reading address 0 crashed here, hiding the abort's own report)
             LOG("[kernel] abort on result 0x%x (%u-%u)\n", rc, 2000 + (rc & 0x1FF), (rc >> 9) & 0x1FFF);
@@ -1200,7 +1221,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
                 LOG("  guest #%d %llx\n", i, (unsigned long long)LD64(fp + 8));
         }
         rt_stopped_at(pc);
-        FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", x[0], x[1], x[2], pc);
+        FATAL("svcBreak(reason=%llx, info=%llx, size=%llx) at %llx\n", (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2], (unsigned long long)pc);
     case 0x27: debug_string(x[0], x[1]); x[0] = R_OK; break;
     case 0x29: {  // GetInfo(_, id0, handle, id1)
         uint32_t id0 = (uint32_t)x[1];
@@ -1243,19 +1264,19 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
             v = kernel_new_handle(&proc);
             break;
         }
-        default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, x[3]);
+        default: r = R_INVALID_ENUM; LOG("[kernel] GetInfo unknown id %u/%llu\n", id0, (unsigned long long)x[3]);
         }
         x[0] = r;
         x[1] = v;
         break;
     }
     case 0x2C:  // MapPhysicalMemory(addr, size)
-        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] MapPhysicalMemory %llx +%llx\n", x[0], x[1]);
+        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] MapPhysicalMemory %llx +%llx\n", (unsigned long long)x[0], (unsigned long long)x[1]);
         pthread_mutex_lock(&g_mlock);
         if (used_memory() && phys_limit && used_memory() + phys_new_bytes(x[0], x[1]) > APP_MEMORY) {
             pthread_mutex_unlock(&g_mlock);
             static int nlog;
-            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: LimitReached (used %llu MB)\n", x[0], x[1],
+            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: LimitReached (used %llu MB)\n", (unsigned long long)x[0], (unsigned long long)x[1],
                                 (unsigned long long)(used_memory() >> 20));
             x[0] = R_LIMIT_REACHED;
             break;
@@ -1263,7 +1284,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         if (phys_ring_hi && x[0] < phys_ring_hi && phys_ring_lo < x[0] + x[1]) {  // (kernel_phys_ring: the runtime's)
             pthread_mutex_unlock(&g_mlock);
             static int nlog;
-            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: into the runtime's storage copies - LimitReached\n", x[0], x[1]);
+            if (nlog++ < 4) LOG("[kernel] MapPhysicalMemory %llx +%llx: into the runtime's storage copies - LimitReached\n", (unsigned long long)x[0], (unsigned long long)x[1]);
             x[0] = R_LIMIT_REACHED;
             break;
         }
@@ -1272,7 +1293,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         x[0] = R_OK;
         break;
     case 0x2D:  // UnmapPhysicalMemory(addr, size)
-        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] UnmapPhysicalMemory %llx +%llx\n", x[0], x[1]);
+        if (ENV("LARECOMP_LOG_VAMM")) LOG("[kernel] UnmapPhysicalMemory %llx +%llx\n", (unsigned long long)x[0], (unsigned long long)x[1]);
         pthread_mutex_lock(&g_mlock);
         phys_unmap(x[0], x[1]);
         pthread_mutex_unlock(&g_mlock);
@@ -1305,13 +1326,13 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         memcpy((void *)x[0], (void *)x[2], x[3]);
         code_alias[ncode_alias++] = (CodeAlias){x[0], x[2], x[3]};
         pthread_mutex_unlock(&g_mlock);
-        LOG("[kernel] MapProcessMemory %llx <- %llx +%llx (lr %llx)\n", x[0], x[2], x[3], x[30]);
+        LOG("[kernel] MapProcessMemory %llx <- %llx +%llx (lr %llx)\n", (unsigned long long)x[0], (unsigned long long)x[2], (unsigned long long)x[3], (unsigned long long)x[30]);
         x[0] = R_OK;
         break;
     }
     case 0x61: case 0x6F: {  // BreakDebugProcess, GetSystemInfo: a code mod (Hakkun's debug tools) asks; refused
         static int nlog;
-        if (nlog++ < 4) LOG("[kernel] svc 0x%x (a code mod's, lr %llx): refused\n", imm, x[30]);
+        if (nlog++ < 4) LOG("[kernel] svc 0x%x (a code mod's, lr %llx): refused\n", imm, (unsigned long long)x[30]);
         x[0] = R_INVALID_ENUM;
         break;
     }
@@ -1322,7 +1343,7 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     default:
-        FATAL("unimplemented svc 0x%x at %llx (x0=%llx x1=%llx x2=%llx)\n", imm, pc, x[0], x[1], x[2]);
+        FATAL("unimplemented svc 0x%x at %llx (x0=%llx x1=%llx x2=%llx)\n", imm, (unsigned long long)pc, (unsigned long long)x[0], (unsigned long long)x[1], (unsigned long long)x[2]);
     }
 }
 

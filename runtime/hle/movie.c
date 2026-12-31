@@ -302,7 +302,7 @@ static void ex_read(Cpu *c) {
     ex_fill(e);
     if (!e->have_pkt) { c->x[0] = 1; return; }
     uint32_t n = (uint32_t)e->pkt->size;
-    if (n > b->capacity) { LOG("[movie] packet %u > buffer %llu\n", n, b->capacity); n = (uint32_t)b->capacity; }
+    if (n > b->capacity) { LOG("[movie] packet %u > buffer %llu\n", n, (unsigned long long)b->capacity); n = (uint32_t)b->capacity; }
     memcpy((void *)(uintptr_t)b->base, e->pkt->data, n);
     b->offset = 0;
     b->size = (int32_t)n;
@@ -366,7 +366,7 @@ static void ex_dtor(Cpu *c) {
 
 static void movie_log_slot(Cpu *c) {
     static int n;
-    if (n++ < 20) LOG("[movie] unimplemented virtual (lr=%llx)\n", c->x[30]);
+    if (n++ < 20) LOG("[movie] unimplemented virtual (lr=%llx)\n", (unsigned long long)c->x[30]);
     c->x[0] = 0;
 }
 
@@ -562,8 +562,8 @@ static void movie_stats(void) {
     static uint64_t last;
     uint64_t now = n_acq_in + n_send + n_acq_out + n_rel_out;
     if (now / 200 != last / 200)
-        LOG("[movie] acq_in %llu send %llu frames %llu acq_out %llu get_out %llu rel_out %llu\n", n_acq_in, n_send,
-            n_frames, n_acq_out, n_get_out, n_rel_out);
+        LOG("[movie] acq_in %llu send %llu frames %llu acq_out %llu get_out %llu rel_out %llu\n", (unsigned long long)n_acq_in, (unsigned long long)n_send,
+            (unsigned long long)n_frames, (unsigned long long)n_acq_out, (unsigned long long)n_get_out, (unsigned long long)n_rel_out);
     last = now;
 }
 

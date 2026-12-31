@@ -980,7 +980,7 @@ static Chunk *chunks;
 static int nchunks, active = -1;
 
 static int new_chunk(uint64_t size) {
-    chunks = realloc(chunks, (nchunks + 1) * sizeof *chunks);
+    chunks = rt_grow(chunks, (nchunks + 1) * sizeof *chunks);
     Chunk *c = &chunks[nchunks];
     memset(c, 0, sizeof *c);
     VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = size,
@@ -2989,8 +2989,38 @@ static void translate_program(void *arg) {
 // are looked up by code address, and nothing checked that the code there was still the one they were built from - a
 // game can load other shaders where old ones were (upstream LAS Recomp's stale-program detector, c93564d, logs it).
 // The fingerprint is part of the lookup: other code, its own program (the same code again finds its translation in
-// cache/maxwell); "[shader] code changed" says when it happens.
-static uint64_t code_fp(const NvnShaderStage *s) {
+// cache/maxwell); "[shader] code changed" says when it happens. Two shaders of one length can have the same four words, so a
+// hash of the whole code goes with them. Hashing it at every lookup would take milliseconds a frame: it is taken again when the
+// words change, and when the address wasn't used in the frame before (code that goes and other code that comes in its
+// place leave frames without it).
+static uint64_t code_words(const NvnShaderStage *s) {  // (8 bytes a step: a cut to another scene takes hundreds at once)
+    const uint8_t *c = (const uint8_t *)(uintptr_t)s->code_addr;
+    size_t n = (size_t)s->const_offset + s->const_size;
+    uint64_t h = 0xcbf29ce484222325ull ^ n, w;
+    for (; n >= 8; c += 8, n -= 8) { memcpy(&w, c, 8); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    if (n) { w = 0; memcpy(&w, c, n); h = (h ^ w) * 0x9E3779B97F4A7C15ull; h ^= h >> 32; }
+    return h;
+}
+extern uint64_t renderer_exec_frame(void);
+static uint64_t code_full(const NvnShaderStage *s, uint64_t brief) {
+    enum { N = 4096, PROBES = 16 };
+    static struct { uint64_t addr, brief, full, frame; } known[N];
+    const uint64_t frame = renderer_exec_frame();
+    const uint32_t at = (uint32_t)((s->code_addr >> 4) * 0x9E3779B1u) >> 20;
+    uint32_t i = at, old = at;
+    for (int k = 0; k < PROBES && known[i].addr && known[i].addr != s->code_addr; k++) {
+        if (known[i].frame < known[old].frame) old = i;
+        i = (at + k + 1) & (N - 1);
+    }
+    if (known[i].addr && known[i].addr != s->code_addr) i = old;  // (no room: the one not used for longest goes)
+    if (known[i].addr != s->code_addr || known[i].brief != brief || frame - known[i].frame > 1) {
+        known[i].addr = s->code_addr, known[i].brief = brief;
+        known[i].full = code_words(s);
+    }
+    known[i].frame = frame;
+    return known[i].full;
+}
+static uint64_t code_brief(const NvnShaderStage *s) {  // (0: no code)
     uint32_t len = s->const_offset ? s->const_offset + s->const_size : 0;
     if (!s->code_addr || len < 4) return 0;
     const uint32_t *c = (const uint32_t *)(uintptr_t)s->code_addr;
@@ -2998,6 +3028,10 @@ static uint64_t code_fp(const NvnShaderStage *s) {
     uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < 5; i++) { h ^= w[i]; h *= 0x100000001B3ull; }
     return h;
+}
+static uint64_t code_fp(const NvnShaderStage *s) {
+    const uint64_t h = code_brief(s);
+    return h ? h ^ code_full(s, h) : 0;
 }
 // A new program's code: logged when the address held other code before (render thread)
 static void note_code(const NvnShaderStage *s, uint64_t fp, const char *stage) {
@@ -3140,36 +3174,38 @@ static bool key_memo_on(void) {
     return key_memo;
 }
 
-static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey);
+static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey, const uint64_t fp[2]);
 static Prog *get_program(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
     // (everything get_program_'s key holds of the fragment key: its render target kinds and its integer texture slots -
     // the slots were left out, so a draw that changed only them reused the previous draw's variant and sampled a
     // stencil / integer texture through a float sampler, or the other way round)
-    static struct { uint64_t code[2], fp[2]; ShaderKey vkey; uint8_t rt[8]; uint32_t stencil, sint, gen; Prog *prog; } m;
+    static struct { uint64_t code[2], brief[2], frame; ShaderKey vkey; uint8_t rt[8]; uint32_t stencil, sint, gen; Prog *prog; } m;
     bool on = key_memo_on();
-    // (the code fingerprints too: other code at the same address is another program - code_fp)
-    uint64_t fp0 = code_fp(&np->stages[0]), fp1 = code_fp(&np->stages[1]);
+    // (the code too: other code at the same address is another program. In brief, as code_full takes it for a code that
+    // was in use in this frame or the last)
+    const uint64_t b0 = code_brief(&np->stages[0]), b1 = code_brief(&np->stages[1]), frame = renderer_exec_frame();
     if (on && m.prog && m.gen == key_gen && (np->stage_mask & 3) == 3 && m.code[0] == np->stages[0].code_addr &&
-        m.code[1] == np->stages[1].code_addr && m.fp[0] == fp0 && m.fp[1] == fp1 && !memcmp(&m.vkey, vkey, sizeof *vkey) &&
+        m.code[1] == np->stages[1].code_addr && m.brief[0] == b0 && m.brief[1] == b1 && frame - m.frame <= 1 && !memcmp(&m.vkey, vkey, sizeof *vkey) &&
         !memcmp(m.rt, fkey->rt_kind, 8) && m.stencil == fkey->stencil_slots && m.sint == fkey->sint_slots) {
         prof_prog_memo++;
+        m.frame = frame;
         return m.prog;
     }
-    Prog *p = get_program_(np, vkey, fkey);
+    const uint64_t fp[2] = {b0 ? b0 ^ code_full(&np->stages[0], b0) : 0, b1 ? b1 ^ code_full(&np->stages[1], b1) : 0};
+    Prog *p = get_program_(np, vkey, fkey, fp);
     if (on && p) {
-        m.code[0] = np->stages[0].code_addr; m.code[1] = np->stages[1].code_addr; m.fp[0] = fp0; m.fp[1] = fp1;
+        m.code[0] = np->stages[0].code_addr; m.code[1] = np->stages[1].code_addr; m.brief[0] = b0; m.brief[1] = b1; m.frame = frame;
         m.vkey = *vkey; memcpy(m.rt, fkey->rt_kind, 8); m.stencil = fkey->stencil_slots; m.sint = fkey->sint_slots;
         m.gen = key_gen; m.prog = p;
     }
     return p;
 }
 
-static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey) {
+static Prog *get_program_(NvnProgram *np, ShaderKey *vkey, ShaderKey *fkey, const uint64_t fp[2]) {
     if (!(np->stage_mask & 1)) return NULL;  // (no fragment stage: depth only - maxwell_empty_fragment)
-    uint64_t h = 0xcbf29ce484222325ull, fp[2];
+    uint64_t h = 0xcbf29ce484222325ull;
     for (int i = 0; i < 2; i++) {
         uint64_t a = np->stages[i].code_addr;
-        fp[i] = code_fp(&np->stages[i]);
         for (int k = 0; k < 8; k++) { h ^= (a >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
         for (int k = 0; k < 8; k++) { h ^= (fp[i] >> (k * 8)) & 0xFF; h *= 0x100000001B3ull; }
     }
@@ -5749,11 +5785,17 @@ static VkResult host_import_ptr(void *host, uint64_t size, VkBuffer *out_buf, Vk
     VkMemoryHostPointerPropertiesEXT mp = {.sType = VK_STRUCTURE_TYPE_MEMORY_HOST_POINTER_PROPERTIES_EXT};
     if (!props || props(g_vk.dev, VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, host, &mp) != VK_SUCCESS || !mp.memoryTypeBits)
         return VK_ERROR_INITIALIZATION_FAILED;
+    // (the first coherent type: nothing here flushes or invalidates the game's memory. Every driver so far offers only those)
+    VkPhysicalDeviceMemoryProperties mt;
+    vkGetPhysicalDeviceMemoryProperties(g_vk.phys, &mt);
+    uint32_t type = (uint32_t)__builtin_ctz(mp.memoryTypeBits);
+    for (uint32_t i = type; i < mt.memoryTypeCount; i++)
+        if (mp.memoryTypeBits >> i & 1 && mt.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) { type = i; break; }
     VkImportMemoryHostPointerInfoEXT imp = {.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_HOST_POINTER_INFO_EXT,
                                             .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT, .pHostPointer = host};
     VkMemoryAllocateFlagsInfo fl = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO, .pNext = &imp, .flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT};
     VkMemoryAllocateInfo ai = {.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .pNext = bda ? (void *)&fl : (void *)&imp, .allocationSize = size,
-                               .memoryTypeIndex = (uint32_t)__builtin_ctz(mp.memoryTypeBits)};
+                               .memoryTypeIndex = type};
     // (Dozen rounds a heap of 4 MB or more up to 4 MB and opens that much at the pointer: the guest window's 3285 MB
     // asked Direct3D 12 for 3288, the last 3 uncommitted - refused, VK_ERROR_INVALID_EXTERNAL_HANDLE, and the world drew
     // nothing. The tail is committed and the size rounded the same way; the buffer stays the window's size)
@@ -6596,7 +6638,8 @@ static void gc_remembered_save(void) {
     if (!f) return;
     for (int k = 0; k < gc_n; k++)
         if (gc_remembered[k]) fprintf(f, "%llx\n", (unsigned long long)((uint64_t)k << gc_shift));
-    fclose(f);
+    bool bad = ferror(f) != 0;
+    if (fclose(f) != 0 || bad) { remove("cache/gmem_chunks.txt.tmp"); return; }  // (a full disk: the list from before is kept)
     remove("cache/gmem_chunks.txt");
     rename("cache/gmem_chunks.txt.tmp", "cache/gmem_chunks.txt");
 }
@@ -8552,7 +8595,10 @@ typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], sha
 // whole parts of a scene (walls, arches, lamps, their shadows) were culled, and the translated shader could hang the GPU. Vulkan 1.3 requires the subgroup size control;
 // where the device cannot run 32 lanes (min > 32) nothing changes. LARECOMP_VK_CS_SUBGROUP=0: the driver's choice.
 static bool cs_subgroup32(void) {
-    static int ok = -1;
+    // (asked by all the build threads at once: the answer is written once it is known. A "no" written first and corrected
+    // after the query let another thread build its program in the driver's 64 lanes)
+    static _Atomic int known = -1;
+    int ok = atomic_load_explicit(&known, memory_order_relaxed);
     if (ok < 0) {
         const char *e = ENV("LARECOMP_VK_CS_SUBGROUP");
         ok = 0;
@@ -8563,6 +8609,7 @@ static bool cs_subgroup32(void) {
             ok = sgp.minSubgroupSize <= 32 && sgp.maxSubgroupSize >= 32 && (sgp.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT);
             LOG("[vk] compute subgroup sizes %u..%u: %s\n", sgp.minSubgroupSize, sgp.maxSubgroupSize, ok ? "compute programs run in 32 lanes" : "left to the driver");
         }
+        atomic_store_explicit(&known, ok, memory_order_relaxed);
     }
     return ok;
 }
@@ -8708,13 +8755,13 @@ static int cull_wide(void) {
 // buffer: every load then goes across PCIe, 0.09 -> 0.32 ms on an RTX 4070.)
 // The guest memory is one buffer, or windows of it behind functions (AMD, Intel: gmem_chunk_decide), which take every
 // word by itself - loads, stores and atomics by the same rule, so nothing lies across two. Two forms of atomics:
-// t: the shader's text (freed). NULL: the counter isn't found as expected (t is kept).
-static char *cull_wide_order(char *t) {
+// t: the shader's text (freed). places: how often it has the counter. NULL: not found as expected (t is kept).
+static char *cull_wide_order(char *t, int places) {
     const bool win = !strstr(t, "atomicAdd(gmem_.w[uint(ga >> 2)]");
     const char *add = win ? "old = GMA_ADD(uint(ga >> 2), " : "old = atomicAdd(gmem_.w[uint(ga >> 2)], ";
     static const char zero[] = "GMW(uint(ga >> 2) + 0u, 0u);", lead[] = "  if (p0) {\n";
     static const char mb[] = "    memoryBarrierBuffer();\n";
-    enum { ED = 6 };
+    enum { ED = 12 };
     struct { size_t at; int cut; char put[64]; } ed[ED];  // (edits, in text order)
     int ne = 0, found = 0;
     for (const char *a = t; (a = strstr(a, add)); a++) {
@@ -8743,7 +8790,7 @@ static char *cull_wide_order(char *t) {
         }
         found++;
     }
-    if (found != 1) return NULL;
+    if (found != places) return NULL;
     char *o = malloc(strlen(t) + (size_t)ne * sizeof ed[0].put + 1), *w = o;
     size_t from = 0;
     for (int i = 0; i < ne; i++) {
@@ -8805,7 +8852,7 @@ static bool cull_wide_patch(CsProg *cp) {
         *w++ = *q++;
     }
     *w = 0;
-    char *c = cull_wide_order(o);
+    char *c = cull_wide_order(o, 1);
     if (!c) {
         LOG("[compute] culling shader %016llx: its counters aren't where they were, large batches one turn after the other\n", (unsigned long long)cp->hash);
         free(o);
@@ -8967,6 +9014,11 @@ static bool translate_compute(CsProg *cp, const uint8_t *code, size_t max, uint6
     }
     maxwell_cs_no_gfast = maxwell_cs_uniform_pc = false;
     if (cp->si->msl && cull_wide() != 0) cp->wide = cull_wide_patch(cp);
+    if (cp->si->msl && cp->hash == 0x826ecaa3e76a5962ull) {  // (the camera's second pass: one group a batch, but the same plain loads)
+        char *o = cull_wide_order((char *)cp->si->msl, 2);
+        if (o) cp->si->msl = o;
+        LOG("[compute] culling shader %016llx: %s\n", (unsigned long long)cp->hash, o ? "its counts are read in order" : "its counters aren't where they were, left as it is");
+    }
     if (cp->si->msl && cull_records() != 0) cull_records_patch(cp);
     if (ENV("LARECOMP_DUMP_GLSL")) {  // (debug) build/glsl/<code address>.comp
         mkdir("build/glsl", 0755);
@@ -12276,12 +12328,14 @@ static bool ia_init(void) {
 
 // (a new import of the window: every source offset is stale) The slots are reused from 0: a refresh rewriting one comes
 // after a full barrier, so after every draw already recorded that read it
+static uint64_t ia_first, ia_end;  // (below)
 static void ia_check_window(void) {
     if (ia_gm == gmem_buf && ia_lo == gmem_lo) return;
     memset(ia_key, 0, sizeof ia_key);
     atomic_store(&ia_npub, 0);
     atomic_fetch_add(&ia_gen, 1);  // (snapshots taken by the old slots: ignored)
     ia_n = ia_ready = 0;
+    ia_first = ~0ull, ia_end = 0;
     ia_gm = gmem_buf;
     ia_lo = gmem_lo;
 }
@@ -12320,7 +12374,10 @@ static void ia_refresh(VkCommandBuffer cb) {
     sn_n = ia_snap_get(rq_current_item(), 0, sn_n, sn.ptr);
 
     VkDescriptorSet set = vk_alloc_set(ia_set_layout);
-    VkDescriptorBufferInfo bi[3] = {{gmem_buf, 0, gmem_size}, {ia_buf, 0, IA_BUF_SIZE}, {sn.buf, sn.off, (uint64_t)(ia_n < IS_SLOTS ? ia_n : IS_SLOTS) * 20 + 16}};
+    // (the blocks' part of the window only: a storage buffer may not reach all of it, maxStorageBufferRange, and on AMD's
+    // own drivers offsets past 2 GB go wrong - gmem_chunk_decide. ia_claim keeps the part small enough)
+    const uint64_t lo = GM_OFF(ia_first) & ~255ull, hi = (GM_OFF(ia_end) + 255) & ~255ull;
+    VkDescriptorBufferInfo bi[3] = {{gmem_buf, lo, (hi < gmem_size ? hi : gmem_size) - lo}, {ia_buf, 0, IA_BUF_SIZE}, {sn.buf, sn.off, (uint64_t)(ia_n < IS_SLOTS ? ia_n : IS_SLOTS) * 20 + 16}};
     VkWriteDescriptorSet wr[3];  // (one descriptor a write: record.c)
     for (uint32_t k = 0; k < 3; k++)
         wr[k] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = k,
@@ -12329,7 +12386,7 @@ static void ia_refresh(VkCommandBuffer cb) {
     vk_full_barrier(cb);  // (after the dispatch's writes, and after every earlier draw that read these records)
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ia_pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, ia_layout, 0, 1, &set, 0, NULL);
-    uint32_t pc[8] = {ia_n, work, IA_CAP, (uint32_t)ia_snap_use(), sn_n, 0, 0, 0};
+    uint32_t pc[8] = {ia_n, work, IA_CAP, (uint32_t)ia_snap_use(), sn_n, (uint32_t)(lo / 4), 0, 0};
     rec_CmdPushConstants(cb, ia_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, sizeof pc, pc);
     rec_CmdDispatch(cb, (ia_n + 63) / 64, 1, 1);
     vk_full_barrier(cb);  // (the records before the draws read them as indirect parameters)
@@ -12383,7 +12440,8 @@ static bool ia_claim(uint64_t pa) {
     uint32_t k;
     if (ia_key[h]) k = ia_val[h];
     else {
-        if (ia_n >= IA_CAP) { stat_ia_place++; return false; }
+        const uint64_t lo = pa < ia_first ? pa : ia_first, hi = pa + 20 > ia_end ? pa + 20 : ia_end;
+        if (ia_n >= IA_CAP || hi - lo + 512 > g_vk.props.limits.maxStorageBufferRange || hi - lo + 512 > 1ull << 31) { stat_ia_place++; return false; }
         k = ia_n++;
         ia_key[h] = pa;
         ia_val[h] = k;
@@ -13544,7 +13602,8 @@ static bool fsr2_copy(Prog *pr) {
     const uint32_t iw = dynamic ? ow : w, ih = dynamic ? oh : h, imw = dynamic ? ow : mw, imh = dynamic ? oh : mh;
     TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | (more ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
-    TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
+                                              (taa_kind() == TAA_DLAA ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));  // (the DLSS library clears it)
     if (!mvb || !rb || (!ob && !only)) return false;
     static const VkComponentMapping id = {0};
     VkImageView zv = vk_image_view(zb, VK_IMAGE_VIEW_TYPE_2D, zb->format, 0, 1, 0, 1, id, VK_IMAGE_ASPECT_DEPTH_BIT);
@@ -14079,16 +14138,19 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     }
     rec_CmdBeginRendering(cb, &ri);
     VkDescriptorSet ds = vk_alloc_set(post_set_layout);
+    // (all of the set's inputs, those the shader doesn't have with the first image: a set handed out again (record.c) would
+    // go on naming images that are gone by now)
+    const int all = n > 0 ? POST_IN : 0;
     VkDescriptorImageInfo ii[POST_IN];
     VkWriteDescriptorSet w[POST_IN];
-    for (int i = 0; i < n; i++) {
-        ii[i] = (VkDescriptorImageInfo){post_mips_last && i == 3 ? post_mip_sampler() : vk_default_sampler(i != 5 && !(post_nearest_first && i == 0)), srcs[i],
+    for (int i = 0; i < all; i++) {
+        ii[i] = (VkDescriptorImageInfo){post_mips_last && i == 3 ? post_mip_sampler() : vk_default_sampler(i != 5 && !(post_nearest_first && i == 0)), srcs[i < n ? i : 0],
                                         VK_IMAGE_LAYOUT_GENERAL};
         w[i] = (VkWriteDescriptorSet){.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = ds, .dstBinding = (uint32_t)i,
                                       .descriptorCount = 1, .descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
                                       .pImageInfo = &ii[i]};
     }
-    rec_UpdateDescriptorSets((uint32_t)n, w);
+    rec_UpdateDescriptorSets((uint32_t)all, w);
     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, post_layout, 0, 1, &ds, 0, NULL);
     VkViewport vp = {0, 0, (float)dst->width, (float)dst->height, 0, 1};
@@ -16760,7 +16822,7 @@ static void objmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescript
 static bool mo_ident(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'; }
 typedef struct { char *s; size_t n, cap; } MoStr;
 static void mo_put(MoStr *o, const char *p, size_t n) {
-    if (o->n + n + 1 > o->cap) { o->cap = (o->n + n + 1) * 2; o->s = realloc(o->s, o->cap); }
+    if (o->n + n + 1 > o->cap) { o->cap = (o->n + n + 1) * 2; o->s = rt_grow(o->s, o->cap); }
     memcpy(o->s + o->n, p, n);
     o->n += n;
     o->s[o->n] = 0;

@@ -28,18 +28,18 @@ size_t rt_lz4_decompress(const uint8_t *src, size_t srclen, uint8_t *dst, size_t
     while (s < se) {
         uint8_t tok = *s++;
         size_t lit = tok >> 4;
-        if (lit == 15) { uint8_t b; do { b = *s++; lit += b; } while (b == 255); }
-        if (d + lit > de || s + lit > se) break;
+        if (lit == 15) { uint8_t b; do { if (s >= se) return d - dst; b = *s++; lit += b; } while (b == 255); }  // (cut-off data)
+        if (lit > (size_t)(de - d) || lit > (size_t)(se - s)) break;
         memcpy(d, s, lit);
         d += lit; s += lit;
-        if (s >= se) break;
+        if (se - s < 2) break;
         size_t off = s[0] | (s[1] << 8);
         s += 2;
         size_t ml = tok & 15;
-        if (ml == 15) { uint8_t b; do { b = *s++; ml += b; } while (b == 255); }
+        if (ml == 15) { uint8_t b; do { if (s >= se) return d - dst; b = *s++; ml += b; } while (b == 255); }
         ml += 4;
+        if (!off || off > (size_t)(d - dst) || ml > (size_t)(de - d)) break;
         uint8_t *m = d - off;
-        if (m < dst || d + ml > de) break;
         while (ml--) *d++ = *m++;
     }
     return d - dst;
@@ -105,7 +105,7 @@ static void load_nso(Module *m, const char *path, uint64_t base) {
         case DT_FINI_ARRAYSZ: m->fini_array_sz = d[1]; break;
         }
     }
-    LOG("loaded %-5s at %llx size %llx syms %llu\n", m->name, base, size, m->nsyms);
+    LOG("loaded %-5s at %llx size %llx syms %llu\n", m->name, (unsigned long long)base, (unsigned long long)size, (unsigned long long)m->nsyms);
 }
 
 static Elf64Sym *sym(Module *m, uint64_t i) { return (Elf64Sym *)m->symtab + i; }

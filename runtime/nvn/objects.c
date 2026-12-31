@@ -202,7 +202,7 @@ NVN(nvnSyncWait) {  // NVN_SYNC_WAIT_RESULT_ALREADY_SIGNALED
     static int flush = -1;
     static uint64_t n;
     if (flush < 0) flush = ENV("LARECOMP_SYNC_FLUSH") ? 1 : 0;
-    if (ENV("LARECOMP_LOG_SYNC") && n++ % 60 == 0) LOG("[nvn] SyncWait #%llu (lr %llx)\n", (unsigned long long)n, c->x[30]);
+    if (ENV("LARECOMP_LOG_SYNC") && n++ % 60 == 0) LOG("[nvn] SyncWait #%llu (lr %llx)\n", (unsigned long long)n, (unsigned long long)c->x[30]);
     static int whole = -1;  // LARECOMP_SYNC_ALL=1: old behaviour, wait for all submitted work
     if (whole < 0) whole = getenv("LARECOMP_SYNC_ALL") ? 1 : 0;
     uint64_t t0 = 0;
@@ -293,6 +293,7 @@ NVN(nvnMemoryPoolBuilderGetSize) { RET(G(uint64_t, A(0), 0x18)); }
 enum { POOLS = 256, BIG = 8 << 20 };
 static NvnPool pools[POOLS];
 static int npools;
+static pthread_mutex_t pools_lock = PTHREAD_MUTEX_INITIALIZER;  // (the game makes pools on several threads, the render thread looks them up)
 NVN(nvnMemoryPoolInitialize) {
     NvnPool *p = calloc(1, sizeof *p);
     p->storage = G(uint64_t, A(1), 0x10);
@@ -307,25 +308,32 @@ NVN(nvnMemoryPoolInitialize) {
     if (getenv("LARECOMP_LOG_BINDS")) LOG("[pool] %llx + %llu KB flags %#x\n", (unsigned long long)p->storage, (unsigned long long)(p->size >> 10), p->flags);
     // (nvn_pool_flags_at; full after the first scene: a big pool the shaders may read, as those of distances.c more_make,
     // takes the smallest one's place)
+    pthread_mutex_lock(&pools_lock);
     if (npools == POOLS && p->size >= BIG) {
         int k = 0;
         for (int i = 1; i < POOLS; i++) if (pools[i].size < pools[k].size) k = i;
         memmove(&pools[k], &pools[k + 1], (size_t)(POOLS - 1 - k) * sizeof *pools);
         pools[POOLS - 1] = *p;
     } else if (npools < POOLS) pools[npools++] = *p;
+    pthread_mutex_unlock(&pools_lock);
     RET(1);
 }
 // (debug) the flags of the pool holding a guest address (-1: none): CPU_NO_ACCESS 1, CPU_UNCACHED 2, CPU_CACHED 4,
 // GPU_NO_ACCESS 8, GPU_UNCACHED 0x10, GPU_CACHED 0x20, SHADER_CODE 0x40, COMPRESSIBLE 0x80, PHYSICAL 0x100, VIRTUAL 0x200
 int nvn_pool_flags_at(uint64_t addr) {
-    for (int i = npools - 1; i >= 0; i--)
-        if (addr >= pools[i].storage && addr < pools[i].storage + pools[i].size) return (int)pools[i].flags;
-    return -1;
+    int flags = -1;
+    pthread_mutex_lock(&pools_lock);
+    for (int i = npools - 1; i >= 0 && flags < 0; i--)
+        if (addr >= pools[i].storage && addr < pools[i].storage + pools[i].size) flags = (int)pools[i].flags;
+    pthread_mutex_unlock(&pools_lock);
+    return flags;
 }
 NVN(nvnMemoryPoolFinalize) {
     NvnPool *p = HOST(NvnPool, A(0));
+    pthread_mutex_lock(&pools_lock);
     for (int i = 0; p && p->size >= BIG && i < npools; i++)  // (its memory is somebody else's now)
         if (pools[i].storage == p->storage && pools[i].size == p->size) pools[i].size = 0;
+    pthread_mutex_unlock(&pools_lock);
     free(p);
     SET_HOST(A(0), 0);
 }
@@ -363,7 +371,7 @@ NVN(nvnBufferInitialize) {
     G(uint64_t, A(0), 8) = pool;
     G(uint64_t, A(0), 0x10) = off;
     G(uint64_t, A(0), 0x18) = G(uint64_t, A(1), 0x18);
-    G(uint64_t, A(0), 0x20) = next_debug_id++;
+    G(uint64_t, A(0), 0x20) = __atomic_fetch_add(&next_debug_id, 1, __ATOMIC_RELAXED);
     RET(1);
 }
 NVN(nvnBufferFinalize) { (void)c; static int seen_; if (!seen_++ && ENV("LARECOMP_LOG_NOOP")) LOG("[nvn] no-op called: nvnBufferFinalize\n"); }
@@ -411,7 +419,7 @@ NVN(nvnTextureBuilderSetDepthStencilMode) { TB(uint32_t, 0x2C) = (uint32_t)A(1);
 NVN(nvnTextureBuilderSetStride) { TB(uint64_t, 0x30) = A(1); }
 NVN(nvnTextureBuilderSetStorage) { TB(uint64_t, 0x38) = A(1); TB(uint64_t, 0x40) = A(2); }
 NVN(nvnTextureBuilderSetPackagedTextureData) { TB(uint64_t, 0x48) = A(1); }
-NVN(nvnTextureBuilderSetPackagedTextureLayout) { TB(uint64_t, 0x50) = A(1) ? *(uint64_t *)AP(1) : 0; }
+NVN(nvnTextureBuilderSetPackagedTextureLayout) { TB(uint64_t, 0x50) = A(1) ? LD64(A(1)) : 0; }
 NVN(nvnTextureBuilderSetGLTextureName) { TB(uint32_t, 0x58) = (uint32_t)A(1); }
 NVN(nvnTextureBuilderGetDevice) { RET(TB(uint64_t, 0)); }
 NVN(nvnTextureBuilderGetFlags) { RET(TB(uint32_t, 8)); }
@@ -459,7 +467,7 @@ static void builder_layout(uint64_t b, TexLayout *t) {
     if (pl && (uint32_t)pl <= 5) t->block_height_log2 = (uint32_t)pl;
     if (pl && ENV("LARECOMP_LOG_PACKAGED")) {
         static int n;
-        if (n++ < 4000) LOG("[nvn] packaged layout %016llx fmt %#x %ux%u lv %u -> default bh %u\n", pl, G(uint32_t, b, 0x20), t->width, t->height, t->levels, t->block_height_log2);
+        if (n++ < 4000) LOG("[nvn] packaged layout %016llx fmt %#x %ux%u lv %u -> default bh %u\n", (unsigned long long)pl, G(uint32_t, b, 0x20), t->width, t->height, t->levels, t->block_height_log2);
     }
 }
 
@@ -495,7 +503,7 @@ static NvnTexture *texture_from_builder(uint64_t b) {
     t->pool_offset = G(uint64_t, b, 0x40);
     t->addr = t->pool ? t->pool->storage + t->pool_offset : 0;
     builder_layout(b, &t->layout);
-    t->debug_id = next_debug_id++;
+    t->debug_id = __atomic_fetch_add(&next_debug_id, 1, __ATOMIC_RELAXED);
     return t;
 }
 
@@ -554,7 +562,7 @@ NVN(nvnTextureInitialize) {
     tex_set_put(t, 1);
     if (t->flags & 2)
         LOG("[nvn] video texture %p: %ux%u fmt %#x flags %#x target %u addr %llx stride %llu\n", t, t->width, t->height,
-            t->format, t->flags, t->target, t->addr, t->stride);
+            t->format, t->flags, t->target, (unsigned long long)t->addr, (unsigned long long)t->stride);
     SET_HOST(A(0), t);
     RET(1);
 }

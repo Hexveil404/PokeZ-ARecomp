@@ -45,6 +45,8 @@ extern "C" void plat_proc_kill(intptr_t p) { kill_cb(p); }
 // (ZA Recomp's gamebuild.c also logs to launcher.log, asks for free memory after a failed compile and for the CPU level)
 #include <cstdarg>
 extern "C" void rt_launcher_log(const char *fmt, ...) { va_list a; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); }
+extern "C" void rt_fatal_msg(const char *fmt, ...) { va_list a; va_start(a, fmt); vfprintf(stderr, fmt, a); va_end(a); }
+extern "C" void rt_fatal_trace(void) { abort(); }  // (rt_grow, out of memory)
 extern "C" void plat_mem_free(uint64_t *phys, uint64_t *commit) { *phys = *commit = 0; }
 extern "C" bool gamelib_old_cpu(void) { return false; }
 // (and reads the Mods page's code switches: no mod's code is on here)

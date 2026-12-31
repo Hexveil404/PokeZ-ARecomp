@@ -34,6 +34,7 @@ typedef struct {
     VkSemaphore wait;
     VkSwapchainKHR swapchain;
     uint32_t image;
+    VkFence done;               // signalled once the window system is through with this present (0: none, device.c)
     uint64_t id, frame_id;      // VkPresentIdKHR's; Reflex's id of the game's frame
     uint64_t seq;               // the submission that draws it
     uint64_t frame;             // the game's frame by its number (backend_present_now)

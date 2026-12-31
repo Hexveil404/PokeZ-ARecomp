@@ -33,7 +33,7 @@ void rec_QueueSubmit2(const VkSubmitInfo2 *si, uint64_t seq);
 // swapchain synchronised with the presents (device.c).
 // With frame generation on (p->n) the recorder hands it to that presenter instead (fg_present.c).
 void rec_QueuePresentKHR(const FgPresent *p);
-bool rec_present_recreate(void);  // (and clears it) the last present asked for a new swapchain (OUT_OF_DATE / SUBOPTIMAL)
+int rec_present_recreate(void);  // (and clears it) 1: the last present asked for a new swapchain (OUT_OF_DATE / SUBOPTIMAL); 2: the surface is lost
 
 // ---- descriptor sets (the translating thread only)
 // A set of layout from slot's pools: the real set with the recorder off; a stand-in otherwise, which the recorder

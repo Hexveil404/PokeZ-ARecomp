@@ -87,8 +87,10 @@ static uint32_t *cache_load(uint64_t h, size_t *nwords) {
     const bool old = fstat(fileno(f), &st) == 0 && time(NULL) - st.st_mtime > CACHE_SEEN;
     fclose(f);
     if (old) utime(path, NULL);  // (still in use: cache_open)
-    if (d && d[0] != 0x07230203) { free(d); d = NULL; }
+    // (cut short by a full disk: a module ends with its last function's end, one word. Compiled again, then)
+    if (d && (d[0] != 0x07230203 || d[n / 4 - 1] != 0x00010038)) { free(d); d = NULL; }
     if (d) *nwords = (size_t)n / 4;
+    else remove(path);  // (Windows' rename puts no file in the place of another: cache_store)
     return d;
 }
 
@@ -101,7 +103,7 @@ static void cache_store(uint64_t h, const uint32_t *spv, size_t nwords) {
     FILE *f = fopen(tmp, "wb");
     if (!f) return;
     bool ok = fwrite(spv, 4, nwords, f) == nwords;
-    fclose(f);
+    ok = fclose(f) == 0 && ok;  // (a full disk can fail only at the flush)
     if (!ok || rename(tmp, path) != 0) remove(tmp);  // (another thread may have stored it first)
 }
 
@@ -2593,11 +2595,11 @@ static const char *builtin_src(const char *name, int *stage) {
                "layout(std430, set = 0, binding = 0) readonly buffer G { uint g[]; };\n"
                "layout(std430, set = 0, binding = 1) buffer S { uint s[]; };\n"
                "layout(std430, set = 0, binding = 2) readonly buffer N { uint sn[]; };\n"
-               "layout(push_constant) uniform P { uint n; uint work; uint cap; uint flags; uint snap_n; } pc;\n"
+               "layout(push_constant) uniform P { uint n; uint work; uint cap; uint flags; uint snap_n; uint base; } pc;\n"
                "void main() {\n"
                "  uint i = gl_GlobalInvocationID.x;\n"
                "  if (i >= pc.n) return;\n"
-               "  uint src = s[pc.cap * 5u + i], d = i * 5u, c = pc.cap * 6u + i * 2u;\n"
+               "  uint src = s[pc.cap * 5u + i] - pc.base, d = i * 5u, c = pc.cap * 6u + i * 2u;\n"
                "  uint v[5] = uint[5](g[src], g[src + 1u], g[src + 2u], g[src + 3u], g[src + 4u]);\n"
                "  if (i < pc.snap_n) {\n"
                "    uint dg = pc.cap * 8u;\n"  // (diagnostics: words the GPU sees other than the game had at submission)

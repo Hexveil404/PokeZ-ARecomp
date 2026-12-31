@@ -302,7 +302,7 @@ void shader_first_visit(const char *what, uint64_t a, uint64_t b, uint64_t id) {
 typedef struct { uint64_t hash; uint32_t file, off, size, const_offset, const_size; } IdxEnt;
 static IdxEnt *idx_tab;
 static size_t idx_cap, idx_n;
-typedef struct { char *path; uint8_t *mem; } IdxSrc;  // a game file, or (the main module's read-only data) memory
+typedef struct { char *path; uint8_t *mem; bool kept; } IdxSrc;  // a game file, or (the main module's read-only data) memory; kept: idx_store's
 static IdxSrc *idx_files;
 static int idx_nfiles;
 
@@ -367,6 +367,8 @@ static bool off_add(uint64_t o) {  // false: seen
     return true;
 }
 
+// (offsets are the file's own 64 bits: added up first, a huge one wrapped around and passed)
+static bool within(uint64_t at, uint64_t n, uint64_t size) { return at <= size && n <= size - at; }
 // One BNSH container at d[b..]: its shader programs' stage codes. Every offset is checked against the container.
 static void idx_bnsh(const uint8_t *d, size_t n, size_t b, uint32_t file) {
     if (b + 0x20 > n || memcmp(d + b + 0xC, "\xff\xfe", 2)) return;
@@ -380,13 +382,13 @@ static void idx_bnsh(const uint8_t *d, size_t n, size_t b, uint32_t file) {
     if (pvar >= fsz || nvar > (fsz - pvar) / 0x40) return;
     for (uint32_t v = 0; v < nvar; v++) {
         uint64_t pbin = rd64(d, b + pvar + (uint64_t)v * 0x40 + 0x10);  // variation: binary program
-        if (!pbin || pbin + 0x38 > fsz) continue;
+        if (!pbin || !within(pbin, 0x38, fsz)) continue;
         for (int s = 0; s < 6; s++) {                                     // program: stage codes +8 (VS..CS)
             uint64_t pc = rd64(d, b + pbin + 8 + 8 * (uint64_t)s);
-            if (!pc || pc + 0x20 > fsz) continue;
+            if (!pc || !within(pc, 0x20, fsz)) continue;
             uint64_t pctl = rd64(d, b + pc + 8), pcode = rd64(d, b + pc + 0x10);
             uint32_t csz = rd32(d, b + pc + 0x18);
-            if (pctl + 0x750 > fsz || pcode >= fsz || csz > fsz - pcode) continue;
+            if (!within(pctl, 0x750, fsz) || pcode >= fsz || csz > fsz - pcode) continue;
             uint32_t coff = rd32(d, b + pctl + 0x700), cs = rd32(d, b + pctl + 0x6FC);
             if (!coff || coff > csz || cs > csz - coff) continue;
             uint32_t len = coff + cs;
@@ -410,7 +412,7 @@ static void idx_file(const char *path) {
         for (size_t i = 0; i + 8 <= (size_t)n; i += 8)  // (containers are aligned)
             if (!memcmp(d + i, "BNSH\0\0\0\0", 8)) { any = true; idx_bnsh(d, (size_t)n, i, file); }
         if (any) {
-            idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+            idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
             idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
         }
     }
@@ -442,7 +444,7 @@ static void idx_nso(const char *path) {
             for (size_t i = 0; ok && i + 8 <= size; i += 8)
                 if (!memcmp(seg + i, "BNSH\0\0\0\0", 8)) { any = true; idx_bnsh(seg, size, i, file); }
             if (any) {
-                idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+                idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
                 idx_files[idx_nfiles++] = (IdxSrc){NULL, seg};
             } else free(seg);
         }
@@ -470,8 +472,8 @@ static void idx_store(const char *path) {
     }
     fclose(f);
     if (any) {
-        idx_files = realloc(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
-        idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL};
+        idx_files = rt_grow(idx_files, sizeof *idx_files * (size_t)(idx_nfiles + 1));
+        idx_files[idx_nfiles++] = (IdxSrc){strdup(path), NULL, true};
     }
 }
 
@@ -502,6 +504,13 @@ static uint8_t *blob_read(const IdxEnt *e, ShaderBlob *b, FILE **files) {
         FILE **f = &files[e->file];
         if (!*f && !(*f = fopen(idx_files[e->file].path, "rb"))) { free(d); return NULL; }
         if (fseek(*f, (long)e->off, SEEK_SET) || fread(d, 1, e->size, *f) != e->size) { free(d); return NULL; }
+        // (the hash of a kept shader stands beside it, read as it is: a damaged one would be built as the good one)
+        if (idx_files[e->file].kept && shader_code_hash(d, e->size) != e->hash) {
+            static atomic_int told;
+            if (atomic_fetch_add(&told, 1) < 3) LOG("[shader] %s: %016" PRIx64 " is damaged, left out\n", idx_files[e->file].path, e->hash);
+            free(d);
+            return NULL;
+        }
     }
     *b = (ShaderBlob){d, e->size, NULL, e->const_offset, e->const_size};
     return d;
@@ -752,7 +761,7 @@ static bool files_run(const FilesList *l, FILE **files, int before, int total, v
     files_done(l, saved, l->tries + 1);
     for (; *p && !stopped(cancel); FILES_NEXT(p)) {
         if (!(n = files_line_states(p, false)) || i++ < l->from) continue;
-        if (n > cap) r = realloc(r, (size_t)(cap = n) * sizeof *r);
+        if (n > cap) r = rt_grow(r, (size_t)(cap = n) * sizeof *r);
         const int got = files_line_records(p, false, r);
         const IdxEnt *ev = got ? idx_find(r[0].vs) : NULL, *ef = got ? idx_find(r[0].fs) : NULL;
         ShaderBlob bv = {0}, bf = {0};

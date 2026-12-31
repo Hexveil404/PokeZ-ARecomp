@@ -269,7 +269,7 @@ static void *update_thread(void *) {
 enum { UPD_IDLE, UPD_DOWNLOAD, UPD_UNPACK, UPD_INSTALL, UPD_DONE, UPD_FAILED };
 static std::atomic<int> g_upd_state{UPD_IDLE};
 static std::string g_upd_error;  // (g_update_lock)
-static std::string g_upd_zip;    // the download's path (progress: its size)
+static std::string g_upd_zip;    // the download's path (progress: its size; g_update_lock)
 static bool g_update_go;         // "Update now" clicked (the start screen's thread)
 static std::string g_updated_tag;  // this run follows an update to it ("Updated to version ..." on the bar; g_update_lock)
 
@@ -310,7 +310,9 @@ static void *upd_thread(void *) {
         fs::copy_file(u8p(url.substr(5)), u8p(zip), fs::copy_options::overwrite_existing, ec);
         if (ec) return upd_fail("can't copy the test zip"), (void *)NULL;
     } else {
+        pthread_mutex_lock(&g_update_lock);
         g_upd_zip = zip;
+        pthread_mutex_unlock(&g_update_lock);
         std::string curl = sys + "curl.exe";
         const char *av[] = {curl.c_str(), "-fsSL", "--retry", "2", "--max-time", "1800", "-A", "LASRecomp/" LARECOMP_VERSION,
                             "-o", zip.c_str(), url.c_str(), NULL};
@@ -2095,8 +2097,13 @@ static void import_fonts() {
         if (in && out) {
             char buf[65536];
             size_t n;
-            while ((n = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, n, out);
-            ok++;
+            bool whole = true;
+            while ((n = fread(buf, 1, sizeof buf, in)) > 0) whole &= fwrite(buf, 1, n, out) == n;
+            whole &= !ferror(in);
+            whole &= fclose(out) == 0;
+            out = NULL;
+            if (whole) ok++;
+            else remove(("fonts/" + low).c_str());  // (a full disk: half a font isn't one)
         }
         if (in) fclose(in);
         if (out) fclose(out);
@@ -4636,7 +4643,10 @@ extern "C" void launcher_run(const char *root) {
                     float frac = -1;  // the bar: done part, or -1 (unknown: a moving segment)
                     if (ust == UPD_DOWNLOAD) {
                         long long got = 0;
-                        if (FILE *f = fopen(g_upd_zip.c_str(), "rb")) { fseek(f, 0, SEEK_END); got = ftell(f); fclose(f); }
+                        pthread_mutex_lock(&g_update_lock);
+                        std::string zip = g_upd_zip;
+                        pthread_mutex_unlock(&g_update_lock);
+                        if (FILE *f = fopen(zip.c_str(), "rb")) { fseek(f, 0, SEEK_END); got = ftell(f); fclose(f); }
                         int pc = upd_size > 0 ? (int)(got * 100 / upd_size) : -1;
                         if (pc >= 0) frac = (pc > 100 ? 100 : pc) / 100.0f;
                         msg = std::string(TR("Downloading ", "Baixando a versão ")) + tag_label(upd, false) +

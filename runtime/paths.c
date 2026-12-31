@@ -358,9 +358,12 @@ void rt_paths_init(void) {
         FILE *in = fopen(def, "rb"), *out = in ? fopen("larecomp.ini", "wb") : NULL;
         char buf[4096];
         size_t k;
-        while (out && (k = fread(buf, 1, sizeof buf, in)) > 0) fwrite(buf, 1, k, out);
-        if (in) fclose(in);
-        if (out) fclose(out), fprintf(stderr, "[paths] first run: the release's settings from %s\n", def);
+        bool ok = out != NULL;
+        while (ok && (k = fread(buf, 1, sizeof buf, in)) > 0) ok = fwrite(buf, 1, k, out) == k;
+        if (in) ok &= !ferror(in), fclose(in);
+        if (out && fclose(out) != 0) ok = false;
+        if (ok) fprintf(stderr, "[paths] first run: the release's settings from %s\n", def);
+        else if (out) remove("larecomp.ini");  // (cut short, it would never be copied again)
     }
 }
 

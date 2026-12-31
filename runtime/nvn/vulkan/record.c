@@ -53,6 +53,7 @@
 #include <time.h>
 
 #include "../../platform.h"
+#include "../../rt.h"  // (rt_grow)
 #include "../rqueue.h"
 
 // ================================================================== the ring
@@ -431,7 +432,7 @@ static VkDescriptorSet pools_alloc(Pools *s, VkDescriptorSetLayout layout) {
         if (e->count + want > e->cap) {
             uint32_t nc = e->cap ? e->cap * 2 : 32;
             while (nc < e->count + want) nc *= 2;
-            e->sets = realloc(e->sets, nc * sizeof *e->sets);
+            e->sets = rt_grow(e->sets, nc * sizeof *e->sets);
             e->cap = nc;
         }
         if (!alloc_sets(s, layout, want, e->sets + e->count)) {  // (pools exhausted for a batch: one)
@@ -633,7 +634,13 @@ void vk_present_watch(uint64_t id);  // (device.c)
 // The present itself, on queue q; shared: one that the recorder submits to as well, from another thread (fg_present.c)
 VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
     VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &a->id};
-    VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = a->id ? &pid : NULL,
+    const void *next = a->id ? &pid : NULL;
+#ifdef VK_EXT_swapchain_maintenance1
+    VkSwapchainPresentFenceInfoEXT pf = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_PRESENT_FENCE_INFO_EXT, .pNext = next,
+                                         .swapchainCount = 1, .pFences = &a->done};
+    if (a->done) next = &pf;
+#endif
+    VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .pNext = next,
                            .waitSemaphoreCount = 1, .pWaitSemaphores = &a->wait,
                            .swapchainCount = 1, .pSwapchains = &a->swapchain, .pImageIndices = &a->image};
     vk_rfx_lock();  // (Reflex's sleep request, on the game's thread, names the swapchain too)
@@ -656,7 +663,8 @@ VkResult rec_present_on(VkQueue q, const FgPresent *a, bool shared) {
         if (n++ < 20) LOG("[vk] vkQueuePresentKHR took %llu ms\n", (unsigned long long)(dt / 1000000));
     }
     __atomic_fetch_add(&g_vk_frame_waits[3], 1, __ATOMIC_RELAXED);
-    if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_store_explicit(&present_recreate, 1, memory_order_release);
+    if (r == VK_ERROR_SURFACE_LOST_KHR) atomic_store_explicit(&present_recreate, 2, memory_order_release);
+    else if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) atomic_compare_exchange_strong(&present_recreate, &(int){0}, 1);
     else if (r == VK_SUCCESS) { if (a->id) vk_present_watch(a->id); }
     else {
         static int n;
@@ -694,7 +702,7 @@ void rec_QueuePresentKHR(const FgPresent *p) {
     publish();
     ENQ_END();
 }
-bool rec_present_recreate(void) { return atomic_exchange_explicit(&present_recreate, 0, memory_order_acq_rel) != 0; }
+int rec_present_recreate(void) { return atomic_exchange_explicit(&present_recreate, 0, memory_order_acq_rel); }
 
 // ================================================================== barriers
 // The places that ask for a barrier (rec_barrier) don't know what comes next, and a third of their barriers separated

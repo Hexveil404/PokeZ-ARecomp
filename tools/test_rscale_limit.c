@@ -7,6 +7,8 @@
 
 #include "../runtime/nvn/maxwell/shader.h"
 #include "../runtime/nvn/vulkan/rscale_limit.h"
+void rt_fatal_msg(const char *fmt, ...) { (void)fmt; }  // (rt_grow, out of memory)
+void rt_fatal_trace(void) { abort(); }
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { if (fails++ < 20) { printf("FAIL line %d: ", __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)

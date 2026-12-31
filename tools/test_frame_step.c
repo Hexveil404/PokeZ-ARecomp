@@ -18,6 +18,8 @@
 int test_background;
 int background_fps(void) { return test_background; }
 #include "../runtime/hle/framepace.c"
+void rt_fatal_msg(const char *fmt, ...) { (void)fmt; }  // (rt_grow, out of memory)
+void rt_fatal_trace(void) { abort(); }
 #include "za_sites.h"  // (some of tools/za_patches.py's sites, as the game code gets them)
 
 // ---- the host around it

@@ -5,6 +5,7 @@
 #include "romfs_build.h"
 
 #include "platform.h"  // (Windows: POSIX mkdir)
+#include "rt.h"  // (rt_grow)
 
 #include <dirent.h>
 #include <errno.h>
@@ -60,12 +61,12 @@ static Dir *scan(const char *path, const char *name, Dir *parent, int depth) {
             Dir *c = scan(p, e->d_name, dir, depth + 1);
             free(p);
             if (!c) continue;
-            if (dir->ndirs == cd) dir->dirs = realloc(dir->dirs, sizeof *dir->dirs * (cd = cd ? cd * 2 : 8));
+            if (dir->ndirs == cd) dir->dirs = rt_grow(dir->dirs, sizeof *dir->dirs * (cd = cd ? cd * 2 : 8));
             dir->dirs[dir->ndirs++] = c;
         } else if (S_ISREG(st.st_mode)) {
             File *f = calloc(1, sizeof *f);
             f->name = strdup(e->d_name), f->path = p, f->size = (uint64_t)st.st_size, f->parent = dir;
-            if (dir->nfiles == cf) dir->files = realloc(dir->files, sizeof *dir->files * (cf = cf ? cf * 2 : 16));
+            if (dir->nfiles == cf) dir->files = rt_grow(dir->files, sizeof *dir->files * (cf = cf ? cf * 2 : 16));
             dir->files[dir->nfiles++] = f;
         } else {
             free(p);
@@ -88,11 +89,11 @@ static void free_tree(Dir *d) {
 typedef struct { Dir **dirs; File **files; int nd, nf, cd, cf; } Lists;
 static void flatten(Dir *d, Lists *l) {
     for (int i = 0; i < d->nfiles; i++) {
-        if (l->nf == l->cf) l->files = realloc(l->files, sizeof *l->files * (l->cf = l->cf ? l->cf * 2 : 256));
+        if (l->nf == l->cf) l->files = rt_grow(l->files, sizeof *l->files * (l->cf = l->cf ? l->cf * 2 : 256));
         l->files[l->nf++] = d->files[i];
     }
     for (int i = 0; i < d->ndirs; i++) {
-        if (l->nd == l->cd) l->dirs = realloc(l->dirs, sizeof *l->dirs * (l->cd = l->cd ? l->cd * 2 : 64));
+        if (l->nd == l->cd) l->dirs = rt_grow(l->dirs, sizeof *l->dirs * (l->cd = l->cd ? l->cd * 2 : 64));
         l->dirs[l->nd++] = d->dirs[i];
     }
     for (int i = 0; i < d->ndirs; i++) flatten(d->dirs[i], l);
@@ -139,7 +140,7 @@ bool romfs_layout(const char *dir, RomfsLayout *out, char *why, size_t why_size)
     Dir *root = scan(dir, "", NULL, 0);
     if (!root) FAIL("can't read %s", dir);
     // table order: root, then each directory's subdirectories as flatten() lists them; files likewise
-    if (l.nd == l.cd) l.dirs = realloc(l.dirs, sizeof *l.dirs * (l.cd = 64));
+    if (l.nd == l.cd) l.dirs = rt_grow(l.dirs, sizeof *l.dirs * (l.cd = 64));
     l.dirs[l.nd++] = root;
     flatten(root, &l);
     if (!l.nf) FAIL("no files in %s", dir);

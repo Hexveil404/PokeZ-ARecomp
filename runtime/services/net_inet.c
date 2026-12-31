@@ -144,6 +144,11 @@ static struct {
     bool keyed;
 } g_peers[MAX_PEERS];
 static int g_npeers;
+// The list's own lock: the transport thread changes it, the game's threads look a friend's key up in it for every packet
+// they send, the menu shows it. Taken last and never over a network call. PEERS_LOCKED: until the block ends
+static pthread_mutex_t g_peers_lock = PTHREAD_MUTEX_INITIALIZER;
+static void peers_unlock(pthread_mutex_t **m) { pthread_mutex_unlock(*m); }
+#define PEERS_LOCKED() pthread_mutex_t *peers_held __attribute__((cleanup(peers_unlock), unused)) = &g_peers_lock; pthread_mutex_lock(peers_held)
 
 
 static bool is_self(const HAddr *a) {
@@ -175,6 +180,7 @@ static void peer_add(const HAddr *a, const char *how) {
 
 int net_inet_peers(HAddr *out, int max) {  // players (answered us)
     int n = 0;
+    PEERS_LOCKED();
     for (int i = 0; i < g_npeers && n < max; i++) if (g_peers[i].last_rx) out[n++] = g_peers[i].a;
     return n;
 }
@@ -191,6 +197,7 @@ int net_inet_peers(HAddr *out, int max) {  // players (answered us)
 // answers gets full packets from then on.
 int net_inet_punch(HAddr *out, uint8_t *full, int max) {
     uint64_t t = ms();
+    PEERS_LOCKED();
     for (int i = 0; i < g_npeers;)
         if (!g_peers[i].last_rx && t - g_peers[i].found > 15 * 60 * 1000) g_peers[i] = g_peers[--g_npeers];
         // (kept 15 min: hole punching needs both sides probing at the same time, and friends paste codes minutes apart)
@@ -216,11 +223,13 @@ void net_inet_add(uint32_t ip_net, uint16_t port) {  // (tests) LARECOMP_LDN_PEE
     a.sin_family = AF_INET;
     a.sin_addr.s_addr = ip_net;
     a.sin_port = htons(port);
+    PEERS_LOCKED();
     peer_add(&a, "given in LARECOMP_LDN_PEERS");
 }
 
 void net_inet_saw(const HAddr *from) {  // one of our packets came from there: a player (maybe a new NAT port)
     if (!g_on || g_forced) return;  // (F1 > Online: net_inet_verify does this, for signed packets from friends only)
+    PEERS_LOCKED();
     for (int i = 0; i < g_npeers; i++)
         if (same(&g_peers[i].a, from)) {
             if (!g_peers[i].last_rx) LOG("[inet] player at %s answers: connected through the internet\n", astr(from));
@@ -338,6 +347,7 @@ void net_inet_tick(void) {
         }
     }
     if (__atomic_load_n(&g_code_pending, __ATOMIC_ACQUIRE)) {  // (F1 > Online: a friend's code, tried anew)
+        PEERS_LOCKED();  // (the code too: another one can be pasted meanwhile)
         __atomic_store_n(&g_code_pending, 0, __ATOMIC_RELAXED);
         peer_add(&g_code_peer, "a connection code");
         for (int i = 0; i < g_npeers; i++)
@@ -429,6 +439,7 @@ int net_inet_add_code(const char *code) {  // 1 added, 0 not a code, -1 our own
     bool mine_first = memcmp(g_token, b + 6, 8) < 0;
     memcpy(m + 18, mine_first ? g_token : b + 6, 8);
     memcpy(m + 26, mine_first ? b + 6 : g_token, 8);
+    PEERS_LOCKED();
     sha1(m, sizeof m, g_code_key);
     g_code_peer = a;  // (the transport thread adds it: the peer list is its own)
     __atomic_store_n(&g_code_pending, 1, __ATOMIC_RELEASE);
@@ -437,6 +448,7 @@ int net_inet_add_code(const char *code) {  // 1 added, 0 not a code, -1 our own
 
 // (net.c) the signature of an outgoing packet to a friend: false when the address isn't a friend's (no key)
 bool net_inet_sign(const HAddr *to, const uint8_t *pkt, size_t n, uint8_t tag[8]) {
+    PEERS_LOCKED();
     for (int i = 0; i < g_npeers; i++)
         if (g_peers[i].keyed && same(&g_peers[i].a, to)) {
             uint8_t h[20];
@@ -450,6 +462,7 @@ bool net_inet_sign(const HAddr *to, const uint8_t *pkt, size_t n, uint8_t tag[8]
 // (net.c) an incoming packet's signature checked against every friend's key (its NAT may use another port than its
 // code says): true and the friend's address updated when one matches
 bool net_inet_verify(const HAddr *from, const uint8_t *pkt, size_t n, const uint8_t tag[8]) {
+    PEERS_LOCKED();
     for (int i = 0; i < g_npeers; i++) {
         if (!g_peers[i].keyed || g_peers[i].a.sin_addr.s_addr != from->sin_addr.s_addr) continue;
         uint8_t h[20];
@@ -476,6 +489,7 @@ int net_inet_status(char *out, size_t n) {  // players answering in the last 10 
     int live = 0;
     size_t k = 0;
     if (n) out[0] = 0;
+    PEERS_LOCKED();
     for (int i = 0; i < g_npeers; i++) {
         bool on = g_peers[i].last_rx && t - g_peers[i].last_rx < 10000;
         live += on;

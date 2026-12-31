@@ -55,6 +55,7 @@ int za_fps_target(void) { return target; }
 bool za_uncapped(void) { return false; }
 static uint64_t period_ns = 16666667;
 uint64_t za_frame_period(void) { return period_ns; }
+uint64_t g_limit_wait_ns;  // (nvn/limited.c: the frame limit's waits, counted around the sleeps)
 ''' + cut(pacing, 'static bool za_resync;', 'uint64_t za_frame_period(void)') + cut(pacing, 'uint64_t za_pace_turn(bool again, bool *even) {', 'uint32_t rt_za_rate_u') + \
     cut(objects, 'typedef struct { uint64_t at, most; } Turn;', 'NVN(nvnQueuePresentTexture)') + r'''
 // The keyboard can queue a redraw with the same frame number as the next real present.

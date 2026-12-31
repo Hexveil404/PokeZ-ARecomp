@@ -58,6 +58,9 @@ void rt_paths_restart(void);
 // starting directory or the executable's parent; NULL = shipped builds only). Absolute path in out; false = none.
 bool rt_resource(const char *name, const char *dev_rel, char *out, size_t n);
 
+// child is parent, or somewhere inside it: links followed, upper and lower case the same on Windows.
+bool rt_path_within(const char *child, const char *parent);
+
 // The only way the app deletes game files. Removes the named entry of game_dir (an extracted/ folder) only if
 // game_dir is <data root>/extracted itself (symlinks resolved; a symlinked extracted/ is refused) and the entry is
 // one the setup creates (exefs, romfs, leftover folders - romfs.bin from older versions) and not a link. The folder the user picked

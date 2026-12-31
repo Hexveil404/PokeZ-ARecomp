@@ -1785,10 +1785,8 @@ static void *extract_thread(void *) {
     if (!build_id_ok(exefs + "/main")) { set_failure(FAIL_VERSION); goto done; }
     {
         // (the picked folder can't be LAS Recomp's own copy: setting up again deletes that first)
-        char a[4096], b[4096];
         mkdir(g_root.c_str(), 0755);
-        if (realpath(exefs.c_str(), a) && realpath(g_root.c_str(), b) && !strncmp(a, b, strlen(b)) &&
-            (a[strlen(b)] == '/' || a[strlen(b)] == '\\' || !a[strlen(b)])) {
+        if (rt_path_within(exefs.c_str(), g_root.c_str())) {
             set_failure(FAIL_NOT_FOUND);
             goto done;
         }
@@ -3545,9 +3543,11 @@ static void launcher_fonts(void) {
         c.RasterizerDensity = px > 64 ? 64 / px : 1;
         io.Fonts->AddFontFromFileTTF(cjk_file, px, &c, g_zh ? (const ImWchar *)ui_zh_glyph_ranges() : zh_label);
     };
-    for (const char *p : fonts) {
+    for (const char *name : fonts) {
+        std::string at = plat_font(name);
+        const char *p = at.c_str();
         if (g_font_menu || !*p || !file_exists(p)) continue;
-        bool b2 = p == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
+        bool b2 = name == own.c_str() || getenv("LARECOMP_LAUNCHER_FONT");
         g_font_small = io.Fonts->AddFontFromFileTTF(p, 30 * (b2 ? 1.75f : 1), NULL, ranges);
         cjk(30 * (b2 ? 1.75f : 1));
         g_font_menu = io.Fonts->AddFontFromFileTTF(p, 52 * (b2 ? 1.85f : 1), NULL, ranges);
@@ -3563,11 +3563,11 @@ static void launcher_fonts(void) {
         F_BODY = add(15);
 #ifdef _WIN32
         // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
-        if (F_BODY && file_exists("C:/Windows/Fonts/meiryo.ttc")) {
+        if (F_BODY && file_exists(plat_font("C:/Windows/Fonts/meiryo.ttc"))) {
             ImFontConfig jp;
             jp.MergeMode = true;
             jp.OversampleH = jp.OversampleV = 1;
-            io.Fonts->AddFontFromFileTTF("C:/Windows/Fonts/meiryo.ttc", 15 * g_fb * 1.5f,
+            io.Fonts->AddFontFromFileTTF(plat_font("C:/Windows/Fonts/meiryo.ttc"), 15 * g_fb * 1.5f,
                                          &jp, io.Fonts->GetGlyphRangesJapanese());
         }
 #endif

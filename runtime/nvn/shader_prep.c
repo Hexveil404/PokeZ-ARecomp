@@ -8,6 +8,9 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h>
+#endif
 
 #include "nvn.h"
 #include "shader_prep.h"
@@ -533,10 +536,11 @@ bool shader_cache_write(const char *path, const void *data, size_t n) {
     bool ok = fwrite(data, 1, n, f) == n;
     ok &= fclose(f) == 0;
     if (ok) {
-#ifdef _WIN32
-        remove(path);  // (rename doesn't replace on Windows; a crash here loses the cache, never corrupts it)
-#endif
+#ifdef _WIN32  // (rename doesn't replace on Windows; the old file stays when the new one can't take its place)
+        ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
+#else
         ok = rename(tmp, path) == 0;
+#endif
     }
     if (!ok) remove(tmp);
     return ok;

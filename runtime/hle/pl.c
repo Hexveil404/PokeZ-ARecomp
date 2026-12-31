@@ -188,6 +188,7 @@ static int load_one_checked(const char *path, Font *ft, bool check);
 static int load_one(const char *path, Font *ft) { return load_one_checked(path, ft, false); }
 static int load_one_checked(const char *path, Font *ft, bool check) {
     size_t len;
+    path = plat_font(path);
     uint8_t *d = read_file(path, &len);
     if (!d) return 0;
     size_t n = strlen(path);

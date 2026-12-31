@@ -102,6 +102,7 @@ int plat_rename(const char *from, const char *to) {
 int plat_open_file(const char *path, int flags) { return open(path, flags, 0644); }
 int plat_rename(const char *from, const char *to) { return rename(from, to); }
 #endif
+int plat_unlink(const char *path) { return unlink(path); }
 uint64_t plat_now_ns(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000000ull + t.tv_nsec; }
 // (fs.c's cache_take_new swaps a remade cache folder in, #266: rm -rf, as the platform files do, with dirent alone)
 #include <dirent.h>

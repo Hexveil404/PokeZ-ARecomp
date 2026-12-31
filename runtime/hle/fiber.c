@@ -52,6 +52,7 @@ static pthread_mutex_t co_lock = PTHREAD_MUTEX_INITIALIZER;
 static __thread Co *co_starting;
 // this thread's switch in progress (the trampoline's work) and its trampoline
 static __thread Co *t_from, *t_to;
+static __thread Co *t_home;  // the thread's own context (NULL: it never switched). t_to is what it runs now
 #ifdef _WIN32
 static __thread void *t_tramp;
 #else
@@ -73,6 +74,35 @@ static Co *co_get(uint64_t key) {
     co->key = key;
     fibers[ncos++] = co;
     return co;
+}
+
+// A reboot unwinds a guest thread to thread_main with a longjmp (kernel.c rt_unwind_point). From a fiber's stack that
+// ended the game on Windows (STATUS_BAD_STACK, c0000028: its longjmp walks the frames up to the target and can't leave
+// the stack it is on), and everywhere the fiber left that way stayed busy, so another thread switching to it waited for
+// good. So the thread goes back to its own stack first, as in any other switch: fiber_dispatch continues there and
+// unwinds. Returns on the thread's own stack only. (A step is a function of its own: the thread's variables are
+// looked up again after a switch, which may come back on another thread.)
+__attribute__((noinline)) static bool home_step(void) {
+    if (!t_home || t_to == t_home) return true;
+    t_from = t_to;
+    t_to = t_home;
+#ifdef _WIN32
+    SwitchToFiber(t_tramp);
+#else
+    swapcontext(&t_from->uc, &t_tramp_uc);
+#endif
+    return false;
+}
+static void go_home(void) { while (!home_step()) {} }
+
+// A reused fiber's old stack: waits until the thread that left it is off it. co_lock is held, but not during the wait:
+// that thread may still be on its way to it (fiber_dispatch).
+static void wait_off_stack(Co *co) {
+    while (atomic_load_explicit(&co->busy, memory_order_acquire)) {
+        pthread_mutex_unlock(&co_lock);
+        sched_yield();
+        pthread_mutex_lock(&co_lock);
+    }
 }
 
 RT_ON_RESET(fiber_reset) {
@@ -133,7 +163,12 @@ static void co_main(void) {
     FATAL("[fiber] fiber at %llx returned\n", (unsigned long long)co->key);
 }
 #ifdef _WIN32
-static void WINAPI co_fiber_main(void *p) { (void)p; co_main(); }
+static void WINAPI co_fiber_main(void *p) {
+    (void)p;
+    ULONG guarantee = 64 << 10;  // (room for the crash report after a stack overflow, as plat_crash_handler_install: per fiber)
+    SetThreadStackGuarantee(&guarantee);
+    co_main();
+}
 static void WINAPI tramp_main(void *p) {
     (void)p;
     for (;;) { tramp_step(); SwitchToFiber(t_to->fiber); }
@@ -172,13 +207,18 @@ HLE_FUNC("_ZN2nn2os6detail20DispatchFiberContextEPPNS1_22FiberContextForHorizonE
         dst->cpu = dst->own_cpu = calloc(1, sizeof(Cpu));  // (16-byte aligned on the 64-bit hosts)
     }
     identity(dst->cpu, c);
+    if (!t_to || t_to == t_home) t_home = me;  // (its first switch, or on its own stack again)
+    rt_unwind_home = go_home;
     bool fresh = !dst->started;
 #ifdef _WIN32
     // whatever runs now is a Win32 fiber from here on (a thread's first switch converts it)
     me->fiber = IsThreadAFiber() ? GetCurrentFiber() : ConvertThreadToFiber(NULL);
     if (!me->fiber) FATAL("[fiber] ConvertThreadToFiber failed (%lu)\n", GetLastError());
     if (fresh) {
-        if (dst->own) DeleteFiber(dst->fiber);  // (a reused FiberType: not running, its old fiber starts afresh)
+        if (dst->own) {  // (a reused FiberType: its old fiber starts afresh, once the thread that left it is off its stack)
+            wait_off_stack(dst);
+            DeleteFiber(dst->fiber);
+        }
         dst->fiber = CreateFiberEx(0, CO_STACK, FIBER_FLAG_FLOAT_SWITCH, co_fiber_main, NULL);
         if (!dst->fiber) FATAL("[fiber] no host fiber (%lu)\n", GetLastError());
         dst->own = true;
@@ -186,7 +226,9 @@ HLE_FUNC("_ZN2nn2os6detail20DispatchFiberContextEPPNS1_22FiberContextForHorizonE
     }
 #else
     if (fresh) {
-        if (!dst->stack) {
+        if (dst->stack) {  // (a reused FiberType: once the thread that left it is off its stack)
+            wait_off_stack(dst);
+        } else {
             dst->stack = mmap(NULL, CO_STACK, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
             if (dst->stack == MAP_FAILED) FATAL("[fiber] no host stack\n");
         }
@@ -219,6 +261,7 @@ HLE_FUNC("_ZN2nn2os6detail20DispatchFiberContextEPPNS1_22FiberContextForHorizonE
     swapcontext(&me->uc, &t_tramp_uc);
 #endif
     // resumed (perhaps on another thread: whoever switched back copied its identity into c)
+    rt_unwind_point();  // (a reboot: go_home comes back here)
     frame_load(c, LD64(from));
     rt_host_fpcr(c);
 }

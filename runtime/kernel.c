@@ -435,10 +435,13 @@ static uint64_t next_thread_id = 0x50;
 // none of those hold a host lock across a call into the guest, so nothing stays locked. svcExitThread ends a
 // thread the same way.
 volatile int g_rt_unwind;
+void (*rt_unwind_home)(void);  // (hle/fiber.c, once a guest thread has switched to a fiber)
 static KThread *g_threads;  // every thread of this boot (g_klock)
 
 void rt_unwind_point(void) {
-    if (__builtin_expect(g_rt_unwind, 0) && t_cur) longjmp(t_cur->unwind, 1);
+    if (!__builtin_expect(g_rt_unwind, 0) || !t_cur) return;
+    if (rt_unwind_home) rt_unwind_home();  // (on a fiber's stack: the thread goes on from its own, where this returns)
+    longjmp(t_cur->unwind, 1);
 }
 
 static void *thread_main(void *arg) {

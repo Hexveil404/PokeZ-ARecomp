@@ -243,7 +243,7 @@ static long intel_signed(const wchar_t *path, char *signer, size_t cap) {
     ProvDataFn prov = wt ? (ProvDataFn)(void *)GetProcAddress(wt, "WTHelperProvDataFromStateData") : NULL;
     ProvSignerFn sgnr = wt ? (ProvSignerFn)(void *)GetProcAddress(wt, "WTHelperGetProvSignerFromChain") : NULL;
     CertNameFn name = cr ? (CertNameFn)(void *)GetProcAddress(cr, "CertGetNameStringW") : NULL;
-    if (!verify || !prov || !sgnr || !name) return (long)GetLastError();
+    if (!verify || !prov || !sgnr || !name) return GetLastError() ? (long)GetLastError() : -1;  // (never 0: not checked)
     WINTRUST_FILE_INFO fi = {.cbStruct = sizeof fi, .pcwszFilePath = path};
     WINTRUST_DATA wd = {.cbStruct = sizeof wd, .dwUIChoice = WTD_UI_NONE, .fdwRevocationChecks = WTD_REVOKE_NONE,
                         .dwUnionChoice = WTD_CHOICE_FILE, .pFile = &fi, .dwStateAction = WTD_STATEACTION_VERIFY,

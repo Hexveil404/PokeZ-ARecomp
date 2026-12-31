@@ -891,12 +891,25 @@ void plat_system_info(PlatSysInfo *si) {
 #endif
 }
 
+// Started by plat_relaunch: the process that did is still ending (GPU idle, pipeline cache). Side by side, both wrote
+// logs/play.log, the new one found cache/running and logged a last run without an end, and the old one's exit removed
+// the new one's mark. Not for good: a process that hangs on its way out doesn't keep the new one from starting.
+static void relaunch_wait(void) {
+    const char *e = getenv("LARECOMP_RELAUNCH_PID");
+    DWORD pid = e ? strtoul(e, NULL, 10) : 0;
+    if (!pid) return;
+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, pid);
+    if (h) WaitForSingleObject(h, 10000), CloseHandle(h);
+    _putenv_s("LARECOMP_RELAUNCH_PID", "");
+}
+
 void plat_init(void) {
     // abort() (rt_fatal_trace, after the crash dialog) without the C runtime's own "Microsoft Visual C++ Runtime
     // Library - abort() has been called" box and the Windows error report: the player sees only LAS Recomp's dialog
 #ifdef _WRITE_ABORT_MSG  // (MinGW's stdlib.h declares it with these flags)
     _set_abort_behavior(0, _WRITE_ABORT_MSG | _CALL_REPORTFAULT);
 #endif
+    relaunch_wait();
     log_to_file_without_console();
     if (getenv("LARECOMP_SAMPLE")) CreateThread(NULL, 0, sampler_main, getenv("LARECOMP_SAMPLE"), 0, NULL);
     require_cpu();
@@ -969,9 +982,15 @@ bool plat_relaunch(void) {
     PROCESS_INFORMATION pi;
     fflush(stdout);
     fflush(stderr);
-    if (!CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) &&
-        !CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi))
-        return false;
+    // (the new process waits for the end of this one - relaunch_wait - before it touches the logs and cache/running)
+    char pid[16];
+    snprintf(pid, sizeof pid, "%lu", GetCurrentProcessId());
+    _putenv_s("LARECOMP_RELAUNCH_PID", pid);
+    bool ok = CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, CREATE_BREAKAWAY_FROM_JOB, NULL, NULL, &si, &pi) ||
+              CreateProcessW(exe, GetCommandLineW(), NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi);
+    _putenv_s("LARECOMP_RELAUNCH_PID", "");
+    if (!ok) return false;
+    run_end();  // (this run's end, whatever happens on the way out: from here on the mark is the new process's)
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
@@ -984,22 +1003,23 @@ void plat_exec(char *const argv[]) {
     fflush(stdout);
     fflush(stderr);
     if (!argv) {
-        ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        ok = CreateProcessW(NULL, GetCommandLineW(), NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     } else {
         static char cmd[32768];
         cmd[0] = 0;
         for (int i = 0; argv[i]; i++) append_arg(cmd, sizeof cmd, argv[i]);
         static wchar_t wcmd[32768];
         MultiByteToWideChar(CP_UTF8, 0, cmd, -1, wcmd, 32768);
-        ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, 0, NULL, NULL, &si, &pi);
+        ok = CreateProcessW(NULL, wcmd, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     }
     if (!ok) return;
+    run_end();  // (before the new process looks for a mark: it makes its own, this one only waits for it)
+    ResumeThread(pi.hThread);
     CloseHandle(pi.hThread);
     WaitForSingleObject(pi.hProcess, INFINITE);
     DWORD code = 1;
     if (!GetExitCodeProcess(pi.hProcess, &code)) code = 1;
     CloseHandle(pi.hProcess);
-    run_end();  // (an end the log tells; the new process marks its own run)
     ExitProcess(code);
 }
 
@@ -1144,7 +1164,10 @@ void plat_dump_threads(void) {
 // the log tells (a closed window, back to the start screen, our crash report). Still there at the next start: that
 // run ended without a word, and what Windows' event log recorded about it (Application Error / Hang: the exception and
 // the module) goes into this log.
-static void run_end(void) { remove("cache/running"); }
+static char run_mark[1024];  // (this process's cache/running, the whole path: a restart changes the folder first)
+static void run_end(void) {
+    if (*run_mark) remove(run_mark), *run_mark = 0;
+}
 
 static void last_run_report(unsigned long pid) {
     typedef HANDLE(WINAPI * QueryFn)(HANDLE, LPCWSTR, LPCWSTR, DWORD);
@@ -1164,27 +1187,32 @@ static void last_run_report(unsigned long pid) {
         : NULL;
     static wchar_t xml[16384];
     static char s[32768];
-    char want[32];
+    char want[32], want10[32];
     snprintf(want, sizeof want, ">0x%lx<", pid);  // (<Data Name='ProcessId'>0x1a2b</Data>)
+    snprintf(want10, sizeof want10, "<data>%lx</data>", pid);  // (Windows 10: <Data>1a2b</Data>, the fields without names)
     HANDLE ev;
     DWORD got;
     for (int seen = 0; q && !found && seen < 200 && next(q, 1, &ev, 1000, 0, &got) && got; seen++) {
         DWORD used = 0, props = 0;
         if (render(NULL, ev, 1 /* EvtRenderEventXml */, sizeof xml - 2, xml, &used, &props)) {
-            WideCharToMultiByte(CP_UTF8, 0, xml, -1, s, sizeof s, NULL, NULL);
+            if (!WideCharToMultiByte(CP_UTF8, 0, xml, -1, s, sizeof s, NULL, NULL)) s[0] = 0;  // (too long: no end)
             for (char *c = s; *c; c++) *c = (char)tolower((unsigned char)*c);
-            if (strstr(s, "lasrecomp") && strstr(s, want)) {
+            if (strstr(s, "lasrecomp") && (strstr(s, want) || strstr(s, want10))) {
                 found = true;
                 char out[1024];
                 int n = snprintf(out, sizeof out, "[system] the last run (process %lu) ended without a report; Windows "
                                  "recorded %s", pid, strstr(s, "<eventid>1002<") ? "it not responding (a hang)" : "a crash");
                 static const char *const keys[] = {"modulename", "exceptioncode", "faultingoffset"};
+                static const int nth[] = {4, 7, 8};  // (their places in an Application Error event without names)
+                bool crash = strstr(s, "<eventid>1000<") != NULL || strstr(s, ">1000</eventid>") != NULL;
                 for (int k = 0; k < 3; k++) {
                     char tag[48];
                     snprintf(tag, sizeof tag, "name='%s'>", keys[k]);
                     const char *v = strstr(s, tag);
+                    if (v) v += strlen(tag);
+                    else if (crash)
+                        for (int i = 0; i < nth[k] && (v = strstr(v ? v : s, "<data>")); i++) v += 6;
                     if (!v) continue;
-                    v += strlen(tag);
                     n += snprintf(out + n, sizeof out - n, ", %s %.*s", keys[k], (int)strcspn(v, "<"), v);
                 }
                 fprintf(stderr, "%s\n", out);
@@ -1207,7 +1235,7 @@ void plat_run_begin(void) {
         fclose(f);
         if (last) last_run_report(last);
     }
-    if ((f = fopen("cache/running", "wb"))) fprintf(f, "%lu\n", GetCurrentProcessId()), fclose(f);
+    if ((f = fopen("cache/running", "wb"))) fprintf(f, "%lu\n", GetCurrentProcessId()), fclose(f), _fullpath(run_mark, "cache/running", sizeof run_mark);
     atexit(run_end);
 }
 
@@ -1280,6 +1308,34 @@ typedef struct { HANDLE process, job; } WinProcess;
 #define PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_OFF (0x00000002ull << 40)
 #endif
 
+#ifndef PROC_THREAD_ATTRIBUTE_HANDLE_LIST
+#define PROC_THREAD_ATTRIBUTE_HANDLE_LIST 0x00020002
+#endif
+// Starts a helper suspended, with log as its only inherited handle: it kept every other file this program had open at
+// that moment open too (fopen's handles are inherited), and renaming or deleting one failed until the helper ended.
+// policy: a mitigation policy for it, or NULL. Returns 0, or Windows' error
+static DWORD start_helper(const wchar_t *app, wchar_t *cmd, const STARTUPINFOW *si, HANDLE log, DWORD64 *policy,
+                          PROCESS_INFORMATION *pi) {
+    STARTUPINFOEXW six = {.StartupInfo = *si};
+    six.StartupInfo.cb = sizeof six;
+    SIZE_T size = 0;
+    DWORD n = policy ? 2 : 1, err = 0;
+    InitializeProcThreadAttributeList(NULL, n, 0, &size);
+    LPPROC_THREAD_ATTRIBUTE_LIST list = size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size) : NULL;
+    if (!list) return ERROR_NOT_ENOUGH_MEMORY;
+    if (!InitializeProcThreadAttributeList(list, n, 0, &size)) { err = GetLastError(); free(list); return err; }
+    six.lpAttributeList = list;
+    if (!UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &log, sizeof log, NULL, NULL) ||
+        (policy && !UpdateProcThreadAttribute(list, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, policy, 2 * sizeof *policy,
+                                              NULL, NULL)) ||
+        !CreateProcessW(app, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, NULL,
+                        NULL, &six.StartupInfo, pi))
+        err = GetLastError();
+    DeleteProcThreadAttributeList(list);
+    free(list);
+    return err;
+}
+
 // no_cfg: NULL = a plain start; else *no_cfg = 0 when the child runs with CFG off, or the error that prevented it
 // (then it is started without the policy)
 static PlatProc spawn_child(const char *const argv[], const char *log_path, bool append_log, unsigned long *no_cfg) {
@@ -1304,31 +1360,11 @@ static PlatProc spawn_child(const char *const argv[], const char *log_path, bool
     const wchar_t *app = GetFullPathNameW(wprog, MAX_PATH, wfull, NULL) ? wfull : NULL;
     BOOL ok = FALSE;
     if (no_cfg) {
-        *no_cfg = ERROR_NOT_SUPPORTED;
-        STARTUPINFOEXW six = {.StartupInfo = si};
-        six.StartupInfo.cb = sizeof six;
         DWORD64 policy[2] = {PROCESS_CREATION_MITIGATION_POLICY_CONTROL_FLOW_GUARD_ALWAYS_OFF, 0};
-        SIZE_T size = 0;
-        InitializeProcThreadAttributeList(NULL, 1, 0, &size);
-        six.lpAttributeList = size ? (LPPROC_THREAD_ATTRIBUTE_LIST)malloc(size) : NULL;
-        if (!six.lpAttributeList || !InitializeProcThreadAttributeList(six.lpAttributeList, 1, 0, &size)) {
-            *no_cfg = six.lpAttributeList ? GetLastError() : ERROR_NOT_ENOUGH_MEMORY;
-            free(six.lpAttributeList);
-            six.lpAttributeList = NULL;
-        } else if (!UpdateProcThreadAttribute(six.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY, policy,
-                                              sizeof policy, NULL, NULL)) {
-            *no_cfg = GetLastError();
-        } else {
-            ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE,
-                                CREATE_NO_WINDOW | CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT, NULL, NULL,
-                                &six.StartupInfo, &pi);
-            *no_cfg = ok ? 0 : GetLastError();  // (older Windows: ERROR_INVALID_PARAMETER; or a policy refuses it)
-        }
-        if (six.lpAttributeList) {
-            DeleteProcThreadAttributeList(six.lpAttributeList);
-            free(six.lpAttributeList);
-        }
+        *no_cfg = start_helper(app, wcmd, &si, log, policy, &pi);
+        ok = !*no_cfg;  // (older Windows: ERROR_INVALID_PARAMETER; or a policy refuses it)
     }
+    if (!ok) ok = !start_helper(app, wcmd, &si, log, NULL, &pi);
     if (!ok) ok = CreateProcessW(app, wcmd, NULL, NULL, TRUE, CREATE_NO_WINDOW | CREATE_SUSPENDED, NULL, NULL, &si, &pi);
     if (!ok) rt_launcher_log("[plat] could not start %s (error %lu)\n", argv[0], GetLastError());
     CloseHandle(log);
@@ -1526,6 +1562,7 @@ void rt_log_moved(const char *path) {
     DWORD n = GetFullPathNameA(path, sizeof full, full, NULL);
     if (!g_log_path[0] || !n || n >= sizeof full || !lock_logs()) return;
     snprintf(g_log_path, sizeof g_log_path, "%s", full);
+    fputs(g_log_tag, stderr);  // (publish_log looks for it in lasrecomp.log: after a restart that is the first run's copy)
     ReleaseMutex(g_log_mutex);
 }
 
@@ -1553,21 +1590,45 @@ static void set_errno_win(DWORD e) {
           : e == ERROR_DIR_NOT_EMPTY ? ENOTEMPTY : EACCES;
 }
 
+// A file another program holds for a moment (an antivirus, a backup, a sync client): worth another try? Up to about a
+// second in all. The game aborts when its save can't be renamed, opened or deleted. e: Windows' error, kept for the caller
+static bool held_try_again(DWORD e, int *tries) {
+    if ((e != ERROR_SHARING_VIOLATION && e != ERROR_LOCK_VIOLATION) || *tries >= 9) return false;
+    Sleep(10u << (*tries < 4 ? *tries : 4));
+    ++*tries;
+    return true;
+}
+
 int plat_open_file(const char *path, int flags) {
     DWORD access = (flags & O_RDWR) ? GENERIC_READ | GENERIC_WRITE : GENERIC_READ;
     DWORD disp = !(flags & O_CREAT) ? OPEN_EXISTING : (flags & O_EXCL) ? CREATE_NEW : OPEN_ALWAYS;
-    HANDLE h = CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp,
-                           FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) { set_errno_win(GetLastError()); return -1; }
+    HANDLE h;
+    for (int tries = 0;;) {
+        h = CreateFileA(path, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, disp,
+                        FILE_ATTRIBUTE_NORMAL, NULL);
+        if (h != INVALID_HANDLE_VALUE) break;
+        DWORD e = GetLastError();
+        if (!held_try_again(e, &tries)) { set_errno_win(e); SetLastError(e); return -1; }
+    }
     int fd = _open_osfhandle((intptr_t)h, ((flags & O_RDWR) ? _O_RDWR : _O_RDONLY) | _O_BINARY);
     if (fd < 0) CloseHandle(h);
     return fd;
 }
 
 int plat_rename(const char *from, const char *to) {
-    if (MoveFileExA(from, to, 0)) return 0;  // (no MOVEFILE_REPLACE_EXISTING: the console's rename refuses too)
-    set_errno_win(GetLastError());
-    return -1;
+    for (int tries = 0;;) {
+        if (MoveFileExA(from, to, 0)) return 0;  // (no MOVEFILE_REPLACE_EXISTING: the console's rename refuses too)
+        DWORD e = GetLastError();
+        if (!held_try_again(e, &tries)) { set_errno_win(e); SetLastError(e); return -1; }
+    }
+}
+
+int plat_unlink(const char *path) {
+    for (int tries = 0;;) {
+        if (DeleteFileA(path)) return 0;
+        DWORD e = GetLastError();
+        if (!held_try_again(e, &tries)) { set_errno_win(e); SetLastError(e); return -1; }
+    }
 }
 
 // A hash of what the screen shows in the window's client area (32x18 samples of the composed desktop), while it is the
@@ -1614,9 +1675,9 @@ void plat_keep_crash_log(void) {
     FILE *pf = fopen("logs/play.log", "rb");
     if (!pf) return;
     static char tail[8193];
-    fseek(pf, 0, SEEK_END);
-    long sz = ftell(pf);
-    fseek(pf, sz > 8192 ? sz - 8192 : 0, SEEK_SET);
+    _fseeki64(pf, 0, SEEK_END);
+    long long sz = _ftelli64(pf);  // (a long is 32 bits here, and a log left running can be larger)
+    _fseeki64(pf, sz > 8192 ? sz - 8192 : 0, SEEK_SET);
     size_t got = fread(tail, 1, 8192, pf);
     fclose(pf);
     tail[got] = 0;

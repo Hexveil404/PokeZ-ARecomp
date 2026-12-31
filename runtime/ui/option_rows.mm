@@ -24,6 +24,8 @@ static std::string g_desc_hover, g_desc_focus, g_desc_shown;  // this frame's ho
 static std::string g_desc_first;  // the page's first row (shown until a row is selected or hovered)
 static std::string g_note_hover, g_note_focus, g_note_first, g_note_shown;  // (opt_note: the same, of the row's note)
 static bool g_last_foc, g_last_hov, g_last_first;  // the row drawn last: selected, hovered, the page's first
+struct Rate { signed char v[4] = {RATE_UNSET, RATE_UNSET, RATE_UNSET, RATE_UNSET}; };  // (CPU, GPU, RAM, video memory)
+static Rate g_rate_next, g_rate_hover, g_rate_focus, g_rate_first, g_rate_shown;  // (opt_rate_next: as the notes)
 static ImVec2 g_note_at;                           // where its note's mark goes
 
 static const ImU32 kGold = IM_COL32(242, 181, 68, 255);  // (ZA Recomp's gold, as its start screen)
@@ -104,6 +106,7 @@ void opt_begin(const char *id, float scale) {
     g_indent = 0;
     g_desc_hover.clear(), g_desc_focus.clear();
     g_note_hover.clear(), g_note_focus.clear(), g_note_first.clear();
+    g_rate_hover = g_rate_focus = g_rate_first = Rate();
     ImGuiID page = ImGui::GetID(id);
     const ImGuiContext *cx = ImGui::GetCurrentContext();
     if (page != g_cur_page) g_cur_page = page, g_cur_id = 0;
@@ -187,10 +190,12 @@ static int row(const char *label, const std::string &value, bool changed, const 
         for (ImGuiKey k : {ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_LeftArrow, ImGuiKey_RightArrow})
             ImGui::SetKeyOwner(k, ImGui::GetItemID());
     }
-    if (foc) g_desc_focus = desc ? desc : "", g_note_focus.clear();
-    if (hov) g_desc_hover = desc ? desc : "", g_note_hover.clear();
+    const Rate rate = g_rate_next;
+    g_rate_next = Rate();
+    if (foc) g_desc_focus = desc ? desc : "", g_note_focus.clear(), g_rate_focus = rate;
+    if (hov) g_desc_hover = desc ? desc : "", g_note_hover.clear(), g_rate_hover = rate;
     g_last_first = g_desc_first.empty() && desc;
-    if (g_last_first) g_desc_first = desc;
+    if (g_last_first) g_desc_first = desc, g_rate_first = rate;
     g_last_foc = foc, g_last_hov = hov;
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
@@ -258,6 +263,33 @@ static int row(const char *label, const std::string &value, bool changed, const 
     if (dup) ImGui::PopID();
     ImGui::PopID();
     return step;
+}
+
+void opt_rate_next(int cpu, int gpu, int ram, int vram) {
+    g_rate_next.v[0] = (signed char)cpu, g_rate_next.v[1] = (signed char)gpu;
+    g_rate_next.v[2] = (signed char)ram, g_rate_next.v[3] = (signed char)vram;
+}
+
+// "CPU none   GPU medium   RAM none   Video memory low": the names dim, the words bright. In words, never by colour alone
+static void rate_line(const Rate &r) {
+    const char *const what[4] = {"CPU", "GPU", "RAM", UI_TR("Video memory", "Memória de vídeo")};
+    const char *const word[] = {UI_TR("less", "menos"), UI_TR("none", "nenhum"), UI_TR("low", "baixo"), UI_TR("medium", "médio"),
+                                UI_TR("high", "alto")};  // (from RATE_LESS on)
+    const float gap = ImGui::GetFontSize() * 0.3f, right = ImGui::GetCursorPosX() + ImGui::GetContentRegionAvail().x;
+    bool any = false;
+    for (int i = 0; i < 4; i++) {
+        if (r.v[i] < RATE_LESS || r.v[i] > RATE_HIGH) continue;
+        const char *w = word[r.v[i] - RATE_LESS];
+        if (any) {  // (one that doesn't fit goes to the next line whole)
+            ImGui::SameLine(0, gap * 3);
+            if (ImGui::GetCursorPosX() + ImGui::CalcTextSize(what[i]).x + gap + ImGui::CalcTextSize(w).x > right) ImGui::NewLine();
+        }
+        ImGui::TextColored(ImVec4(0.55f, 0.64f, 0.70f, 1), "%s", what[i]);
+        ImGui::SameLine(0, gap);
+        ImGui::TextUnformatted(w);
+        any = true;
+    }
+    if (any) ImGui::Spacing();
 }
 
 void opt_note(const char *text) {
@@ -423,9 +455,9 @@ static void left_end(void) {
     if (const char *t = getenv("LARECOMP_OPT_SCROLL")) ImGui::SetScrollY(ImGui::GetScrollMaxY() * (float)atof(t));  // (test)
     ImGui::EndChild();
     // the description: the hovered row (mouse) wins, else the selected one (controller), else the last shown
-    if (!g_desc_hover.empty()) g_desc_shown = g_desc_hover, g_note_shown = g_note_hover;
-    else if (!g_desc_focus.empty()) g_desc_shown = g_desc_focus, g_note_shown = g_note_focus;
-    else if (g_desc_shown.empty()) g_desc_shown = g_desc_first, g_note_shown = g_note_first;
+    if (!g_desc_hover.empty()) g_desc_shown = g_desc_hover, g_note_shown = g_note_hover, g_rate_shown = g_rate_hover;
+    else if (!g_desc_focus.empty()) g_desc_shown = g_desc_focus, g_note_shown = g_note_focus, g_rate_shown = g_rate_focus;
+    else if (g_desc_shown.empty()) g_desc_shown = g_desc_first, g_note_shown = g_note_first, g_rate_shown = g_rate_first;
 }
 
 // the right pane's child window, after a gold line between the two
@@ -448,6 +480,7 @@ void opt_desc_text(void) {
         ImGui::TextColored(ImVec4(0.95f, 0.71f, 0.27f, 1), "%s", g_note_shown.c_str());
         ImGui::Spacing();
     }
+    rate_line(g_rate_shown);
     ImGui::TextUnformatted(g_desc_shown.c_str());
     ImGui::PopTextWrapPos();
     ImGui::SetWindowFontScale(1.0f);

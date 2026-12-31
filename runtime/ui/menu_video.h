@@ -102,13 +102,12 @@ static void rows_dynamic(bool in_game, bool la) {
     const char *value = nullptr;  // (plain "On": no number known)
     if (!room) value = TR("On (no effect)", "Ligado (sem efeito)");
     else if (fps > 0) snprintf(aim, sizeof aim, TR("On (%.0f FPS target)", "Ligado (alvo: %.0f FPS)"), fps), value = aim;
+    opt_rate_next(RATE_NONE, RATE_LESS, RATE_NONE, RATE_NONE);
     if (opt_toggle(TR("Dynamic resolution", "Resolução dinâmica"), &on, false,
-                   TR("Lowers the size the 3D world is drawn at while your graphics card can't keep up with the FPS it aims "
-                      "for, and raises it again when it can. It starts from Render scale, or with upscaling from Upscaling "
-                      "mode, and goes no lower than Minimum resolution.\nCPU: none. GPU: adjusts itself.",
-                      "Diminui o tamanho em que o mundo 3D é desenhado enquanto a sua placa de vídeo não alcança o FPS "
-                      "desejado, e o aumenta de novo quando dá. Parte da Escala de renderização, ou, com upscaling, do Modo do "
-                      "upscaling, e não desce além da Resolução mínima.\nCPU: nenhum. GPU: ajusta-se sozinha."), value)) {
+                   TR("Draws the 3D world smaller while your graphics card can't keep up, and larger again when "
+                      "it can. It never goes below Minimum resolution.",
+                      "Desenha o mundo 3D menor enquanto a sua placa de vídeo não dá conta, e maior de novo "
+                      "quando dá. Nunca desce além da Resolução mínima."), value)) {
         // (never Render scale or Output resolution. DLAA can't change size: DLSS up to the whole meanwhile)
         if (on && g_settings.upscaler != UPSCALE_DLSS && g_settings.taa == TAA_DLAA)
             g_settings.upscaler = UPSCALE_DLSS, g_settings.upscaler_auto = false, g_settings.dlss_render = 100, g_settings.taa = TAA_GAME;
@@ -141,12 +140,13 @@ static void rows_dynamic(bool in_game, bool la) {
         if (i && abs(pct[i] - g_settings.dyn_lowest) < abs(pct[cur] - g_settings.dyn_lowest)) cur = i;
     }
     if (!on) opt_disable_next();
+    opt_rate_next(RATE_NONE, RATE_HIGH, RATE_NONE, RATE_NONE);
     if (opt_choice(TR("Minimum resolution", "Resolução mínima"), &cur, names, n, 0,
-                   TR("The least Dynamic resolution may draw, in percent of Render scale's width and height. Higher stays "
-                      "sharper, lower holds the frame rate in heavier places. Auto chooses for your display.\nCPU: none. GPU: high.",
-                      "O mínimo que a Resolução dinâmica pode desenhar, em porcentagem da largura e da altura da Escala de renderização. Mais "
-                      "alto fica mais nítido, mais baixo segura a taxa de quadros em lugares mais pesados. Auto escolhe para a "
-                      "sua tela.\nCPU: nenhum. GPU: alto."), false))
+                   TR("The smallest size Dynamic resolution may use, in percent of Render scale. Higher stays "
+                      "sharper, lower keeps the frame rate steadier.",
+                      "O menor tamanho que a Resolução dinâmica pode usar, em porcentagem da Escala de "
+                      "renderização. Mais alto fica mais nítido, mais baixo mantém a taxa de quadros mais "
+                      "estável."), false))
         g_settings.dyn_lowest = pct[cur];
 #ifndef __APPLE__
     const bool dlss = g_settings.upscaler == UPSCALE_DLSS;
@@ -183,13 +183,12 @@ static void row_resolution(bool in_game, bool la) {
         else snprintf(lb[i], sizeof lb[i], "%s", TR("Native", "Nativa"));
         names[i] = lb[i];
     }
+    opt_rate_next(RATE_NONE, RATE_HIGH, RATE_NONE, RATE_HIGH);
     if (opt_choice(TR("Output resolution", "Resolução de saída"), &cur, names, n, 0,
-                   TR("The size of the finished picture. Native is your display's own, and the sharpest. Smaller sizes your "
-                      "display reports are enlarged by the Scaling filter: faster and blurrier. Your display's mode isn't "
-                      "changed.\nCPU: none. GPU: high.",
-                      "O tamanho da imagem final. Nativa é a da sua tela, e a mais nítida. Tamanhos menores que a sua tela "
-                      "informa são ampliados pelo Filtro de ampliação: mais rápidos e mais borrados. O modo da sua tela não "
-                      "muda.\nCPU: nenhum. GPU: alto."), false)) {
+                   TR("The size of the finished picture. Native is your display's own size and the sharpest. "
+                      "Smaller sizes are enlarged to fill the screen and look blurrier.",
+                      "O tamanho da imagem final. Nativa é o tamanho da sua tela e a mais nítida. Tamanhos "
+                      "menores são ampliados para encher a tela e ficam mais borrados."), false)) {
         // (an older file's N x is a size of its own, whatever this row says: the percent it comes to from here on)
         settings_render_set(render_pct_now(in_game, g_settings.res_mode));
         g_settings.res_w = e[cur].w, g_settings.res_h = e[cur].h;
@@ -235,21 +234,21 @@ static void row_render_scale(bool in_game, bool la) {
         names[i] = lb[i];
     }
     char d[900];
-    int k = snprintf(d, sizeof d, "%s",
-                     TR("How large the picture is against Output resolution, which it is then fitted to; with upscaling, what the "
-                        "upscaler puts out, and it multiplies with Upscaling mode. Above 100% is sharper, but costs FPS and a "
-                        "lot of video memory. Below 100% together with upscaling gets blurry quickly.",
-                        "O tamanho da imagem em relação à Resolução de saída, à qual ela é depois ajustada; com upscaling, o que "
-                        "o upscaling entrega, e ela se multiplica com o Modo do upscaling. Acima de 100% fica mais nítido, mas "
-                        "custa FPS e muita memória de vídeo. Abaixo de 100% junto com upscaling fica borrado rápido."));
+    const int k = snprintf(d, sizeof d, "%s",
+                     TR("How large the game is drawn compared with Output resolution. Above 100% looks sharper, "
+                        "below 100% looks blurrier. It also counts with Upscaling, so lowering both gets blurry "
+                        "quickly.",
+                        "O tamanho em que o jogo é desenhado em relação à Resolução de saída. Acima de "
+                        "100% fica mais nítido, abaixo fica mais borrado. Também vale com o Upscaling, então "
+                        "baixar os dois borra rápido."));
     if (in_game) {
         float sx, sy;
         renderer_get_scale(&sx, &sy);
         const bool hand = output_scale_handheld();
-        k += snprintf(d + k, sizeof d - k, TR("\n\nThe 3D world is drawn at %.0f x %.0f now.", "\n\nO mundo 3D está sendo desenhado em %.0f x %.0f."),
+        snprintf(d + k, sizeof d - k, TR("\n\nThe 3D world is drawn at %.0f x %.0f now.", "\n\nO mundo 3D está sendo desenhado em %.0f x %.0f."),
                       (hand ? 1280 : 1920) * sx, (hand ? 720 : 1080) * sy);
     }
-    snprintf(d + k, sizeof d - k, "\nCPU: %s. GPU: %s.", TR("none", "nenhum"), TR("high", "alto"));
+    opt_rate_next(RATE_NONE, RATE_HIGH, RATE_NONE, RATE_HIGH);
     if (opt_choice(TR("Render scale", "Escala de renderização"), &cur, names, n, def, d, false)) {
         if (own && pct[cur] == dpct) g_settings.res_mode = g_default_res_mode, g_settings.res_auto = false;
         else settings_render_set(pct[cur]);
@@ -301,19 +300,14 @@ static void rows_upscaling(bool in_game, bool la) {
     if (now == U_XESS) add(U_XESS, "Intel XeSS");  // (an ini from Windows: Intel has no library for this system, FSR runs for it)
 #define XESS_HELP(t)
 #endif
+    opt_rate_next(RATE_NONE, RATE_LESS, RATE_NONE, RATE_LOW);
     if (opt_choice("Upscaling", &cur, names, n, 0,
-                   TR("Draws the 3D world smaller and rebuilds a sharp picture from several frames, for more FPS. It also "
-                      "smooths edges, so fences, leaves and thin lines stop flickering. The HUD stays sharp. FSR works on "
-                      "every graphics card, and 3.1 leaves fewer trails behind moving things than 2. DLSS needs an NVIDIA "
-                      "RTX card. " XESS_HELP("XeSS works on many newer cards of any brand and needs Intel's libxess.dll next to "
-                      "lasrecomp.exe. ") "Off: the game's own, simpler smoothing.\nChoose how small under Upscaling mode.",
-                      "Desenha o mundo 3D menor e reconstrói uma imagem nítida a partir de vários quadros, para mais FPS. "
-                      "Também suaviza as bordas, então grades, folhas e linhas finas param de tremular. O HUD fica nítido. "
-                      "O FSR funciona em qualquer placa de vídeo, e o 3.1 deixa menos rastros atrás de coisas em movimento "
-                      "do que o 2. O DLSS precisa de uma placa NVIDIA RTX. "
-                      XESS_HELP("O XeSS funciona em muitas placas mais novas de qualquer marca e precisa do libxess.dll da Intel ao "
-                      "lado do lasrecomp.exe. ") "Desligado: a suavização do próprio jogo, mais "
-                      "simples.\nEscolha o quanto em Modo do upscaling."))) {
+                   TR("Draws the 3D world smaller and rebuilds a sharp picture from several frames. It also smooths edges. FSR works "
+                      "on every graphics card, DLSS needs an NVIDIA RTX card" XESS_HELP(", and XeSS needs Intel's libxess.dll next "
+                      "to lasrecomp.exe") ".",
+                      "Desenha o mundo 3D menor e reconstrói uma imagem nítida a partir de vários quadros. Também suaviza as "
+                      "bordas. O FSR funciona em qualquer placa de vídeo, o DLSS precisa de uma placa NVIDIA RTX" XESS_HELP(", e o "
+                      "XeSS precisa do libxess.dll da Intel ao lado do lasrecomp.exe") "."))) {
         const int k = kind[cur], start = upscaling_start(in_game);
         if (now != U_OFF) g_up_mode_chosen[up_slot(now)] = true;
         if (k == U_DLSS) {
@@ -392,21 +386,21 @@ static void row_upscaling_quality(bool in_game, bool la) {
         qs[i] = lb[i];
     }
     if (k == U_OFF) opt_disable_next();
+    opt_rate_next(RATE_NONE, RATE_LESS, RATE_NONE, RATE_LOW);
     if (opt_choice(TR("Upscaling mode", "Modo do upscaling"), &q, qs, np, xess ? 3 : 1,
-                   xess ? TR("How small the 3D world is drawn before Upscaling rebuilds it. Ultra Quality Plus is the sharpest that "
-                             "raises the FPS, Ultra Performance the fastest and blurriest. Intel's names are one step off: its "
-                             "Quality draws as small as Balanced with FSR and DLSS. Native AA doesn't draw smaller: it only "
-                             "smooths edges, and costs FPS.",
-                             "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Ultra Quality Plus é a "
-                             "mais nítida que aumenta o FPS, Ultra desempenho a mais rápida e borrada. Os nomes da Intel ficam um "
-                             "passo adiante: a Qualidade dela desenha tão pequeno quanto o Equilibrado do FSR e do DLSS. AA nativo "
-                             "não desenha menor: só suaviza as bordas, e custa FPS.") :
-                   TR("How small the 3D world is drawn before Upscaling rebuilds it. Quality is the sharpest that raises the "
-                      "FPS, Performance the fastest and blurriest. Native AA doesn't draw smaller: it only smooths edges, "
-                      "and costs FPS (with DLSS this is DLAA).",
-                      "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Qualidade é a mais nítida "
-                      "que aumenta o FPS, Desempenho a mais rápida e borrada. AA nativo não desenha menor: só suaviza as "
-                      "bordas, e custa FPS (no DLSS, é o DLAA)."), false)) {
+                   xess ? TR("How small the 3D world is drawn before Upscaling rebuilds it. The Ultra Quality "
+                             "modes are the sharpest, Ultra Performance is the lightest on the graphics card. "
+                             "Native AA draws at full size and only smooths edges, which costs FPS.",
+                             "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Os "
+                             "modos Ultra Quality são os mais nítidos, Ultra desempenho é o mais leve para a "
+                             "placa de vídeo. AA nativo desenha no tamanho inteiro e só suaviza as bordas, o "
+                             "que custa FPS.") :
+                   TR("How small the 3D world is drawn before Upscaling rebuilds it. Quality is sharper, "
+                      "Performance is lighter on the graphics card. Native AA draws at full size and only "
+                      "smooths edges, which costs FPS.",
+                      "O quão pequeno o mundo 3D é desenhado antes de o Upscaling reconstruí-lo. Qualidade é "
+                      "mais nítida, Desempenho é mais leve para a placa de vídeo. AA nativo desenha no "
+                      "tamanho inteiro e só suaviza as bordas, o que custa FPS."), false)) {
         g_up_mode_chosen[up_slot(k)] = true;
         if (xess) g_settings.xess_render = pct[q];
         else if (k != U_DLSS) g_settings.taa_render = pct[q];
@@ -452,6 +446,21 @@ static int view_distance(void) {  // (0: they differ)
     const int d = g_settings.draw_dist;
     return g_settings.appear_dist == d && g_settings.load_dist == d ? d : 0;
 }
+static std::string view_distance_parts(void) {  // (what "Custom" stands for)
+    if (view_distance()) return "";
+    const int is[] = {g_settings.draw_dist, g_settings.appear_dist, g_settings.load_dist};
+    char x[3][16], b[400];
+    for (int i = 0; i < 3; i++) {
+        if (is[i] == 100) snprintf(x[i], sizeof x[i], "Original");
+        else snprintf(x[i], sizeof x[i], "%gx", is[i] / 100.0);
+    }
+    snprintf(b, sizeof b, TR("Custom means they differ: %s %s, %s %s, %s %s.",
+                             "Personalizada quer dizer que elas são diferentes: %s %s, %s %s, %s %s."),
+             TR("Draw distance", "Distância de desenho"), x[0],
+             TR("People & Pokémon distance", "Distância de pessoas e Pokémon"), x[1],
+             TR("City detail distance", "Distância de detalhe da cidade"), x[2]);
+    return std::string("\n\n") + b;
+}
 static void row_view_distance(bool in_game, bool la) {
     extern bool g_za_frame_hook;
     if (la || (in_game && !g_za_frame_hook)) return;
@@ -459,13 +468,15 @@ static void row_view_distance(bool in_game, bool la) {
     const char *names[] = {"Original", "1.5x", "2x", "3x", TR("Custom", "Personalizada")};
     int cur = 4;
     for (int i = 0; i < 4; i++) if (view_distance() == pct[i]) cur = i;
-    if (opt_choice(TR("View distance", "Distância de visão"), &cur, names, cur == 4 ? 5 : 4, 0,
-                   TR("How far away buildings, people and Pokémon are drawn, appear and keep their detail. Farther means less "
-                      "popping up in front of you. The three distances it sets can be changed one by one under Advanced. Before game version 2.0.2 it needs a game restart.\n"
-                      "CPU: medium at 2x, high at 3x. GPU: low.",
-                      "Até que distância prédios, pessoas e Pokémon são desenhados, surgem e mantêm os detalhes. Mais longe "
-                      "significa menos coisas surgindo na sua frente. As três distâncias que ela muda podem ser ajustadas "
-                      "uma a uma em Avançado. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.\nCPU: médio em 2x, alto em 3x. GPU: baixo.")) && cur < 4)
+    const std::string d =
+        std::string(TR("How far away buildings, people and Pokémon appear and keep their detail. Higher means "
+                       "less popping up in front of you. Advanced has the three distances one by one. Before game "
+                       "version 2.0.2, it needs a game restart.",
+                       "Até que distância prédios, pessoas e Pokémon surgem e mantêm os detalhes. Mais alto "
+                       "significa menos coisas surgindo na sua frente. Avançado tem as três distâncias, uma a "
+                       "uma. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.")) + view_distance_parts();
+    opt_rate_next(RATE_HIGH, RATE_LOW, RATE_LOW, RATE_LOW);
+    if (opt_choice(TR("View distance", "Distância de visão"), &cur, names, cur == 4 ? 5 : 4, 0, d.c_str()) && cur < 4)
         view_distance_set(pct[cur]);
 }
 
@@ -507,20 +518,13 @@ static void row_preset(bool in_game, bool la) {
         if (!memcmp(&now, &k_presets[at++], sizeof now)) cur = i;
     }
     names[N] = TR("Custom", "Personalizado");
-    const char *help = TR("Sets the options of this page together. Original looks as on the Switch and is the fastest. From Medium to "
-                          "Ultra each step looks better and costs FPS. Custom: your own mix.\n\n"
-                          "Steam Deck: the best mix measured on one, and a good start for other handhelds. It also sets Output "
-                          "resolution Native, Render scale 100%, no upscaling or frame generation, 45 FPS (LCD model: 40, "
-                          "before game version 2.0.2: 30), V-Sync Fast, Anti-aliasing, Texture filtering, "
-                          "Ambient occlusion range, Reflection method and Shadow sharpness.\n\n"
-                          "No preset changes Textures, Sharpening, Menu & cutscene blur, Bloom, Vivid water or Detailed clouds.",
-                          "Ajusta juntas as opções desta página. Original é como no Switch e é a mais rápida. De Médio a Ultra, cada "
-                          "passo fica mais bonito e custa FPS. Personalizado: a sua própria mistura.\n\n"
-                          "Steam Deck: a melhor mistura medida em um, e um bom começo para outros portáteis. Também ajusta a "
-                          "Resolução de saída Nativa, a Escala de renderização em 100%, "
-                          "sem upscaling nem geração de quadros, 45 FPS (modelo LCD: 40, antes da versão 2.0.2 do jogo: 30), V-Sync Rápido, Anti-aliasing, "
-                          "Filtragem de texturas, Alcance da oclusão, Método de reflexo e Nitidez das sombras.\n\n"
-                          "Nenhuma muda Texturas, Nitidez, Desfoque em menus e cenas, Bloom, Água vívida ou Nuvens detalhadas.");
+    const char *help = TR("Sets most options on this page together, from the look of the Switch up to Ultra. "
+                          "Steam Deck also sets the resolution, the frame limit and other display options. "
+                          "Custom is your own mix.",
+                          "Ajusta juntas a maioria das opções desta página, do visual do Switch até Ultra. "
+                          "Steam Deck também ajusta a resolução, o limite de quadros e outras opções de "
+                          "tela. Personalizado é a sua própria mistura.");
+    opt_rate_next(RATE_HIGH, RATE_HIGH, RATE_MEDIUM, RATE_MEDIUM);
     if (!opt_choice(TR("Graphics preset", "Predefinição gráfica"), &cur, names, cur == N ? N + 1 : N, settings_deck_model() ? DECK : 0, help) || cur == N) return;
     if (cur == DECK) {
         settings_deck_enter();

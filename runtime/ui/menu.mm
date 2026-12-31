@@ -241,18 +241,14 @@ static void row_recommended(void) {
     // (a Steam Deck's sets the graphics options too: settings.c deck_values)
     if (opt_action(TR("Recommended settings", "Configurações recomendadas"), used ? TR("In use", "Em uso") : TR("Custom", "Personalizado"),
                    settings_deck_model() ?
-                   TR("Fullscreen, Aspect ratio Auto, Output resolution Native, Render scale 100%, and the Steam Deck graphics preset with its "
-                      "Frame limit, measured on one. Upscaling is turned off. A window shows them next to yours before anything changes. You can still "
-                      "change each of them afterwards.",
-                      "Tela cheia, Proporção Auto, Resolução de saída Nativa, Escala de renderização em 100%, e a predefinição gráfica Steam "
-                      "Deck com o seu Limite de quadros, medida em um. O upscaling é desligado. Uma janela mostra tudo ao lado do que você usa antes de mudar algo. "
-                      "Depois ainda dá para mudar cada opção.") :
-                   TR("Fullscreen, Aspect ratio Auto, Output resolution Native, Render scale 100%, and the Frame limit and Texture filtering "
-                      "that suit this PC's graphics card, processor and display. Upscaling stays as you set it. A window shows them next to yours "
-                      "before anything changes. You can still change each of them afterwards.",
-                      "Tela cheia, Proporção Auto, Resolução de saída Nativa, Escala de renderização em 100%, e o Limite de quadros e a "
-                      "Filtragem de texturas certos para a placa de vídeo, o processador e a tela deste PC. O upscaling fica como você deixou. Uma janela "
-                      "mostra tudo ao lado do que você usa antes de mudar algo. Depois ainda dá para mudar cada opção."), true, !used))
+                   TR("Sets the display options and the Steam Deck graphics preset. A window shows them next to "
+                      "yours before anything changes, and you can still change each one afterwards.",
+                      "Ajusta as opções de tela e a predefinição gráfica Steam Deck. Uma janela mostra tudo "
+                      "ao lado do que você usa antes de mudar algo, e depois ainda dá para mudar cada opção.") :
+                   TR("Sets the display options that suit this PC. A window shows them next to yours before "
+                      "anything changes, and you can still change each one afterwards.",
+                      "Ajusta as opções de tela que combinam com este PC. Uma janela mostra tudo ao lado do "
+                      "que você usa antes de mudar algo, e depois ainda dá para mudar cada opção."), true, !used))
         g_video_ask = true;
 #endif
 }
@@ -748,15 +744,12 @@ static void dlss_model_choice(void) {
     int m = 0;
     for (int i = 0; i < 5; i++) if (g_settings.dlss_model == presets[i]) m = i;
     const char *ms[] = {TR("Auto (chosen by DLSS)", "Auto (escolhido pelo DLSS)"), "F (DLSS 3)", "K (DLSS 4)", "M (DLSS 4.5)", "L (DLSS 4.5)"};
+    opt_rate_next(RATE_NONE, RATE_HIGH, RATE_NONE, RATE_NONE);
     if (opt_choice(TR("DLSS model", "Modelo do DLSS"), &m, ms, 5, 0,
-                   TR("Which of NVIDIA's AI models DLSS and DLAA use. F is the oldest and lightest, M and L are the "
-                      "newest and heaviest, above all on RTX 20 and 30 cards. Auto lets DLSS choose, currently K for "
-                      "Quality, Balanced and DLAA, M for Performance and L for Ultra Performance.\n"
-                      "CPU: none. GPU: medium with F, high with K, M and L.",
-                      "Qual dos modelos de IA da NVIDIA o DLSS e o DLAA usam. F é o mais antigo e leve, M e L são os "
-                      "mais novos e pesados, principalmente nas placas RTX 20 e 30. Auto deixa o DLSS escolher, hoje "
-                      "K para Qualidade, Equilibrado e DLAA, M para Desempenho e L para Ultra desempenho.\n"
-                      "CPU: nenhum. GPU: médio com F, alto com K, M e L.")))
+                   TR("Which of NVIDIA's AI models DLSS uses. F is the oldest and lightest, L and M are the "
+                      "newest and heaviest. Auto lets DLSS choose.",
+                      "Qual dos modelos de IA da NVIDIA o DLSS usa. F é o mais antigo e leve, L e M são os "
+                      "mais novos e pesados. Auto deixa o DLSS escolher.")))
         g_settings.dlss_model = presets[m];
 }
 #endif
@@ -1169,20 +1162,13 @@ static void row_vsync(bool in_game, bool la) {
                  !as_on ? "" : TR("Runs as On right now: this display's refresh rate is fixed, and frame generation is on.\n\n",
                                   "Agora funciona como Ligado: a taxa de atualização desta tela é fixa, e a geração de quadros "
                                   "está ligada.\n\n"),
-                 TR("Whether finished frames wait for your display. On shows every frame in turn. Fast shows the "
-                    "newest frame at each refresh and keeps the game at full speed while Windows is busy, for "
-                    "example with screen recording. Off shows each frame at once, for the least delay, but the "
-                    "picture can tear. Try On if the game sometimes stutters for a few seconds while the counter "
-                    "still shows 60 FPS.\nWith frame generation, Fast runs as On if the display's refresh rate is fixed. With "
-                    "G-SYNC or FreeSync, Fast stays a little under the refresh rate, as it should. So does On, if the "
-                    "game can detect them.",
-                    "Se os quadros prontos esperam a tela. Ligado mostra todos os quadros, um de cada vez. Rápido "
-                    "mostra o quadro mais novo a cada atualização e mantém o jogo na velocidade total enquanto o "
-                    "Windows está ocupado, por exemplo gravando a tela. Desligado mostra cada quadro na hora, com "
-                    "o menor atraso, mas a imagem pode rasgar. Experimente Ligado se o jogo às vezes engasgar por "
-                    "alguns segundos com o contador ainda em 60 FPS.\nCom geração de quadros, Rápido funciona como "
-                    "Ligado se a taxa de atualização da tela é fixa. Com G-SYNC ou FreeSync, Rápido fica um pouco abaixo "
-                    "da taxa da tela, como deve ser. Ligado também, se o jogo consegue detectá-los."));
+                 TR("How finished frames reach your display. On shows every frame in turn, and Fast shows the "
+                    "newest one at each refresh. Off shows frames at once, with the least delay, but the picture "
+                    "can tear.",
+                    "Como os quadros prontos chegam à sua tela. Ligado mostra todos, um de cada vez, e Rápido "
+                    "mostra o mais novo a cada atualização. Desligado mostra cada quadro na hora, com o menor "
+                    "atraso, mas a imagem pode rasgar."));
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice("V-Sync", &cur, list, n, def, help))
             g_settings.vsync = of[cur];
         else if (runs != present_want(g_settings.vsync)) {
@@ -1227,11 +1213,11 @@ static void row_field_of_view(bool in_game, bool la) {
     if (!la) {  // (Pokémon Z-A: its cameras' angle - runtime/hle/widescreen.c)
         ImGui::BeginDisabled(widescreen_no_camera());
         opt_int(TR("Field of view", "Campo de visão"), &g_settings.fov, 60, 110, 2, FOV_GAME, "%d°",
-                TR("How wide the camera sees, from side to side on a 16:9 screen. The game uses 66°. Higher shows more "
-                   "of the world and makes everything smaller. Close-ups and talks widen along with it.\nCPU: low. "
-                   "GPU: low.",
-                   "A largura da visão da câmera, de um lado ao outro numa tela 16:9. O jogo usa 66°. Mais alto mostra "
-                   "mais do mundo e deixa tudo menor. Closes e conversas abrem junto.\nCPU: baixo. GPU: baixo."));
+                TR("How wide the camera sees, from side to side on a 16:9 screen. The game uses 66°. Higher "
+                   "shows more of the world and makes everything smaller. Close-ups and talks widen along with "
+                   "it.",
+                   "A largura da visão da câmera, de um lado ao outro numa tela 16:9. O jogo usa 66°. Mais "
+                   "alto mostra mais do mundo e deixa tudo menor. Closes e conversas abrem junto."));
         ImGui::EndDisabled();
         if (widescreen_no_camera())
             opt_note(TR("Not available with this version of the game.", "Não disponível com esta versão do jogo."));
@@ -1248,17 +1234,14 @@ static void row_hud_position(bool in_game, bool la) {
         settings_hud_game(v202 == 1);
         int hud = g_settings.hud_width == HUD_WIDTH_AUTO ? -10 : g_settings.hud_width;
         const char *hud_auto = v202 < 0 ? "Auto" : v202 && hud_width_for(HUD_WIDTH_AUTO, widescreen_factor()) ? TR("Auto (Screen edges)", "Auto (Bordas da tela)") : TR("Auto (Original)", "Auto (Original)");
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_int(TR("HUD position", "Posição do HUD"), &hud, -10, 100, 10, -10, "%d%%",
-                TR("Where the minimap, your party and the other corners of the HUD sit when the picture isn't 16:9. "
-                   "Original leaves them where the game puts them, Screen edges moves them all the way out, and the "
-                   "percentages are in between. Auto: Screen edges when the picture is taller than 16:9 on game version "
-                   "2.0.2, else Original. Menus always stay in the middle.\n"
-                   "CPU: none. GPU: none.",
-                   "Onde ficam o minimapa, a equipe e os outros cantos do HUD quando a imagem não é 16:9. Original deixa "
-                   "tudo onde o jogo coloca, Bordas da tela leva até a borda, e as porcentagens ficam no meio do caminho. "
-                   "Auto: Bordas da tela quando a imagem é mais alta que 16:9 na versão 2.0.2 do jogo, senão Original. Os "
-                   "menus ficam sempre no meio.\n"
-                   "CPU: nenhum. GPU: nenhum."),
+                TR("Where the minimap, your party and the other corners of the HUD sit when the picture isn't "
+                   "16:9. Original leaves them where the game puts them, and Screen edges moves them all the way "
+                   "out. Menus always stay in the middle.",
+                   "Onde ficam o minimapa, a equipe e os outros cantos do HUD quando a imagem não é 16:9. "
+                   "Original deixa tudo onde o jogo coloca, e Bordas da tela leva até a borda. Os menus ficam "
+                   "sempre no meio."),
                     hud_auto, TR("Original", "Original"), TR("Screen edges", "Bordas da tela")))
             g_settings.hud_width = hud < 0 ? HUD_WIDTH_AUTO : hud, g_settings.hud_zero_old = false;
     }
@@ -1276,6 +1259,7 @@ static void row_fullscreen(bool in_game, bool la) {
 }
 
 static void row_show_fps(bool in_game, bool la) {
+    opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
     (void)in_game, (void)la;
     const char *names[] = {TR("Off", "Desligado"), "FPS", TR("FPS and bottleneck", "FPS e gargalo")};
     opt_choice(TR("FPS counter", "Contador de FPS"), &g_settings.show_fps, names, SHOW_FPS_MOST + 1, 0,
@@ -1312,16 +1296,12 @@ static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two 
             static const int fps_two[] = {30, 60};
             const char *rates_two[] = {rates[0], rates[4]};
             if (two) fr = g_settings.fps60;
+            if (!old) opt_rate_next(RATE_HIGH, RATE_HIGH, RATE_NONE, RATE_NONE);
             if (!old && opt_choice(TR("Frame limit", "Limite de quadros"), &fr, two ? rates_two : rates, two ? 2 : nfps, 0,
-                           TR("The most frames per second (FPS) the game may draw. Higher looks smoother and makes the "
-                              "CPU and GPU work harder. With fewer FPS the game keeps its normal speed down to 30 and "
-                              "slows down below that, as on the Switch. With V-Sync On, it never goes "
-                              "above your display's refresh rate. Before game version 2.0.2 there are only 30 and 60.",
-                              "O máximo de quadros por segundo (FPS) que o jogo pode desenhar. Mais alto fica mais "
-                              "fluido e exige mais da CPU e da GPU. Com menos FPS o jogo mantém a velocidade normal "
-                              "até 30 e fica mais lento abaixo disso, como no Switch. Com V-Sync "
-                              "Ligado, nunca passa da taxa de atualização da tela. Versões do jogo anteriores à 2.0.2 "
-                              "só têm 30 e 60."))) {
+                           TR("The most frames per second (FPS) the game may draw. Higher looks smoother. Below "
+                              "30 FPS the game itself slows down, as on the Switch.",
+                              "O máximo de quadros por segundo (FPS) que o jogo pode desenhar. Mais alto fica "
+                              "mais fluido. Abaixo de 30 FPS o próprio jogo fica mais lento, como no Switch."))) {
                 int n = two ? fps_two[fr] : fps[fr];
                 g_settings.fps60 = n > 30, g_settings.fps_target = n == 30 || n == 60 ? 0 : n;
             }
@@ -1340,16 +1320,16 @@ static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two 
                                   "não acompanha.")))
                     g_settings.fps60_lock = !fall;
                 ImGui::EndDisabled();
+                opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
                 opt_toggle(TR("Constant game speed", "Velocidade constante"), &g_settings.frame_dt, true,
-                           TR("Keeps the game at its normal speed from 30 to 60 FPS, even when this PC can't reach the "
-                              "chosen frame rate. Below 30 FPS it slows down, as on the Switch. Off: everything moves "
-                              "in slow motion whenever the FPS fall below the chosen rate. Leave it on.\n"
-                              "CPU: none. GPU: none.",
-                              "Mantém o jogo na velocidade normal de 30 a 60 FPS, mesmo quando este PC não alcança a "
-                              "taxa de quadros escolhida. Abaixo de 30 FPS ele fica mais lento, como no Switch. "
-                              "Desligado: tudo fica em câmera lenta quando o FPS cai abaixo da taxa escolhida. Deixe "
-                              "ligado.\n"
-                              "CPU: nenhum. GPU: nenhum."));
+                           TR("Keeps the game at its normal speed from 30 to 60 FPS, even when this PC can't "
+                              "reach the chosen frame rate. Below 30 FPS it slows down, as on the Switch. Off: "
+                              "everything moves in slow motion whenever the FPS fall below the chosen rate. "
+                              "Leave it on.",
+                              "Mantém o jogo na velocidade normal de 30 a 60 FPS, mesmo quando este PC não "
+                              "alcança a taxa de quadros escolhida. Abaixo de 30 FPS ele fica mais lento, como "
+                              "no Switch. Desligado: tudo fica em câmera lenta quando o FPS cai abaixo da taxa "
+                              "escolhida. Deixe ligado."));
             }
         }
     }
@@ -1365,6 +1345,7 @@ static void row_background(bool in_game, bool la) {  // (nvn/objects.c backgroun
     const char *names[] = {TR("Off", "Desligado"), "30 FPS", "5 FPS"};
     int cur = g_settings.background_fps < 0 ? own : 0;
     for (int i = 1; i < 3; i++) if (g_settings.background_fps == fps[i]) cur = i;
+    opt_rate_next(RATE_LESS, RATE_LESS, RATE_NONE, RATE_NONE);
     if (opt_choice(TR("Background limit", "Limite em segundo plano"), &cur, names, 3, own,
                    TR("Lowers the frame rate while you use another window or the game is minimized, to save power. At 30 FPS the "
                       "game goes on at its normal speed. At 5 FPS it runs much slower and saves the most. "
@@ -1379,14 +1360,12 @@ static void row_smooth_anim(bool in_game, bool la) {
     (void)in_game, (void)la;
     extern bool g_za_frame_hook, g_za_any_rate;
     if (in_game && !g_za_frame_hook) return;
+            opt_rate_next(RATE_LOW, RATE_NONE, RATE_NONE, RATE_NONE);
             opt_toggle(TR("Smooth distant animation", "Animação suave à distância"), &g_settings.smooth_anim, true,
-                       TR("Characters and Pokémon far from the camera move smoothly instead of in visible steps. Turn "
-                          "it off if the FPS drop in crowded places because of a weak CPU. Game version 2.0.2 only.\n"
-                          "CPU: low.",
+                       TR("Characters and Pokémon far from the camera move smoothly instead of in visible "
+                          "steps. Needs game version 2.0.2.",
                           "Personagens e Pokémon longe da câmera se movem de forma fluida, e não aos saltos. "
-                          "Desligue se o FPS cair em lugares cheios por causa de uma CPU fraca. Só na versão 2.0.2 "
-                          "do jogo.\n"
-                          "CPU: baixo."));
+                          "Precisa da versão 2.0.2 do jogo."));
 }
 
 static void row_full_detail(bool in_game, bool la) {
@@ -1395,18 +1374,14 @@ static void row_full_detail(bool in_game, bool la) {
     if (in_game && !g_za_frame_hook) return;
             {   // #190: runtime/hle/detail.c; before 2.0.2 cache/maxlod (launcher_maxlod_kick), from the next start
                 bool was = g_settings.full_detail;
+                opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
                 opt_toggle(TR("Full-detail models", "Modelos sempre detalhados"), &g_settings.full_detail, false,
-                           TR("Characters, Pokémon and buildings always use their most detailed models. Normally the "
-                              "game swaps in simpler ones far away, and you can see them change as you walk. Changes "
-                              "at once. Before game version 2.0.2: made from your own game files the first time (about "
-                              "2 minutes, in the background), and needs a game restart.\n"
-                              "CPU: none. GPU: low.",
-                              "Personagens, Pokémon e prédios usam sempre os modelos mais detalhados. Normalmente o "
-                              "jogo troca por versões mais simples de longe, e dá para ver a troca enquanto você "
-                              "anda. Muda na hora. Antes da versão 2.0.2 do jogo: na primeira vez, são feitos a "
-                              "partir dos seus arquivos do jogo (cerca de 2 minutos, em segundo plano), e precisa "
-                              "reiniciar o jogo.\n"
-                              "CPU: nenhum. GPU: baixo."));
+                           TR("Always uses the most detailed models for characters, Pokémon and buildings. "
+                              "Without it, the game swaps in simpler ones far away. Before game version 2.0.2, "
+                              "it needs a game restart.",
+                              "Usa sempre os modelos mais detalhados de personagens, Pokémon e prédios. Sem "
+                              "isso, o jogo troca por versões mais simples de longe. Antes da versão 2.0.2 do "
+                              "jogo, precisa reiniciar o jogo."));
                 if (g_settings.full_detail && !was) launcher_maxlod_kick();
                 int st = g_settings.full_detail ? launcher_maxlod_state() : 0;
                 if (st == 1) opt_note(TR("Preparing the full-detail models...", "Preparando os modelos detalhados..."));
@@ -1425,20 +1400,14 @@ static void rows_distance(bool in_game, bool la) {
                 for (int i = 1; i < 4; i++) if (g_settings.draw_dist == pcts[i]) di = i;
                 const char *dd[] = {"Original", "1.5x", "2x", "3x"};
                 int was = g_settings.draw_dist;
+                opt_rate_next(RATE_LOW, RATE_LOW, RATE_NONE, RATE_NONE);
                 if (opt_choice(TR("Draw distance", "Distância de desenho"), &di, dd, 4, 0,
-                               TR("How far away objects, people and Pokémon are drawn and keep their detail, as a "
-                                  "multiple of the original distances. Originally people lose detail from 8 m on, and "
-                                  "objects disappear past 65 or 130 m. Higher means less popping in as you walk. Changes "
-                                  "at once. Before game version 2.0.2: made from your own game files in a few seconds, "
-                                  "and needs a game restart.\n"
-                                  "CPU: none. GPU: low.",
-                                  "A que distância objetos, pessoas e Pokémon são desenhados e mantêm o detalhe, em "
-                                  "múltiplos das distâncias originais. No original, as pessoas perdem detalhe a "
-                                  "partir de 8 m e os objetos somem depois de 65 ou 130 m. Mais alto, menos coisas "
-                                  "surgem do nada enquanto você anda. Muda na hora. Antes da versão 2.0.2 do jogo: feito "
-                                  "a partir dos seus arquivos do jogo em alguns segundos, e precisa reiniciar o "
-                                  "jogo.\n"
-                                  "CPU: nenhum. GPU: baixo.")))
+                               TR("How far away objects, people and Pokémon are drawn and keep their detail, "
+                                  "compared with the original game. Higher means less popping in. Before game "
+                                  "version 2.0.2, it needs a game restart.",
+                                  "A que distância objetos, pessoas e Pokémon são desenhados e mantêm os "
+                                  "detalhes, em relação ao jogo original. Mais alto, menos coisas surgem do "
+                                  "nada. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.")))
                     g_settings.draw_dist = pcts[di];
                 if (g_settings.draw_dist != was) launcher_drawdist_kick();
                 int st = launcher_drawdist_state();
@@ -1455,21 +1424,14 @@ static void rows_distance(bool in_game, bool la) {
                     if (wa == pcts[i]) ai = i;
                     if (wl == pcts[i]) li = i;
                 }
+                opt_rate_next(RATE_LOW, RATE_LOW, RATE_LOW, RATE_NONE);
                 if (opt_choice(TR("People & Pokémon distance", "Distância de pessoas e Pokémon"), &ai, ds, 4, 0,
-                               TR("How far away people and Pokémon appear, as a multiple of the original distance "
-                                  "(about 50 m). Item balls and field objects go up to 1.5x. Trainers and random items "
-                                  "keep the original distance. How many are shown at once is People & Pokémon limit. "
-                                  "Changes at once; turned down, whoever is there stays until you walk away. Before game "
-                                  "version 2.0.2: made from your own game files in about ten seconds, and needs a game "
-                                  "restart.\n"
-                                  "CPU: medium at 2x, high at 3x. GPU: low.",
-                                  "A que distância pessoas e Pokémon surgem, em múltiplos da distância original "
-                                  "(cerca de 50 m). Itens no chão e objetos de campo vão até 1.5x. Treinadores e "
-                                  "itens aleatórios ficam na distância original. Quantos aparecem ao mesmo tempo é o "
-                                  "Limite de pessoas e Pokémon. Muda na hora; ao diminuir, quem já está lá fica até "
-                                  "você se afastar. Antes da versão 2.0.2 do jogo: feito a partir dos seus arquivos do "
-                                  "jogo em cerca de dez segundos, e precisa reiniciar o jogo.\n"
-                                  "CPU: médio em 2x, alto em 3x. GPU: baixo.")))
+                               TR("How far away people and Pokémon appear, compared with the original game. "
+                                  "People & Pokémon limit sets how many are shown at once. Before game version "
+                                  "2.0.2, it needs a game restart.",
+                                  "A que distância pessoas e Pokémon surgem, em relação ao jogo original. O "
+                                  "Limite de pessoas e Pokémon define quantos aparecem ao mesmo tempo. Antes da "
+                                  "versão 2.0.2 do jogo, precisa reiniciar o jogo.")))
                     g_settings.appear_dist = pcts[ai];
                 {   // runtime/hle/characters.c
                     static const int most[] = {20, 25, 30, 35, 40};
@@ -1477,34 +1439,23 @@ static void rows_distance(bool in_game, bool la) {
                     int mi = 0;
                     for (int i = 1; i < 5; i++) if (g_settings.people_limit == most[i]) mi = i;
                     if (in_game && !distances_live()) opt_disable_next();
+                    opt_rate_next(RATE_HIGH, RATE_LOW, RATE_LOW, RATE_LOW);
                     if (opt_choice(TR("People & Pokémon limit", "Limite de pessoas e Pokémon"), &mi, ms, 5, 0,
-                                   TR("How many people and Pokémon are shown at once in a busy place, the nearest first. The "
-                                      "game's own limit is 20. Changes at once. Needs game version 2.0.2.\n"
-                                      "CPU: medium at 30, high at 40. GPU: low.",
-                                      "Quantas pessoas e Pokémon aparecem ao mesmo tempo num lugar movimentado, os mais "
-                                      "próximos primeiro. O limite do próprio jogo é 20. Muda na hora. Precisa da versão "
-                                      "2.0.2 do jogo.\n"
-                                      "CPU: médio em 30, alto em 40. GPU: baixo.")))
+                                   TR("How many people and Pokémon are shown at once in a busy place, the "
+                                      "nearest first. The original game shows 20. Needs game version 2.0.2.",
+                                      "Quantas pessoas e quantos Pokémon aparecem ao mesmo tempo em um lugar "
+                                      "cheio, os mais próximos primeiro. O jogo original mostra 20. Precisa da "
+                                      "versão 2.0.2 do jogo.")))
                         g_settings.people_limit = most[mi];
                 }
+                opt_rate_next(RATE_HIGH, RATE_LOW, RATE_LOW, RATE_LOW);
                 if (opt_choice(TR("City detail distance", "Distância de detalhe da cidade"), &li, ds, 4, 0,
-                               TR("How far away the detailed parts of the city and the wild zones load, as a multiple "
-                                  "of the original distances (about 70 to 250 m). Higher means sharper buildings far away "
-                                  "and less of the city popping in as you walk, for some more memory. The game shows "
-                                  "only the nearest 4 of Lumiose's 25 blocks in detail, and simple models for the "
-                                  "others: 1.5x shows up to 9, 2x up to 16, 3x up to all of them (everything else "
-                                  "stops at 2x). Changes at once. Before game version 2.0.2: made from your own game "
-                                  "files in about ten seconds, and needs a game restart.\n"
-                                  "CPU: low at 1.5x, medium at 2x, high at 3x. GPU: low.",
+                               TR("How far away the detailed parts of the city and the wild zones load, compared "
+                                  "with the original game. Higher means sharper buildings in the distance. "
+                                  "Before game version 2.0.2, it needs a game restart.",
                                   "A que distância as partes detalhadas da cidade e das zonas selvagens são "
-                                  "carregadas, em múltiplos das distâncias originais (cerca de 70 a 250 m). Mais "
-                                  "alto, os prédios ao longe ficam mais nítidos e menos partes da cidade surgem do nada "
-                                  "enquanto você anda, em troca de mais memória. O jogo mostra em detalhe só "
-                                  "os 4 quarteirões mais próximos dos 25 de Lumiose, e modelos simples no lugar dos "
-                                  "outros: 1.5x mostra até 9, 2x até 16, 3x até todos (o resto para em 2x). Muda na "
-                                  "hora. Antes da versão 2.0.2 do jogo: feito a partir dos seus arquivos do jogo em "
-                                  "cerca de dez segundos, e precisa reiniciar o jogo.\n"
-                                  "CPU: baixo em 1.5x, médio em 2x, alto em 3x. GPU: baixo.")))
+                                  "carregadas, em relação ao jogo original. Mais alto, os prédios ao longe "
+                                  "ficam mais nítidos. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.")))
                     g_settings.load_dist = pcts[li];
                 if (g_settings.appear_dist != wa || g_settings.load_dist != wl) launcher_popin_kick();
                 int st = launcher_popin_state();
@@ -1522,13 +1473,14 @@ static void row_texture_filter(bool in_game, bool la) {
     {   // (runtime/nvn/vulkan/textures.c vk_sampler_settings: every sampler made again, at once)
         int tf = g_settings.aniso16 ? 1 : 0;
         const char *tfs[] = {"Original", TR("High", "Alta")};
+        opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
         if (opt_choice(TR("Texture filtering", "Filtragem de texturas"), &tf, tfs, 2, 0,
-                       TR("How sharp the ground and walls look far away and at low angles. High: sharp, with no visible "
-                          "bands where the detail changes (16x anisotropic and trilinear filtering). Original: blurrier, "
-                          "as on the Switch.",
-                          "O quão nítidos o chão e as paredes ficam de longe e em ângulos baixos. Alta: nítidos, sem "
-                          "faixas visíveis onde o detalhe muda (filtragem anisotrópica 16x e trilinear). Original: "
-                          "mais borrados, como no Switch.")))
+                       TR("How sharp the ground and walls look far away and at low angles. High: sharp, with no "
+                          "visible bands where the detail changes (16x anisotropic and trilinear filtering). "
+                          "Original: blurrier, as on the Switch.",
+                          "O quão nítidos o chão e as paredes ficam de longe e em ângulos baixos. Alta: "
+                          "nítidos, sem faixas visíveis onde o detalhe muda (filtragem anisotrópica 16x e "
+                          "trilinear). Original: mais borrados, como no Switch.")))
             g_settings.aniso16 = tf == 1;
     }
 }
@@ -1558,24 +1510,20 @@ static void rows_hdr(bool in_game, bool la) {
             if (abs(papers[i] - g_settings.hdr_paper) < abs(papers[pw] - g_settings.hdr_paper)) pw = i;
         }
         if (!g_settings.hdr) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice(TR("HDR peak brightness", "Brilho máximo do HDR"), &pk, peak_names, 5, 1,
-                       TR("How bright the brightest spots get. Set it to your display's peak brightness or a little "
-                          "below. The display's HDR rating tells you: DisplayHDR 600 means 600 nits.\n"
-                          "CPU: none. GPU: none.",
-                          "O quão claros ficam os pontos mais claros. Use o brilho máximo da sua tela ou um "
-                          "pouco menos. A classificação HDR da tela diz qual é: DisplayHDR 600 significa 600 "
-                          "nits.\n"
-                          "CPU: nenhum. GPU: nenhum.")))
+                       TR("How bright the brightest spots get. Set it to your display's peak brightness in nits. "
+                          "A DisplayHDR 600 display reaches 600 nits.",
+                          "O quão claros ficam os pontos mais claros. Use o brilho máximo da sua tela, em "
+                          "nits. Uma tela DisplayHDR 600 chega a 600 nits.")))
             g_settings.hdr_peak = peaks[pk];
         if (!g_settings.hdr) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice(TR("HDR UI brightness", "Brilho da interface no HDR"), &pw, paper_names, 5, 2,
-                       TR("How bright white is in the HUD, in menus and in the normal parts of the picture (\"paper "
-                          "white\"). Raise it if the game looks too dark, lower it if menus are too bright.\n"
-                          "CPU: none. GPU: none.",
-                          "O quão claro é o branco no HUD, nos menus e nas partes normais da imagem (\"branco de "
-                          "papel\"). Aumente se o jogo parecer escuro, diminua se os menus estiverem claros "
-                          "demais.\n"
-                          "CPU: nenhum. GPU: nenhum.")))
+                       TR("How bright white is in the HUD, in menus and in the normal parts of the picture. "
+                          "Raise it if the game looks too dark, lower it if menus are too bright.",
+                          "O quão claro é o branco no HUD, nos menus e nas partes normais da imagem. Aumente "
+                          "se o jogo parecer escuro, diminua se os menus estiverem claros demais.")))
             g_settings.hdr_paper = papers[pw];
     }
 #endif
@@ -1599,22 +1547,17 @@ static void rows_frame_gen(bool in_game, bool la) {
             : st == FG_GPU ? TR("Shows generated frames between the game's own, so motion looks smoother. This graphics card or its driver lacks what it needs.",
                                 "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. Esta placa de vídeo ou o driver dela não "
                                 "tem o que é preciso.")
-            : TR("Shows generated frames between the game's own, so motion looks smoother: at 60 FPS, 2x shows 120. Best when "
-                 "the game itself reaches about 60 FPS. The game doesn't react faster, and each frame is shown slightly later "
-                 "(about 8 ms at 2x and 60 FPS). On NVIDIA cards, NVIDIA Reflex turns on with it to make up for that. The "
-                 "game's own frame rate is limited to what fits your display: at 2x, half its refresh rate. FPS limits in "
-                 "other programs, such as RTSS, count generated frames too: turn them off, or set them no lower than your "
-                 "display's refresh rate. Edges of moving things can shimmer.\nCPU: low. GPU: low to medium.",
-                 "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave: a 60 FPS, 2x mostra 120. Fica "
-                 "melhor quando o próprio jogo chega a uns 60 FPS. O jogo não responde mais rápido, e cada quadro aparece um "
-                 "pouco mais tarde (uns 8 ms em 2x a 60 FPS). Em placas NVIDIA, o NVIDIA Reflex liga junto para compensar. A "
-                 "taxa de quadros do próprio jogo é limitada ao que cabe na sua tela: em 2x, metade da taxa de atualização. "
-                 "Limites de FPS em outros programas, como o RTSS, contam também os quadros gerados: desligue-os, ou não os "
-                 "deixe abaixo da taxa de atualização da tela. As bordas de coisas em movimento podem tremer.\nCPU: baixo. GPU: baixo a médio.");
+            : TR("Shows generated frames between the game's own, so motion looks smoother. The game does not "
+                 "react faster, and each frame appears slightly later. Works best when the game already runs "
+                 "smoothly. FPS limits in other programs count generated frames too.",
+                 "Mostra quadros gerados entre os do jogo, para o movimento parecer mais suave. O jogo não "
+                 "responde mais rápido, e cada quadro aparece um pouco mais tarde. Funciona melhor quando o "
+                 "jogo já roda bem. Limites de FPS em outros programas contam também os quadros gerados.");
         // (only as many as the display has room for: the setting may be from another one)
         const int most = st == FG_READY ? vk_fg_most() : 1;
         int m = g_settings.frame_generation < 2 ? 0 : (g_settings.frame_generation < most ? g_settings.frame_generation : most) - 1;
         if (st != FG_READY) opt_disable_next();
+        else opt_rate_next(RATE_LOW, RATE_MEDIUM, RATE_NONE, RATE_LOW);
         if (opt_choice(TR("Frame generation", "Geração de quadros"), &m, modes, most, 0, text)) g_settings.frame_generation = m ? m + 1 : 0;
 #ifndef __APPLE__
         if (nvidia_offered() || g_settings.fg_engine == FG_ENGINE_DLSS) {  // what makes them (Auto says which); DLSS: vulkan/dlaa.c, NVIDIA's file
@@ -1624,12 +1567,14 @@ static void rows_frame_gen(bool in_game, bool la) {
                                      TR("Built-in", "Embutido")};
             int e = g_settings.fg_engine;
             if (!on) opt_disable_next();
-            if (opt_choice(TR("Frame generation engine", "Motor da geração de quadros"), &e, engines, 3, 0, TR("What makes the generated frames. NVIDIA DLSS: a little cleaner in motion, on RTX 40 cards and newer. "
-                              "Built-in: works on every graphics card. Auto: DLSS where it can run.\nCPU: low. GPU: medium with DLSS, "
-                              "low with the built-in one.",
-                              "O que gera os quadros. NVIDIA DLSS: um pouco mais limpo em movimento, em placas RTX 40 ou mais novas. "
-                              "Embutido: funciona em qualquer placa de vídeo. Auto: DLSS onde ele puder rodar.\nCPU: baixo. GPU: médio "
-                              "com DLSS, baixo com o embutido.")))
+            opt_rate_next(RATE_LOW, RATE_MEDIUM, RATE_NONE, RATE_LOW);
+            if (opt_choice(TR("Frame generation engine", "Motor da geração de quadros"), &e, engines, 3, 0, TR("What makes the generated frames. NVIDIA DLSS needs "
+                                                            "an RTX 40 card or newer. Built-in works on every "
+                                                            "graphics card. Auto uses DLSS where it can run.",
+                                                            "O que gera os quadros. NVIDIA DLSS precisa de uma "
+                                                            "placa RTX 40 ou mais nova. Embutido funciona em "
+                                                            "qualquer placa de vídeo. Auto usa o DLSS onde ele "
+                                                            "puder rodar.")))
                 g_settings.fg_engine = e;
             char note[300];
             if (!on) ;
@@ -1670,19 +1615,14 @@ static void row_reflex(bool in_game, bool la) {
                                   "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
             : st == RFX_OLD_DRIVER ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer NVIDIA driver.",
                                         "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver NVIDIA mais novo.")
-            : TR("Shortens the delay between pressing a button and seeing the result. In a test at 60 FPS it fell from "
-                 "33 ms to between 15 and 20 ms. It helps most with a frame rate limit or when the GPU is the limit, "
-                 "and it doesn't raise the FPS. On + Boost also keeps the GPU clock high, which can help when the CPU "
-                 "is the limit but uses more power.\n"
-                 "CPU: none. GPU: low.",
-                 "Reduz o atraso entre apertar um botão e ver o resultado. Num teste a 60 FPS, ele caiu de 33 ms "
-                 "para algo entre 15 e 20 ms. Ajuda mais com um limite de quadros ou quando a GPU é o limite, e não "
-                 "aumenta o FPS. Ligado + Boost também mantém o clock da GPU alto, o que pode ajudar quando a CPU é "
-                 "o limite, mas gasta mais energia.\n"
-                 "CPU: nenhum. GPU: baixo.");
+            : TR("Shortens the delay between pressing a button and seeing the result. On + Boost also keeps the "
+                 "graphics card at a high clock speed, which uses more power.",
+                 "Reduz o atraso entre apertar um botão e ver o resultado. Ligado + Boost também mantém a "
+                 "placa de vídeo com o clock alto, o que gasta mais energia.");
         int m = st == RFX_READY ? g_settings.reflex : 0;
         if (st == RFX_READY && !m && vk_fg_want() > 1) m = 1;  // (frame generation keeps it on: reflex.c wanted)
         if (st != RFX_READY) opt_disable_next();
+        else opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice("NVIDIA Reflex", &m, modes, 3, 0, text)) g_settings.reflex = m;
     }
 #endif
@@ -1727,24 +1667,19 @@ static void row_textures(bool in_game, bool la) {
 #endif
         const char *tex[] = {TR("Original", "Originais"), "HD"};
         char d[700];
-        int n = snprintf(d, sizeof d, "%s", TR("Which textures the game uses. Original: the game's own. HD: sharper "
-                                               "ones from the HD pack in the textures/hd folder, wherever the pack has "
-                                               "one. Packs installed as mods (mods/<name>/romfs) are always used, "
-                                               "whatever you choose here.\n"
-                                               "GPU: low. Video memory: depends on the pack, about 250 MB more in a "
-                                               "test.",
-                                               "Quais texturas o jogo usa. Originais: as do próprio jogo. HD: "
-                                               "texturas mais nítidas do pacote HD na pasta textures/hd, onde o "
-                                               "pacote tiver uma. Pacotes instalados como mods (mods/<nome>/romfs) "
-                                               "são sempre usados, seja qual for a escolha aqui.\n"
-                                               "GPU: baixo. Memória de vídeo: depende do pacote, cerca de 250 MB a "
-                                               "mais num teste."));
+        int n = snprintf(d, sizeof d, "%s", TR("Which textures the game uses. HD takes the sharper ones from the "
+                                               "HD pack in the textures/hd folder, wherever the pack has one. "
+                                               "Packs installed as mods are always used.",
+                                               "Quais texturas o jogo usa. HD pega as mais nítidas do pacote HD "
+                                               "na pasta textures/hd, onde o pacote tiver uma. Pacotes "
+                                               "instalados como mods são sempre usados."));
         if (hd_count == 0)
             snprintf(d + n, sizeof d - n, "\n\n%s", TR("No HD pack is installed (textures/hd is empty), so HD looks the "
                                                        "same as Original.",
                                                        "Nenhum pacote HD está instalado (textures/hd está vazia), "
                                                        "então HD fica igual a Originais."));
         else if (hd_count > 0) snprintf(d + n, sizeof d - n, TR("\n\nInstalled: %d textures.", "\n\nInstaladas: %d texturas."), hd_count);
+        opt_rate_next(RATE_NONE, RATE_LOW, RATE_LOW, RATE_LOW);
         if (opt_choice(TR("Textures", "Texturas"), &tx, tex, 2, 1, d))
             g_settings.tex_hd = tx == 1;
     }
@@ -1764,15 +1699,12 @@ static void rows_hd_pack(bool in_game, bool la) {
         int ci = 2;
         for (int i = 0; i < 6; i++) if (mb[i] == g_settings.tex_hd_cache_mb) ci = i;
         if (!g_settings.tex_hd || !hd_count) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_HIGH, RATE_NONE);
         if (opt_choice(TR("HD texture memory", "Memória de texturas HD"), &ci, mbs, 6, 2,
-                       TR("How much RAM keeps HD textures that were already read from the disk. The game loads the same "
-                          "ones again and again in menus, battles and areas: kept ones show in HD right away, the "
-                          "others a few frames later. Raise it if you have RAM to spare (4 GB: on a PC with 32 GB). Off: "
-                          "every texture is read from the disk again.",
-                          "Quanta RAM guarda as texturas HD que já foram lidas do disco. O jogo carrega as mesmas de "
-                          "novo e de novo em menus, batalhas e áreas: as guardadas aparecem em HD na hora, as outras "
-                          "alguns quadros depois. Aumente se tiver RAM sobrando (4 GB: em um PC com 32 GB). Desligada: "
-                          "cada textura é lida do disco de novo.")))
+                       TR("How much RAM keeps HD textures ready after they were read from the disk. Higher means "
+                          "they show up faster in menus, battles and areas.",
+                          "Quanta RAM mantém as texturas HD prontas depois de lidas do disco. Mais alto, elas "
+                          "aparecem mais rápido em menus, batalhas e áreas.")))
             g_settings.tex_hd_cache_mb = mb[ci];
     }
 }
@@ -1790,13 +1722,12 @@ static void row_smaa(bool in_game, bool la) {
     const bool smooth = false;
 #endif
     if (smooth) opt_disable_next();
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_LOW);
     opt_choice("Anti-aliasing", &g_settings.antialias, aa, 2, AA_OFF,
-               TR("Smooths jagged edges in the finished picture. SMAA only touches the edges, so textures stay sharp. "
-                  "It helps most at a low Output resolution or Render scale. Not used with DLSS, DLAA or FSR 2 and newer: "
-                  "they smooth the edges themselves.",
-                  "Suaviza as bordas serrilhadas da imagem pronta. O SMAA só mexe nas bordas, então as texturas "
-                  "continuam nítidas. Ajuda mais com Resolução de saída ou Escala de renderização baixas. Não é usado com DLSS, "
-                  "DLAA ou FSR 2 e mais novos: eles já suavizam as bordas."));
+               TR("Smooths jagged edges in the finished picture and keeps textures sharp. Not used with DLSS, "
+                  "DLAA, XeSS, or FSR 2 and newer, which smooth the edges themselves.",
+                  "Suaviza as bordas serrilhadas da imagem pronta e mantém as texturas nítidas. Não é usado "
+                  "com DLSS, DLAA, XeSS ou FSR 2 e mais novos, que já suavizam as bordas."));
 }
 
 static void row_shadow_res(bool in_game, bool la) {
@@ -1804,13 +1735,12 @@ static void row_shadow_res(bool in_game, bool la) {
     {   // shadow map size (vulkan/textures.c tex_shadow_scale) and filter width (vulkan/exec.c texture_info)
         const char *sz[] = {"Original", "2x", "3x", "4x"};
         int si = g_settings.shadow_res - 1;
+        opt_rate_next(RATE_NONE, RATE_MEDIUM, RATE_NONE, RATE_LOW);
         if (opt_choice(TR("Shadow resolution", "Resolução das sombras"), &si, sz, 4, 0,
-                       TR("How detailed the sun's shadows are. Higher makes their edges smoother, without stair steps. "
-                          "Changes at once.\n"
-                          "CPU: none. GPU: low. Video memory: 60 MB at 2x, 140 MB at 3x, 240 MB at 4x.",
+                       TR("How detailed the sun's shadows are. Higher makes their edges smoother, without stair "
+                          "steps.",
                           "O quão detalhadas são as sombras do sol. Mais alto deixa as bordas mais lisas, sem "
-                          "degraus. Muda na hora.\n"
-                          "CPU: nenhum. GPU: baixo. Memória de vídeo: 60 MB em 2x, 140 MB em 3x, 240 MB em 4x.")))
+                          "degraus.")))
             g_settings.shadow_res = si + 1;
     }
 }
@@ -1822,15 +1752,13 @@ static void row_shadow_sharp(bool in_game, bool la) {
         const int shn = g_settings.shadow_res < 1 ? 1 : g_settings.shadow_res;  // (no sharper than the map: exec.c shadow_narrow)
         int sh = (g_settings.shadow_sharp > shn ? shn : g_settings.shadow_sharp) - 1;
         const int sh0 = sh;
-        const char *shd = TR("How sharp the edges of the sun's shadows are. Original: soft, as on the Switch. 2x to 4x: "
-                             "sharper with each step. It can't go above Shadow resolution, so raise that first. "
-                             "Soft shadows sets the edges itself.\n"
-                             "CPU: none. GPU: none.",
-                             "O quão nítidas são as bordas das sombras do sol. Original: suaves, como no Switch. 2x a "
-                             "4x: mais nítidas a cada passo. Não passa da Resolução das sombras, então aumente "
-                             "aquela primeiro. Sombras suaves define as bordas por conta própria.\n"
-                             "CPU: nenhum. GPU: nenhum.");
+        const char *shd = TR("How sharp the edges of the sun's shadows are. Original is soft, as on the Switch. "
+                             "It can't go above Shadow resolution, and Soft shadows sets the edges itself.",
+                             "O quão nítidas são as bordas das sombras do sol. Original é suave, como no "
+                             "Switch. Não passa da Resolução das sombras, e Sombras suaves define as bordas "
+                             "por conta própria.");
         if (g_settings.shadow_res == 1 || g_settings.soft_shadows) opt_disable_next();  // (nothing to narrow at the game's size)
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice(TR("Shadow sharpness", "Nitidez das sombras"), &sh, sz, shn, 0, shd) && sh != sh0)
             g_settings.shadow_sharp = sh + 1;
     }
@@ -1841,15 +1769,14 @@ static void row_clouds(bool in_game, bool la) {
     if (la) return;  // (Pokémon Z-A's sky: vulkan/exec.c sky_twin)
     const bool no = vk_clouds_known() < 0;
     if (no) opt_disable_next();
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
     opt_toggle(TR("Detailed clouds", "Nuvens detalhadas"), &g_settings.detailed_clouds, false,
                no ? TR("Not available in this game version: its sky is drawn in a way this doesn't know.",
                        "Não disponível nesta versão do jogo: o céu é desenhado de um jeito desconhecido.")
                   : TR("Draws the clouds with smooth edges and finer wisps. The game's own are made for a small picture and "
-                       "look blurry on a large one. They stay in the same places and keep the colors of the hour and the weather.\n"
-                       "CPU: none. GPU: very low.",
+                       "look blurry on a large one. They stay in the same places and keep the colors of the hour and the weather.",
                        "Desenha as nuvens com bordas suaves e fiapos mais finos. As do jogo são feitas para uma imagem pequena e "
-                       "parecem borradas em uma grande. Elas ficam nos mesmos lugares e mantêm as cores da hora e do clima.\n"
-                       "CPU: nenhum. GPU: muito baixo."));
+                       "parecem borradas em uma grande. Elas ficam nos mesmos lugares e mantêm as cores da hora e do clima."));
 }
 
 static void rows_shadow_kind(bool in_game, bool la) {
@@ -1857,25 +1784,20 @@ static void rows_shadow_kind(bool in_game, bool la) {
     {   // (vulkan/exec.c sun_twin)
         const bool no = la || vk_soft_known() < 0;
         if (no) opt_disable_next();
+        else opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
         opt_toggle(TR("Soft shadows", "Sombras suaves"), &g_settings.soft_shadows, false,
                    no ? TR("Not available in this game or game version: its shadows are drawn in a way this doesn't know.",
                            "Não disponível neste jogo ou nesta versão dele: as sombras são desenhadas de um jeito desconhecido.")
-                      : TR("The sun's shadows are sharp where they begin and get softer farther away, as in real life: crisp at "
-                           "someone's feet, blurry at the far end of a tower's shadow. Goes well with a high Shadow resolution.\n"
-                           "CPU: none. GPU: some.",
-                           "As sombras do sol são nítidas onde começam e ficam mais suaves com a distância, como na vida real: "
-                           "definidas nos pés de alguém, borradas no fim da sombra de uma torre. Combina com uma Resolução das "
-                           "sombras alta.\n"
-                           "CPU: nenhum. GPU: algum."));
+                      : TR("Makes the sun's shadows sharp where they begin and softer farther away, as in real "
+                           "life. Goes well with a high Shadow resolution.",
+                           "Deixa as sombras do sol nítidas onde começam e mais suaves com a distância, como "
+                           "na vida real. Combina com uma Resolução das sombras alta."));
     }
+    if (!la) opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
     if (!la)  // (Pokémon Z-A's lighting only: vulkan/exec.c contact_before_lighting)
         opt_toggle(TR("Contact shadows", "Sombras de contato"), &g_settings.contact_shadows, false,
-                   TR("Adds small sun shadows where things touch or nearly do: under feet, benches and railings, between "
-                      "leaves, and under hair and clothes. The game's own shadows are too coarse to show these.\n"
-                      "CPU: none. GPU: very low.",
-                      "Adiciona pequenas sombras do sol onde as coisas se tocam ou quase: sob pés, bancos e grades, entre "
-                      "folhas e sob cabelos e roupas. As sombras do próprio jogo são grosseiras demais para mostrar isso.\n"
-                      "CPU: nenhum. GPU: muito baixo."));
+                   TR("Adds small sun shadows where things touch, such as under feet, benches and leaves.",
+                      "Adiciona pequenas sombras do sol onde as coisas se tocam, como sob pés, bancos e folhas."));
 }
 
 static void row_sharpen(bool in_game, bool la) {
@@ -1883,13 +1805,12 @@ static void row_sharpen(bool in_game, bool la) {
 #ifndef __APPLE__
     {   // (runtime/nvn/vulkan/exec.c post_process)
         const char *sh[] = {"Auto", TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_LOW);
         opt_choice(TR("Sharpening", "Nitidez"), &g_settings.sharpen, sh, SHARPEN_N, SHARPEN_AUTO,
-                   TR("Makes the finished picture crisper (AMD's sharpening from FSR 1). Auto: only when AMD FSR 1 "
-                      "(Scaling filter) enlarges the picture. Low, Medium and High: always, stronger with each step. Off: "
-                      "never. Try Low if the picture looks a little blurry.",
-                      "Deixa a imagem pronta mais nítida (a nitidez do AMD FSR 1). Auto: só quando o AMD FSR 1 "
-                      "(Filtro de ampliação) amplia a imagem. Baixa, Média e Alta: sempre, mais forte a cada passo. Desligada: "
-                      "nunca. Experimente Baixa se a imagem parecer um pouco borrada."));
+                   TR("Makes the finished picture crisper. Auto sharpens only when the AMD FSR 1 scaling filter "
+                      "enlarges the picture.",
+                      "Deixa a imagem pronta mais nítida. Auto só faz isso quando o filtro de ampliação AMD "
+                      "FSR 1 amplia a imagem."));
     }
 #endif
 }
@@ -1898,15 +1819,12 @@ static void row_ao(bool in_game, bool la) {
     (void)in_game, (void)la;
     {   // GTAO (vulkan/exec.c gtao_*): Pokémon Z-A has no ambient occlusion of its own
         const char *ao[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        opt_rate_next(RATE_NONE, RATE_MEDIUM, RATE_NONE, RATE_LOW);
         opt_choice(TR("Ambient occlusion", "Oclusão ambiente"), &g_settings.gtao, ao, 4, 0,
-                   TR("Adds soft shadows where things meet: at the base of walls and lamp posts, under bushes and "
-                      "characters, and in corners (GTAO). Shiny things there no longer mirror a sky they can't see. "
-                      "Higher settings look smoother.\n"
-                      "CPU: none. GPU: low to medium, most at 4K without an upscaler.",
-                      "Adiciona sombras suaves onde as coisas se encontram: na base de paredes e postes, sob "
-                      "arbustos e personagens e nos cantos (GTAO). Coisas brilhantes ali não refletem mais um céu que não "
-                      "veem. Opções mais altas ficam mais lisas.\n"
-                      "CPU: nenhum. GPU: baixo a médio, mais em 4K sem upscaler."));
+                   TR("Adds soft shadows where things meet, such as at the base of walls, under bushes and in "
+                      "corners. Higher settings look smoother.",
+                      "Adiciona sombras suaves onde as coisas se encontram, como na base de paredes, sob "
+                      "arbustos e nos cantos. Opções mais altas ficam mais lisas."));
     }
 }
 
@@ -1915,15 +1833,14 @@ static void row_ao_range(bool in_game, bool la) {
     {
         const char *rs[] = {TR("Near", "Perto"), TR("Wide", "Amplo")};
         if (g_settings.gtao == 0) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
         opt_choice(TR("Ambient occlusion range", "Alcance da oclusão"), &g_settings.gtao_range, rs, 2, 0,
                    TR("How far the soft shadows of Ambient occlusion reach. Near: only right where things meet. Wide: also "
                       "under arcades, balconies, trees and benches, and behind railings and leaves, and the ground right "
-                      "under characters and Pokémon gets darker.\n"
-                      "CPU: none. GPU: low.",
+                      "under characters and Pokémon gets darker.",
                       "Até onde vão as sombras suaves da Oclusão ambiente. Perto: só onde as coisas se encontram. Amplo: "
                       "também sob arcadas, sacadas, árvores e bancos, e atrás de grades e folhas, e o chão logo abaixo "
-                      "de personagens e Pokémon fica mais escuro.\n"
-                      "CPU: nenhum. GPU: baixo."));
+                      "de personagens e Pokémon fica mais escuro."));
     }
 }
 
@@ -1935,13 +1852,12 @@ static void row_ao_strength(bool in_game, bool la) {
         int pi = 3;
         for (int i = 0; i < 4; i++) if (pct[i] == g_settings.gtao_strength) pi = i;
         if (g_settings.gtao == 0) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice(TR("Ambient occlusion strength", "Intensidade da oclusão"), &pi, ps, 4, 3,
-                       TR("How dark the soft shadows of Ambient occlusion get. 100% is the default, lower is more "
-                          "subtle.\n"
-                          "CPU: none. GPU: none.",
-                          "O quão escuras ficam as sombras suaves da Oclusão ambiente. 100% é o padrão, menos é mais "
-                          "sutil.\n"
-                          "CPU: nenhum. GPU: nenhum.")))
+                       TR("How dark the soft shadows of Ambient occlusion get. 100% is the default, lower is "
+                          "more subtle.",
+                          "O quão escuras ficam as sombras suaves da Oclusão ambiente. 100% é o padrão, "
+                          "menos é mais sutil.")))
             g_settings.gtao_strength = pct[pi];
     }
 }
@@ -1952,14 +1868,12 @@ static void rows_game_effects(bool in_game, bool la) {
         // (start screen: also without a game yet, and with Link's Awakening, whose rows stay as they were)
         bool can = in_game ? effects_supported() : launcher_game_202() != 0 || launcher_game_la();
         if (!can) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         opt_toggle(TR("Bloom", "Bloom"), &g_settings.bloom, true,
-                   TR("The glow around bright lights and the sky. Turn it off for a plainer picture. This doesn't raise "
-                      "the FPS. Game version 2.0.2 only.\n"
-                      "CPU: none. GPU: none.",
-                      "O brilho em volta de luzes fortes e do céu. Desligue para uma imagem mais limpa. Isso não "
-                      "aumenta o FPS. Só na versão 2.0.2 do jogo.\n"
-                      "CPU: nenhum. GPU: nenhum."));
+                   TR("The glow around bright lights and the sky. Needs game version 2.0.2.",
+                      "O brilho em volta de luzes fortes e do céu. Precisa da versão 2.0.2 do jogo."));
         if (!can) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
         opt_toggle(TR("Menu & cutscene blur", "Desfoque em menus e cenas"), &g_settings.dof, true,
                    TR("Blurs the scene behind the game's main menu, and what is out of focus in some cutscenes. Normal play "
                       "doesn't use it. Off: everything stays sharp. Needs game version 2.0.2.",
@@ -1987,15 +1901,12 @@ static void row_ssgi(bool in_game, bool la) {
     (void)in_game, (void)la;
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
         const char *gi[] = {TR("Off", "Desligada"), TR("Low", "Baixa"), TR("Medium", "Média"), TR("High", "Alta")};
+        opt_rate_next(RATE_NONE, RATE_MEDIUM, RATE_NONE, RATE_LOW);
         opt_choice(TR("Indirect light", "Luz indireta"), &g_settings.ssgi, gi, 4, 0,
-                   TR("Adds light that bounces off sunlit ground and walls onto shaded corners, characters and walls "
-                      "nearby, in its own color. You see it most in the shade and near colorful walls. Only things on "
-                      "screen reflect light. Higher settings look smoother.\n"
-                      "CPU: none. GPU: low, but high at 4K without an upscaler.",
-                      "Adiciona a luz que o chão e as paredes ao sol refletem em cantos na sombra, personagens e "
-                      "paredes próximas, com a própria cor. Aparece mais na sombra e perto de paredes coloridas. Só "
-                      "o que está na tela reflete luz. Opções mais altas ficam mais lisas.\n"
-                      "CPU: nenhum. GPU: baixo, mas alto em 4K sem upscaler."));
+                   TR("Adds light that bounces off sunlit ground and walls onto things nearby, in its own color. "
+                      "Only what is on screen reflects light. Higher settings look smoother.",
+                      "Adiciona a luz que o chão e as paredes ao sol refletem nas coisas próximas, com a "
+                      "própria cor. Só o que está na tela reflete luz. Opções mais altas ficam mais lisas."));
     }
 }
 
@@ -2007,68 +1918,69 @@ static void row_ssgi_strength(bool in_game, bool la) {
         int gpi = 1;
         for (int i = 0; i < 5; i++) if (gp[i] == g_settings.ssgi_strength) gpi = i;
         if (g_settings.ssgi == 0) opt_disable_next();
+        opt_rate_next(RATE_NONE, RATE_NONE, RATE_NONE, RATE_NONE);
         if (opt_choice(TR("Indirect light strength", "Intensidade da luz indireta"), &gpi, gps, 5, 1,
-                       TR("How strong the light from Indirect light is. 100% is realistic, higher is brighter and more "
-                          "colorful.\n"
-                          "CPU: none. GPU: none.",
+                       TR("How strong the light from Indirect light is. 100% is realistic, higher is brighter "
+                          "and more colorful.",
                           "O quão forte é a luz da Luz indireta. 100% é realista, mais alto é mais claro e "
-                          "colorido.\n"
-                          "CPU: nenhum. GPU: nenhum.")))
+                          "colorido.")))
             g_settings.ssgi_strength = gp[gpi];
     }
 }
 
 static void rows_water(bool in_game, bool la) {
     (void)in_game, (void)la;
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_LOW);
     opt_toggle(TR("Water reflections", "Reflexos na água"), &g_settings.water_ssr, false,  // (vulkan/exec.c water_apply)
-               TR("Fountains, ponds and the sea mirror the buildings, characters and sky around them, with gentle "
-                  "moving ripples. You see it most when looking across the water at a low angle. Where the picture has "
-                  "nothing to mirror, the game's own sky reflection shows.",
-                  "Fontes, lagos e o mar refletem os prédios, os personagens e o céu ao redor, com ondulações "
-                  "suaves. Aparece mais quando você olha a água de um ângulo baixo. Onde a imagem não tem o que "
-                  "refletir, aparece o reflexo do céu do próprio jogo."));
+               TR("Fountains, ponds and the sea mirror the buildings, characters and sky around them, with "
+                  "gentle moving ripples. You see it most when looking across the water at a low angle. Where "
+                  "the picture has nothing to mirror, the game's own sky reflection shows.",
+                  "Fontes, lagos e o mar refletem os prédios, os personagens e o céu ao redor, com "
+                  "ondulações suaves. Aparece mais quando você olha a água de um ângulo baixo. Onde a "
+                  "imagem não tem o que refletir, aparece o reflexo do céu do próprio jogo."));
     {   // (vulkan/exec.c water_mode)
         const char *wms[3] = {TR("Screen search", "Busca na tela"), TR("Mirrored picture", "Imagem espelhada"),
                               TR("Mirrored scene", "Cena espelhada")};
         if (!g_settings.water_ssr) opt_disable_next();
+        opt_rate_next(RATE_LOW, RATE_LOW, RATE_NONE, RATE_LOW);
         opt_choice(TR("Reflection method", "Método de reflexo"), &g_settings.water_mode, wms, 3, 0,
-                   TR("How Water reflections are made. Screen search: the normal choice. Mirrored picture: sharper and "
-                      "steadier, but it only shows what is on screen. Mirrored scene: also shows the undersides of "
-                      "bridges and the backs of things, but lamps light it less. It is the heaviest, because it draws "
-                      "the scene twice while water is in view.",
-                      "Como os Reflexos na água são feitos. Busca na tela: a escolha normal. Imagem espelhada: mais "
-                      "nítida e estável, mas só mostra o que está na tela. Cena espelhada: mostra também a parte de "
-                      "baixo das pontes e o lado de trás das coisas, mas os postes a iluminam menos. É a mais "
-                      "pesada, porque desenha a cena duas vezes enquanto há água à vista."));
+                   TR("How Water reflections are made. Screen search is the normal choice, and Mirrored picture "
+                      "is steadier but only shows what is on screen. Mirrored scene also shows what is hidden, "
+                      "such as the undersides of bridges.",
+                      "Como os Reflexos na água são feitos. Busca na tela é a escolha normal, e Imagem "
+                      "espelhada é mais estável, mas só mostra o que está na tela. Cena espelhada mostra "
+                      "também o que está escondido, como a parte de baixo das pontes."));
     }
     // (the same pass as the reflections: vulkan/exec.c water_apply_pending, shaders.c water_ssr.frag)
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_LOW);
     opt_toggle(TR("Water depth", "Profundidade da água"), &g_settings.water_depth, false,
-               TR("Deep water looks darker and bluer, while shallow water at the edges stays clear. Try it if pools and "
-                  "rivers look flat.",
-                  "A água funda fica mais escura e azulada, e a água rasa das bordas continua clara. Experimente se "
-                  "lagos e rios parecerem sem profundidade."));
+               TR("Deep water looks darker and bluer, while shallow water at the edges stays clear. Try it if "
+                  "pools and rivers look flat.",
+                  "A água funda fica mais escura e azulada, e a água rasa das bordas continua clara. "
+                  "Experimente se lagos e rios parecerem sem profundidade."));
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
     opt_toggle(TR("Water caustics", "Cáusticas na água"), &g_settings.water_caustics, false,
-               TR("Shows moving patterns of sunlight on the floor under the water, as the ripples bend the light. They "
-                  "are brightest in shallow, well-lit water.",
-                  "Mostra desenhos de luz do sol em movimento no fundo da água, conforme as ondulações desviam a "
-                  "luz. São mais fortes em água rasa e bem iluminada."));
+               TR("Shows moving patterns of sunlight on the floor under the water, as the ripples bend the "
+                  "light. They are brightest in shallow, well-lit water.",
+                  "Mostra desenhos de luz do sol em movimento no fundo da água, conforme as ondulações "
+                  "desviam a luz. São mais fortes em água rasa e bem iluminada."));
     {   // (vulkan/exec.c floor_before)
         const char *fs[FLOOR_N] = {"Auto", TR("Low", "Baixo"), TR("High", "Alto"), TR("Full", "Máximo")};
+        opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_NONE);
         opt_choice(TR("Underwater detail", "Detalhe debaixo d'água"), &g_settings.water_floor, fs, FLOOR_N, 0,
-                   TR("How sharp the floor under the water looks. Low: as on the Switch, a quarter of the picture's "
-                      "resolution. High: half of it. Full: all of it. Auto: High where the game draws up to 1200 lines (Render "
-                      "scale and Upscaling count), Low above that and with the other water options off. The Graphics presets leave it alone.\n"
-                      "CPU: none. GPU: low, medium on Full at 4K.",
-                      "O quão nítido o fundo aparece debaixo da água. Baixo: como no Switch, um quarto da resolução da "
-                      "imagem. Alto: metade dela. Máximo: toda. Auto: Alto quando o jogo desenha até 1200 linhas (a Escala de "
-                      "renderização e o Upscaling contam), Baixo acima disso e com as outras opções de água desligadas. As predefinições gráficas não mexem nela.\n"
-                      "CPU: nenhum. GPU: baixo, médio no Máximo em 4K."));
+                   TR("How sharp the floor under the water looks. Low is as on the Switch, Full is as sharp as "
+                      "the rest of the picture. Auto chooses by the size the game is drawn at, and is Low when the "
+                      "other water options are off.",
+                      "O quão nítido o fundo aparece debaixo da água. Baixo é como no Switch, Máximo é "
+                      "tão nítido quanto o resto da imagem. Auto escolhe pelo tamanho em que o jogo é "
+                      "desenhado, e fica em Baixo quando as outras opções de água estão desligadas."));
     }
+    opt_rate_next(RATE_NONE, RATE_LOW, RATE_NONE, RATE_LOW);
     opt_toggle(TR("Vivid water", "Água vívida"), &g_settings.water_vivid, false,
-               TR("Makes water a little more turquoise and slightly glowing, so it stays easy to see in dark places. "
-                  "This is a stylized look. Off: the game's own colors.",
-                  "Deixa a água um pouco mais turquesa e levemente brilhante, para continuar fácil de ver em lugares "
-                  "escuros. É um visual estilizado. Desligado: as cores do próprio jogo."));
+               TR("Makes water a little more turquoise and slightly glowing, so it stays easy to see in dark "
+                  "places. This is a stylized look. Off: the game's own colors.",
+                  "Deixa a água um pouco mais turquesa e levemente brilhante, para continuar fácil de ver em "
+                  "lugares escuros. É um visual estilizado. Desligado: as cores do próprio jogo."));
 }
 
 static void rows_compat(bool in_game, bool la) {
@@ -2087,51 +1999,36 @@ static void rows_compat(bool in_game, bool la) {
             {"Prepare shaders at start", "Preparar shaders no início"},
             {"Page tracking outside the window", "Rastreio de páginas fora da janela"}};
         static const char *const does[GPU_COMPAT_N][2] = {
-            {N_("Draws 3D models with fewer shaders to build, which raises the FPS. Auto turns it off on AMD cards as a "
-             "precaution, where On may raise the FPS, and on Intel's old Windows driver, which draws a black picture "
-             "with it."),
-             "Desenha os modelos 3D com menos shaders para montar, o que aumenta o FPS. Auto desliga em placas AMD "
-             "por precaução, onde Ligado pode aumentar o FPS, e no driver antigo da Intel no Windows, que mostra a "
-             "tela preta com isso."},
-            {N_("The CPU prepares the next frame while the GPU still draws the current one, which raises the FPS. Auto "
-             "turns it on where it is known to work with your graphics card and system. Where Auto leaves it off, On may "
-             "still raise the FPS."),
-             "A CPU prepara o próximo quadro enquanto a GPU ainda desenha o atual, o que aumenta o FPS. Auto liga "
-             "onde se sabe que funciona com a sua placa de vídeo e o seu sistema. Onde Auto deixa desligado, Ligado "
-             "ainda pode aumentar o FPS."},
-            {N_("Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and hair. "
-             "Auto turns it on for every GPU."),
-             "Reescreve os shaders do jogo de uma forma mais simples. Sem isso, alguns drivers desenham pontos sobre "
-             "roupas e cabelos. Auto liga em todas as GPUs."},
-            {N_("Keeps the animated shapes of characters in video memory, which raises the FPS. Auto turns it off on AMD "
-             "cards as a precaution, where On may raise the FPS. It does nothing with drivers that can't use the game's "
-             "memory directly."),
-             "Guarda as formas animadas dos personagens na memória de vídeo, o que aumenta o FPS. Auto desliga em "
-             "placas AMD por precaução, onde Ligado pode aumentar o FPS. Não faz nada com drivers que não usam a "
-             "memória do jogo diretamente."},
-            {N_("Keeps the graphics driver from crashing when a shader reads past the end of its data. Auto turns it off "
-             "on AMD cards, whose driver crashes with it on.\n"
-             "CPU: none. GPU: none."),
-             "Evita que o driver de vídeo trave quando um shader lê além do fim dos seus dados. Auto desliga em "
-             "placas AMD, cujo driver trava com isso ligado.\n"
-             "CPU: nenhum. GPU: nenhum."},
-            {N_("Sends textures to the GPU while the game loads them, not when they first appear, so there is less "
-             "stutter. Auto turns it on for every GPU.\n"
-             "Video memory: about 350 MB more."),
-             "Envia as texturas para a GPU enquanto o jogo as carrega, e não quando aparecem pela primeira vez, então "
-             "há menos engasgos. Auto liga em todas as GPUs.\n"
-             "Memória de vídeo: cerca de 350 MB a mais."},
-            {N_("Builds the game's shaders while it starts, for less stutter in play. The first start, and the first after an "
-             "update or a new graphics driver, takes several minutes, later ones a second or two. Auto turns it off with AMD's own Vulkan driver, where it led to crashes in battles. On "
-             "also keeps them all in RAM on PCs with less than 24 GB, which takes about 2 GB more."),
-             "Monta os shaders do jogo enquanto ele inicia, para menos engasgos durante o jogo. O primeiro início, e o "
-             "primeiro depois de uma atualização ou de um novo driver de vídeo, leva vários minutos; os seguintes, um "
-             "ou dois segundos. Auto desliga com o driver Vulkan da própria AMD, onde levou a travamentos em batalhas. "
-             "Ligado também os mantém na RAM em PCs com menos de 24 GB, o que ocupa cerca de 2 GB a mais."},
-            {N_("Checks only the parts of the game's memory that changed instead of comparing all of it, which saves CPU "
-             "time. Auto turns it on for every GPU."),
-             "Verifica só as partes da memória do jogo que mudaram, em vez de comparar tudo, o que poupa a CPU. Auto "
-             "liga em todas as GPUs."}};
+            {N_("Lets the graphics driver draw 3D models with fewer shaders to build. With Intel's old Windows driver, On "
+             "shows a black picture."),
+             "Deixa o driver de vídeo desenhar os modelos 3D com menos shaders para montar. Com o driver antigo da "
+             "Intel no Windows, Ligado mostra a tela preta."},
+            {N_("Lets the processor prepare the next frame while the graphics card still draws the current one."),
+             "Deixa o processador preparar o próximo quadro enquanto a placa de vídeo ainda desenha o atual."},
+            {N_("Rewrites the game's shaders in a simpler form. Without it, some drivers draw dots over clothes and "
+             "hair."),
+             "Reescreve os shaders do jogo de uma forma mais simples. Sem isso, alguns drivers desenham pontos "
+             "sobre roupas e cabelos."},
+            {N_("Keeps the animated shapes of characters in video memory, where the graphics card reads them faster."),
+             "Guarda as formas animadas dos personagens na memória de vídeo, onde a placa de vídeo as lê "
+             "mais rápido."},
+            {N_("Keeps the graphics driver from crashing when a shader reads past the end of its data. With AMD's own "
+             "driver, On can crash the game instead."),
+             "Evita que o driver de vídeo trave quando um shader lê além do fim dos seus dados. Com o driver da "
+             "própria AMD, Ligado pode travar o jogo."},
+            {N_("Sends textures to the graphics card while the game loads them, not when they first appear, so "
+             "there is less stutter."),
+             "Envia as texturas para a placa de vídeo enquanto o jogo as carrega, e não quando aparecem pela "
+             "primeira vez, então há menos engasgos."},
+            {N_("Builds the game's shaders while it starts, so there is less stutter in play. The first start, and "
+             "the first after an update or a new driver, takes much longer. With AMD's own Vulkan driver, On can crash "
+             "the game in battles. With less than 24 GB of RAM, On also uses more of it."),
+             "Monta os shaders do jogo enquanto ele inicia, então há menos engasgos durante o jogo. O primeiro "
+             "início, e o primeiro depois de uma atualização ou de um novo driver, demora bem mais. Com o driver "
+             "Vulkan da própria AMD, Ligado pode travar o jogo em batalhas. Com menos de 24 GB de RAM, Ligado "
+             "também ocupa mais dela."},
+            {N_("Checks only the parts of the game's memory that changed, instead of comparing all of it."),
+             "Verifica só as partes da memória do jogo que mudaram, em vez de comparar tudo."}};
         for (int i = 0; i < GPU_COMPAT_N; i++) {
             char d[900];
             snprintf(d, sizeof d, "%s\n\n%s", TR(does[i][0], does[i][1]),

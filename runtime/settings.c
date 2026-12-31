@@ -1379,7 +1379,7 @@ static const char *settings_value_of(const char *text, const char *key, size_t k
     for (const char *p = text; p && *p;) {
         const char *e = strchr(p, '\n');
         size_t ln = e ? (size_t)(e - p) : strlen(p);
-        if (ln > kn + 3 && !strncmp(p, key, kn) && !strncmp(p + kn, " = ", 3)) {
+        if (ln >= kn + 3 && !strncmp(p, key, kn) && !strncmp(p + kn, " = ", 3)) {  // (an empty value counts: "rando_seed = ")
             size_t v = ln - kn - 3;
             while (v && (p[kn + 3 + v - 1] == '\r')) v--;
             *vn = v;
@@ -1390,6 +1390,7 @@ static const char *settings_value_of(const char *text, const char *key, size_t k
     return NULL;
 }
 static void settings_diff_one(const char *key, size_t kn, const char *was, size_t wn, const char *now, size_t nn, int *said) {
+    if (!was && !now) return;
     if (was && now && wn == nn && !memcmp(was, now, wn)) return;
     if ((*said)++ >= 40) return;  // (a whole new file: enough to see that)
     if (wn > 80) wn = 80;

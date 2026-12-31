@@ -14873,7 +14873,8 @@ static bool refl_patch(ShaderInfo *fi, char **src) {
 // for the albedo's brightest colour.
 // Every pixel of the screen pays for this, on a Steam Deck once a quarter of the lighting. So: one gather of the four
 // half-size texels around it, and where the AO is above 0.8202 in all of them - most of the screen -, that was it: from
-// there on the later multiplication takes more than this would, whatever the cones say, and the result is 1. Else a second
+// there on the later multiplication takes more than this would, whatever the cones say, and the result is 1 (with the wide
+// one's bounces from 0.952 on, where the cones have no say at all: they take less). Else a second
 // gather for their depths, and how well each fits the pixel's gives the mean of the four. The open direction's comes from
 // one filtered read, at the place where the filter's weights are about these: exact with one, two side by side or all four
 // in the same surface; with three, the fourth still counts a ninth, and of two across a corner it can't tell which. That
@@ -14887,7 +14888,7 @@ static const char keep_glsl[] =
     "  if (a.w + s.x <= 0.0) return 1.0;\n"
     "  vec2 hp = gl_FragCoord.xy * 0.5 - 0.25, b = min(floor(hp), a.xy - 2.0);\n"
     "  vec4 v4 = a.w > 0.0 ? textureGather(open_, b * px.zw + px.zw, 0) : vec4(1.0);\n"  // (x: below left, y: below right, z: right, w: this one)
-    "  bool open4 = min(min(v4.x, v4.y), min(v4.z, v4.w)) >= 0.8203;\n"
+    "  bool open4 = min(min(v4.x, v4.y), min(v4.z, v4.w)) >= (a.w < 1.5 ? 0.8203 : 0.952);\n"
     "  if (open4 && s.x <= 0.0) return 1.0;\n"
     "  vec2 zk = vec2(as_f(cb5[14][3]), as_f(cb5[15][3])), f = min(hp - b, 1.0) + 1e-3, g = 1.002 - f;\n"
     "  float w = 1.0 / (keep_d * zk.x + zk.y);\n"
@@ -14912,7 +14913,7 @@ static const char keep_glsl[] =
     "    float all = clamp(0.5 + asin_(dot(N, R) * inversesqrt(dot(N, N) * RR)) * 0.5 / rs, 0.0, 1.0);\n"
     "    float open = clamp((ro + rs - 1.57079633 + asin_(dot(B, R) * inversesqrt(max(dot(B, B) * RR, 1e-9)))) * 0.5 / max(min(ro, rs), 5e-4), 0.0, 1.0);\n"
     // (some: little in the way, no opinion. The cone is round and stops short of the horizon at once, where a polished
-    // floor seen from afar mirrors: it would go dull at the first pebble. Whoever changes this: 0.8203 above goes with it)
+    // floor seen from afar mirrors: it would go dull at the first pebble. Whoever changes this: 0.8203 and 0.952 above go with it)
     "    float some = clamp(3.03125 - 3.125 * v, 0.0, 1.0);\n"
     "    all *= all * (3.0 - 2.0 * all) * (1.0 - cs); open *= open * (3.0 - 2.0 * open) * (1.0 - max(co, cs)); some *= some * (3.0 - 2.0 * some);\n"
     "    keep = 1.0 - min(a.z, 1.0) * some * (1.0 - min(open / max(all, 1e-3), 1.0));\n"

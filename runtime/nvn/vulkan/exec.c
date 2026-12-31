@@ -13554,6 +13554,18 @@ static bool fsr2_copy(Prog *pr) {
                      .extent = {ow, oh, 1}};
     rec_CmdCopyImage(cb, ob->image, VK_IMAGE_LAYOUT_GENERAL, db->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
     vk_full_barrier(cb);
+    // The game draws its whole HUD in one pass right after this. On AMD's own Windows driver nothing of it showed while FSR
+    // was on (#186, #364), why isn't known. FSR's commands are in a secondary command buffer, so on that driver the pass
+    // doesn't share a submission with it any more. LARECOMP_FSR_SUBMIT=0|1: never / on every card
+    static int cut = -1;
+    if (cut < 0) {
+        const char *e = ENV("LARECOMP_FSR_SUBMIT");
+        cut = e && *e && atoi(e) != 0;
+#ifdef _WIN32
+        if (!e || !*e) cut = g_vk.props.vendorID == 0x1002 && !g_vk.radv && !g_vk.dozen;
+#endif
+    }
+    if (cut) renderer_submit();
     {   // (debug) LARECOMP_FSR2_DUMP=<frame>: its inputs and output that frame -> build/fsr2_*.png
         static long at = -2;
         if (at == -2) at = ENV("LARECOMP_FSR2_DUMP") ? atol(ENV("LARECOMP_FSR2_DUMP")) : -1;

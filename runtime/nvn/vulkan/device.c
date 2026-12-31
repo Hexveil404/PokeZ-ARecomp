@@ -3200,6 +3200,7 @@ void ui_window_init(void) {
     create_swapchain();
     vk_exec_init();
     vk_shaders_init();
+    vk_fg_prepare();  // (frame generation's programs, on a thread of their own: turning it on doesn't wait for them, #592)
     if (chosen[0] || dx12_chosen) settings_save();
     recommend_video();
 #ifdef _WIN32

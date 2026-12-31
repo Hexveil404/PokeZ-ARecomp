@@ -77,6 +77,8 @@ void vk_fg_hud_pane(uint64_t frame, uint64_t what, const float at[4], bool cut);
 VkCommandBuffer vk_fg_cmd(void);    // (exec.c) a secondary command buffer for the engine, begun
 double vk_fg_gpu_ms(void);          // GPU time a frame of the game's takes with it, for all its made frames
 bool vk_fg_gpu_ok(void);            // the GPU can write the formats it needs
+void vk_fg_prepare(void);           // the device is up: its programs are built on a thread of their own (#592)
+int vk_fg_programs(void);           // 1: built, 0: not yet (vk_fg_want: off until then), -1: they failed
 
 #ifdef __cplusplus
 }

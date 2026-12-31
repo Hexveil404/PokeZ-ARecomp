@@ -25,7 +25,9 @@
 //   LARECOMP_FG_LAMBDA, _BIAS     the search's cost per pixel away from its start, and of no motion at all
 #include "vk_framegen.h"
 
+#include <SDL3/SDL.h>
 #include <math.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -46,7 +48,6 @@ void renderer_save_texture_tex(TexBackend *b, const char *path);
 enum { P_LUMA, P_COARSE, P_FINE, P_FULL, P_MEDIAN, P_SPREAD, P_PICK, P_SYNTH, P_HUD, P_DEPTH, P_MOTION, P_CARRY, P_NEAR, P_N };
 enum { N_IN = 7 };                 // the pictures a pass can read: bindings 0 to 4, 6 and 7 (5: the one it writes)
 static struct {
-    bool tried, ok;
     VkDescriptorSetLayout dsl;
     VkPipelineLayout layout;
     VkPipeline pipe[P_N];
@@ -181,9 +182,13 @@ static void hud_moves(HudPush *p, float t) {  // t: when the made frame is, from
     for (int k = 0; k < hud.stays; k++, n++) hud_rect(p->r[n], hud.stay[k], 0), p->r[n][3] = 2;
 }
 
-static bool init(void) {
-    if (F.tried) return F.ok;
-    F.tried = true;
+// The programs are built once, off the render thread (#592: 13 GLSL programs and their pipelines, built the first time frame
+// generation was turned on, held a frame for 1.1 s on an Arc B580): vk_fg_prepare starts it when the device is up; until it is
+// done vk_fg_want says off, so turning it on never waits for it. Pipelines are never destroyed (the device lives as long as the
+// process, which ends without vkDestroyDevice: device.c), so there is nothing to tear down under the job; shaderc's compiler
+// is per thread and the pipeline cache is internally synchronized, as for the shader build threads.
+static _Atomic int built;  // 0: not yet, 1: ready, -1: failed
+static bool build(void) {
     VkDescriptorSetLayoutBinding b[N_IN + 1];
     for (uint32_t i = 0; i <= N_IN; i++)
         b[i] = (VkDescriptorSetLayoutBinding){i, i != 5 ? VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER : VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, 1,
@@ -224,8 +229,28 @@ static bool init(void) {
     }
     F.lambda = ENV("LARECOMP_FG_LAMBDA") ? (float)atof(ENV("LARECOMP_FG_LAMBDA")) : 0.0001f;
     F.bias = ENV("LARECOMP_FG_BIAS") ? (float)atof(ENV("LARECOMP_FG_BIAS")) : 0.003f;
-    return F.ok = true;
+    return true;
 }
+static void build_now(void) {
+    uint64_t t0 = plat_now_ns();
+    bool ok = build();
+    if (ok) LOG("[framegen] programs ready in %.0f ms\n", (plat_now_ns() - t0) / 1e6);
+    else LOG("[framegen] programs couldn't be built: frame generation stays off\n");
+    atomic_store_explicit(&built, ok ? 1 : -1, memory_order_release);
+}
+static int SDLCALL build_job(void *unused) { (void)unused; build_now(); return 0; }
+void vk_fg_prepare(void) {
+    static bool started;
+    if (started) return;
+    started = true;
+    int s = vk_fg_state();  // (the display's rate can change, what the GPU can do can't)
+    if (s == FG_DX12 || s == FG_GPU) return;
+    SDL_Thread *t = SDL_CreateThread(build_job, "framegen build", NULL);
+    if (t) SDL_DetachThread(t);
+    else build_now();
+}
+int vk_fg_programs(void) { return atomic_load_explicit(&built, memory_order_acquire); }
+static bool init(void) { return vk_fg_programs() == 1; }
 
 // this frame's vk_fg_motion; its depth is F.depth. had: and the last one's; part: how much of F.motion's images each fills
 static struct { VkFgMotion m; float vp[16]; bool have, had; int at; float part[4]; } mo;

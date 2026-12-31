@@ -58,7 +58,7 @@ static bool env_off(void) {
 }
 int vk_fg_state(void) {
     if (g_vk.dozen) return FG_DX12;
-    if (g_vkc.render_pass || g_vkc.sync1 || env_off() || !vk_fg_gpu_ok()) return FG_GPU;
+    if (g_vkc.render_pass || g_vkc.sync1 || env_off() || !vk_fg_gpu_ok() || vk_fg_programs() < 0) return FG_GPU;
     return vk_fg_most() > 1 ? FG_READY : za_fps_fixed() > 30 ? FG_FIXED : FG_DISPLAY;
 }
 // The time n shown frames take, ns: n refreshes. Where they don't wait for the display, a little more, so that a G-SYNC or
@@ -84,6 +84,7 @@ int vk_fg_most(void) {
 int vk_fg_want(void) {
     int n = ENV("LARECOMP_FRAMEGEN") ? atoi(ENV("LARECOMP_FRAMEGEN")) : g_settings.frame_generation;
     if (n < 2 || !device_up || vk_fg_state() != FG_READY) return 1;
+    if (vk_fg_programs() != 1) return 1;  // (being built, framegen.c vk_fg_prepare: the swapchain follows once they are)
     return n < vk_fg_most() ? n : vk_fg_most();
 }
 int vk_fg_n(void) { return atomic_load_explicit(&fg_n, memory_order_relaxed); }

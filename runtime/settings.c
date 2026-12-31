@@ -1358,11 +1358,75 @@ static void settings_write(void) {
         remove(tmp);
     }
 }
+// What a save changed, one line per key: "[settings] changed: <key> <old> -> <new>" (#592: a log showed frame generation's
+// stall but not when F1 turned it on, nor what else changed with it). The file as it was (loaded, or last saved) against the
+// file as written now; nothing on the very first save, which has no "before"
+static char *settings_slurp(void) {
+    FILE *f = fopen(SETTINGS_FILE, "rb");
+    if (!f) return NULL;
+    size_t cap = 8192, n = 0;
+    char *b = malloc(cap);
+    for (size_t k; b && (k = fread(b + n, 1, cap - 1 - n, f)) > 0;) {
+        n += k;
+        if (n + 1 >= cap) { char *nb = realloc(b, cap *= 2); if (!nb) { free(b); b = NULL; } else b = nb; }
+    }
+    fclose(f);
+    if (b) b[n] = 0;
+    return b;
+}
+// the value of key in text (a "key = value" line), its length in *vn; NULL: no such line
+static const char *settings_value_of(const char *text, const char *key, size_t kn, size_t *vn) {
+    for (const char *p = text; p && *p;) {
+        const char *e = strchr(p, '\n');
+        size_t ln = e ? (size_t)(e - p) : strlen(p);
+        if (ln > kn + 3 && !strncmp(p, key, kn) && !strncmp(p + kn, " = ", 3)) {
+            size_t v = ln - kn - 3;
+            while (v && (p[kn + 3 + v - 1] == '\r')) v--;
+            *vn = v;
+            return p + kn + 3;
+        }
+        p = e ? e + 1 : NULL;
+    }
+    return NULL;
+}
+static void settings_diff_one(const char *key, size_t kn, const char *was, size_t wn, const char *now, size_t nn, int *said) {
+    if (was && now && wn == nn && !memcmp(was, now, wn)) return;
+    if ((*said)++ >= 40) return;  // (a whole new file: enough to see that)
+    if (wn > 80) wn = 80;
+    if (nn > 80) nn = 80;
+    LOG("[settings] changed: %.*s %.*s -> %.*s\n", (int)kn, key, was ? (int)wn : 6, was ? was : "(none)", now ? (int)nn : 6,
+        now ? now : "(none)");
+}
+static void settings_diff_log(const char *before, const char *after) {
+    int said = 0;
+    for (int pass = 0; pass < 2; pass++)  // (keys written now; then keys no longer written)
+        for (const char *p = pass ? before : after; p && *p;) {
+            const char *e = strchr(p, '\n'), *eq = strstr(p, " = ");
+            if (*p != '#' && eq && (!e || eq < e)) {
+                size_t kn = (size_t)(eq - p), wn = 0, nn = 0;
+                char key[96];
+                if (kn < sizeof key) {
+                    memcpy(key, p, kn), key[kn] = 0;
+                    const char *was = settings_value_of(before, key, kn, &wn), *now = settings_value_of(after, key, kn, &nn);
+                    if (!pass || !now) settings_diff_one(key, kn, was, wn, now, nn, &said);
+                }
+            }
+            p = e ? e + 1 : NULL;
+        }
+    if (said > 40) LOG("[settings] changed: %d more keys\n", said - 40);
+}
 // One at a time: the window's thread saves (F11, the menu closed) and so does the thread that draws the menu
 void settings_save(void) {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static char *before;  // (the file as it was: read at the first save, then the last one written)
+    static bool read_before;
     pthread_mutex_lock(&lock);
+    if (!read_before) read_before = true, before = settings_slurp();
     settings_write();
+    char *after = settings_slurp();
+    if (before && after) settings_diff_log(before, after);
+    free(before);
+    before = after;
     pthread_mutex_unlock(&lock);
 }
 

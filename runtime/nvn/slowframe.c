@@ -96,9 +96,19 @@ void slow_frame_present(uint64_t now, uint64_t gcpu) {
         }
         win_start = win_lines = win_busy = win_load = 0;
     }
+    // (held up by the GPU itself - its waits, every thread's, more than half the frame - with little CPU work: the next
+    // frame's GPU time per pass, Vulkan: exec.c vk_gpuprof_request. Not on waits for the render thread or a present alone:
+    // #592's profiles were taken on frames the queue held up and showed a GPU with nothing to do. A run of 3 such frames in a
+    // row may have one profile outside the minute between them)
+    extern void vk_gpuprof_request(bool streak) __attribute__((weak));
+    static int gpu_streak;
+    bool ask = false;
     if (gap > (uint64_t)limit) {
         char lv[64];
         bool play = level_check(now, &changed_at, lv, sizeof lv);
+        bool gpu_held = play && now - changed_at >= LOAD_NS && d(cur.wait_ns, prev.wait_ns) * 2 > gap &&
+                        !d(cur.pipes, prev.pipes) && !d(cur.progs, prev.progs);
+        gpu_streak = gpu_held ? gpu_streak + 1 : 0;
         if (!win_start) win_start = now;
         if (!play || now - changed_at < LOAD_NS) win_load++;
         else if (win_lines >= LINES_PER_WINDOW) win_busy++;
@@ -144,13 +154,9 @@ void slow_frame_present(uint64_t now, uint64_t gcpu) {
             if (rw && rwn >= 5000000) PART("%srender thread longest: %s %.0f ms", sep, rw, rwn / 1e6);
 #undef PART
             LOG("%s\n", b);
-            // (held up by the GPU - this thread waiting on it or on the render thread, which waits on it - with little
-            // CPU work: the next frame's GPU time per pass, Vulkan: exec.c vk_gpuprof_request)
-            extern void vk_gpuprof_request(void) __attribute__((weak));
-            uint64_t held = d(cur.wait_ns, prev.wait_ns) + d(cur.rqw, prev.rqw);
-            if (vk_gpuprof_request && held * 2 > gap && !d(cur.pipes, prev.pipes) && !d(cur.progs, prev.progs))
-                vk_gpuprof_request();
+            ask = gpu_held;
         }
-    }
+    } else gpu_streak = 0;
+    if (vk_gpuprof_request && (ask || gpu_streak == 3)) vk_gpuprof_request(gpu_streak == 3);
     prev = cur;
 }

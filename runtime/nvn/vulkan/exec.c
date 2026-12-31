@@ -712,16 +712,18 @@ static void csw_start(const double *ms, const uint64_t *cs, int n);
 static void csw_measured(const double *ms, const uint64_t *cs, int n);
 // A slow frame the GPU held up (slowframe.c asks): the frame after it is profiled as LARECOMP_GPUPROF_AT does, and only
 // its heaviest rows go to the log - which pass / dispatch / shader costs the time, on GPUs we can't test here (#299:
-// RX 6700 XT on Linux at 17 fps, #315: RX 580, one view at 18 fps even at 25% resolution). At most 3 a session, a minute
-// apart; one frame waits for its timestamps (a hitch of one frame). LARECOMP_GPUPROF_AUTO=0: off.
+// RX 6700 XT on Linux at 17 fps, #315: RX 580, one view at 18 fps even at 25% resolution). A minute apart, or streak:
+// the third GPU-held slow frame in a row (one per run of them, slowframe.c; #592: the one profile a minute allowed had gone
+// to a lone frame). At most 6 a session; one frame waits for its timestamps (a hitch of one frame). LARECOMP_GPUPROF_AUTO=0: off.
 static int gp_auto_want, gp_auto_n;
 static bool gp_auto;
 static uint64_t gp_auto_last;
-void vk_gpuprof_request(void) {
+void vk_gpuprof_request(bool streak) {
     static int off = -1;
     if (off < 0) off = ENV("LARECOMP_GPUPROF_AUTO") && !atoi(ENV("LARECOMP_GPUPROF_AUTO"));
     uint64_t now = plat_now_ns();
-    if (off || gp_auto_n >= 3 || (gp_auto_last && now - gp_auto_last < 60000000000ull)) return;
+    if (off || gp_auto_n >= 6 || (!streak && gp_auto_last && now - gp_auto_last < 60000000000ull)) return;
+    if (streak) LOG("[gpuprof] 3 frames in a row held up by the GPU: the next one is profiled\n");
     gp_auto_last = now, gp_auto_n++;
     __atomic_store_n(&gp_auto_want, 1, __ATOMIC_RELEASE);
 }
@@ -1599,7 +1601,10 @@ void vk_exec_init(void) {
         // enough to hang the GPU - device lost after 25 s to 4 min, at any resolution (#208)
         extern bool maxwell_lockstep_default, maxwell_own_nested_default, maxwell_own_nested(void);
         maxwell_lockstep_default = g_vk.props.vendorID == 0x10de || qc_on;
-        maxwell_own_nested_default = g_vk.props.vendorID == 0x1002;  // (plain loops for those shaders: AMD only, Intel as before)
+        // (plain loops for those shaders wherever the lockstep is off - AMD, Intel, the others: #592 Arc B580's eyes. #208's hang on
+        // Ice Lake was the lockstep's loop waiting on helpers; the nested form waits on nothing and is how every other shader is
+        // written there already)
+        maxwell_own_nested_default = true;
         LOG("[vk] fragment shaders' own derivatives: %s (LARECOMP_SHADER_QUAD_CONTROL, LARECOMP_SHADER_QUAD_DERIV); the driver's "
             "quad control and maximal reconvergence: %s; quads in step through the iris loop: %s%s (LARECOMP_SHADER_QUAD_LOCKSTEP)\n",
             qc_on ? "quad swaps in full quads, quads kept together (quad control)"

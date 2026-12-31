@@ -4872,16 +4872,24 @@ static Range sb_eff[6][16];        // the current draw's / dispatch's storage ta
 static bool sb_eff_on;
 static inline const Range *sbufs(int stage) { return sb_eff_on ? sb_eff[stage] : st.sbuf[stage]; }
 
+// (each step turns the bits before it multiplies: a multiplication alone leaves a word's top bit where it is, so that two
+// numbers changing sign together - a mirrored object's matrix - cancelled each other out and the change went unseen, one
+// pair in four. Two chains side by side make up for the time)
+static inline uint64_t range_mix(uint64_t h, uint64_t w) {
+    h ^= w;
+    return (h << 29 | h >> 35) * 0x9E3779B97F4A7C15ull;
+}
 static uint64_t range_hash(uint64_t addr, uint64_t size) {
     const uint64_t *w = (const uint64_t *)(uintptr_t)addr;
-    uint64_t h = 1469598103934665603ull, n = size / 8;
-    for (uint64_t i = 0; i < n; i++) h = (h ^ w[i]) * 1099511628211ull;
+    uint64_t h = 1469598103934665603ull, g = ~h, n = size / 8, i = 0;
+    for (; i + 2 <= n; i += 2) h = range_mix(h, w[i]), g = range_mix(g, w[i + 1]);
+    if (i < n) h = range_mix(h, w[i]);
     if (size & 7) {  // (the last 1-7 bytes too: a 4- or 12-byte range's final field changing was invisible)
         uint64_t t = 0;
         memcpy(&t, (const uint8_t *)(uintptr_t)addr + n * 8, size & 7);
-        h = (h ^ t ^ (size & 7) << 56) * 1099511628211ull;
+        g = range_mix(g, t ^ (size & 7) << 56);
     }
-    return h;
+    return range_mix(h, g ^ size);
 }
 static void snap_ring_import_tail(void);  // (with the lazy chunks below)
 static void mr_reset(void);

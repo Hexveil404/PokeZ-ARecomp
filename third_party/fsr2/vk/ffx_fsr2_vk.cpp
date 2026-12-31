@@ -23,6 +23,7 @@
 #include "ffx_fsr2_vk.h"
 #include "shaders/ffx_fsr2_shaders_vk.h"  // include all the precompiled VK shaders for the FSR2 passes
 #include "../ffx_fsr2_private.h"
+extern "C" bool vkc_image_is_ds(VkImage img);  // ZA Recomp: (runtime/nvn/vulkan/compat_rp.c)
 #include <string.h>
 #include <math.h>
 #include <stdlib.h>
@@ -690,7 +691,8 @@ FfxErrorCode RegisterResourceVK(
             if (imageView) {
 
                 if (inFfxResource->isDepth)
-                    backendResource->aspectFlags = VK_IMAGE_ASPECT_DEPTH_BIT;
+                    // ZA Recomp: (for barriers) a depth + stencil image's name both
+                    backendResource->aspectFlags = VK_IMAGE_ASPECT_DEPTH_BIT | (vkc_image_is_ds(image) ? VK_IMAGE_ASPECT_STENCIL_BIT : 0);
                 else
                     backendResource->aspectFlags = VK_IMAGE_ASPECT_COLOR_BIT;
 

@@ -178,9 +178,26 @@ static const uint64_t *cq_last_out;              // (cq_lock) the counter resolv
 static uint64_t cq_last_ticks;                   // two submissions
 static uint64_t snap_ring_end(void);             // (snap_storage: the copies' ring after the game's heap, for gmem_heap_size)
 
+// The highest timeline value seen so far (#411: after a device loss vkGetSemaphoreCounterValue fails, and the dump said "the
+// GPU finished up to 0" - every submission unfinished, nothing to tell which one the GPU was in): every successful look and
+// every wait that ended raise it, and the dumps fall back on it
+static _Atomic uint64_t g_timeline_seen;
+static void timeline_saw(uint64_t v) {
+    uint64_t o = atomic_load_explicit(&g_timeline_seen, memory_order_relaxed);
+    while (v > o && !atomic_compare_exchange_weak(&g_timeline_seen, &o, v)) {}
+}
+// (the dumps) what the GPU finished: asked, or - the device lost - the last value seen; *seen: it is that one
+static uint64_t gpu_done_seq(bool *seen) {
+    uint64_t done = 0;
+    *seen = false;
+    if (vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) == VK_SUCCESS && done <= submit_seq) { timeline_saw(done); return done; }
+    *seen = true;  // (not VK_CHECK: the device may be lost - and then the value is UINT64_MAX or garbage)
+    return atomic_load(&g_timeline_seen);
+}
 uint64_t vk_completed_seq(void) {
     uint64_t v = 0;
     VK_CHECK(vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &v));
+    timeline_saw(v);
     return v;
 }
 
@@ -244,14 +261,33 @@ static void lost_report(uint64_t done) {
     vk_log_memory("device lost");
     vk_builds_log();
 }
+// (device.c vk_device_fault_report) The pipelines of the oldest submission the GPU hadn't finished, beside the fault's addresses
+void vk_unfinished_pipelines_log(void) {
+    bool seen;
+    uint64_t done = gpu_done_seq(&seen), first = 0;
+    unsigned lo = prr_n > PRR_N ? prr_n - PRR_N : 0, shown = 0;
+    for (unsigned k = lo; k < prr_n && shown < 48; k++) {
+        const typeof(prr[0]) *e = &prr[k & (PRR_N - 1)];
+        if (e->seq <= done) continue;
+        if (!first) {
+            first = e->seq;
+            LOG("[vk] fault: the oldest unfinished submission is %llu (GPU finished up to %llu%s); its pipelines (vs fs x draws):\n",
+                (unsigned long long)first, (unsigned long long)done, seen ? ", the last value seen" : "");
+        }
+        if (e->seq != first) break;
+        LOG("[vk]   vs %llx fs %llx x%u\n", (unsigned long long)e->vs, (unsigned long long)e->fs, e->n);
+        shown++;
+    }
+    if (!first) LOG("[vk] fault: no draws recorded after submission %llu\n", (unsigned long long)done);
+}
 static void ir_dump(void) {
-    uint64_t done = 0;
-    // (not VK_CHECK: the device may be lost - and then the value is UINT64_MAX or garbage: every entry is shown)
-    if (vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS || done > submit_seq) done = 0;
+    bool from_seen;
+    uint64_t done = gpu_done_seq(&from_seen);
     unsigned lo = ir_n > IR_N ? ir_n - IR_N : 0, n = 0;
     for (unsigned k = lo; k < ir_n; k++) n += ir_ring[k & (IR_N - 1)].seq > done;
     lost_report(done);
-    LOG("[vk] indirect draws in flight (GPU done up to submission %llu): %u of the last %u\n", (unsigned long long)done, n, ir_n - lo);
+    LOG("[vk] indirect draws in flight (GPU done up to submission %llu%s): %u of the last %u\n", (unsigned long long)done,
+        from_seen ? ", the last value seen" : "", n, ir_n - lo);
     // Shown: the submission the GPU is on, then anything with a count or instances no draw has, or that changed since it
     // was translated, then the last 16
     unsigned shown = 0, seen = 0, oldest = 0;
@@ -315,7 +351,7 @@ void vk_wait_seq(uint64_t seq) {
         ir_dump();
         FATAL("[vk] GPU did not finish submission %llu within 10 s; stopping before reusing in-flight resources\n",
               (unsigned long long)seq);
-    } else if (r == VK_SUCCESS) cq_resolve_done(seq);  // (the game reads its timing counters after waiting)
+    } else if (r == VK_SUCCESS) timeline_saw(seq), cq_resolve_done(seq);  // (the game reads its timing counters after waiting)
     else {
         extern void vk_devlost_dump(void);
         ir_dump();
@@ -646,10 +682,52 @@ static void dl_note(const char *fmt, ...) {
     va_end(ap);
 }
 void vk_dl_note_upload(void *img, uint32_t w, uint32_t h, uint32_t lv) { dl_note("  upload %p %ux%u lv%u", img, w, h, lv); }
+// Checkpoints without the trace (#411: on by default on NVIDIA, device.c): one per render pass and dispatch, its marker an index
+// into this ring - what a device loss's checkpoint data then names: which pass or dispatch, of which submission, with which shaders
+#define CK_N 4096  // (a power of two)
+#define CK_TAG (1ull << 62)
+static struct { uint64_t seq, vs, fs, vs2, fs2, cs; uint32_t draws; bool dispatch; } ck_ring[CK_N];
+static uint64_t ck_n;
+static void ck_mark(VkCommandBuffer cb, bool dispatch, uint64_t cs) {
+    extern bool vk_checkpoints_on(void);
+    extern void vk_checkpoint(VkCommandBuffer cb, uint64_t mark);
+    if (dl_on > 0 || !vk_checkpoints_on()) return;  // (the trace's own per draw)
+    ck_n++;
+    ck_ring[ck_n & (CK_N - 1)] = (typeof(ck_ring[0])){.seq = submit_seq + 1, .cs = cs, .dispatch = dispatch};
+    vk_checkpoint(cb, CK_TAG | ck_n);
+}
+static void ck_draw(uint64_t vs, uint64_t fs) {  // (a draw in the pass: its first and last shaders)
+    if (!ck_n) return;
+    typeof(ck_ring[0]) *e = &ck_ring[ck_n & (CK_N - 1)];
+    if (e->dispatch) return;
+    if (!e->draws++) e->vs = vs, e->fs = fs;
+    e->vs2 = vs, e->fs2 = fs;
+}
+static void ck_dump(void) {
+    extern uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max);
+    uint64_t mark[16];
+    uint32_t stage[16], n = vk_checkpoints(mark, stage, 16);
+    if (!n) return;
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t m = mark[i];
+        if (!(m & CK_TAG)) continue;  // (the trace's: below)
+        m &= ~CK_TAG;
+        if (!m || m > ck_n || ck_n - m >= CK_N) { LOG("[vk] checkpoint stage %#x: #%llu (out of the ring)\n", stage[i], (unsigned long long)m); continue; }
+        const typeof(ck_ring[0]) *e = &ck_ring[m & (CK_N - 1)];
+        if (e->dispatch) LOG("[vk] checkpoint stage %#x: dispatch #%llu of submission %llu, cs %llx\n", stage[i], (unsigned long long)m,
+                             (unsigned long long)e->seq, (unsigned long long)e->cs);
+        else LOG("[vk] checkpoint stage %#x: render pass #%llu of submission %llu, %u draws, first vs %llx fs %llx, last vs %llx fs %llx\n",
+                 stage[i], (unsigned long long)m, (unsigned long long)e->seq, e->draws, (unsigned long long)e->vs, (unsigned long long)e->fs,
+                 (unsigned long long)e->vs2, (unsigned long long)e->fs2);
+    }
+}
 void vk_devlost_dump(void) {
-    uint64_t done = 0;  // (the recorder's path comes here without ir_dump)
-    if (vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS || done > submit_seq) done = 0;
+    bool seen;  // (the recorder's path comes here without ir_dump)
+    uint64_t done = gpu_done_seq(&seen);
+    LOG("[vk] device lost: GPU finished up to submission %llu%s, %llu submitted\n", (unsigned long long)done,
+        seen ? " (the last value seen before the loss: the timeline can't be read now)" : "", (unsigned long long)submit_seq);
     lost_report(done);
+    ck_dump();
     if (!dl_on) return;
     LOG("[vk] last GPU operations before the device loss (oldest first):\n");
     for (unsigned i = dl_n > 64 ? dl_n - 64 : 0; i < dl_n; i++) {
@@ -2449,6 +2527,7 @@ static void begin_pass(void) {
         LOG(", samples %u\n", pass_samples);
     }
     clear_all_layers(cb, minw, minh);
+    ck_mark(cb, false, 0);
     rec_CmdBeginRendering(cb, &ri);
     ss_forget();  // (whatever ran between the passes may have set its own state)
     in_pass = true;
@@ -10038,6 +10117,7 @@ static void cc_check(void) {
     if (!cc_ptr) return;
     uint64_t done = 0;
     if (vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS) return;
+    timeline_saw(done);
     for (int s = 0; s < CC_SLOTS; s++) {
         if (!cc_slot[s].seq || cc_slot[s].seq > done) continue;
         vmaInvalidateAllocation(g_vk.vma, cc_mem, (VkDeviceSize)s * MR_N * 16, (VkDeviceSize)MR_N * 16);
@@ -10247,6 +10327,7 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);
     dl_note("dispatch %ux%ux%u cs %llx gmem %d", gx, gy, gz, (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem);
     if (dl_on > 0) vk_checkpoint(cb, dl_n);
+    else ck_mark(cb, true, cp->hash);
     nfeedback = 0;
     if (ct_on()) {
         LOG("[ct] dispatch cs %llx %ux%ux%u | tex", (unsigned long long)st.program->stages[5].code_addr, gx, gy, gz);
@@ -11898,6 +11979,7 @@ static void draw_(CmdRec *r, bool indexed) {
     cum_draws++;
     subr_now.draws++, subr_now.vs = pr->hash[0], subr_now.fs = pr->hash[1];
     prr_note(pr->hash[0], pr->hash[1]);
+    ck_draw(pr->hash[0], pr->hash[1]);
     if (g_gpuprof_frame && gp_n) {
         if (!gp_draws[gp_n - 1]) {  // first draw of the row: its fragment shader hash
             size_t l = strlen(gp_label[gp_n - 1]);

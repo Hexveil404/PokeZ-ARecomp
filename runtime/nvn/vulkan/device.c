@@ -569,10 +569,11 @@ static char g_present_unseen_why[96];
 static bool g_ckpt;
 static PFN_vkCmdSetCheckpointNV p_set_ckpt;
 
+bool vk_checkpoints_on(void) { return g_ckpt; }
 void vk_checkpoint(VkCommandBuffer cb, uint64_t mark) {
     if (!g_ckpt) return;
     if (!p_set_ckpt) p_set_ckpt = (PFN_vkCmdSetCheckpointNV)vkGetDeviceProcAddr(g_vk.dev, "vkCmdSetCheckpointNV");
-    if (p_set_ckpt) p_set_ckpt(cb, (void *)(uintptr_t)mark);
+    if (p_set_ckpt) rec_CmdSetCheckpointNV(cb, p_set_ckpt, (const void *)(uintptr_t)mark);
 }
 
 uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max) {
@@ -733,14 +734,37 @@ void vk_device_fault_report(void) {
     if (!get) return;
     VkDeviceFaultCountsEXT c = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
     if (get(g_vk.dev, &c, NULL) != VK_SUCCESS) { LOG("[vk] device fault: no info\n"); return; }
-    VkDeviceFaultAddressInfoEXT addr[16];
-    VkDeviceFaultVendorInfoEXT vend[16];
-    if (c.addressInfoCount > 16) c.addressInfoCount = 16;
-    if (c.vendorInfoCount > 16) c.vendorInfoCount = 16;
-    c.vendorBinarySize = 0;
-    VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = addr, .pVendorInfos = vend};
-    if (get(g_vk.dev, &c, &info) != VK_SUCCESS && 0) return;
+    // (#411: the counts as the driver gives them - 16 were shown at most and only code addresses came - and its vendor binary
+    // saved for NVIDIA's / AMD's tools: logs/gpu-fault-<time>.bin)
+    LOG("[vk] device fault: %u addresses, %u vendor records, %llu bytes of vendor data\n", c.addressInfoCount, c.vendorInfoCount,
+        (unsigned long long)c.vendorBinarySize);
+    static VkDeviceFaultAddressInfoEXT addr[64];
+    static VkDeviceFaultVendorInfoEXT vend[64];
+    if (c.addressInfoCount > 64) c.addressInfoCount = 64;
+    if (c.vendorInfoCount > 64) c.vendorInfoCount = 64;
+    void *bin = c.vendorBinarySize && c.vendorBinarySize < (64u << 20) ? malloc(c.vendorBinarySize) : NULL;
+    if (!bin) c.vendorBinarySize = 0;
+    VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = addr, .pVendorInfos = vend,
+                                 .pVendorBinaryData = bin};
+    VkResult got = get(g_vk.dev, &c, &info);  // (VK_INCOMPLETE: what fitted)
     LOG("[vk] device fault: %s\n", info.description);
+    if (bin && (got == VK_SUCCESS || got == VK_INCOMPLETE) && c.vendorBinarySize) {
+        time_t tt = time(NULL);
+        struct tm tmv;
+#ifdef _WIN32
+        localtime_s(&tmv, &tt);
+#else
+        localtime_r(&tt, &tmv);
+#endif
+        char path[64];
+        strftime(path, sizeof path, "logs/gpu-fault-%Y%m%d-%H%M%S.bin", &tmv);
+        FILE *f = fopen(path, "wb");
+        bool ok = f && fwrite(bin, 1, c.vendorBinarySize, f) == c.vendorBinarySize;
+        if (f) fclose(f);
+        LOG("[vk] device fault: vendor data %s %s (%llu bytes)\n", ok ? "saved to" : "couldn't be saved to", path,
+            (unsigned long long)c.vendorBinarySize);
+    }
+    free(bin);
     static const char *const kind[] = {"none", "read invalid", "write invalid", "execute invalid", "ip unknown", "ip invalid", "ip valid"};
     for (uint32_t i = 0; i < c.addressInfoCount; i++)
     {
@@ -757,6 +781,8 @@ void vk_device_fault_report(void) {
     for (uint32_t i = 0; i < c.vendorInfoCount; i++)
         LOG("[vk]   vendor: %s (code %#llx data %#llx)\n", vend[i].description, (unsigned long long)vend[i].vendorFaultCode,
             (unsigned long long)vend[i].vendorFaultData);
+    extern void vk_unfinished_pipelines_log(void);  // (exec.c: which shaders the code addresses above may belong to)
+    vk_unfinished_pipelines_log();
     // the switches the AMD faults have been bisected with (#22, #39, #54): the next report names its own state
     // (as they ran: F1 > Compatibility, the LARECOMP_* variables and the per-GPU defaults all applied)
     extern bool vk_overlap_state(void), vk_xfb_mirror_state(void), maxwell_flat_state(void);
@@ -930,9 +956,16 @@ static void create_device(void) {
     }
 #endif
     LOG("[vk] present fences: %s\n", x_scm ? "yes" : "no");
-    // (LARECOMP_VK_DEVLOST_TRACE: the last draw / dispatch reached, from the driver)
-    g_ckpt = ENV("LARECOMP_VK_DEVLOST_TRACE") && has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-    if (g_ckpt) ext[n_ext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
+    // (the last pass / dispatch the GPU reached, from the driver, for a device loss's log: on NVIDIA by default - #411, a device
+    // lost whose fault named only code addresses -, one checkpoint per render pass and dispatch (exec.c ck_mark: some hundreds a
+    // frame, not per draw). LARECOMP_VK_DEVLOST_TRACE=0: off; set otherwise: on anywhere, per draw with its trace)
+    {
+        const char *t = ENV("LARECOMP_VK_DEVLOST_TRACE");
+        g_ckpt = (t ? atoi(t) != 0 : g_vk.props.vendorID == 0x10de) &&
+                 has_ext(ep, ne, VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
+        if (g_ckpt) ext[n_ext++] = VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME;
+        LOG("[vk] device-loss checkpoints: %s\n", g_ckpt ? "on (VK_NV_device_diagnostic_checkpoints)" : "off");
+    }
     bool budget = has_ext(ep, ne, VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);  // (real per-heap budgets: vk_log_memory)
     if (budget) ext[n_ext++] = VK_EXT_MEMORY_BUDGET_EXTENSION_NAME;
     // pipeline-building features: logged below (issue #92); dynamic vertex input used, the library one only measured

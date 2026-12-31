@@ -40,6 +40,7 @@ static VkResult result;
 static uint64_t SDL_GetTicksNS(void) { return ++ticks; }
 static void wait_account(uint64_t elapsed) { assert(elapsed); accounts++; wait_why=NULL; }
 static void cq_resolve_done(uint64_t seq) { resolved=seq; }
+static void timeline_saw(uint64_t v) { (void)v; }  // (ZA Recomp: the last timeline value seen, for the device-lost dump)
 void vk_device_fault_report(void) { faults++; }
 void vk_devlost_dump(void) { dumps++; }
 void rq_watch(const char *what, uint64_t arg) { (void)what; (void)arg; }

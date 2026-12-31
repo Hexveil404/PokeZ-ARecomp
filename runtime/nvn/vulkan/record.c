@@ -1005,6 +1005,18 @@ CMD_ARGS(CmdResetQueryPool, VkQueryPool pool; uint32_t first, n;)
 static void CmdResetQueryPool_run(const void *p) { const CmdResetQueryPoolArgs *a = p; vkCmdResetQueryPool(a->cb, a->pool, a->first, a->n); }
 void rec_CmdResetQueryPool(VkCommandBuffer cb, VkQueryPool pool, uint32_t first, uint32_t n) { CMD_QUEUE(CmdResetQueryPool, cb, pool, first, n); }
 
+// (device.c vk_checkpoint: in order with the commands around it - it was recorded straight into the buffer, beside the recorder)
+CMD_ARGS(CmdSetCheckpointNV, PFN_vkCmdSetCheckpointNV fn; const void *mark;)
+static void CmdSetCheckpointNV_run(const void *p) { const CmdSetCheckpointNVArgs *a = p; a->fn(a->cb, a->mark); }
+void rec_CmdSetCheckpointNV(VkCommandBuffer cb, PFN_vkCmdSetCheckpointNV fn, const void *mark) {
+    if (on <= 0) { fn(cb, mark); return; }
+    ENQ_T0();
+    CmdSetCheckpointNVArgs *a = push(CmdSetCheckpointNV_run, sizeof *a, 0);
+    *a = (CmdSetCheckpointNVArgs){cb, fn, mark};
+    commit();
+    ENQ_END();
+}
+
 CMD_ARGS(CmdWriteTimestamp2, VkPipelineStageFlags2 stage; VkQueryPool pool; uint32_t query;)
 static void CmdWriteTimestamp2_run(const void *p) { const CmdWriteTimestamp2Args *a = p; vkCmdWriteTimestamp2(a->cb, a->stage, a->pool, a->query); }
 void rec_CmdWriteTimestamp2(VkCommandBuffer cb, VkPipelineStageFlags2 stage, VkQueryPool pool, uint32_t query) {

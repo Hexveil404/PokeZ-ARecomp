@@ -12,6 +12,7 @@ body:
         - `logs/play.log`: the last game session / a última sessão do jogo
         - `logs/play-anterior.log`: the session before it (use this one if you already opened the game again after the problem) / a sessão anterior (use esta se você já abriu o jogo de novo depois do problema)
         - `logs/launcher.log`: the start screen (setup, compiling, updates) / a tela inicial (instalação, compilação, atualizações)
+        - **Linux:** the last game session is `~/.local/share/zarecomp/lasrecomp.log`, the ones before it are the `lasrecomp-backup-*.log` files beside it / a última sessão do jogo é `~/.local/share/zarecomp/lasrecomp.log`, e as anteriores são os arquivos `lasrecomp-backup-*.log` ao lado
 
   - type: textarea
     id: description
@@ -31,8 +32,8 @@ body:
     attributes:
       label: "Logs (required) · Logs (obrigatório)"
       description: |
-        **Drag `logs/play.log` into this box** (and `play-anterior.log` / `launcher.log` if they apply). Attach the files rather than pasting: logs are long.
-        **Arraste o `logs/play.log` para esta caixa** (e o `play-anterior.log` / `launcher.log` se for o caso). Anexe os arquivos em vez de colar: os logs são longos.
+        **Drag `logs/play.log` (Linux: `lasrecomp.log`) into this box** (and `play-anterior.log` / `launcher.log` if they apply). Attach the files rather than pasting: logs are long.
+        **Arraste o `logs/play.log` (Linux: `lasrecomp.log`) para esta caixa** (e o `play-anterior.log` / `launcher.log` se for o caso). Anexe os arquivos em vez de colar: os logs são longos.
       placeholder: "Drag the .log files here · Arraste os arquivos .log aqui"
     validations:
       required: true

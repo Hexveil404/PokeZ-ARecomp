@@ -2730,6 +2730,7 @@ typedef struct Prog {
     bool sky_none;              // not the sky with the clouds (sky_draw)
     bool refl_albedo;           // ... and the G-buffer's albedo, for the wide AO's bounces (later_)
     void *mv_prev;              // (render thread) the program whose vertex set holds last frame's buffers (objmv_prev), a Prog; mostly this one
+    bool parts;                 // (compute) its dispatches may come in parts, the first group's number is a push constant (cull_wide_part)
 } Prog;
 static void fullcap_draw(Prog *pr, CmdRec *r, bool indexed, uint32_t inst, int ndraw, bool gpu_params);  // (full capture)
 static void fullcap_before(void);  // (full capture: the targets just before a draw)
@@ -2782,9 +2783,10 @@ static VkPipelineLayout make_layout(Prog *p, int nsets, VkShaderStageFlags s0, V
     // (lazy chunks, vertex / fragment: the storage buffers' chunks as push constants, shader.h GMEM_DIRECT_MAX)
     VkPushConstantRange gd = {VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, 16 * GMEM_DIRECT_MAX};
     bool direct = gm && gc_lazy && s1 == VK_SHADER_STAGE_FRAGMENT_BIT;
+    VkPushConstantRange first = {VK_SHADER_STAGE_COMPUTE_BIT, 0, 4};  // (a dispatch in parts: cull_wide_part)
     VkPipelineLayoutCreateInfo ci = {.sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = (uint32_t)nsets,
-                                     .pSetLayouts = p->set_layout, .pushConstantRangeCount = direct ? 1 : 0,
-                                     .pPushConstantRanges = direct ? &gd : NULL};
+                                     .pSetLayouts = p->set_layout, .pushConstantRangeCount = direct || p->parts ? 1 : 0,
+                                     .pPushConstantRanges = direct ? &gd : p->parts ? &first : NULL};
     VkPipelineLayout l;
     VK_CHECK(vkCreatePipelineLayout(g_vk.dev, &ci, NULL, &l));
     return l;
@@ -5366,6 +5368,12 @@ static void bind_note(int kind, uint64_t addr, uint64_t size) {
 // longer writes the game's, which so holds the CPU's words alone: what differs there from the submission before is what the
 // CPU wrote for this one (mr_scan, on the game's thread before the lists are queued), and goes into the copy on the GPU, between
 // two dispatches (mr_apply). LARECOMP_MESH_RECORDS=0: in place, as before.
+// Nor does anything set back a count that has gone wrong in the copy: one mesh whose word 0 stays past word 2 is enough for the
+// lists to grow as above. (In place that ended when the CPU next wrote the mesh's record; in the copy only words that differ from
+// the CPU's own last ones are written, and its zeros never do.) So the records a dispatch is about to use go into the copy as the
+// CPU has them, but for word 27 before the camera's second look: the first one leaves the meshes for it there. That changes
+// nothing as long as the counts are right: the words the GPU writes are 0 then.
+// LARECOMP_CULL_RESET=0: only what changed.
 #define MR_SIZE 0x40000u
 #define MR_REC 128u
 #define MR_N (MR_SIZE / MR_REC)
@@ -8496,7 +8504,6 @@ static void build_compute(void *arg) {
                                                 .stage = VK_SHADER_STAGE_COMPUTE_BIT, .module = m, .pName = "main",
                                                 .pSpecializationInfo = &spec},
                                       .layout = cp->p.layout};
-    if (cp->wide && !g_vk.dozen) ci.flags |= VK_PIPELINE_CREATE_DISPATCH_BASE_BIT;  // (cull_wide_dispatch)
     SLOW_FEEDBACK(ci);
     extern bool g_vk_no_opt;
     if (g_vk_no_opt) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
@@ -8664,6 +8671,8 @@ static bool cull_wide_patch(CsProg *cp) {
     if (cp->local[0] != 64 || cp->local[1] != 1 || cp->local[2] != 1 || !cp->si->msl) return false;
     static const char lid[] = " = gl_LocalInvocationID.x;", lid2[] = " = gl_LocalInvocationID.x + gl_WorkGroupID.y * 64u;";
     static const char step2[] = "uint64_t(gl_NumWorkGroups.y * 64u)";
+    static const char grp[] = "gl_WorkGroupID.x", grp2[] = "(gl_WorkGroupID.x + part.first)", mainf[] = "void main() {";
+    static const char pc[] = "layout(push_constant) uniform Part { uint first; } part;\n";  // (cull_wide_part)
     const char *t = cp->si->msl, *a = strstr(t, lid);
     const char *why = NULL;
     char reg[8] = "", step[80];
@@ -8678,15 +8687,21 @@ static bool cull_wide_patch(CsProg *cp) {
     for (const char *q = t; (q = strstr(q, "gl_LocalInvocationID")); q++) nlid++;
     int nsame = 0;  // (every read of the invocation's number goes to the loop's register)
     for (const char *q = t; (q = strstr(q, lid)); q++) nsame += (size_t)(q - t) > strlen(reg) && !strncmp(q - strlen(reg), reg, strlen(reg));
+    int ngrp = 0, nx = 0;
+    for (const char *q = t; (q = strstr(q, "gl_WorkGroupID")); q++) ngrp++, nx += !strncmp(q, grp, sizeof grp - 1);
+    const char *m = strstr(t, mainf);
     if (!reg[0] || !s || strstr(s + 1, step) || nsame != nlid) why = "the loop isn't where it was";
+    else if (!m || nx != ngrp || strstr(t, "push_constant")) why = "it reads its group's number in another way";
     else if (strstr(t, "gl_WorkGroupID.y") || strstr(t, "gl_WorkGroupID.z") || strstr(t, "gl_NumWorkGroups")) why = "it reads its group's y";
     else if (strstr(t, "barrier()") || strstr(t, "\nshared ")) why = "its invocations wait for each other";
     if (why) {
         LOG("[compute] culling shader %016llx: %s, large batches one turn after the other\n", (unsigned long long)cp->hash, why);
         return false;
     }
-    char *o = malloc(strlen(t) + (size_t)nlid * sizeof lid2 + sizeof step2 + 1), *w = o;
+    char *o = malloc(strlen(t) + (size_t)nlid * sizeof lid2 + (size_t)ngrp * sizeof grp2 + sizeof step2 + sizeof pc + 1), *w = o;
     for (const char *q = t; *q;) {
+        if (q == m) memcpy(w, pc, sizeof pc - 1), w += sizeof pc - 1, m = NULL;
+        if (!strncmp(q, grp, sizeof grp - 1)) { memcpy(w, grp2, sizeof grp2 - 1), w += sizeof grp2 - 1, q += sizeof grp - 1; continue; }
         if (!strncmp(q, lid, sizeof lid - 1)) { memcpy(w, lid2, sizeof lid2 - 1), w += sizeof lid2 - 1, q += sizeof lid - 1; continue; }
         if (q == s) {
             size_t head = (size_t)k - strlen("uint64_t(0x00000040u);");
@@ -8706,6 +8721,7 @@ static bool cull_wide_patch(CsProg *cp) {
     }
     free((void *)cp->si->msl);
     cp->si->msl = c;
+    cp->p.parts = true;
     LOG("[compute] culling shader %016llx: large batches side by side, up to %u groups (LARECOMP_CULL_WIDE=0: off)\n", (unsigned long long)cp->hash,
         cull_wide() > 0 && (uint32_t)cull_wide() < CW_MAX ? (uint32_t)cull_wide() : CW_MAX);
     return true;
@@ -8771,7 +8787,7 @@ static void cull_wide_draw(uint64_t pa) {
 // Which batch that is has to be what the GPU will find: true under the overlap, where the list (storage 0) is a copy of ours
 // and mr_cpu has the records (storage 1) as this dispatch gets them. The game's own memory may be a frame ahead: there one group
 // for all if a batch is blended (a new one counts as not blended: it would keep them all back), as on Direct3D 12, where
-// vkCmdDispatchBase isn't tried.
+// parts aren't tried.
 #define CW_OWN 64
 static uint32_t cw_own[CW_OWN], cw_nown;  // (in the list's order)
 static uint32_t cull_wide_look(const CsProg *cp, uint32_t gx) {
@@ -8812,15 +8828,22 @@ static uint32_t cull_wide_look(const CsProg *cp, uint32_t gx) {
     if (groups > top) top = groups, LOG("[compute] culling: %u groups a batch now, the largest has %u copies\n", groups, most);
     return groups;
 }
+// A part of the dispatch: the batches from `first` on. The shader adds it to its group's number itself. vkCmdDispatchBase
+// would do that too, but hardly any program uses it, and a card on which the counts went wrong (#566, a GTX 1050 Ti) showed
+// what it looks like when that number is lost. Not proven to be the reason there.
+static void cull_wide_part(VkCommandBuffer cb, const CsProg *cp, uint32_t first, uint32_t n, uint32_t groups) {
+    rec_CmdPushConstants(cb, cp->p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &first);
+    rec_CmdDispatch(cb, n, groups, 1);
+}
 // The dispatch: every batch once. Those of their own first: they take the longest, and the rest runs beside them. What the
 // parts share are the counters they raise with atomics, as the groups of one dispatch do: no barrier between them.
 static void cull_wide_dispatch(VkCommandBuffer cb, const CsProg *cp, uint32_t gx) {
     const uint32_t groups = cull_wide_look(cp, gx);
-    if (groups == 1 || !cw_nown) { rec_CmdDispatch(cb, gx, groups, 1); return; }
-    for (uint32_t i = 0; i < cw_nown; i++) rec_CmdDispatchBase(cb, cw_own[i], 0, 0, 1, 1, 1);
+    if (groups == 1 || !cw_nown) { cull_wide_part(cb, cp, 0, gx, groups); return; }
+    for (uint32_t i = 0; i < cw_nown; i++) cull_wide_part(cb, cp, cw_own[i], 1, 1);
     for (uint32_t i = 0, at = 0; i <= cw_nown; i++) {
         const uint32_t end = i < cw_nown ? cw_own[i] : gx;
-        if (end > at) rec_CmdDispatchBase(cb, at, 0, 0, end - at, groups, 1);
+        if (end > at) cull_wide_part(cb, cp, at, end - at, groups);
         at = end + 1;
     }
 }
@@ -9802,7 +9825,8 @@ static VkDescriptorBufferInfo mr_info(void) {  // (records in place, no copy in 
 }
 // (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item.
 // knows: the dispatch's shader finds the copy in video memory
-static void mr_apply(VkCommandBuffer cb, bool knows) {
+// reset: this many words of the records it uses start as the CPU has them
+static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
     if (!mr_due) return;
     if (!knows && mr_vram) mr_novram = true, LOG("[vk] a culling shader reads the mesh records in the ring: their copy goes back there\n");
     bool vram = knows && !mr_novram && cull_records() > 0;
@@ -9854,8 +9878,20 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
             mask[c->rec] |= c->mask;
         }
         atomic_store_explicit(&mr_tail, t, memory_order_release);
-        if (!nrec) return;
-        VkSpan sp = vk_transient((uint64_t)nrec * MR_REC, 16);
+        static int on = -1;
+        if (on < 0) on = !(ENV("LARECOMP_CULL_RESET") && !atoi(ENV("LARECOMP_CULL_RESET")));
+        static uint8_t used[MR_N];  // (the records of this dispatch's batches)
+        uint32_t nused = 0;
+        memset(used, 0, sizeof used);
+        if (on && reset) {
+            const uint32_t *list = (const uint32_t *)(uintptr_t)sbufs(5)[0].addr, room = (uint32_t)(sbufs(5)[0].size / 32) - 1;
+            for (uint32_t i = 0; i < list[0] && i < room; i++) {
+                const uint32_t m = list[8 + 8 * i];
+                if (m < MR_N && !used[m]) used[m] = 1, nused++;
+            }
+        }
+        if (!nrec && !nused) return;
+        VkSpan sp = vk_transient((uint64_t)(nrec + nused) * MR_REC, 16);
         for (uint32_t i = 0; i < nrec; i++) {
             uint32_t m = recs[i], bits = mask[m];
             memcpy((uint8_t *)sp.ptr + i * MR_REC, val[m], MR_REC);
@@ -9865,13 +9901,20 @@ static void mr_apply(VkCommandBuffer cb, bool knows) {
                 uint32_t e = w + 1;
                 while (e < MR_REC / 4 && (bits >> e & 1)) e++;
                 memcpy(mr_cpu + m * (MR_REC / 4) + w, val[m] + w, (e - w) * 4);
+                if (used[m] && e <= reset) { w = e; continue; }  // (follows below)
                 if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
                 rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, at + m * MR_REC + w * 4, (e - w) * 4};
                 w = e;
             }
         }
         stat_mr_recs += nrec;
-        rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
+        for (uint32_t m = 0, o = nrec; nused && m < MR_N; m++) {
+            if (!used[m]) continue;
+            memcpy((uint8_t *)sp.ptr + o * MR_REC, mr_cpu + m * (MR_REC / 4), MR_REC);
+            if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
+            rg[n++] = (VkBufferCopy){sp.off + o++ * MR_REC, at + m * MR_REC, reset * 4};
+        }
+        if (n) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
     }
     vk_full_barrier(cb);
 }
@@ -9920,7 +9963,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     gfast_particles = particles_fast(cp);
     if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
     mr_cs = cp->records != 0;
-    mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
+    mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr,
+             cp->hash == 0x4c5d6d7796545cefull || cp->hash == 0x9a12db944c6b4c38ull ? MR_REC / 4 : cp->hash == 0x826ecaa3e76a5962ull ? 27 : 0);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);
@@ -9960,7 +10004,10 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     rec_CmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, 0, 1, &ds, 0, NULL);
     if (gc_shift && cp->si->uses_gmem) gmem_chunk_bind(cb, VK_PIPELINE_BIND_POINT_COMPUTE, cp->p.layout, GMEM_CHUNK_SET(STAGE_COMPUTE), 1u << STAGE_COMPUTE);
     if (cp->wide && gy == 1 && gz == 1) cull_wide_dispatch(cb, cp, gx);
-    else rec_CmdDispatch(cb, gx, gy, gz);
+    else {
+        if (cp->wide) rec_CmdPushConstants(cb, cp->p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &(uint32_t){0});
+        rec_CmdDispatch(cb, gx, gy, gz);
+    }
     if (cp->si->uses_gmem_map && cp->si->uses_gmem_store) gfast_finish(cb);
     if (cp->si->uses_gmem_store) snap_merge_back(cb), vc_mark_sbufs(5);
     stat_dispatches++;

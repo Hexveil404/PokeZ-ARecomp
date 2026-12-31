@@ -1,5 +1,5 @@
-// When a spare block of video memory is made and given up (runtime/nvn/vulkan/mem_spare_rules.h):
-//   cc -Iruntime tools/test_mem_spare.c -o /tmp/t && /tmp/t
+// When a spare block of video memory is made and given up (runtime/nvn/vulkan/mem_spare_rules.h).
+// python3 tools/test_mem_spare.py
 #undef NDEBUG
 #include <assert.h>
 #include <stdio.h>

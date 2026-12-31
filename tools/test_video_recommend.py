@@ -517,7 +517,7 @@ with tempfile.TemporaryDirectory() as directory:
     # taken back once it turns out older, unless the player changed something meanwhile
     deck = dict(display=(1280, 800, 90), LARECOMP_STEAM_DECK='1')
     # (the full-detail models go with them)
-    far, own = ('150', '200', '1'), ('100', '100', '0')
+    far, own = ('200', '200', '1'), ('100', '100', '0')
     distances = lambda got: (got['draw_distance'], got['appear_distance'], got['full_detail_models'])
     for any_rate, want in [(-1, far), (0, own), (1, far)]:
         rec, same, got, _ = start(release, any_rate, **deck)
@@ -578,7 +578,7 @@ with tempfile.TemporaryDirectory() as directory:
     assert filled == '0 0 0' and (waiting['fullscreen'], waiting['fullscreen_from_play']) == ('1', '1'), (filled, waiting)
     # ... a file that says something about what the preset sets is asked, unlike on another PC
     for line in ('shadow_resolution = 4', 'draw_distance = 300', 'present_mode = mailbox', 'water_depth = 0', 'soft_shadows = 1',
-                 'ambient_occlusion_range = 1', 'full_detail_models = 1'):
+                 'ambient_occlusion_range = 1', 'full_detail_models = 1', 'detailed_clouds = 1'):
         rec, *_ = start(line + '\n', **deck)
         assert rec == 1 and ini.read_text() == line + '\n', line
         rec, *_ = start(line + '\n', display=(1280, 800, 90))
@@ -630,7 +630,7 @@ with tempfile.TemporaryDirectory() as directory:
         got = start(had, display=fhd, TEST_SCREEN='dD', **asked, **more)[2]  # (the effects are the next preset's to set)
         assert pictures(got) == pictures(before) and got['video_recommended_for'] == before['video_recommended_for'], (more, got)
         got = start(had, display=fhd, TEST_SCREEN='d', **asked, **more)[2]
-        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '1' and got['indirect_light'] == '2' and got['anti_lag'] == '1' and got['resolution'] == 'match', (more, got)
+        assert 'video_recommended_for' not in got and got['ambient_occlusion'] == '1' and got['indirect_light'] == '3' and got['detailed_clouds'] == '1' and got['anti_lag'] == '1' and got['resolution'] == 'match', (more, got)
         chosen = ini.read_text()
         same = start(chosen, display=tv, **asked, **more)[1]
         assert ini.read_text() == chosen and world == tv[:2] and same == (2 if more else 0), (more, same, world)

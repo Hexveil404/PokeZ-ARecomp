@@ -838,7 +838,7 @@ void settings_load(void) {
         for (size_t i = 0; i < sizeof video_keys / sizeof *video_keys; i++) if (!strcmp(key, video_keys[i])) video_set = true;
         // (a Steam Deck's sets these too: deck_values)
         static const char *const deck_keys[] = {"present_mode", "frame_generation", "anti_lag", "full_detail_models", "shadow_resolution",
-            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "ambient_occlusion_range", "indirect_light",
+            "shadow_sharpness", "soft_shadows", "contact_shadows", "ambient_occlusion", "ambient_occlusion_range", "indirect_light", "detailed_clouds",
             "water_reflections", "water_reflection_method", "water_depth", "water_caustics", "draw_distance", "appear_distance", "loading_distance",
             "people_limit"};
         for (size_t i = 0; i < sizeof deck_keys / sizeof *deck_keys; i++)
@@ -1393,19 +1393,19 @@ static int deck_kind(void) {
 }
 bool settings_deck_model(void) { return deck_kind() != DECK_NO; }
 
-// Measured on a Steam Deck OLED: native resolution at 45 fps, the camera turning. Fights, a busy park, a wild zone, the
-// Battle Zone, the streets and the city at night hold it, and without the limit the park's slowest second still makes 50.
-// One second beside a canal, as the road ahead loads, is at 42 to 44 (with cheaper settings too).
-// Ambient occlusion Low and not Medium: that pays for most of Medium indirect light, which shows more. Left out, more than
-// there is room for: City detail distance 150%, 1.5 to 2.5 ms a frame of the render thread (a street then drops to 43),
-// shadows at 3x 0.5 ms and at 4x 1.3, 30 people instead of the game's own 20 1.3, and more while they move
-// (hle/characters.c). FSR's softer picture gains nothing where the CPU is the limit. People and Pokémon appear from
+// Measured on a Steam Deck OLED with an HD texture pack: native resolution at 45 fps, in the wild zone, the hardest place
+// found. Without the limit it averages 53 there. At the limit single seconds still come out a little under 45, as they do
+// with cheaper settings.
+// High indirect light, the detailed clouds, draw distance 200% and SMAA cost next to nothing there. Left out, more than
+// there is room for: Medium ambient occlusion (0.3 ms a frame of the GPU, High 0.6), City detail distance 150% (1.2 ms of
+// the render thread), shadows at 3x (0.65 ms), 25 people instead of the game's own 20 (0.45, and more while they move:
+// hle/characters.c). FSR's softer picture gains nothing where the CPU is the limit. People and Pokémon appear from
 // twice as far. The LCD model: 40 (deck_rate).
 // fps60 off: the game versions with only 30 and 60 (1.0.0, 2.0.0) get 30.
 static void deck_values(Settings *s) {
     s->res_mode = RES_MATCH, s->res_w = s->res_h = 0;
     s->up_dynamic = false;
-    s->taa = TAA_GAME, s->antialias = AA_OFF;
+    s->taa = TAA_GAME, s->antialias = AA_SMAA;
     if (s->upscaler == UPSCALE_DLSS) s->upscaler = UPSCALE_SHARP;  // (it would draw the scene smaller; else only a filter)
     s->fps60 = s->fps60_lock = false, s->fps_target = deck_rate(deck_kind());
     // (Fast, the default everywhere: On slows the game with the desktop)
@@ -1414,10 +1414,10 @@ static void deck_values(Settings *s) {
     s->anti_lag = 1;
     s->aniso16 = true, s->full_detail = g_game_202;  // (before 2.0.2 it goes through changed game files as well)
     s->shadow_res = 2, s->shadow_sharp = 1, s->soft_shadows = true, s->contact_shadows = true;
-    s->gtao = 1, s->gtao_range = 1, s->ssgi = 2;
+    s->gtao = 1, s->gtao_range = 1, s->ssgi = 3, s->detailed_clouds = true;
     s->water_ssr = true, s->water_mode = 0, s->water_depth = s->water_caustics = true;
     // (longer distances were never checked before 2.0.2, where they go through changed game files)
-    s->draw_dist = g_game_202 ? 150 : 100, s->appear_dist = g_game_202 ? 200 : 100, s->load_dist = 100;
+    s->draw_dist = g_game_202 ? 200 : 100, s->appear_dist = g_game_202 ? 200 : 100, s->load_dist = 100;
     s->people_limit = 20;  // (its CPU's limit in a crowd: characters.c)
 }
 static bool g_deck_have;  // (settings_deck_enter's; applied any other way they are the player's, nothing to put back)
@@ -1462,6 +1462,7 @@ void settings_deck_leave(void) {
         s->fps60 = b->fps60, s->fps60_lock = b->fps60_lock, s->fps_target = b->fps_target;
         s->vsync = b->vsync, s->frame_generation = b->frame_generation;
         s->aniso16 = b->aniso16, s->shadow_sharp = b->shadow_sharp, s->water_mode = b->water_mode, s->gtao_range = b->gtao_range, s->anti_lag = b->anti_lag;
+        s->detailed_clouds = b->detailed_clouds;
         g_taken = g_deck_taken;
         if (s->aspect != b->aspect) {  // (Aspect ratio changed meanwhile: that size takes the new shape as well)
             const int aspect = s->aspect;

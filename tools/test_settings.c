@@ -78,7 +78,7 @@ int main(int argc, char **argv) {
             assert(g_settings.res_mode == RES_MATCH && !g_settings.res_w && !g_settings.res_auto && g_settings.vsync == VSYNC_FAST && !g_settings.fps60);
             assert(g_settings.fullscreen && g_settings.fullscreen_wait);  // (from the first PLAY on)
             assert(g_settings.fps_target == (lcd ? 40 : 45));
-            assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 150 && g_settings.load_dist == 100 && g_settings.people_limit == 20);
+            assert(g_settings.appear_dist == 200 && g_settings.draw_dist == 200 && g_settings.load_dist == 100 && g_settings.people_limit == 20);
             settings_deck_leave();  // (nothing was replaced by the menu: moving on keeps them)
             assert(settings_deck_matches());
         } else if (!strcmp(argv[2], "next")) {  // the next one: they are kept, and the player changes one

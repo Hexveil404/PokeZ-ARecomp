@@ -46,23 +46,61 @@ static bool at_roots(const char *base, const char *leaf, char *out, size_t n) {
     return false;
 }
 
-// leaf at one of the roots in mod_dir, else in its only subfolder (macOS zips' __MACOSX and dot folders don't count)
-static bool find_leaf(const char *mod_dir, const char *leaf, char *out, size_t n) {
-    if (at_roots(mod_dir, leaf, out, n)) return true;
-    DIR *d = opendir(mod_dir);
+bool mod_skip_folder(const char *name) { return name[0] == '.' || !strcasecmp(name, "__MACOSX"); }
+
+bool mod_holds_game_files(const char *dir) {
+    // (the first part of the game's own paths: its RomFS and the packs listed in arc/data.trpfd)
+    static const char *const top[] = {"arc", "audio", "system", "world", "field", "avalon", "param_ai", "param_chr", "ai_influence", "light",
+                                      "ui", "script", "system_resource"};
+    DIR *d = opendir(dir);
     if (!d) return false;
-    char only[1100] = "", p[1100];
-    int subs = 0;
-    for (struct dirent *e; (e = readdir(d));) {
-        if (e->d_name[0] == '.' || !strcasecmp(e->d_name, "__MACOSX")) continue;
-        snprintf(p, sizeof p, "%s/%s", mod_dir, e->d_name);
-        if (is_dir(p) && subs++ == 0) snprintf(only, sizeof only, "%s", p);
+    bool found = false;
+    char p[1100];
+    for (struct dirent *e; !found && (e = readdir(d));) {
+        bool game = !strncmp(e->d_name, "ik_", 3);
+        for (size_t i = 0; !game && i < sizeof top / sizeof *top; i++) game = !strcmp(e->d_name, top[i]);
+        found = game && snprintf(p, sizeof p, "%s/%s", dir, e->d_name) < (int)sizeof p && is_dir(p);
     }
     closedir(d);
-    return subs == 1 && at_roots(only, leaf, out, n);
+    return found;
 }
 
-bool mod_romfs_dir(const char *mod_dir, char *out, size_t n) { return find_leaf(mod_dir, "romfs", out, n); }
+// mod_dir's only subfolder (macOS zips' __MACOSX and dot folders don't count)
+static bool only_folder(const char *mod_dir, char *only, size_t n) {
+    DIR *d = opendir(mod_dir);
+    if (!d) return false;
+    char p[1100];
+    int subs = 0;
+    for (struct dirent *e; (e = readdir(d));) {
+        if (mod_skip_folder(e->d_name)) continue;
+        snprintf(p, sizeof p, "%s/%s", mod_dir, e->d_name);
+        if (is_dir(p) && subs++ == 0) snprintf(only, n, "%s", p);
+    }
+    closedir(d);
+    return subs == 1;
+}
+
+// leaf at one of the roots in mod_dir, else in its only subfolder
+static bool find_leaf(const char *mod_dir, const char *leaf, char *out, size_t n) {
+    char only[1100];
+    return at_roots(mod_dir, leaf, out, n) || (only_folder(mod_dir, only, sizeof only) && at_roots(only, leaf, out, n));
+}
+
+bool mod_romfs_dir(const char *mod_dir, char *out, size_t n) {
+    if (find_leaf(mod_dir, "romfs", out, n)) return true;
+    // no romfs folder: the game's folders themselves, as mods for the PC's mod managers come. (Not inside a romfs.off,
+    // _romfs, disabled, off: a mod turned off by renaming its folder)
+    char only[1100];
+    const char *at = NULL;
+    if (mod_holds_game_files(mod_dir)) at = mod_dir;
+    else if (only_folder(mod_dir, only, sizeof only)) {
+        const char *name = strrchr(only, '/') + 1;
+        bool off = name[0] == '_' || !strcasecmp(name, "off") || !strcasecmp(name, "old") || !strcasecmp(name, "backup");
+        for (const char *c = name; !off && *c; c++) off = !strncasecmp(c, "romfs", 5) || !strncasecmp(c, "disabled", 8);
+        if (!off && mod_holds_game_files(only)) at = only;
+    }
+    return at && snprintf(out, n, "%s", at) < (int)n;
+}
 bool mod_exefs_dir(const char *mod_dir, char *out, size_t n) { return find_leaf(mod_dir, "exefs", out, n); }
 
 bool mod_is_subsdk(const char *s) { return strlen(s) == 7 && !strncasecmp(s, "subsdk", 6) && s[6] >= '0' && s[6] <= '9'; }

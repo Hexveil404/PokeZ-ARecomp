@@ -2240,16 +2240,17 @@ static void mods_store(void) {
 }
 
 // the mod's romfs inside dir (a few levels down): a folder named romfs, or one holding arc/ (Pokémon Z-A's packs).
-// exefs: a folder named exefs was seen (a code mod).
-static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs) {
+// loose: one holding any of the game's folders (mods for the PC's mod managers come without a romfs folder), asked when
+// there is no romfs. exefs: a folder named exefs was seen (a code mod).
+static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs, bool loose = false) {
     if (depth > 5) return "";
-    if (is_dir(dir + "/arc")) return dir;
+    if (loose ? mod_holds_game_files(dir.c_str()) : is_dir(dir + "/arc")) return dir;
     DIR *d = opendir(dir.c_str());
     if (!d) return "";
     std::vector<std::string> sub;
     while (struct dirent *e = readdir(d)) {
         std::string n = e->d_name;
-        if (n == "." || n == ".." || !is_dir(dir + "/" + n)) continue;
+        if (n == "." || n == ".." || n == "__MACOSX" || (loose && mod_skip_folder(n.c_str())) || !is_dir(dir + "/" + n)) continue;
         if (lower(n) == "romfs") { closedir(d); return dir + "/" + n; }
         if (lower(n) == "exefs") exefs = true;
         sub.push_back(dir + "/" + n);
@@ -2257,7 +2258,7 @@ static std::string find_mod_romfs(const std::string &dir, int depth, bool &exefs
     closedir(d);
     std::sort(sub.begin(), sub.end());
     for (auto &s : sub) {
-        std::string r = find_mod_romfs(s, depth + 1, exefs);
+        std::string r = find_mod_romfs(s, depth + 1, exefs, loose);
         if (!r.empty()) return r;
     }
     return "";
@@ -2285,26 +2286,33 @@ static void *mod_install_thread(void *) {
         }
         remove(log.c_str());
         strip_links(tmp);
+        plat_remove_tree((tmp + "/__MACOSX").c_str());  // (a zip made on a Mac: a second tree of "._" files)
         base = tmp;
     }
     {
         bool exefs_seen = false;
         std::string romfs = find_mod_romfs(base, 0, exefs_seen);
+        const bool loose = romfs.empty();
+        char ex[1100];
+        if (loose && mod_has_code(base.c_str()) && mod_exefs_dir(base.c_str(), ex, sizeof ex)) {  // (a code mod: beside its exefs only)
+            const std::string beside = std::string(ex).substr(0, std::string(ex).find_last_of('/'));
+            if (mod_holds_game_files(beside.c_str())) romfs = beside;
+        } else if (loose) romfs = find_mod_romfs(base, 0, exefs_seen, true);
         // its code (exefs: subsdk programs, .pchtxt patches - runtime/codemods.c): next to its romfs, else at the
         // places fs.c looks (a code-only mod); kept, off until turned on on this page
-        std::string parent = romfs.empty() ? "" : romfs.substr(0, romfs.find_last_of('/')), exefs;
-        char ex[1100];
+        std::string parent = romfs.empty() || (archive && romfs == base && !loose) ? "" : loose ? romfs : romfs.substr(0, romfs.find_last_of('/')), exefs;
         if (!parent.empty() && mod_has_code(parent.c_str()) && mod_exefs_dir(parent.c_str(), ex, sizeof ex)) exefs = ex;
         if (exefs.empty() && mod_has_code(base.c_str()) && mod_exefs_dir(base.c_str(), ex, sizeof ex)) exefs = ex;
         if (romfs.empty() && exefs.empty()) {
             msg = exefs_seen ? TR("Its exefs folder has no code ZA Recomp runs (a subsdk program or a .pchtxt patch).",
                                   "A pasta exefs dele não tem código que o ZA Recomp rode (um programa subsdk ou um patch .pchtxt).")
-                             : TR("No romfs folder in it: this doesn't look like a mod of the game's files.",
-                                  "Não tem pasta romfs: não parece um mod dos arquivos do jogo.");
+                             : TR("None of the game's folders in it: this doesn't look like a mod of the game's files.",
+                                  "Não tem nenhuma pasta do jogo: não parece um mod dos arquivos do jogo.");
             goto done;
         }
-        // the mod's name: the folder around its romfs or exefs (as mods come: "<Name>/romfs"), else the file / folder name
-        std::string around = romfs.empty() ? exefs : romfs, up = around.substr(0, around.find_last_of('/'));
+        // the mod's name: the folder around its romfs or exefs (as mods come: "<Name>/romfs"; loose: "<Name>/world"), else
+        // the file / folder name
+        std::string around = romfs.empty() ? exefs : romfs, up = loose && !romfs.empty() ? romfs : around.substr(0, around.find_last_of('/'));
         if (base_name(around) != base_name(base) && up != base && up.size() > base.size() &&
             lower(base_name(up)) != "0100f43008c44000")  // (the Switch layout's title id folder: the archive's name instead)
             name = safe_name(base_name(up));
@@ -2313,10 +2321,13 @@ static void *mod_install_thread(void *) {
         name = dst.substr(5);
         mkdir(dst.c_str(), 0755);
         ok = true;
-        if (!romfs.empty())
-            ok = archive ? plat_rename(romfs.c_str(), (dst + "/romfs").c_str()) == 0 : copy_save_tree(romfs, dst + "/romfs");
-        if (ok && !exefs.empty())
-            ok = archive ? plat_rename(exefs.c_str(), (dst + "/exefs").c_str()) == 0 : copy_save_tree(exefs, dst + "/exefs");
+        const bool within = !exefs.empty() && !romfs.empty() && exefs.compare(0, romfs.size() + 1, romfs + "/") == 0;
+        for (int i = 0; i < 2 && ok; i++) {  // (a loose mod's exefs lies in the folder that becomes its romfs: it goes first)
+            const bool code = (i == 0) == within;
+            const std::string &from = code ? exefs : romfs, to = dst + (code ? "/exefs" : "/romfs");
+            if (!from.empty()) ok = archive ? plat_rename(from.c_str(), to.c_str()) == 0 : copy_save_tree(from, to);
+        }
+        if (within && !archive) plat_remove_tree((dst + "/romfs" + exefs.substr(romfs.size())).c_str());  // (copied with it)
         if (!ok) {
             plat_remove_tree(dst.c_str());
             msg = TR("The mod couldn't be copied into the mods folder (disk full?).",

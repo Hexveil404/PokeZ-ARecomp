@@ -166,7 +166,7 @@
 {" Your previous save was kept as a backup.", " 你之前的存档已保留为备份。"},
 {"That file couldn't be opened (a .zip, .rar or .7z is expected).", "无法打开该文件（应为 .zip、.rar 或 .7z）。"},
 {"Its exefs folder has no code ZA Recomp runs (a subsdk program or a .pchtxt patch).", "其 exefs 文件夹中没有 ZA Recomp 可运行的代码（subsdk 程序或 .pchtxt 补丁）。"},
-{"No romfs folder in it: this doesn't look like a mod of the game's files.", "其中没有 romfs 文件夹：这看起来不像游戏文件的模组。"},
+{"None of the game's folders in it: this doesn't look like a mod of the game's files.", "其中没有游戏的文件夹：这看起来不像游戏文件的模组。"},
 {"The mod couldn't be copied into the mods folder (disk full?).", "无法将模组复制到模组文件夹（磁盘已满？）。"},
 {"Installed: ", "已安装： "},
 {" (its code is off: turn it on in the list)", " （其代码已关闭：请在列表中开启）"},

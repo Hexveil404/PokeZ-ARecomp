@@ -1204,11 +1204,18 @@ static void hd_pending_process(void) {
     hd_wait_n = k;
     // (the pack switched off in F1: everything kept goes)
     uint64_t budget = hd_on > 0 && g_settings.tex_hd_cache_mb > 0 ? (uint64_t)g_settings.tex_hd_cache_mb << 20 : 0;
-    for (int n = 0; n < 64 && hdc && hdc_bytes > budget; n++) {  // the images used longest ago go (a few a frame)
-        HdCacheEnt *old = NULL;
-        for (uint32_t i = 0; i < hdc_cap; i++)
-            if (hdc[i].state == HDC_READY && (!old || hdc[i].last_use < old->last_use)) old = &hdc[i];
-        if (!old) break;
+    // the images used longest ago go (a few a frame), found in one pass over the table: a pass for each took up to 7 ms
+    // a frame on a Steam Deck
+    HdCacheEnt *oldest[64];
+    int nold = 0;
+    for (uint32_t i = 0; hdc && hdc_bytes > budget && i < hdc_cap; i++) {
+        if (hdc[i].state != HDC_READY || (nold == 64 && hdc[i].last_use >= oldest[63]->last_use)) continue;
+        int at = nold < 64 ? nold++ : 63;
+        for (; at > 0 && hdc[i].last_use < oldest[at - 1]->last_use; at--) oldest[at] = oldest[at - 1];
+        oldest[at] = &hdc[i];
+    }
+    for (int n = 0; n < nold && hdc_bytes > budget; n++) {
+        HdCacheEnt *old = oldest[n];
         bool waited_for = false;  // (one a texture is still waiting for stays)
         for (int i = 0; i < hd_wait_n && !waited_for; i++) waited_for = hd_wait[i].h == old->h;
         if (waited_for) break;

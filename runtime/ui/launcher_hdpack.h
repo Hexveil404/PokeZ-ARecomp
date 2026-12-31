@@ -846,6 +846,7 @@ void hdpack_rows(bool in_game) {
     }
 #endif
     const char *no = hdp_blocked(in_game);
+    const std::string later = in_game && no ? std::string("\n\n") + no : "";  // (nothing is wrong then: the help says it, without a mark)
     const char *names[] = {UI_TR("Menus only", "Só os menus"), UI_TR("Everything", "Tudo")};
     std::string d = std::string(UI_TR("What the HD texture pack holds.\n\nMenus only: menus, portraits and "
                                       "icons, 2.4 GB on the disk.\n\nEverything: the city and the characters "
@@ -854,10 +855,11 @@ void hdpack_rows(bool in_game) {
                                       "ícones, 2,4 GB no disco.\n\nTudo: também a cidade e os personagens, 8 "
                                       "GB."));
     int w = g_hdp_want;
+    d += later;
     if (no || busy) opt_disable_next();
     opt_rate_next(RATE_NONE, RATE_LOW, RATE_LOW, RATE_LOW);
     if (opt_choice(UI_TR("HD pack contents", "Conteúdo do pacote"), &w, names, 2, 0, d.c_str())) g_hdp_want = w;
-    if (no) opt_note(no);
+    if (no && !in_game) opt_note(no);
 
     const char *hows[] = {UI_TR("Great", "Ótima"), UI_TR("Good (faster)", "Boa (mais rápida)")};
     d = std::string(UI_TR("How the city in the HD pack is made. Great gives stone, wood and soil a finer grain "
@@ -920,6 +922,7 @@ void hdpack_rows(bool in_game) {
                        " Continua do que já foi feito, mas o que foi feito em qualidade boa é refeito em qualidade ótima.");
         else if (part) d += UI_TR(" What is made already stays: it resumes from there.", " O que já foi feito fica: continua daí.");
     }
+    d += later;
     if (no || st.foreign || g_hdp_now == HDP_REMOVE || (have && !redo && !busy && bad.empty())) opt_disable_next();
     // (a row is known by its label: when that changes, the cursor would be on no row, and what is being done not be shown)
     static std::string last;
@@ -940,7 +943,7 @@ void hdpack_rows(bool in_game) {
     if (busy) note = hdp_doing(false) + (st.plain ? UI_TR(" The city's own model could not be downloaded, so Real-ESRGAN's is used.",
                                                           " O modelo da cidade não pôde ser baixado, então é usado o do Real-ESRGAN.") : "");
     else if (!bad.empty()) note = bad;
-    else if (no) note = no;
+    else if (no && !in_game) note = no;
     opt_note(note.c_str());
 
     if (no || busy || !st.ours) opt_disable_next();

@@ -446,6 +446,21 @@ static int view_distance(void) {  // (0: they differ)
     const int d = g_settings.draw_dist;
     return g_settings.appear_dist == d && g_settings.load_dist == d ? d : 0;
 }
+static std::string view_distance_parts(void) {  // (what "Custom" stands for)
+    if (view_distance()) return "";
+    const int is[] = {g_settings.draw_dist, g_settings.appear_dist, g_settings.load_dist};
+    char x[3][16], b[400];
+    for (int i = 0; i < 3; i++) {
+        if (is[i] == 100) snprintf(x[i], sizeof x[i], "Original");
+        else snprintf(x[i], sizeof x[i], "%gx", is[i] / 100.0);
+    }
+    snprintf(b, sizeof b, TR("Custom means they differ: %s %s, %s %s, %s %s.",
+                             "Personalizada quer dizer que elas são diferentes: %s %s, %s %s, %s %s."),
+             TR("Draw distance", "Distância de desenho"), x[0],
+             TR("People & Pokémon distance", "Distância de pessoas e Pokémon"), x[1],
+             TR("City detail distance", "Distância de detalhe da cidade"), x[2]);
+    return std::string("\n\n") + b;
+}
 static void row_view_distance(bool in_game, bool la) {
     extern bool g_za_frame_hook;
     if (la || (in_game && !g_za_frame_hook)) return;
@@ -453,14 +468,15 @@ static void row_view_distance(bool in_game, bool la) {
     const char *names[] = {"Original", "1.5x", "2x", "3x", TR("Custom", "Personalizada")};
     int cur = 4;
     for (int i = 0; i < 4; i++) if (view_distance() == pct[i]) cur = i;
+    const std::string d =
+        std::string(TR("How far away buildings, people and Pokémon appear and keep their detail. Higher means "
+                       "less popping up in front of you. Advanced has the three distances one by one. Before game "
+                       "version 2.0.2, it needs a game restart.",
+                       "Até que distância prédios, pessoas e Pokémon surgem e mantêm os detalhes. Mais alto "
+                       "significa menos coisas surgindo na sua frente. Avançado tem as três distâncias, uma a "
+                       "uma. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.")) + view_distance_parts();
     opt_rate_next(RATE_HIGH, RATE_LOW, RATE_LOW, RATE_LOW);
-    if (opt_choice(TR("View distance", "Distância de visão"), &cur, names, cur == 4 ? 5 : 4, 0,
-                   TR("How far away buildings, people and Pokémon appear and keep their detail. Higher means "
-                      "less popping up in front of you. Advanced has the three distances one by one. Before game "
-                      "version 2.0.2, it needs a game restart.",
-                      "Até que distância prédios, pessoas e Pokémon surgem e mantêm os detalhes. Mais alto "
-                      "significa menos coisas surgindo na sua frente. Avançado tem as três distâncias, uma a "
-                      "uma. Antes da versão 2.0.2 do jogo, precisa reiniciar o jogo.")) && cur < 4)
+    if (opt_choice(TR("View distance", "Distância de visão"), &cur, names, cur == 4 ? 5 : 4, 0, d.c_str()) && cur < 4)
         view_distance_set(pct[cur]);
 }
 

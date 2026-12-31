@@ -511,6 +511,7 @@
 {"Preparing the full-detail models...", "正在准备全细节模型……"},
 {"Ready. Needs a game restart.", "已就绪。需要重启游戏。"},
 {"Draw distance", "绘制距离"},
+{"Custom means they differ: %s %s, %s %s, %s %s.", "“自定义”表示三者不同：%s %s，%s %s，%s %s。"},
 {"Preparing the draw distance...", "正在准备绘制距离……"},
 {"People & Pokémon distance", "人物和宝可梦距离"},
 {"People & Pokémon limit", "人物和宝可梦上限"},

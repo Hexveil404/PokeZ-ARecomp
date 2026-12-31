@@ -3550,7 +3550,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
 static void objmv_plants_into(TexBackend *mvb, uint32_t w, uint32_t h);
 static void fxmv_capture(Prog *pr, Pipe *pp, uint32_t streams, const VkDescriptorSet sets[2], uint32_t ndyn, const uint32_t *dyn, bool gmem,
                          const PlDrawCall *dc);
-static TexBackend *fxmv_without(TexBackend *mvb);
+static TexBackend *fxmv_without(TexBackend *mvb, int i);
 static void fxmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h, const float *to_prev);
 static VkPipeline fg_plants_pipe(VkDescriptorSetLayout *dsl, VkPipelineLayout *layout);
 static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageView sv, const float *u, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh);
@@ -4368,6 +4368,13 @@ static int xess_pct(void) {  // its quality mode (xess_rules.h)
                 : ENV("LARECOMP_TAA_RENDER") ? atoi(ENV("LARECOMP_TAA_RENDER")) : g_settings.xess_render;
     return p < 33 ? 33 : p > 100 ? 100 : p;
 }
+// Motion blur (F1 > Graphics; mblur_apply below): how long the picture is open, ms, 0: off. LARECOMP_MBLUR=<ms> overrides it
+static float mblur_ms(void) {
+    static const float ms[4] = {0, 2, 4, 8};
+    static float env = -2;
+    if (env == -2) env = ENV("LARECOMP_MBLUR") ? (float)atof(ENV("LARECOMP_MBLUR")) : -1;
+    return env >= 0 ? env : ms[g_settings.motion_blur & 3];
+}
 // The scene's share of the resolution (device.c, each frame, for the next one's render scale): F1 > FSR 2 render
 // resolution (LARECOMP_TAA_RENDER=<percent> overrides it, 50-100). Below 1 the scene is drawn into the top-left part of
 // its images, as with Dynamic resolution, and FSR 2 upscales it to the whole of the shown image, the HUD drawn over it
@@ -4630,7 +4637,7 @@ static bool camera_at(const float m[16], float at[3]) {
 // (framegen.c) No made frames between the last frame's picture and this one's: no scene was drawn in one of them, the camera
 // turned by more than 18 degrees, or it jumped - by more than 1.5 m (the game's unit) and four times its last step. Running
 // with the camera swinging around is up to 0.35 m a frame at 35 fps; what is faster than that still speeds up over a few
-bool vk_camera_cut(uint64_t f) {
+static bool camera_cut(uint64_t f) {
     static uint64_t step_f;
     static float step;
     if (mv_frame[0] != f || mv_frame[1] + 1 != f) return true;
@@ -4651,6 +4658,12 @@ float vk_camera_moved(void) {
     last = mv_frame[0];
     if (!fresh || !camera_at(mv_vp[0], p) || !camera_at(mv_vp[1], q)) return -1;
     return sqrtf((p[0] - q[0]) * (p[0] - q[0]) + (p[1] - q[1]) * (p[1] - q[1]) + (p[2] - q[2]) * (p[2] - q[2]));
+}
+bool vk_camera_cut(uint64_t f) {  // (one answer a frame: asked again, the last step would be this frame's own. mblur_note asks too)
+    static uint64_t at = ~0ull;
+    static bool cut;
+    if (at != f) at = f, cut = camera_cut(f);
+    return cut;
 }
 
 // (renderer_stats, once per stats interval) copies made aliases / renamed / partly or fully copied later
@@ -10658,6 +10671,8 @@ static bool wait_built(_Atomic int *state, const CmdRec *r, bool indexed, bool p
     }
     return atomic_load(state) == 1;
 }
+static bool mblur_pending;  // (the draw just made put the scene into the shown image: fsr2_copy; its motion blur comes next)
+static void mblur_apply(void);
 static void draw(CmdRec *r, bool indexed) {
     PROF_T0();
     if (g_debug_frame && g_fullcap) fullcap_before();
@@ -10709,6 +10724,7 @@ static void draw(CmdRec *r, bool indexed) {
         for (ui_beside_now = 1; ui_beside_now <= 2; ui_beside_now++) draw_(r, indexed);
         ui_beside_now = 0, ui_beside_due = false;
     }
+    if (mblur_pending) mblur_apply();  // (before the snapshot: frame generation and HDR compare it with the picture shown)
     // (not after a draw without pixels: Z-A's characters are prepared by some 67 a frame, with the last frame's image still
     // bound. Each ended the pass and copied the whole image: 6.5 ms a frame at 4K)
     if ((g_vk.hdr || vk_fg_n() > 1) && !raster_discard && st.rt.color[0] && !st.color_state[0] && st.rt.color[0]->backend &&
@@ -10895,8 +10911,8 @@ static void draw_(CmdRec *r, bool indexed) {
         if (st.ubuf[0][5].addr) widescreen_scene_ubo((const float *)(uintptr_t)st.ubuf[0][5].addr, st.ubuf[0][5].size);
     }
     mv_note_draw(pr);
-    // (FSR 2 resolved the frame in place of the game's copy; for DLSS Frame Generation alone it only takes the motion)
-    if ((taa_kind() != TAA_GAME || vk_fg_wants_motion()) && fsr2_copy(pr)) {
+    // (FSR 2 resolved the frame in place of the game's copy; for Frame Generation or motion blur alone it only takes the motion)
+    if ((taa_kind() != TAA_GAME || vk_fg_wants_motion() || mblur_ms() > 0) && fsr2_copy(pr)) {
         extern uint64_t renderer_exec_frame(void);
         wide_frame = scene_frame = renderer_exec_frame();
         return;
@@ -13229,11 +13245,12 @@ static VkPipeline present_pipeline_ex(VkFormat fmt, bool keep_alpha) {
 static VkPipeline present_pipeline(VkFormat fmt) { return present_pipeline_ex(fmt, false); }
 
 // Scanout shows the bytes the game wrote: sRGB images are read through a UNORM view (no decode), like metal.m.
+static VkFormat raw_format(VkFormat f) {
+    return f == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM : f == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : f;
+}
 static VkImageView raw_view(TexBackend *b) {
-    VkFormat f = b->format == VK_FORMAT_R8G8B8A8_SRGB ? VK_FORMAT_R8G8B8A8_UNORM
-               : b->format == VK_FORMAT_B8G8R8A8_SRGB ? VK_FORMAT_B8G8R8A8_UNORM : b->format;
     static const VkComponentMapping id = {0};
-    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, f, 0, 1, raw_layer, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
+    return vk_image_view(b, VK_IMAGE_VIEW_TYPE_2D, raw_format(b->format), 0, 1, raw_layer, 1, id, VK_IMAGE_ASPECT_COLOR_BIT);
 }
 
 // ---- post passes (Video tab "Anti-aliasing" / "Upscaler"): SMAA 1x at the game image's size, then AMD FSR 1 (EASU
@@ -13246,7 +13263,8 @@ static VkDescriptorSetLayout post_set_layout;
 
 // kind: 0 a plain post pass; 1 SMAA edges also writing stencil 1 where they draw, 2 SMAA weights only where the
 // stencil is 1 (g_vk.smaa_stencil; dsfmt: the stencil format); 3 multiplies the target's colour by the shader's output
-// (GTAO onto the game's lit image). cfmt: the colour target's format.
+// (GTAO onto the game's lit image); 7 draws over the target, which keeps its pixels where the shader discards (motion
+// blur). cfmt: the colour target's format.
 static VkPipeline post_pipeline_kind(const char *fs, int kind, VkFormat dsfmt, VkFormat cfmt) {
     static struct { const char *fs; int kind; VkFormat f, cf; VkPipeline p; } cache[64];
     for (int i = 0; i < 64; i++)
@@ -13368,13 +13386,15 @@ static VkImageView post_view(TexBackend *d) {
 // resolution, vk_taa_render_share): FSR 2 then upscales it to the whole shown image.
 
 // Its images (kept until the size changes): 0 motion vectors (RG16F), 1 reactive mask (R8), 2 FSR 2's output (RGBA8);
-// 3-6 pv_resolve's; 7 the motion for DLSS Frame Generation, where the upscaler gets less than it wants; 8 what the plants
-// do of their own, for it (fg_plants)
+// 3-6 pv_resolve's; 7 the motion for DLSS Frame Generation and motion blur, where the upscaler gets less than they want; 8 what
+// the plants do of their own, for the first (fg_plants); 9-13 motion blur's: the shown picture aside, its blur by pixel, by
+// row of a tile, by tile, by the tiles around; 14 the motion for DLSS Frame Generation where the blur needs 7 without the
+// plants; 15, 16 the blur's rows of tiles and whether there is any
 static TexBackend *fsr2_image(int i, VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags usage) {
-    static TexBackend img[9];
-    static VkImageUsageFlags made[9];
+    static TexBackend img[17];
+    static VkImageUsageFlags made[17];
     TexBackend *d = &img[i];
-    if (d->image && (d->width != w || d->height != h || (usage & ~made[i]))) {
+    if (d->image && (d->width != w || d->height != h || (usage & ~made[i]) || d->format != f)) {
         vk_views_forget(d);
         vk_defer_image(d->image, d->mem);
         d->image = VK_NULL_HANDLE;
@@ -13547,6 +13567,20 @@ static void reproject(const float *cur, const float *prev, float *o) {
         }
 }
 
+// (motion blur, far below: mblur_note) what fsr2_copy leaves for mblur_apply
+typedef struct {
+    TexBackend *db, *mv, *out;  // the shown image, the motion, the upscaler's picture in the shown image (NULL: the game's copy is)
+    VkImageView zv, sv;         // the scene's depth and stencil
+    uint32_t w, h, ow, oh;      // the scene's size and the shown one
+    uint32_t iw, ih, aw, ah;    // the images for them, larger while Dynamic resolution draws a part
+} MblurIn;
+static struct {
+    uint64_t frame;  // the last one looked at
+    MblurIn in;
+    float pc[32];    // mblur_pack.frag's
+} mblur = {.frame = ~0ull};
+static void mblur_note(const MblurIn *in, const float *u, bool reset);
+
 // Called for each draw with its program: true when this draw was the game's copy into its shown image and FSR 2 did
 // it instead (the draw is then skipped)
 static bool fsr2_copy(Prog *pr) {
@@ -13558,8 +13592,8 @@ static bool fsr2_copy(Prog *pr) {
     // unblended into the shown image afterwards, from a mipmapped picture whose blurred levels it reads, went through
     // FSR as a second "copy" and showed as a mosaic of mip 0's stale squares. A copy's source has one level)
     static uint64_t fg_frame = ~0ull;
-    const bool fg = vk_fg_wants_motion();
-    bool only = taa_kind() == TAA_GAME;  // (nothing but the motion for vk_fg_motion)
+    const bool blur = mblur_ms() > 0;
+    bool fg = vk_fg_wants_motion(), only = taa_kind() == TAA_GAME;  // (only: nothing but the motion for these two)
     if ((only ? fg_frame : fsr2_ok_frame) == f) return false;
     if (!db || st.color_state[0] || !db->presented || mv_frame[0] != f || !mv_depth || !mv_depth->backend) return false;
     NvnTexture *src = frag_tex(pr, 0);
@@ -13569,7 +13603,10 @@ static bool fsr2_copy(Prog *pr) {
         return false;
     // (the shown image drawn in a part too - Dynamic resolution: the game's own copy. The picture and its depth drawn
     // in a part - upscaling: their render size, FSR 2's output the whole shown image.)
-    if (db->scalable && (db->ax != db->sx || db->ay != db->sy)) return false;
+    // Motion blur goes on there, or it came and went with the GPU's load: it takes the motion alone, and the part as it is.
+    const bool part = db->scalable && (db->ax != db->sx || db->ay != db->sy);
+    if (part && (!blur || fg_frame == f)) return false;
+    if (part) only = true, fg = false;
     uint32_t w = (uint32_t)content_extent((int)sb->width, sb->scalable, sb->sx, sb->ax), h = (uint32_t)content_extent((int)sb->height, sb->scalable, sb->sy, sb->ay);
     if (w != (uint32_t)content_extent((int)zb->width, zb->scalable, zb->sx, zb->ax) || h != (uint32_t)content_extent((int)zb->height, zb->scalable, zb->sy, zb->ay)) {
         if (!only && !fsr2_up_broken && (w != sb->width || zb->sx != zb->ax) && ++fsr2_uneven >= 3)  // (one such frame: a change of size)
@@ -13584,10 +13621,11 @@ static bool fsr2_copy(Prog *pr) {
     if (!mv_stretched) ox = mv_fx, oy = mv_fy;
     else if (!only) {
         fsr2_ok_frame = f, only = true;
-        if (!fg) return false;
+        if (!fg && !blur) return false;
     }
     w = mv_part(w, mv_fx), h = mv_part(h, mv_fy);  // (the scene's part of the images)
-    uint32_t ow = mv_part(db->width, ox), oh = mv_part(db->height, oy);
+    uint32_t ow = mv_part((uint32_t)content_extent((int)db->width, db->scalable, db->sx, db->ax), ox);
+    uint32_t oh = mv_part((uint32_t)content_extent((int)db->height, db->scalable, db->sy, db->ay), oy);
     // The first scene after 30 frames without one (the map, a menu, loading) is drawn whole, the next ones small
     // (vk_taa_render_share): that one is shown by the game's own copy. Resolved too, DLSS built a feature of the whole
     // size for it and another for the next frame, each time the map was closed. (Twice in a row at most: a scene that
@@ -13603,9 +13641,11 @@ static bool fsr2_copy(Prog *pr) {
     vk_end_pass();
     // (XeSS: a column and a row more, read when the jitter is past half a pixel - xess_rules.h xess_jitter)
     const uint32_t more = !only && taa_kind() == TAA_XESS && w < sb->width && h < sb->height, mw = w + more, mh = h + more;
-    // (Dynamic: images for the largest share, the scene in their top-left part. Made again at each step they would stall)
+    // (Dynamic, and the game's own copy in a part: images for the largest share, the scene in their top-left part. Made again at
+    // each step they would stall)
     const bool dynamic = !only && vk_taa_dynamic();
-    const uint32_t iw = dynamic ? ow : w, ih = dynamic ? oh : h, imw = dynamic ? ow : mw, imh = dynamic ? oh : mh;
+    const uint32_t iw = dynamic ? ow : part ? mv_part(db->width, ox) : w, ih = dynamic ? oh : part ? mv_part(db->height, oy) : h;
+    const uint32_t imw = dynamic || part ? iw : mw, imh = dynamic || part ? ih : mh;
     TexBackend *mvb = fsr2_image(0, VK_FORMAT_R16G16_SFLOAT, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | (more ? VK_IMAGE_USAGE_TRANSFER_DST_BIT : 0));
     TexBackend *rb = fsr2_image(1, VK_FORMAT_R8_UNORM, imw, imh, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
     TexBackend *ob = only ? NULL : fsr2_image(2, VK_FORMAT_R8G8B8A8_UNORM, ow, oh, VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT |
@@ -13730,10 +13770,10 @@ static bool fsr2_copy(Prog *pr) {
     vk_full_barrier(cb);
     objmv_check(sb, mvb, w, h, true);
     cb = vk_cmd();  // (the check may have submitted the command buffer)
-    // DLSS Frame Generation wants the characters' motion with every anti-aliasing; FSR goes on without it (objmv_on). XeSS
-    // takes it too, but its image has a column and a row more: frame generation gets one of its own there as well
+    // DLSS Frame Generation and motion blur want the characters' motion with every anti-aliasing; FSR goes on without it (objmv_on). XeSS
+    // takes it too, but its image has a column and a row more: they get one of their own there as well
     TexBackend *full = mvb;
-    if (fg && (more || !taa_ai(taa_kind())) && !only) {
+    if ((fg || blur) && (more || !taa_ai(taa_kind())) && !only) {
         full = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .extent = {w, h, 1}};
@@ -13749,15 +13789,17 @@ static bool fsr2_copy(Prog *pr) {
         vk_full_barrier(cb);
         rec_CmdCopyImage(cb, full->image, VK_IMAGE_LAYOUT_GENERAL, mvb->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
     }
-    if (plants && full == mvb && !only) {
-        to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (plants && (blur || (full == mvb && !only))) {  // (nor does motion blur, drawn later: swaying grass stays as it is)
+        to = fsr2_image(full == mvb ? 7 : 14, VK_FORMAT_R16G16_SFLOAT, iw, ih, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
         VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                          .extent = {w, h, 1}};
-        if (to) rec_CmdCopyImage(cb, mvb->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
+        if (to) rec_CmdCopyImage(cb, full->image, VK_IMAGE_LAYOUT_GENERAL, to->image, VK_IMAGE_LAYOUT_GENERAL, 1, &c), vk_full_barrier(cb);
     }
     if (to && to != mvb && !only && taa_ai(taa_kind())) objmv_plants_into(mvb, w, h);
     vk_full_barrier(cb);
-    if (fg && to == mvb && vk_fg_dlss(vk_fg_n())) to = fxmv_without(mvb);
+    if (fg && to == mvb && vk_fg_dlss(vk_fg_n())) to = fxmv_without(mvb, 7);
+    // (motion blur would draw the street behind the lines out along their way)
+    TexBackend *still = !blur || full != mvb ? full : to && to != mvb && !plants ? to : fxmv_without(mvb, 14);
     fxmv_replay(mvb, zv, w, h, u);  // (the barrier's lines, for the upscaler and the built-in engine)
     objmv_check(sb, mvb, w, h, false);
     if (fg && full) {
@@ -13772,6 +13814,11 @@ static bool fsr2_copy(Prog *pr) {
         ss_forget();  // (a compute pass: the next draw sets its own again)
     }
     mv_unpin();  // (the copies kept for the draws: until this submission is done)
+    if (blur && full) {
+        fg_frame = f;
+        mblur_note(&(MblurIn){.db = db, .mv = still, .zv = zv, .sv = sv, .w = w, .h = h, .ow = ow, .oh = oh, .iw = iw, .ih = ih,
+                              .aw = part ? iw : ow, .ah = part ? ih : oh}, u, reset);
+    }
     if (only) return false;
     cb = vk_cmd();
     // ---- FSR 2
@@ -13853,6 +13900,7 @@ static bool fsr2_copy(Prog *pr) {
     last_w = w;
     fsr2_ok_frame = fsr2_hist_frame = f, fsr2_uneven = 0;
     whole_from = f;
+    if (blur) mblur.in.out = ob;
     return true;
 }
 
@@ -14104,7 +14152,9 @@ static void post_pass(VkCommandBuffer cb, const char *fs, const VkImageView *src
 // sten / kind (g_vk.smaa_stencil): kind 1 clears sten and writes 1 where the pass draws, kind 2 draws only there
 static const float *post_pc_big;  // (GTAO) 32 floats pushed instead of pc's 8
 static bool post_mips_last;  // (water) input 3 sampled with its mip levels (the others: level 0 only)
-static bool post_nearest_first;  // (SSPR's hash) input 0 can't be filtered: its format is an integer one
+static bool post_nearest_first;  // (SSPR's hash, motion blur's stencil) input 0 can't be filtered: its format is an integer one
+static bool post_raw_dst;  // (motion blur) dst written as its bytes are, an sRGB image too: raw_view
+static VkBuffer post_args;  // (motion blur) the GPU says how many corners to draw, 3 or none: a VkDrawIndirectCommand
 static VkSampler post_mip_sampler(void) {
     static VkSampler s;
     if (!s) {
@@ -14121,12 +14171,13 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     if (!sten && kind < 3) kind = 0;
     uint32_t aw = post_area_w && post_area_w < dst->width ? post_area_w : dst->width;
     uint32_t ah = post_area_h && post_area_h < dst->height ? post_area_h : dst->height;
+    const VkFormat df = post_raw_dst ? raw_format(dst->format) : dst->format;
     // (before the rendering begins: created inside it, the NVIDIA driver crashed)
     VkPipeline pipe = post_pipeline_kind(fs, kind, sten ? sten->format : VK_FORMAT_UNDEFINED,
-                                         dst->format == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : dst->format);
+                                         df == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : df);
     vk_barrier_if_needed(cb);
     if (g_gpuprof_frame) gp_mark(cb, "post %s %ux%u of %ux%u", fs, aw, ah, dst->width, dst->height);
-    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_view(dst),
+    VkRenderingAttachmentInfo ca = {.sType = VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO, .imageView = post_raw_dst ? raw_view(dst) : post_view(dst),
                                     .imageLayout = VK_IMAGE_LAYOUT_GENERAL,
                                     .loadOp = clear ? VK_ATTACHMENT_LOAD_OP_CLEAR : kind >= 3 ? VK_ATTACHMENT_LOAD_OP_LOAD
                                             : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
@@ -14166,8 +14217,9 @@ static void post_pass_ex(VkCommandBuffer cb, const char *fs, const VkImageView *
     if (post_pc_big) rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 128, post_pc_big);
     else rec_CmdPushConstants(cb, post_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, pc);
     fullscreen_vertex_bind(cb);
-    rec_draw_reads(n, srcs);
-    rec_CmdDraw(cb, 3, 1, 0, 0);
+    if (!post_args) rec_draw_reads(n, srcs);  // (the count is read too: not said, so everything before is waited for)
+    if (post_args) rec_CmdDrawIndirect(cb, post_args, 0, 1, sizeof(VkDrawIndirectCommand), false);
+    else rec_CmdDraw(cb, 3, 1, 0, 0);
     rec_CmdEndRendering(cb);
 }
 
@@ -16601,20 +16653,21 @@ static struct {
     VkDescriptorSet set2;
     float eps;
     int captured, wind, no_prev, replayed, failed, built;  // (the frame's counts, logged; wind: the plants among the captured)
+    int missing;              // the characters among the failed
 } mo;
 
 // last frame's constant buffers, per arena address (one entry per character mesh)
 typedef struct { uint64_t key, size, frame[2]; uint32_t mask, at[2], len[2][18], cap[2][18]; uint8_t *data[2][18]; } MvCbuf;  // (at: mo_keep)
 static MvCbuf mo_cb[2048];
 
-// With DLAA and XeSS only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation, which
-// then gets an image of its own (fsr2_copy); LARECOMP_OBJMV=0: off
+// With DLAA and XeSS only (FSR 2 / 3.1 read the same motion image but weren't tried with it), and for DLSS Frame Generation and
+// motion blur, which then get an image of their own (fsr2_copy); LARECOMP_OBJMV=0: off
 static int objmv_on(void) {
     // (FSR has been tried with it since, and gets it as well: taa_ai. Not on DirectX 12, nor without dynamic rendering: untried)
     if (g_vk.dozen || g_vkc.render_pass) return 0;
     static int on = -1;
     if (on < 0) { const char *e = ENV("LARECOMP_OBJMV"); on = !e || atoi(e) != 0; }
-    return on && (taa_ai(taa_kind()) || vk_fg_wants_motion());
+    return on && (taa_ai(taa_kind()) || vk_fg_wants_motion() || mblur_ms() > 0);
 }
 
 // An entry not drawn in the last 2 frames is taken for a new mesh. Without that, the table filled up after travelling
@@ -17180,7 +17233,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
     VkCommandBuffer cb = vk_cmd();
     int n = mo.frame == f ? mo.n : 0;
     mo.n = 0;
-    mo.replayed = mo.failed = 0;
+    mo.replayed = mo.failed = mo.missing = 0;
     if (n && submit_seq - mo.seq < SUBS - 4 && mo.prev) {
         static float eps = -1;
         if (eps < 0) eps = ENV("LARECOMP_OBJMV_EPS") ? (float)atof(ENV("LARECOMP_OBJMV_EPS")) : 1e-4f;
@@ -17213,7 +17266,7 @@ static bool objmv_replay(TexBackend *mvb, VkImageView zv, uint32_t w, uint32_t h
                     if (d->wind ? calm && !pass : pass) continue;
                     MoProg *mp = objmv_prog(d->pr, d->wind);
                     VkPipeline pipe = mp && mp->state == 1 ? objmv_pipe(mp, d->pp) : VK_NULL_HANDLE;
-                    if (!pipe) { mo.failed++; continue; }
+                    if (!pipe) { mo.failed++, mo.missing += !d->wind; continue; }
                     rec_CmdBindPipeline(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
                     mo_sets(cb, mp, d, windows, set2);
                     MoPc pc = {.off = d->off, .w = (float)w, .h = (float)h, .eps = eps, .own = pass ? 1.0f : 0.0f};
@@ -17394,10 +17447,10 @@ static bool fxmv_any(void) {
     extern uint64_t renderer_exec_frame(void);
     return fx.n && fx.frame == renderer_exec_frame();
 }
-// mvb for DLSS Frame Generation, before the lines are drawn into it (nothing to draw: mvb itself)
-static TexBackend *fxmv_without(TexBackend *mvb) {
+// mvb for DLSS Frame Generation and motion blur, before the lines are drawn into it, in fsr2_image i (nothing to draw: mvb itself)
+static TexBackend *fxmv_without(TexBackend *mvb, int i) {
     if (!fxmv_any()) return mvb;
-    TexBackend *to = fsr2_image(7, VK_FORMAT_R16G16_SFLOAT, mvb->width, mvb->height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
+    TexBackend *to = fsr2_image(i, VK_FORMAT_R16G16_SFLOAT, mvb->width, mvb->height, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
     if (!to) return mvb;
     VkImageCopy c = {.srcSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
                      .extent = {mvb->width, mvb->height, 1}};
@@ -17494,6 +17547,165 @@ static void fg_plants(TexBackend *mvb, TexBackend *own, VkImageView zv, VkImageV
     pv_draw(cb, pipe, layout, set, &out, 1, w, h, true);
     vk_full_barrier(cb);
     ss_forget();
+}
+
+// ================================================================== motion blur
+// F1 > Graphics > Motion blur. Once a frame, right after the scene was put into the shown image and before the HUD: the HUD is
+// never blurred, and frame generation and HDR, which compare the picture shown with its copy from before the HUD, find the blur
+// in both. At a high resolution the camera's turns are seen as steps; a short blur along them hides the steps. So that it
+// doesn't smear (mblur_note, mblur_pack.frag):
+// - its length is a time (mblur_ms), not a share of the frame: the same at 40 frames a second and at 80. And at most the time
+//   from one shown frame to the next, as longer than a step hides nothing more;
+// - the first 1.5 pixels are taken off (in a picture of 1080 lines): slow pans stay sharp, and it starts from nothing;
+// - it is at most 2 % of the picture's width long, and 60 % as long where the motion is the camera's turn. That is taken off
+//   the whole: off the turn's part alone, it would blur the character, for whom the turn and the camera's way cancel out;
+// - half of it lies before the frame's moment and half after: things stay where the motion vectors have them;
+// - what stands still on the screen stays sharp, first of all the character the camera follows. For that the characters need
+//   their own motion (objmv_*), with every anti-aliasing: by the camera's alone they race across the screen;
+// - none at a cut.
+// Particles and things moved without bones have the camera's motion here too. The plants' swaying is left out: grass near the
+// character would lose its sharpness, and only while frames are made. A photo taken in the game gets none, unless its request
+// comes between the blur and the end of the frame. (Its photo mode itself can't be told for every version of the game.)
+// (tests) LARECOMP_MBLUR=<ms>; _TAPS=<n>: its most samples (40: they read each pixel of the longest blur, up to 4K); _TURN=
+// <0-1>, _DEAD=<pixels at 1080 lines>, _MAX=<% of the width>: the rules above; _EDGE=<0-1>: how much more a pixel next to
+// something still keeps of itself (0.5); _NOISE: where a longer blur leaves gaps between the samples, 0: they stay there, 1: moved, the
+// same in each frame (the default), 2: another way in each; _FRAME=<ms>: taken for the frame's time, for the same picture in
+// each run (with LARECOMP_FRAME_DT_FORCE=0: 16.667); _FROM=<frame>: none before that one; _DEBUG=1-4: mblur_debug.frag
+static const char mb_pack[] = "mblur_pack.frag", mb_tile[] = "mblur_tile.frag", mb_around[] = "mblur_around.frag",
+                  mb_any[] = "mblur_any.frag", mb_aside[] = "mblur_aside.frag";
+static struct { const char *fs; float turn, dead, most, edge, frame; int taps, noise, debug; long from; } mb_set;
+static VkBuffer mb_args;  // (mblur_any.frag's pixel)
+static void mblur_setup(VkFormat shown) {
+    if (!mb_set.fs) {
+        mb_set.debug = (int)gtao_env("LARECOMP_MBLUR_DEBUG", 0);
+        mb_set.taps = (int)gtao_env("LARECOMP_MBLUR_TAPS", 40) / 2;  // (to each side)
+        if (mb_set.taps < 1) mb_set.taps = 1;
+        mb_set.turn = gtao_env("LARECOMP_MBLUR_TURN", 0.6f);
+        mb_set.dead = gtao_env("LARECOMP_MBLUR_DEAD", 1.5f);
+        mb_set.most = gtao_env("LARECOMP_MBLUR_MAX", 2);
+        mb_set.edge = gtao_env("LARECOMP_MBLUR_EDGE", 0.5f);
+        mb_set.noise = (int)gtao_env("LARECOMP_MBLUR_NOISE", 1);
+        mb_set.frame = gtao_env("LARECOMP_MBLUR_FRAME", 0);
+        mb_set.from = (long)gtao_env("LARECOMP_MBLUR_FROM", 0);
+        mb_set.fs = mb_set.debug ? "mblur_debug.frag" : "mblur.frag";
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = sizeof(VkDrawIndirectCommand),
+                                 .usage = VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE};
+        VmaAllocation mem;
+        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &mb_args, &mem, NULL) != VK_SUCCESS) mb_args = VK_NULL_HANDLE;  // (always drawn then)
+    }
+    // (all built in the first frame with it, not in the middle of the first turn)
+    const VkFormat f = shown == VK_FORMAT_R8G8B8A8_UNORM ? VK_FORMAT_UNDEFINED : shown;
+    post_pipeline_kind(mb_pack, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16B16A16_SFLOAT);
+    post_pipeline_kind(mb_tile, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16B16A16_SFLOAT);
+    post_pipeline_kind(mb_around, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R16G16B16A16_SFLOAT);
+    post_pipeline_kind(mb_any, 0, VK_FORMAT_UNDEFINED, VK_FORMAT_R32G32B32A32_UINT);
+    post_pipeline_kind(mb_aside, 0, VK_FORMAT_UNDEFINED, f);
+    post_pipeline_kind(mb_set.fs, 7, VK_FORMAT_UNDEFINED, f);
+}
+
+// (fsr2_copy, once a frame, with the scene's motion just made; u: its constants) Is there anything to blur, and how long
+static void mblur_note(const MblurIn *in, const float *u, bool reset) {
+    extern uint64_t vk_frame_counter(void);
+    extern volatile int g_photo_request;  // (services/am.c: the game takes a photo, the next picture shown)
+    static uint64_t last_ns;
+    static double mean, peak;  // (the frame's time, ms; the longest one of late)
+    static bool known;         // (every character seen had its own motion, since the last frame without a scene)
+    static int nlog;
+    const uint64_t f = vk_frame_counter(), now = plat_now_ns();
+    if (mblur.frame == f) return;  // (a second picture copied in the frame)
+    const bool on = mblur.frame + 1 == f && last_ns, cut = vk_camera_cut(f) || reset;
+    const double dt = (double)(now - last_ns) / 1e6;
+    const VkFormat raw = raw_format(in->db->format);
+    mblur.frame = f, last_ns = now;
+    if (raw != VK_FORMAT_R8G8B8A8_UNORM && raw != VK_FORMAT_B8G8R8A8_UNORM) {
+        if (!nlog++) LOG("[mblur] the shown image has format %d: no motion blur\n", in->db->format);
+        return;
+    }
+    // (its first frame: the characters' motion starts with the next, when their last frame's places are known)
+    if (!on) { mblur_setup(raw), known = false, peak = 0; return; }
+    // Its time is a running mean: the motion is a frame's, and by the last frame's own time the blur's length would tremble.
+    // But the motion of a frame that took much longer is that much longer too, and by the mean it was one long smear: then that
+    // time counts, and half, a quarter of it in the next ones, as the game's step may come a frame or two after the wait here.
+    // The mean takes it for one and a half times itself at most, or the blur would be too short for a while after it.
+    if (mean == 0) mean = dt;
+    mean += (fmin(dt, 1.5 * mean) - mean) / 8;
+    peak = fmax(dt, peak / 2);
+    const double frame = mb_set.frame > 0 ? mb_set.frame : peak > 1.5 * mean ? peak : mean;
+    const int n = vk_fg_n();
+    // Characters without their own motion have the camera's. With their shaders still being built, that would blur the one the
+    // camera follows: all of them that have exactly the camera's are left sharp (mblur_pack.frag), until each had its own once.
+    // From then on such a one just came into view, and standing there, moves with the world.
+    const bool chars = mo.frame == f && mo.replayed > 0;
+    if (chars && !mo.missing && !mo.no_prev && !mv_lost) known = true;
+    // Nothing moves: the same camera, and no character drawn
+    if (cut || g_photo_request || !(frame > 0) || (!chars && !memcmp(mv_vp[0], mv_vp[1], sizeof mv_vp[0]))) return;
+    const float share = (float)(fmin(mblur_ms(), frame / (n > 1 ? n : 1)) / frame);
+    float *pc = mblur.pc;
+    memcpy(pc, u, 20 * sizeof *pc);
+    pc[20] = share, pc[21] = mb_set.dead * (float)in->oh / 1080, pc[22] = mb_set.most / 100 * (float)in->ow, pc[23] = mb_set.turn;
+    pc[24] = (float)in->ow / (float)in->w, pc[25] = (float)in->oh / (float)in->h;
+    pc[26] = !chars || !known || mv_lost, pc[27] = objmv_plants() != 0;
+    mblur.in = *in;
+    mblur_pending = true;
+    static uint32_t lw, low;
+    if (nlog < 12 && (in->w != lw || in->ow != low))
+        nlog++, lw = in->w, low = in->ow, LOG("[mblur] on: %ux%u -> %ux%u, %.1f ms of a %.1f ms frame, %d shown for each, %s\n", in->w, in->h,
+                                              in->ow, in->oh, share * frame, frame, n, mb_set.fs);
+}
+
+// (draw(), after the draw that put the scene into the shown image)
+static void mblur_apply(void) {
+    extern uint64_t vk_frame_counter(void);
+    mblur_pending = false;
+    if (mb_set.from > 0 && vk_frame_counter() < (uint64_t)mb_set.from) return;
+    const MblurIn in = mblur.in;
+    // (a tile: a 96th of the width, and no smaller than half of the longest blur, which so ends in the next tile)
+    const uint32_t k = (uint32_t)ceilf(fmaxf((float)in.iw / 96, mblur.pc[22] / 2 * (float)in.w / (float)in.ow));
+    const uint32_t tw = (in.w + k - 1) / k, th = (in.h + k - 1) / k, itw = (in.iw + k - 1) / k, ith = (in.ih + k - 1) / k;
+    const VkImageUsageFlags drawn = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
+    vk_end_pass();
+    TexBackend *src = in.out ? in.out : fsr2_image(9, raw_format(in.db->format), in.aw, in.ah, drawn);
+    TexBackend *pck = fsr2_image(10, VK_FORMAT_R16G16B16A16_SFLOAT, in.iw, in.ih, drawn);
+    const VkFormat tf = VK_FORMAT_R16G16B16A16_SFLOAT;
+    TexBackend *row = fsr2_image(11, tf, itw, in.ih, drawn), *til = fsr2_image(12, tf, itw, ith, drawn);
+    TexBackend *aro = fsr2_image(13, tf, itw, ith, drawn), *col = fsr2_image(15, tf, 1, ith, drawn);
+    TexBackend *any = fsr2_image(16, VK_FORMAT_R32G32B32A32_UINT, 1, 1, drawn | VK_IMAGE_USAGE_TRANSFER_SRC_BIT);
+    if (!src || !pck || !row || !til || !aro || !col || !any) return;
+    VkCommandBuffer cb = vk_cmd();
+    post_pc_big = mblur.pc, post_nearest_first = true;
+    post_area_w = in.w, post_area_h = in.h;
+    post_pass(cb, mb_pack, (VkImageView[]){in.sv, in.zv, post_view(in.mv)}, 3, pck, NULL, false);
+    post_pc_big = NULL, post_nearest_first = false;
+    post_area_w = tw;
+    post_pass(cb, mb_tile, (VkImageView[]){post_view(pck)}, 1, row, (float[8]){1, 0, (float)k, 0, (float)in.w, (float)in.h}, false);
+    post_area_h = th;
+    post_pass(cb, mb_tile, (VkImageView[]){post_view(row)}, 1, til, (float[8]){0, 1, (float)k, 1, (float)tw, (float)in.h}, false);
+    post_pass(cb, mb_around, (VkImageView[]){post_view(til)}, 1, aro, (float[8]){(float)tw, (float)th}, false);
+    // With the camera still the characters are drawn all the same, and only here it shows whether one of them moves on the
+    // screen. If not, the GPU skips the rest: the picture aside and the blur
+    if (mb_args && !mb_set.debug) {
+        post_pass(cb, mb_tile, (VkImageView[]){post_view(til)}, 1, col, (float[8]){1, 0, (float)tw, 0, (float)tw, (float)th}, false);
+        post_pass(cb, mb_any, (VkImageView[]){post_view(col)}, 1, any, (float[8]){1, (float)th}, false);
+        vk_full_barrier(cb);
+        VkBufferImageCopy c = {.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1}, .imageExtent = {1, 1, 1}};
+        rec_CmdCopyImageToBuffer(cb, any->image, VK_IMAGE_LAYOUT_GENERAL, mb_args, 1, &c);
+        post_args = mb_args;
+    }
+    post_area_w = in.ow, post_area_h = in.oh;
+    // (the game's own copy is in the shown image: aside, as a pass can't read the image it draws into)
+    if (!in.out) post_pass(cb, mb_aside, (VkImageView[]){raw_view(in.db)}, 1, src, (float[8]){0}, false);
+    // (the jitter: only an upscaler takes it out of the picture)
+    const float pc[32] = {(float)in.w / (float)in.ow, (float)in.h / (float)in.oh, in.out ? mblur.pc[16] : 0, in.out ? mblur.pc[17] : 0,
+                          1.0f / (float)src->width, 1.0f / (float)src->height, (float)k, (float)mb_set.taps,
+                          mb_set.noise ? 1 : 0, mb_set.noise == 2 ? (float)(vk_frame_counter() % 64) * 0.618034f : 0, mb_set.edge, (float)mb_set.debug,
+                          (float)in.w, (float)in.h, (float)in.ow, (float)in.oh};
+    post_pc_big = pc, post_raw_dst = true;
+    post_pass_ex(cb, mb_set.fs, (VkImageView[]){post_view(src), post_view(pck), post_view(aro)}, 3, in.db, NULL, false, NULL, 7);
+    post_area_w = post_area_h = 0;
+    post_pc_big = NULL, post_raw_dst = false, post_args = VK_NULL_HANDLE;
+    vk_full_barrier(cb);
+    ss_forget();  // (the HUD's first draw sets its own state again)
 }
 
 

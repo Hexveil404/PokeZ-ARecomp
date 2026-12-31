@@ -1968,6 +1968,21 @@ static void rows_game_effects(bool in_game, bool la) {
     }
 }
 
+static void row_motion_blur(bool in_game, bool la) {
+    (void)in_game, (void)la;
+    if (!la) {  // (vulkan/exec.c mblur_note)
+        const char *mb[] = {TR("Off", "Desligado"), TR("Low", "Baixo"), TR("Medium", "Médio"), TR("High", "Alto")};
+        opt_choice(TR("Motion blur", "Desfoque de movimento"), &g_settings.motion_blur, mb, 4, 0,
+                   TR("Softens fast movement a little, so that turning the camera looks less jerky. The character you "
+                      "follow stays sharp, except for quick arms and legs. What moves slowly stays sharp too, and menus "
+                      "and text are never blurred. Higher settings blur more.\nCPU: low. GPU: low.",
+                      "Suaviza um pouco os movimentos rápidos, para que girar a câmera pareça menos brusco. O personagem "
+                      "que você segue fica nítido, exceto braços e pernas em movimento rápido. O que se move devagar "
+                      "também fica nítido, e menus e textos nunca são desfocados. Opções mais altas desfocam mais.\n"
+                      "CPU: baixo. GPU: baixo."));
+    }
+}
+
 static void row_ssgi(bool in_game, bool la) {
     (void)in_game, (void)la;
     {   // indirect light (vulkan/exec.c ssgi_apply): one bounce of the game's light from what is on screen
@@ -2188,6 +2203,7 @@ static void page_graphics(bool in_game, bool la) {
     opt_section(TR("Picture", "Imagem"));
     row_smaa(in_game, la);
     row_sharpen(in_game, la);
+    row_motion_blur(in_game, la);
     rows_game_effects(in_game, la);
 }
 static void page_advanced(bool in_game, bool la) {

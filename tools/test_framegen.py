@@ -38,6 +38,7 @@ code = '\n'.join((
     cut(present, 'static uint64_t frame_time(uint64_t ready) {', '\n}\n'),
     cut(present, 'static uint64_t batch_start(uint64_t ready) {', '\n}\n'),
     cut(execc, 'static bool camera_at(', '\n}\n'),
+    cut(execc, 'static bool camera_cut(uint64_t f) {', '\n}\n'),
     cut(execc, 'bool vk_camera_cut(uint64_t f) {', '\n}\n')))
 
 harness = r'''

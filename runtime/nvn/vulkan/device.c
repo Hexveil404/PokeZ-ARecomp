@@ -367,6 +367,7 @@ static void pick_device(void) {
 }
 
 static bool g_fault_ext;
+static bool g_fault_vendor_bin;  // (deviceFaultVendorBinary on: vk_device_fault_report saves it)
 
 // ------------------------------------------------------------------ GPU address bindings (VK_EXT_device_address_binding_report)
 // The AMD battle page faults (#22, #39: RX 9070 XT, RX 7600) read addresses that cluster within each version (v0.1.11:
@@ -743,7 +744,7 @@ void vk_device_fault_report(void) {
     static VkDeviceFaultVendorInfoEXT vend[64];
     if (c.addressInfoCount > 64) c.addressInfoCount = 64;
     if (c.vendorInfoCount > 64) c.vendorInfoCount = 64;
-    void *bin = c.vendorBinarySize && c.vendorBinarySize < (64u << 20) ? malloc(c.vendorBinarySize) : NULL;
+    void *bin = g_fault_vendor_bin && c.vendorBinarySize && c.vendorBinarySize < (64u << 20) ? malloc(c.vendorBinarySize) : NULL;
     if (!bin) c.vendorBinarySize = 0;
     VkDeviceFaultInfoEXT info = {.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT, .pAddressInfos = addr, .pVendorInfos = vend,
                                  .pVendorBinaryData = bin};
@@ -834,6 +835,100 @@ static void *pipeline_cache_saver(void *a) {  // every 3 minutes, when it grew
     return NULL;
 }
 
+// (#389: vkCreateDevice -8, VK_ERROR_FEATURE_NOT_PRESENT, on a Snapdragon X's Adreno: which feature was it?) Each feature asked for
+// that the GPU doesn't have, by name, for the structures this file asks with; another kind (XeSS's own) is named as not checked
+static const struct { VkStructureType t; size_t size; const char *name, *fields; } feat_names[] = {
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, sizeof(VkPhysicalDeviceVulkan11Features), "VkPhysicalDeviceVulkan11Features", "storageBuffer16BitAccess,uniformAndStorageBuffer16BitAccess,storagePushConstant16,storageInputOutput16,multiview,multiviewGeometryShader,multiviewTessellationShader,variablePointersStorageBuffer,variablePointers,protectedMemory,samplerYcbcrConversion,shaderDrawParameters"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, sizeof(VkPhysicalDeviceVulkan12Features), "VkPhysicalDeviceVulkan12Features", "samplerMirrorClampToEdge,drawIndirectCount,storageBuffer8BitAccess,uniformAndStorageBuffer8BitAccess,storagePushConstant8,shaderBufferInt64Atomics,shaderSharedInt64Atomics,shaderFloat16,shaderInt8,descriptorIndexing,shaderInputAttachmentArrayDynamicIndexing,shaderUniformTexelBufferArrayDynamicIndexing,shaderStorageTexelBufferArrayDynamicIndexing,shaderUniformBufferArrayNonUniformIndexing,shaderSampledImageArrayNonUniformIndexing,shaderStorageBufferArrayNonUniformIndexing,shaderStorageImageArrayNonUniformIndexing,shaderInputAttachmentArrayNonUniformIndexing,shaderUniformTexelBufferArrayNonUniformIndexing,shaderStorageTexelBufferArrayNonUniformIndexing,descriptorBindingUniformBufferUpdateAfterBind,descriptorBindingSampledImageUpdateAfterBind,descriptorBindingStorageImageUpdateAfterBind,descriptorBindingStorageBufferUpdateAfterBind,descriptorBindingUniformTexelBufferUpdateAfterBind,descriptorBindingStorageTexelBufferUpdateAfterBind,descriptorBindingUpdateUnusedWhilePending,descriptorBindingPartiallyBound,descriptorBindingVariableDescriptorCount,runtimeDescriptorArray,samplerFilterMinmax,scalarBlockLayout,imagelessFramebuffer,uniformBufferStandardLayout,shaderSubgroupExtendedTypes,separateDepthStencilLayouts,hostQueryReset,timelineSemaphore,bufferDeviceAddress,bufferDeviceAddressCaptureReplay,bufferDeviceAddressMultiDevice,vulkanMemoryModel,vulkanMemoryModelDeviceScope,vulkanMemoryModelAvailabilityVisibilityChains,shaderOutputViewportIndex,shaderOutputLayer,subgroupBroadcastDynamicId"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, sizeof(VkPhysicalDeviceVulkan13Features), "VkPhysicalDeviceVulkan13Features", "robustImageAccess,inlineUniformBlock,descriptorBindingInlineUniformBlockUpdateAfterBind,pipelineCreationCacheControl,privateData,shaderDemoteToHelperInvocation,shaderTerminateInvocation,subgroupSizeControl,computeFullSubgroups,synchronization2,textureCompressionASTC_HDR,shaderZeroInitializeWorkgroupMemory,dynamicRendering,shaderIntegerDotProduct,maintenance4"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, sizeof(VkPhysicalDeviceFaultFeaturesEXT), "VkPhysicalDeviceFaultFeaturesEXT", "deviceFault,deviceFaultVendorBinary"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ROBUSTNESS_2_FEATURES_EXT, sizeof(VkPhysicalDeviceRobustness2FeaturesEXT), "VkPhysicalDeviceRobustness2FeaturesEXT", "robustBufferAccess2,robustImageAccess2,nullDescriptor"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, sizeof(VkPhysicalDevicePresentWaitFeaturesKHR), "VkPhysicalDevicePresentWaitFeaturesKHR", "presentWait"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, sizeof(VkPhysicalDevicePresentIdFeaturesKHR), "VkPhysicalDevicePresentIdFeaturesKHR", "presentId"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_QUAD_CONTROL_FEATURES_KHR, sizeof(VkPhysicalDeviceShaderQuadControlFeaturesKHR), "VkPhysicalDeviceShaderQuadControlFeaturesKHR", "shaderQuadControl"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_MAXIMAL_RECONVERGENCE_FEATURES_KHR, sizeof(VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR), "VkPhysicalDeviceShaderMaximalReconvergenceFeaturesKHR", "shaderMaximalReconvergence"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR, sizeof(VkPhysicalDeviceMaintenance5FeaturesKHR), "VkPhysicalDeviceMaintenance5FeaturesKHR", "maintenance5"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT, sizeof(VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT), "VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT", "vertexInputDynamicState"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT, sizeof(VkPhysicalDeviceExtendedDynamicStateFeaturesEXT), "VkPhysicalDeviceExtendedDynamicStateFeaturesEXT", "extendedDynamicState"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_2_FEATURES_EXT, sizeof(VkPhysicalDeviceExtendedDynamicState2FeaturesEXT), "VkPhysicalDeviceExtendedDynamicState2FeaturesEXT", "extendedDynamicState2,extendedDynamicState2LogicOp,extendedDynamicState2PatchControlPoints"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT, sizeof(VkPhysicalDeviceExtendedDynamicState3FeaturesEXT), "VkPhysicalDeviceExtendedDynamicState3FeaturesEXT", "extendedDynamicState3TessellationDomainOrigin,extendedDynamicState3DepthClampEnable,extendedDynamicState3PolygonMode,extendedDynamicState3RasterizationSamples,extendedDynamicState3SampleMask,extendedDynamicState3AlphaToCoverageEnable,extendedDynamicState3AlphaToOneEnable,extendedDynamicState3LogicOpEnable,extendedDynamicState3ColorBlendEnable,extendedDynamicState3ColorBlendEquation,extendedDynamicState3ColorWriteMask,extendedDynamicState3RasterizationStream,extendedDynamicState3ConservativeRasterizationMode,extendedDynamicState3ExtraPrimitiveOverestimationSize,extendedDynamicState3DepthClipEnable,extendedDynamicState3SampleLocationsEnable,extendedDynamicState3ColorBlendAdvanced,extendedDynamicState3ProvokingVertexMode,extendedDynamicState3LineRasterizationMode,extendedDynamicState3LineStippleEnable,extendedDynamicState3DepthClipNegativeOneToOne,extendedDynamicState3ViewportWScalingEnable,extendedDynamicState3ViewportSwizzle,extendedDynamicState3CoverageToColorEnable,extendedDynamicState3CoverageToColorLocation,extendedDynamicState3CoverageModulationMode,extendedDynamicState3CoverageModulationTableEnable,extendedDynamicState3CoverageModulationTable,extendedDynamicState3CoverageReductionMode,extendedDynamicState3RepresentativeFragmentTestEnable,extendedDynamicState3ShadingRateImageEnable"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CUSTOM_BORDER_COLOR_FEATURES_EXT, sizeof(VkPhysicalDeviceCustomBorderColorFeaturesEXT), "VkPhysicalDeviceCustomBorderColorFeaturesEXT", "customBorderColors,customBorderColorWithoutFormat"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_FEATURES_KHR, sizeof(VkPhysicalDeviceDynamicRenderingFeaturesKHR), "VkPhysicalDeviceDynamicRenderingFeaturesKHR", "dynamicRendering"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SYNCHRONIZATION_2_FEATURES_KHR, sizeof(VkPhysicalDeviceSynchronization2FeaturesKHR), "VkPhysicalDeviceSynchronization2FeaturesKHR", "synchronization2"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_ATTRIBUTE_DIVISOR_FEATURES_EXT, sizeof(VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT), "VkPhysicalDeviceVertexAttributeDivisorFeaturesEXT", "vertexAttributeInstanceRateDivisor,vertexAttributeInstanceRateZeroDivisor"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR, sizeof(VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR), "VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR", "pipelineExecutableInfo"},
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ADDRESS_BINDING_REPORT_FEATURES_EXT, sizeof(VkPhysicalDeviceAddressBindingReportFeaturesEXT), "VkPhysicalDeviceAddressBindingReportFeaturesEXT", "reportAddressBinding"},
+#ifdef VK_EXT_swapchain_maintenance1
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SWAPCHAIN_MAINTENANCE_1_FEATURES_EXT, sizeof(VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT), "VkPhysicalDeviceSwapchainMaintenance1FeaturesEXT", "swapchainMaintenance1"},
+#endif
+#ifdef VK_EXT_graphics_pipeline_library
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_GRAPHICS_PIPELINE_LIBRARY_FEATURES_EXT, sizeof(VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT), "VkPhysicalDeviceGraphicsPipelineLibraryFeaturesEXT", "graphicsPipelineLibrary"},
+#endif
+#ifdef VK_AMD_anti_lag
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ANTI_LAG_FEATURES_AMD, sizeof(VkPhysicalDeviceAntiLagFeaturesAMD), "VkPhysicalDeviceAntiLagFeaturesAMD", "antiLag"},
+#endif
+#ifdef VK_EXT_map_memory_placed
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAP_MEMORY_PLACED_FEATURES_EXT, sizeof(VkPhysicalDeviceMapMemoryPlacedFeaturesEXT), "VkPhysicalDeviceMapMemoryPlacedFeaturesEXT", "memoryMapPlaced,memoryMapRangePlaced,memoryUnmapReserve"},
+#endif
+#ifdef VK_KHR_cooperative_matrix
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COOPERATIVE_MATRIX_FEATURES_KHR, sizeof(VkPhysicalDeviceCooperativeMatrixFeaturesKHR), "VkPhysicalDeviceCooperativeMatrixFeaturesKHR", "cooperativeMatrix,cooperativeMatrixRobustBufferAccess"},
+#endif
+#ifdef VK_EXT_shader_float8
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT8_FEATURES_EXT, sizeof(VkPhysicalDeviceShaderFloat8FeaturesEXT), "VkPhysicalDeviceShaderFloat8FeaturesEXT", "shaderFloat8,shaderFloat8CooperativeMatrix"},
+#endif
+#ifdef VK_KHR_compute_shader_derivatives
+    {VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_COMPUTE_SHADER_DERIVATIVES_FEATURES_KHR, sizeof(VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR), "VkPhysicalDeviceComputeShaderDerivativesFeaturesKHR", "computeDerivativeGroupQuads,computeDerivativeGroupLinear"},
+#endif
+};
+static const char feat10_names[] =
+    "robustBufferAccess,fullDrawIndexUint32,imageCubeArray,independentBlend,geometryShader,tessellationShader,"
+    "sampleRateShading,dualSrcBlend,logicOp,multiDrawIndirect,drawIndirectFirstInstance,depthClamp,depthBiasClamp,"
+    "fillModeNonSolid,depthBounds,wideLines,largePoints,alphaToOne,multiViewport,samplerAnisotropy,"
+    "textureCompressionETC2,textureCompressionASTC_LDR,textureCompressionBC,occlusionQueryPrecise,"
+    "pipelineStatisticsQuery,vertexPipelineStoresAndAtomics,fragmentStoresAndAtomics,"
+    "shaderTessellationAndGeometryPointSize,shaderImageGatherExtended,shaderStorageImageExtendedFormats,"
+    "shaderStorageImageMultisample,shaderStorageImageReadWithoutFormat,shaderStorageImageWriteWithoutFormat,"
+    "shaderUniformBufferArrayDynamicIndexing,shaderSampledImageArrayDynamicIndexing,"
+    "shaderStorageBufferArrayDynamicIndexing,shaderStorageImageArrayDynamicIndexing,shaderClipDistance,"
+    "shaderCullDistance,shaderFloat64,shaderInt64,shaderInt16,shaderResourceResidency,shaderResourceMinLod,"
+    "sparseBinding,sparseResidencyBuffer,sparseResidencyImage2D,sparseResidencyImage3D,sparseResidency2Samples,"
+    "sparseResidency4Samples,sparseResidency8Samples,sparseResidency16Samples,sparseResidencyAliased,"
+    "variableMultisampleRate,inheritedQueries";
+static void feat_field(const char *list, int i, char *out, size_t n) {
+    const char *p = list;
+    for (int k = 0; k < i && p; k++) { p = strchr(p, ','); if (p) p++; }
+    size_t len = p ? strcspn(p, ",") : 0;
+    snprintf(out, n, "%.*s", (int)(len < n ? len : n - 1), p ? p : "");
+    if (!len) snprintf(out, n, "#%d", i);
+}
+static void features_missing_log(const void *chain) {
+    int missing = 0;
+    for (const VkBaseInStructure *s = chain; s; s = s->pNext) {
+        char f[64];
+        if (s->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2) {
+            VkPhysicalDeviceFeatures have;
+            vkGetPhysicalDeviceFeatures(g_vk.phys, &have);
+            const VkBool32 *w = (const VkBool32 *)&((const VkPhysicalDeviceFeatures2 *)s)->features, *h = (const VkBool32 *)&have;
+            for (int i = 0; i < (int)(sizeof have / sizeof(VkBool32)); i++)
+                if (w[i] && !h[i]) feat_field(feat10_names, i, f, sizeof f), LOG("[vk] asked for, not on this GPU: VkPhysicalDeviceFeatures.%s\n", f), missing++;
+            continue;
+        }
+        int k = 0, nk = (int)(sizeof feat_names / sizeof *feat_names);
+        while (k < nk && feat_names[k].t != s->sType) k++;
+        if (k == nk) { LOG("[vk] (a feature structure of type %d asked for: not checked here)\n", (int)s->sType); continue; }
+        _Alignas(16) uint8_t buf[512] = {0};
+        if (feat_names[k].size > sizeof buf) continue;
+        ((VkBaseOutStructure *)buf)->sType = s->sType;
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = buf};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        const size_t first = offsetof(VkPhysicalDeviceFaultFeaturesEXT, deviceFault);  // (after sType and pNext, in every one)
+        const VkBool32 *w = (const VkBool32 *)((const uint8_t *)s + first), *h = (const VkBool32 *)(buf + first);
+        for (int i = 0; i < (int)((feat_names[k].size - first) / sizeof(VkBool32)); i++)
+            if (w[i] && !h[i]) feat_field(feat_names[k].fields, i, f, sizeof f), LOG("[vk] asked for, not on this GPU: %s.%s\n", feat_names[k].name, f), missing++;
+    }
+    LOG("[vk] %d feature%s asked for that the GPU doesn't have\n", missing, missing == 1 ? "" : "s");
+}
+
 static void create_device(void) {
     uint32_t ne = 0;
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
@@ -894,8 +989,17 @@ static void create_device(void) {
     g_vk.host_import = has_ext(ep, ne, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);  // guest heap as a GPU buffer (exec.c)
     if (g_vk.host_import) ext[n_ext++] = VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME;
     bool fault = has_ext(ep, ne, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);  // device-lost diagnostics (vk_device_fault_report)
+    // (only with its feature: asked for without it, a driver may refuse the device - #389, Adreno: vkCreateDevice -8)
+    VkPhysicalDeviceFaultFeaturesEXT have_ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT};
+    if (fault) {
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &have_ff};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        have_ff.pNext = NULL;
+        if (!have_ff.deviceFault) LOG("[vk] VK_EXT_device_fault without its deviceFault feature: not enabled\n"), fault = false;
+    }
     if (fault) ext[n_ext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
     g_fault_ext = fault;
+    g_fault_vendor_bin = fault && have_ff.deviceFaultVendorBinary;
     // (#396: what the driver's compiler made of the culling's compute programs - SIMD width, spills -, logged once each:
     // exec.c cs_stats. Only the statistics are asked for, and only for those programs)
     VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pexec_feat = {
@@ -1243,7 +1347,8 @@ static void create_device(void) {
     // LARECOMP_FSR_FP16=1 (0: off): not tried on the others, and AMD's own FSR 2 leaves its heaviest pass at 32 on NVIDIA
     {
         const char *e = ENV("LARECOMP_FSR_FP16");
-        g_vk.fp16 = have12.shaderFloat16 && have.features.shaderInt16 && (e && *e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002);
+        g_vk.fp16 = have12.shaderFloat16 && have.features.shaderInt16 && have11.storageBuffer16BitAccess &&
+                    (e && *e ? atoi(e) != 0 : g_vk.props.vendorID == 0x1002);
     }
     VkPhysicalDeviceVulkan12Features f12 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES,
                                             .timelineSemaphore = VK_TRUE, .shaderInt8 = VK_TRUE, .samplerMirrorClampToEdge = VK_TRUE,
@@ -1268,7 +1373,7 @@ static void create_device(void) {
                                             .variablePointersStorageBuffer = g_vk.fsr4 && have11.variablePointersStorageBuffer,
                                             .pNext = &f12};
     VkPhysicalDeviceFaultFeaturesEXT ff = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT, .deviceFault = VK_TRUE,
-                                           .pNext = &f11};
+                                           .deviceFaultVendorBinary = g_fault_vendor_bin, .pNext = &f11};
     VkPhysicalDeviceFeatures2 f = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = fault ? (void *)&ff : (void *)&f11};
     if (g_vk.quad_control) {  // (enabled as found above)
         qc_feat.shaderQuadControl = VK_TRUE, mr_feat.shaderMaximalReconvergence = VK_TRUE;
@@ -1357,6 +1462,7 @@ static void create_device(void) {
                              .pQueueCreateInfos = &qi, .enabledExtensionCount = n_ext, .ppEnabledExtensionNames = ext};
     if (ab_on) ab_feat.pNext = (void *)di.pNext, di.pNext = &ab_feat;
     VkResult created = vkCreateDevice(g_vk.phys, &di, NULL, &g_vk.dev);
+    if (created == VK_ERROR_FEATURE_NOT_PRESENT) features_missing_log(di.pNext);
     if (created == VK_SUCCESS && ngx_n && ENV("LARECOMP_TEST_NGX_DEVICE_FAIL"))  // (tests the next lines)
         vkDestroyDevice(g_vk.dev, NULL), g_vk.dev = VK_NULL_HANDLE, created = VK_ERROR_EXTENSION_NOT_PRESENT;
     if (created != VK_SUCCESS && ngx_n) {

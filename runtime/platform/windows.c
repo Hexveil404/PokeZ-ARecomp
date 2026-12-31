@@ -948,8 +948,15 @@ void plat_os_name(char *buf, size_t size) {
     RtlGetVersionFn f = (RtlGetVersionFn)(void *)GetProcAddress(GetModuleHandleA("ntdll.dll"), "RtlGetVersion");
     OSVERSIONINFOW v = {.dwOSVersionInfoSize = sizeof v};
     if (!f || f(&v) != 0) { snprintf(buf, size, "Windows"); return; }
-    snprintf(buf, size, "Windows %s %lu.%lu.%lu", v.dwMajorVersion == 10 && v.dwBuildNumber >= 22000 ? "11" : "10",
-             v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber);
+    // (#389, Snapdragon X: an x64 program on an ARM64 Windows runs under emulation - Prism -, which the log didn't say.
+    // IsWow64Process2 is Windows 10 1709 and later: looked up, absent before)
+    const char *emu = "";
+    typedef BOOL(WINAPI * Wow64Fn)(HANDLE, USHORT *, USHORT *);
+    Wow64Fn w = (Wow64Fn)(void *)GetProcAddress(GetModuleHandleA("kernel32.dll"), "IsWow64Process2");
+    USHORT pm = 0, nm = 0;
+    if (w && w(GetCurrentProcess(), &pm, &nm) && nm == 0xAA64 /* IMAGE_FILE_MACHINE_ARM64 */) emu = ", x64 under emulation (ARM64)";
+    snprintf(buf, size, "Windows %s %lu.%lu.%lu%s", v.dwMajorVersion == 10 && v.dwBuildNumber >= 22000 ? "11" : "10",
+             v.dwMajorVersion, v.dwMinorVersion, v.dwBuildNumber, emu);
 }
 
 // Quote one argument the way CommandLineToArgvW / the CRT parse it back.

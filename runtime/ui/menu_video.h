@@ -86,7 +86,7 @@ static void rows_dynamic(bool in_game, bool la) {
         else if (!za_uncapped()) fps = 1e9 / (double)period;
         else if (hz > 0) fps = fmin(hz, 1e9 / (double)period);
     } else {
-        fps = g_settings.fps_target ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
+        fps = g_settings.fps_target && (launcher_game_202() != 0 || launcher_game_la()) ? g_settings.fps_target : g_settings.fps60 ? 60 : 30;
 #ifdef __APPLE__
         if (fps >= 1000) fps = hz;
 #else

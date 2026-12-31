@@ -168,9 +168,18 @@ static void set_open(bool open);
 struct RestartSnap {
     int gpu_compat[GPU_COMPAT_N];
     char gpu_name[256];
-    int video_rec, language, draw_dist, appear_dist, load_dist;
+    int video_rec, language, draw_dist, appear_dist, load_dist, anti_lag;
     bool dx12, full_detail;
 };
+// AMD Anti-Lag 2 through Mesa's layer on Linux (25.3 to 26.2): loaded at the start only with the option on (settings.c), so a
+// change waits for a restart there; elsewhere it applies at once
+static bool alag_restart(void) {
+#ifndef __APPLE__
+    return settings_alag_by_option() && vk_alag_state() == ALAG_OLD_DRIVER;
+#else
+    return false;
+#endif
+}
 static RestartSnap g_rs;      // (taken when F1 opens in game, and on Apply)
 static bool g_rs_taken;       // (F1 opened in game this session)
 static bool g_rs_applied;     // (something was applied: a restart is needed)
@@ -182,6 +191,7 @@ static void rs_take(RestartSnap *r) {
     r->video_rec = g_settings.video_rec;
     r->language = g_settings.language, r->dx12 = g_settings.dx12;
     if (!detail_live()) r->full_detail = g_settings.full_detail;  // (else it acts at once: nothing pending)
+    if (alag_restart()) r->anti_lag = g_settings.anti_lag;
     if (distances_live()) return;  // (these act at once: nothing pending, nothing to put back)
     r->draw_dist = g_settings.draw_dist;
     r->appear_dist = g_settings.appear_dist, r->load_dist = g_settings.load_dist;
@@ -192,6 +202,7 @@ static void rs_put(const RestartSnap *r) {
     g_settings.video_rec = r->video_rec;
     g_settings.language = r->language, g_settings.dx12 = r->dx12;
     if (!detail_live()) g_settings.full_detail = r->full_detail;
+    if (alag_restart()) g_settings.anti_lag = r->anti_lag;
     if (distances_live()) return;
     g_settings.draw_dist = r->draw_dist;
     g_settings.appear_dist = r->appear_dist, g_settings.load_dist = r->load_dist;
@@ -1679,21 +1690,24 @@ static void row_anti_lag(bool in_game, bool la) {
     if (g_gpu_vendor != 0x1002) return;  // (AMD's cards only)
     if (!menu_la_rows()) {  // AMD Anti-Lag 2 (runtime/nvn/vulkan/antilag.c): applies at once
         const int st = vk_alag_state();
+        const bool later = alag_restart();  // (Linux: Mesa's layer, loaded at the next start with the option on)
         const bool can = st == ALAG_READY;
-        int m = can && g_settings.anti_lag ? 1 : 0;
+        int m = (can || later) && g_settings.anti_lag ? 1 : 0;
         const bool made = m && vk_fg_want() > 1;  // (frames are being made: inactive, antilag.c)
         const char *modes[] = {TR("Off", "Desligado"),
                                made ? TR("On (no effect)", "Ligado (sem efeito)") : TR("On", "Ligado")};
         const char *text =
             st == ALAG_DX12 ? TR("Shortens the delay between pressing a button and seeing the result. Needs Graphics API set to Vulkan.",
                                  "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
+            : later ? TR("Shortens the delay between pressing a button and seeing the result. Needs a game restart, and Mesa 25.3 or newer (no effect with an older driver).",
+                         "Reduz o atraso entre apertar um botÃ£o e ver o resultado. Precisa reiniciar o jogo, e do Mesa 25.3 ou mais novo (sem efeito com um driver mais antigo).")
             : st != ALAG_READY ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer AMD driver (on Windows, 24.9.1 or newer).",
                                     "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver AMD mais novo (no Windows, 24.9.1 ou mais novo).")
             : made ? TR("Shortens the delay between pressing a button and seeing the result. It has no effect while Frame generation is making frames.",
                         "Reduz o atraso entre apertar um botão e ver o resultado. Não tem efeito enquanto a geração de quadros está criando quadros.")
             : TR("Shortens the delay between pressing a button and seeing the result. It helps most with a frame rate limit or when the GPU is the limit, and it doesn't raise the FPS.",
                  "Reduz o atraso entre apertar um botão e ver o resultado. Ajuda mais com um limite de quadros ou quando a GPU é o limite, e não aumenta o FPS.");
-        if (!can) opt_disable_next();
+        if (!can && !later) opt_disable_next();
         if (opt_choice("AMD Anti-Lag 2", &m, modes, 2, 0, text)) g_settings.anti_lag = m;
     }
 #endif

@@ -248,6 +248,9 @@ bool settings_mod_code_on(const char *name);  // mods/<name>'s code runs (Mods p
 extern Settings g_settings;
 
 void settings_load(void);
+// Linux: AMD Anti-Lag 2's Mesa layer (25.3 to 26.2) was enabled at this start only with the option on (no LARECOMP_ANTI_LAG):
+// switched in F1 there, it takes effect at the next start (menu.mm row_anti_lag)
+bool settings_alag_by_option(void);
 void settings_save(void);
 // F1 > Underwater detail where the game draws that many lines, with another water option on or not: the floor's size as a
 // part of the picture's (2: half, 1: all; 0: the game's own copy, a quarter). Once a frame

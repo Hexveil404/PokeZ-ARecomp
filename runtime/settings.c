@@ -799,6 +799,8 @@ void settings_hud_game(bool is_202) {
     if (is_202 && g_settings.hud_zero_old) g_settings.hud_width = HUD_WIDTH_AUTO, g_settings.hud_zero_old = false;
 }
 
+static bool g_alag_by_option;  // (settings_alag_by_option: Linux, the Mesa layer followed the option at this start)
+
 void settings_load(void) {
     static bool loaded;
     if (loaded) return;
@@ -1132,13 +1134,20 @@ void settings_load(void) {
     }
 #ifdef __linux__
     // AMD Anti-Lag 2 on Mesa 25.3 to 26.2 is a layer the Vulkan loader looks for with this set (antilag.c; from 26.3 on the
-    // driver has it). Whether the option is on or not, so that it can be switched on without a restart: the layer passes
-    // everything straight on until then. Here and not there: this runs before the start screen has threads that read the
-    // environment
-    const char *al = getenv("LARECOMP_ANTI_LAG");
-    if (!al || atoi(al)) setenv("ENABLE_LAYER_MESA_ANTI_LAG", "1", 0);
+    // driver has it). Only with the option on (new options off: with it off nothing extra is loaded); switched on in F1 with
+    // that layer, it needs a restart (settings_alag_by_option). LARECOMP_ANTI_LAG=1 / 0 decides instead. Here and not there:
+    // this runs before the start screen has threads that read the environment. Once: the loader has read it by a later load
+    static bool layer_decided;
+    if (!layer_decided) {
+        layer_decided = true;
+        const char *al = getenv("LARECOMP_ANTI_LAG");
+        g_alag_by_option = !al && !getenv("ENABLE_LAYER_MESA_ANTI_LAG");
+        if (al ? atoi(al) != 0 : g_settings.anti_lag != 0) setenv("ENABLE_LAYER_MESA_ANTI_LAG", "1", 0);
+    }
 #endif
 }
+
+bool settings_alag_by_option(void) { return g_alag_by_option; }
 
 // Written beside the file, then put in its place: a full disk or a crash halfway used to leave a cut-off file, and every
 // setting after the cut at its default from then on. Where no file can be made beside it (or it is a link, which would

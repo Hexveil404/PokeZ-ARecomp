@@ -341,12 +341,17 @@ static void boot_delegate_use(Cpu *c) {
 // The same kind of start-up race elsewhere: a step reached only through a pointer that reads a global object without
 // checking its ready flag - when the flag is 0 the game's own code picks address 0 + field, a sure crash. #271 (2.0.2,
 // a first start with 158 s of shader preparation): f_7002c209d8+0x14c reads [0x700610db00 + 0xd0] behind the flag at
-// +0x100 and crashed "accessing 0xd0" right after the boot delegate's store. The step waits for the flag here (up to
-// 30 s; then it runs as before). LARECOMP_BOOT_READY_WAIT=0: no wait.
-typedef struct { uint8_t id[8]; uint64_t fn, flag; } ReadyWait;
+// +0x100 and crashed "accessing 0xd0" right after the boot delegate's store. It is a set-up step of the language selection
+// (a first start, no save yet), and a job that a later frame starts makes the object (f_700065fc88).
+// So the step must not wait here: the main thread waits for the step's job, no frame ends, and the object can't come (#557:
+// 30 s, then the same crash, at every start). The step returns "done" (its w0) and its caller (f_7000fdb940) calls it again
+// each frame until it says so; its own first lines say "not done" too when something is missing. That is the answer here until
+// the flag is set. LARECOMP_BOOT_READY_WAIT=0: the step runs at once. LARECOMP_TEST_READY_LATE=<n> (test): its first n calls come too early.
+// 2.0.0 keeps the wait (up to 30 s; then the step runs as before): its caller wasn't looked at.
+typedef struct { uint8_t id[8]; uint64_t fn, flag; bool again; } ReadyWait;  // again: its caller calls it until it is done
 static const ReadyWait ready_waits[] = {
-    {{0x8A, 0x1C, 0x86, 0xC4, 0x37, 0x39, 0x4B, 0x69}, 0x7002c1e578ull, 0x7006108b00ull + 0x100},  // 2.0.0 (its twin)
-    {{0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A}, 0x7002c209d8ull, 0x700610db00ull + 0x100},  // 2.0.2
+    {{0x8A, 0x1C, 0x86, 0xC4, 0x37, 0x39, 0x4B, 0x69}, 0x7002c1e578ull, 0x7006108b00ull + 0x100, false},  // 2.0.0 (its twin)
+    {{0xB1, 0xF1, 0x2F, 0xD9, 0x19, 0xEA, 0xE8, 0x6A}, 0x7002c209d8ull, 0x700610db00ull + 0x100, true},  // 2.0.2
 };
 static const ReadyWait *g_rw;
 static int g_rw_known;  // (0 not looked up yet, 1 this build has one, -1 none)
@@ -362,15 +367,33 @@ static bool ready_wait_build(void) {
 static void ready_wait_step(Cpu *c) {
     volatile uint32_t *flag = (volatile uint32_t *)(uintptr_t)g_rw->flag;
     static _Atomic int seen;
+    static _Atomic uint64_t since, said;  // (when the step first came too early; the log's last line about it)
+    const char *e = getenv("LARECOMP_BOOT_READY_WAIT");
+    static _Atomic int late = -1;
+    if (late < 0) late = getenv("LARECOMP_TEST_READY_LATE") ? atoi(getenv("LARECOMP_TEST_READY_LATE")) : 0;
+    const bool early = !*flag || late > 0;
+    if (late > 0) late--;
     if (!seen++) LOG("[boot] step %llx: its object ready %u\n", (unsigned long long)g_rw->fn, *flag);
-    if (!*flag && boot_wait_on()) {
-        const char *e = getenv("LARECOMP_BOOT_READY_WAIT");
-        if (!(e && !atoi(e))) {
-            LOG("[boot] step %llx before its object (%llx) is ready: waiting for it (#271)\n", (unsigned long long)g_rw->fn,
-                (unsigned long long)(g_rw->flag - 0x100));
+    if (early && boot_wait_on() && !(e && !atoi(e))) {
+        const unsigned long long fn = g_rw->fn, object = g_rw->flag - 0x100;
+        if (!g_rw->again) {
+            LOG("[boot] step %llx before its object (%llx) is ready: waiting for it (#271)\n", fn, object);
             boot_wait("the object", flag, NULL, 30000000000ull);
+        } else {
+            uint64_t now = plat_now_ns(), none = 0;
+            if (atomic_compare_exchange_strong(&since, &none, now)) {
+                said = now;
+                LOG("[boot] step %llx before its object (%llx) is ready: put off until it is (#271 #557)\n", fn, object);
+            } else if (now - said > 30000000000ull) {
+                said = now;
+                LOG("[boot] step %llx: its object (%llx) still missing after %.0f s\n", fn, object, (double)(now - since) / 1e9);
+            }
+            c->x[0] = 0;  // ("not done yet")
+            return;
         }
     }
+    uint64_t t0 = atomic_exchange(&since, 0);
+    if (t0) LOG("[boot] the object came after %.0f ms\n", (double)(plat_now_ns() - t0) / 1e6);
     dispatch_lookup(g_rw->fn)(c);
 }
 

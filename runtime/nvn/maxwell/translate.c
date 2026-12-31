@@ -55,6 +55,7 @@ int maxwell_gather_bias_default;  // (vk_exec_init: the sub-texel bits on AMD / 
 bool maxwell_quad_deriv_default;  // (vk_exec_init: AMD; quad_deriv)
 bool maxwell_quad_control_ok, maxwell_quad_control_default;  // (vk_exec_init: the device has quad control; AMD: on)
 bool maxwell_lockstep_default = true;  // (vk_exec_init: helpers guaranteed - NVIDIA, or quad control on; quad_lockstep)
+bool maxwell_own_nested_default;  // (vk_exec_init: AMD only; own_nested - Intel's older drivers keep the state machine, #208)
 // (vulkan/device.c: the device has shaderOutputLayer. Without it - Dozen, DirectX 12 underneath - a vertex shader's
 // render target layer is written to a local and dropped: the draw goes to layer 0 instead of its pipeline failing)
 bool maxwell_output_layer = true;
@@ -523,14 +524,15 @@ static int quad_lockstep(void) {
     return m;
 }
 
-// Without the lockstep (AMD's GCN cards and drivers without quad control, Intel's older ones) those shaders are written as
+// Without the lockstep on AMD (GCN cards and drivers without quad control) those shaders are written as
 // nested blocks and loops instead, like all others (glsl_flatten): after the march loop's end a quad's pixels are
 // together again, as GPUs do it for a loop in plain code, and nothing has to wait for a helper. In the state machine
 // every pixel went through the reads behind the loop in a turn of its own: the grain on GCN since v0.1.20 (#361).
-// LARECOMP_SHADER_OWN_NESTED=0: the state machine there, 1: nested blocks with the lockstep on too (not those with a KIL)
+// LARECOMP_SHADER_OWN_NESTED=0: the state machine there, 1: nested blocks with the lockstep on too (not those with a KIL).
+// Default only on AMD (maxwell_own_nested_default): Intel's older iGPUs (Ice Lake and before, #208) keep v0.1.35's form
 static bool own_nested(void) {
     static int m = -1;
-    if (m < 0) { const char *e = getenv("LARECOMP_SHADER_OWN_NESTED"); m = e ? atoi(e) != 0 : !quad_lockstep(); }
+    if (m < 0) { const char *e = getenv("LARECOMP_SHADER_OWN_NESTED"); m = e ? atoi(e) != 0 : maxwell_own_nested_default && !quad_lockstep(); }
     return m;
 }
 

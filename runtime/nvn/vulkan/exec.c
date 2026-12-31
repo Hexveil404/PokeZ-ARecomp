@@ -1595,8 +1595,9 @@ void vk_exec_init(void) {
         // here), and quad control's full quads promise it. Elsewhere it ran to its loop guard on every eye: 9 fps on AMD
         // GCN (#203), and on Intel's frozen Ice Lake driver (Vulkan 1.3.215, no quad control) the slow iGPU took long
         // enough to hang the GPU - device lost after 25 s to 4 min, at any resolution (#208)
-        extern bool maxwell_lockstep_default, maxwell_own_nested(void);
+        extern bool maxwell_lockstep_default, maxwell_own_nested_default, maxwell_own_nested(void);
         maxwell_lockstep_default = g_vk.props.vendorID == 0x10de || qc_on;
+        maxwell_own_nested_default = g_vk.props.vendorID == 0x1002;  // (plain loops for those shaders: AMD only, Intel as before)
         LOG("[vk] fragment shaders' own derivatives: %s (LARECOMP_SHADER_QUAD_CONTROL, LARECOMP_SHADER_QUAD_DERIV); the driver's "
             "quad control and maximal reconvergence: %s; quads in step through the iris loop: %s%s (LARECOMP_SHADER_QUAD_LOCKSTEP)\n",
             qc_on ? "quad swaps in full quads, quads kept together (quad control)"

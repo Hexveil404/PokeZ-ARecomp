@@ -25,6 +25,9 @@ using Path = System.IO.Path;
 const ulong ZaBase = 0x0100F43008C44000;  // Pokémon Legends Z-A (update: +0x800, DLC: +0x1000 + n)
 const ulong MarkerDlcTitleId = 0x0100F43008C45002;  // the Mega Dimension DLC (its package: see "keyless" below)
 const long MarkerDlcNcaSize = 114688;
+// In <out dir> while its game files are being replaced: a set-up cut short (a crash, a full disk) isn't a whole game, and the
+// start screen would call it one now that the compiled code stays (runtime/ui/launcher.mm check_copied_files)
+const string Incomplete = ".incomplete";
 const string MarkerDlcNcaSha256 = "CB554C01FB6B07E7FD06B7026E3728F2DBBB903B780F9AD22BCF6CD51A097FBC";
 
 // (the error line is read by the start screen as UTF-8: without this "Pokémon ...nsp" came out as "Pok?mon ...nsp", #96)
@@ -85,10 +88,12 @@ static int Run(string[] args)
 {
     string? titleKeys = null;  // (--title-keys: the launcher found it by its contents, whatever its name)
     bool noKeys = false;       // (--no-keys: a .nup-only import; the start screen passes this)
+    bool installed = false;    // (--installed: <out dir> holds a whole game, so packages with only add-ons go into it)
     while (args.Length > 0)
     {
         if (args[0] == "--title-keys" && args.Length >= 2) (titleKeys, args) = (args[1], args[2..]);
         else if (args[0] == "--no-keys") (noKeys, args) = (true, args[1..]);
+        else if (args[0] == "--installed") (installed, args) = (true, args[1..]);
         else break;
     }
     string keysPath = "", outDir;
@@ -256,7 +261,9 @@ static int Run(string[] args)
         addonSources[d.Header.TitleId] = dlcNames[d] + " (the known Mega Dimension package, no ticket: RomFS made without the key)";
     }
     bool useNup = nupBase != null || nupUpdate != null;
-    if (!useNup && base_ == null)
+    // Only the DLC in the folder: added to the game that is set up already, whose files (and compiled code) stay (#570)
+    bool addOnly = installed && !useNup && base_ == null && upd == null && dlcs.Count + keyless.Count + nupAddons.Count > 0;
+    if (!useNup && base_ == null && !addOnly)
         return Fail(ncas.Count == 0 && nups.Count == 0 ? "no game packages found" : "the base game of Pokémon Legends Z-A isn't among these files");
     if (useNup && (base_ != null || upd != null))
         Console.WriteLine("note: using the .nup's base/update; the .nsp/.xci base/update in this folder is ignored");
@@ -293,7 +300,14 @@ static int Run(string[] args)
     }
 
     ImportProgress progress;
-    if (useNup)
+    if (addOnly)
+    {
+        var dlcImages = OpenDlcImages(dlcs, outDir, out long total);
+        foreach (var (_, layout) in nupAddonImages) total += checked((long)layout.ImageSize);
+        progress = new ImportProgress(total);
+        WriteAddonImages(nupAddonImages, dlcImages, outDir, progress);
+    }
+    else if (useNup)
     {
         PrepareNupOutput(outDir);
         var exefs = new Dictionary<string, (NupReader Reader, NupFile File)>(StringComparer.Ordinal);
@@ -406,8 +420,10 @@ static int Run(string[] args)
     foreach (var (tid, src) in addonSources)
         if (File.Exists(Path.Combine(outDir, "aoc", $"{tid:x16}.bin")))
             File.WriteAllText(Path.Combine(outDir, "aoc", $"{tid:x16}.src"), src + "\n");
+    if (!addOnly) File.Delete(Path.Combine(outDir, Incomplete));
     int addons = nupAddonImages.Count + dlcs.Count;
-    Console.WriteLine($"done: update {(upd != null || nupUpdate != null ? "applied" : "none")}, {addons} add-on(s)");
+    Console.WriteLine(addOnly ? $"done: {addons} add-on(s) added to the game that is set up"
+                              : $"done: update {(upd != null || nupUpdate != null ? "applied" : "none")}, {addons} add-on(s)");
     return 0;
 }
 
@@ -457,6 +473,7 @@ static void AddNupTree(Dictionary<string, (NupReader Reader, NupFile File)> map,
 static void PrepareNupOutput(string outDir)
 {
     Directory.CreateDirectory(outDir);
+    File.WriteAllText(Path.Combine(outDir, Incomplete), "");
     string exefs = Path.Combine(outDir, "exefs"), romfs = Path.Combine(outDir, "romfs");
     if (Directory.Exists(exefs)) Directory.Delete(exefs, true);
     Directory.CreateDirectory(exefs);
@@ -469,6 +486,7 @@ static void PrepareNupOutput(string outDir)
 static void PrepareNcaOutput(string outDir)
 {
     Directory.CreateDirectory(outDir);
+    File.WriteAllText(Path.Combine(outDir, Incomplete), "");
     string exefs = Path.Combine(outDir, "exefs"), romfs = Path.Combine(outDir, "romfs");
     if (Directory.Exists(exefs)) Directory.Delete(exefs, true);
     Directory.CreateDirectory(exefs);

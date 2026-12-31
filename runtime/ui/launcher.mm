@@ -1675,8 +1675,11 @@ static bool build_game_code(void) {
     GameBuildOpts o = {build_progress, cores < ram_gb - 2 ? cores : ram_gb - 2 > 1 ? ram_gb - 2 : 1, build_cancelled};
     char why[512] = "";
     g_build_frac = 0;
-    g_mods_only = gamelib_present(g_root.c_str());  // (only a code mod's library to build: the page says so)
-    bool ok = g_mods_only || gamebuild_run(g_root.c_str(), &o, why, sizeof why);
+    const bool built = gamelib_present(g_root.c_str());
+    // only a code mod's library to build: the page says so. (Not when the game files were just read: adding the DLC keeps
+    // the game code, and the page said "Getting the mod ready")
+    g_mods_only = built && g_copy_skipped;
+    bool ok = built || gamebuild_run(g_root.c_str(), &o, why, sizeof why);
     if (!ok) {
         rt_launcher_log("[launcher] game code: %s\n", why);
         if (g_cancel_build) set_job("Compilation cancelled. Completed files are kept.");

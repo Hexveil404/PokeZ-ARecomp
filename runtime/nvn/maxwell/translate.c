@@ -469,7 +469,7 @@ static bool quad_on(void) {
 // the Switch's); on AMD a swap with one gives no value, and the eyes' iris - small triangles, a parallax march steered
 // by these derivatives - turned to grain at every edge (#74 #95 #103, still there after v0.1.14's quad fix, which
 // only fixed which lane is which). The hardware's own derivatives always have the helpers (the spec requires them for
-// derivatives): such a SHFL - one an FSWZADD reads soon after - is written as the value plus its fine derivative
+// derivatives): such a SHFL - one an FSWZADD reads later - is written as the value plus its fine derivative
 // toward that neighbour. LARECOMP_SHADER_QUAD_DERIV=1 on (default on AMD), 0 off (quad swaps, the default elsewhere),
 // 2 test: quad swaps whose helper partner gives the pixel's own value (what AMD's look like, on any GPU)
 static int quad_deriv(void) {
@@ -511,8 +511,8 @@ static bool quad_control_on(void) {
 // guard - eyes cut short (solid cyan) and 9 fps whenever NPC eyes were on screen (#203, Ryzen 7 5700G's Vega 8; #189;
 // #192 RX 570 slower since v0.1.18). Simulated here with helpers that never step (6 / 7 below): 9 fps, as reported;
 // leaving helpers out of the lowest pc gave back the speed but garbled irises (their values feed the derivatives). So
-// the lockstep only runs where helpers are guaranteed: NVIDIA (seen here) or quad control on; elsewhere off - v0.1.17's eyes
-// (AMD GCN #203; Intel's frozen Ice Lake driver hung the GPU on it, #208).
+// the lockstep only runs where helpers are guaranteed: NVIDIA (seen here) or quad control on; elsewhere off (AMD GCN #203;
+// Intel's frozen Ice Lake driver hung the GPU on it, #208) - own_nested.
 // 6 test: helpers never step, and don't count; 7 test: helpers never step and do count (v0.1.18 on GCN: the bug).
 static int quad_lockstep(void) {
     static int m = -1;
@@ -523,16 +523,36 @@ static int quad_lockstep(void) {
     return m;
 }
 
-// Whether the SHFL at pc (into register d) is read by an FSWZADD as its first operand within the next few
-// instructions, before d is written again: the derivative pattern (quad_deriv)
+// Without the lockstep (AMD's GCN cards and drivers without quad control, Intel's older ones) those shaders are written as
+// nested blocks and loops instead, like all others (glsl_flatten): after the march loop's end a quad's pixels are
+// together again, as GPUs do it for a loop in plain code, and nothing has to wait for a helper. In the state machine
+// every pixel went through the reads behind the loop in a turn of its own: the grain on GCN since v0.1.20 (#361).
+// LARECOMP_SHADER_OWN_NESTED=0: the state machine there, 1: nested blocks with the lockstep on too (not those with a KIL)
+static bool own_nested(void) {
+    static int m = -1;
+    if (m < 0) { const char *e = getenv("LARECOMP_SHADER_OWN_NESTED"); m = e ? atoi(e) != 0 : !quad_lockstep(); }
+    return m;
+}
+
+// An instruction whose low byte names no register it writes: the compares into predicates (FSETP, ISETP, PSETP, CSETP: two
+// predicates there, FSETP P2 looks like r23) and the branches (a condition, always: r15)
+static bool no_reg_written(uint64_t w) {
+    const uint64_t fi = w & 0xfef0000000000000ull, r = w & 0xfff0000000000000ull, p = w & 0xfff8000000000000ull;
+    return fi == 0x36b0000000000000ull || fi == 0x3660000000000000ull || r == 0x5bb0000000000000ull || r == 0x4bb0000000000000ull ||
+           r == 0x5b60000000000000ull || r == 0x4b60000000000000ull || p == 0x5090000000000000ull || p == 0x50a0000000000000ull ||
+           w >> 57 == 0x71 || p == 0xf0f8000000000000ull;  // (0xe2.. / 0xe3..: BRA, SSY, PBK, BRK, EXIT, KIL; SYNC)
+}
+
+// Whether the SHFL at pc (into register d) is read by an FSWZADD as its first operand before d is written again: the
+// derivative pattern (quad_deriv). At any distance: many of Z-A's eyes have up to a hundred instructions in between, and
+// within 48 only some of their four SHFLs were seen
 static bool shfl_feeds_fswzadd(const Ctx *c, uint32_t pc, int d) {
     const uint64_t *code = (const uint64_t *)c->code;
-    for (size_t i = pc / 8 + 1, n = 0; i < c->ninsts && n < 48; i++) {
+    for (size_t i = pc / 8 + 1; i < c->ninsts; i++) {
         if (i % 4 == 0) continue;
-        n++;
         uint64_t w = code[i];
         if ((w & 0xfff8000000000000ull) == 0x50f8000000000000ull && (int)bits(w, 8, 8) == d) return true;
-        if ((int)bits(w, 0, 8) == d) return false;  // (written again - or an instruction whose bits there aren't a destination)
+        if ((int)bits(w, 0, 8) == d && !no_reg_written(w)) return false;  // (written again)
     }
     return false;
 }
@@ -2878,8 +2898,8 @@ static bool nest_emit(Nest *N, size_t k, size_t hi, Set pend, Set *esc, int dept
 // body -> *out (nested blocks or the straight-line form); false: keep the state machine
 static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
     // (nested blocks for vertex and fragment shaders. Compute shaders keep the flat form, and shaders with the game's own
-    // derivatives theirs, on every GPU: which pixels of a quad run together matters there, #74 #95 #144 #203)
-    const bool nested = c->stage != STAGE_COMPUTE && !c->own_deriv;
+    // derivatives theirs where the quads step together: own_nested, #74 #95 #144 #203 #361)
+    const bool nested = c->stage != STAGE_COMPUTE && (!c->own_deriv || own_nested());
     if (c->brx_unknown) return flat_fail("a computed branch without a known table");
     // lines
     size_t nl = 0, cap = 256;
@@ -3111,6 +3131,7 @@ static int maxwell_flat_on(void) {
     return on;
 }
 
+bool maxwell_own_nested(void) { return maxwell_flat_on() && own_nested(); }  // (vulkan/exec.c: the log)
 bool maxwell_flat_state(void) { return maxwell_flat_on() != 0; }  // (vulkan/device.c: the device fault's state line)
 
 // Which registers hold an address out of a storage slot (or a sum with one), from the text the instruction became: every
@@ -4220,6 +4241,7 @@ static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, cache_build, sizeof cache_build), v, sizeof v), key, sizeof *key);
     h = fnv(h, blob, (size_t)(code - blob) + end * 8);
     if (!maxwell_image_stores) h = fnv(h, "no images", 9);
+    if (own_nested()) h = fnv(h, "own nested", 10);
     return h ? h : 1;
 }
 

@@ -800,3 +800,4 @@
 {"medium", "中"},
 {"Draws the 3D world smaller and rebuilds a sharp picture from several frames. It also smooths edges. FSR works on every graphics card, DLSS needs an NVIDIA RTX card.", "以较小尺寸绘制 3D 世界，再用多帧重建出清晰的画面，同时平滑边缘。FSR 适用于所有显卡，DLSS 需要 NVIDIA RTX 显卡。"},
 {"Draws the 3D world smaller and rebuilds a sharp picture from several frames. It also smooths edges. FSR works on every graphics card, DLSS needs an NVIDIA RTX card, and XeSS needs Intel's libxess.dll next to lasrecomp.exe.", "以较小尺寸绘制 3D 世界，再用多帧重建出清晰的画面，同时平滑边缘。FSR 适用于所有显卡，DLSS 需要 NVIDIA RTX 显卡，XeSS 需要把 Intel 的 libxess.dll 放在 lasrecomp.exe 旁边。"},
+{"Shortens the delay between pressing a button and seeing the result. Needs a game restart, and Mesa 25.3 or newer (no effect with an older driver).", "缩短按下按键到看到结果之间的延迟。需要重启游戏，并需要 Mesa 25.3 或更高版本（驱动较旧时不起作用）。"},

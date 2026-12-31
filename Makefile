@@ -170,6 +170,9 @@ $(B)/rt/ui_lang.o: runtime/ui/lang_zh.inc  # (the Chinese table it holds)
 $(B)/rt/%.o: runtime/%.c $(RT_HDRS)
 	@mkdir -p $(dir $@)
 	$(CC) $(RTFLAGS) -c $< -o $@
+# (its 16-byte exchange as one CPU instruction: clang 18 ignores the file's own target("cx16") there and calls libatomic,
+# which isn't linked; an x86-64 compiler only)
+$(B)/rt/hle/interp.o: RTFLAGS += $(if $(findstring x86_64,$(shell $(CC) -dumpmachine)),-mcx16)
 
 # SMAA (third_party/smaa, MIT): the reference shader as a C string for runtime/nvn/smaa_data.c (both backends build
 # their passes from it); the non-ASCII bytes in its comments become '?', and its CRLF line ends plain LF (a CR left in

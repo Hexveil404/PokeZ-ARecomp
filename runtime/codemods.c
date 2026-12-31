@@ -52,7 +52,8 @@ static const ModLibTables *open_modlib(const char *path) {
 
 // The on mods' .pchtxt patches outside main's .text, written into the loaded main: the lifted code has the .text ones
 // (gen.py --patch), but the game reads its .rodata / .data from guest memory, which loader.c loaded unpatched.
-static void patch_main_data(const char *game_dir) {
+// With a mod's program (with_text): the .text ones too - a function it changes inside runs from there (hle/interp_run.c).
+static void patch_main_data(const char *game_dir, bool with_text) {
     static char files[MAX_PATCH_FILES][1100];
     int n = gamelib_patch_files(game_dir, files, MAX_PATCH_FILES);
     Module *m = &g_modules[0];
@@ -65,8 +66,8 @@ static void patch_main_data(const char *game_dir) {
         // (the image's end as tools/nso.py has it, .data + .bss to 4 KB - not the module's 16 KB: the same patches out of
         // bounds for both, or gen.py skips a file this writes)
         uint64_t end = (m->data_off + m->data_size + 0xFFF) & ~0xFFFull;
-        int w = text ? pchtxt_apply(text, (uint8_t *)(uintptr_t)m->base, end, m->text_off + m->text_size) : -1;
-        LOG("[mods] %s: %d data bytes%s\n", files[i], w < 0 ? 0 : w, w < 0 ? " (not a byte patch: skipped, as gen.py does)" : "");
+        int w = text ? pchtxt_apply(text, (uint8_t *)(uintptr_t)m->base, end, with_text ? 0 : m->text_off + m->text_size) : -1;
+        LOG("[mods] %s: %d %sbytes%s\n", files[i], w < 0 ? 0 : w, with_text ? "" : "data ", w < 0 ? " (not a byte patch: skipped, as gen.py does)" : "");
         free(text);
     }
 }
@@ -141,9 +142,9 @@ bool codemods_build(const char *game_dir, const GameBuildOpts *o, char *why, siz
 
 void codemods_load(const char *game_dir) {
     nmods = 0;
-    patch_main_data(game_dir);
     ModPlan p[MAX_CODE_MODS];
     int n = plan_mods(game_dir, p, true);
+    patch_main_data(game_dir, n > 0);
     for (int i = 0; i < n && nmods < MAX_CODE_MODS; i++) {
         CodeMod *cm = &mods[nmods];
         char dll[1100], why[512] = "";

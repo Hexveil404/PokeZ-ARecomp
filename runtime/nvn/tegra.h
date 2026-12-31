@@ -40,3 +40,6 @@ void tegra_deswizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb,
                      uint32_t block_height_log2, uint32_t block_depth_log2);
 void tegra_swizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, uint32_t d, uint32_t bpb,
                    uint32_t block_height_log2, uint32_t block_depth_log2);
+// A part of a level (at, size: in blocks) from linear data with its own row and image pitch in bytes.
+void tegra_swizzle_region(const uint8_t *src, uint64_t row, uint64_t image, uint8_t *dst, const LevelLayout *l, uint32_t bpb,
+                          const uint32_t at[3], const uint32_t size[3]);

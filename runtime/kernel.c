@@ -274,6 +274,19 @@ int kernel_code_aliases(CodeAlias *out, int max) {
     return n;
 }
 
+// A word of code as a mod changed it (codehooks_rt.c): the views are copies, on the console they are the same memory
+void kernel_code_write(uint64_t at, uint32_t w) {
+    pthread_mutex_lock(&g_mlock);  // (a view being made copies all of it, or none)
+    const uint32_t was = __atomic_exchange_n((uint32_t *)at, w, __ATOMIC_SEQ_CST);
+    for (int i = 0; i < ncode_alias; i++)
+        if (at - code_alias[i].src < code_alias[i].size) {  // (a view the mod wrote to meanwhile keeps that)
+            uint32_t old = was;
+            __atomic_compare_exchange_n((uint32_t *)(code_alias[i].dst + (at - code_alias[i].src)), &old, w, false,
+                                        __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        }
+    pthread_mutex_unlock(&g_mlock);
+}
+
 // The SDK picks a random free address, then maps there: another thread can take it in between. The console refuses the
 // second one (InvalidCurrentMemory) and the SDK picks again; taken as it came, two stacks, or a stack and hid's shared
 // memory, shared their pages: the odd start that stopped in nn::hid::GetNpadJoyAssignment over a value only a stack
@@ -298,6 +311,14 @@ static void region_remove(uint64_t addr) {
             return;
         }
     }
+}
+
+static void code_view_remove(uint64_t dst) {  // (no hook pass runs meanwhile: hooks_unmap)
+    pthread_mutex_lock(&g_mlock);
+    for (int i = 0; i < ncode_alias; i++)
+        if (code_alias[i].dst == dst) { code_alias[i] = code_alias[--ncode_alias]; break; }
+    region_remove(dst);
+    pthread_mutex_unlock(&g_mlock);
 }
 
 // Physical memory (svcMapPhysicalMemory, the SDK's virtual address memory): a range may cover pages mapped before,
@@ -1292,13 +1313,8 @@ static void svc_impl(Cpu *c, uint32_t imm, uint64_t pc) {
         break;
     }
     case 0x75: {  // UnmapProcessMemory(dst, process, src, size): what was written there taken first
-        extern void hooks_capture(void);
-        hooks_capture();
-        pthread_mutex_lock(&g_mlock);
-        for (int i = 0; i < ncode_alias; i++)
-            if (code_alias[i].dst == x[0]) { code_alias[i] = code_alias[--ncode_alias]; break; }
-        region_remove(x[0]);
-        pthread_mutex_unlock(&g_mlock);
+        extern void hooks_unmap(uint64_t dst, void (*remove)(uint64_t dst));
+        hooks_unmap(x[0], code_view_remove);
         x[0] = R_OK;
         break;
     }

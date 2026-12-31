@@ -147,3 +147,18 @@ void tegra_swizzle(const uint8_t *src, uint8_t *dst, uint32_t wb, uint32_t hb, u
                    uint32_t bh_log2, uint32_t bd_log2) {
     copy_surface(src, dst, wb, hb, d, bpb, bh_log2, bd_log2, false);
 }
+
+void tegra_swizzle_region(const uint8_t *src, uint64_t row, uint64_t image, uint8_t *dst, const LevelLayout *l, uint32_t bpb,
+                          const uint32_t at[3], const uint32_t size[3]) {
+    const uint32_t x0 = at[0] * bpb, x1 = x0 + size[0] * bpb, width_gobs = div_up(l->wb * bpb, 64);
+    const uint64_t blocks_rows = div_up(l->hb, 8u << l->block_height_log2);
+    for (uint32_t z = 0; z < size[2]; z++)
+        for (uint32_t y = 0; y < size[1]; y++) {
+            const uint8_t *from = src + z * image + y * row;
+            for (uint32_t x = x0, n; x < x1; x += n, from += n) {  // (up to the next 16-byte run)
+                n = 16 - (x & 15) < x1 - x ? 16 - (x & 15) : x1 - x;
+                memcpy(dst + gob_offset(x, at[1] + y, at[2] + z, width_gobs, l->block_height_log2, l->block_depth_log2, blocks_rows),
+                       from, n);
+            }
+        }
+}

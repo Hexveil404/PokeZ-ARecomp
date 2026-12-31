@@ -654,20 +654,46 @@ NVN(nvnTextureViewGetDepthStencilMode) { NvnTextureView *v = AP(0); *(uint32_t *
 NVN(nvnTextureViewGetTarget) { NvnTextureView *v = AP(0); *(uint32_t *)AP(1) = v->target; RET(!!(v->setmask & 32)); }
 NVN(nvnTextureViewCompare) { RET(memcmp(AP(0), AP(1), 0x1C) == 0); }
 
-NVN(nvnTextureWriteTexels) {
-    // (texture, view, region, data) -- linear data into block-linear storage
-    NvnTexture *t = HOST(NvnTexture, A(0));
-    const int32_t *r = AP(2);  // xoffset, yoffset, zoffset, width, height, depth
-    LevelLayout l = tegra_level(&t->layout, 0);
-    if (r && r[0] == 0 && r[1] == 0 && (uint32_t)r[3] == t->width && (uint32_t)r[4] == t->height) {
-        tegra_swizzle(AP(3), (uint8_t *)(uintptr_t)t->addr + l.offset, l.wb, l.hb, r[5] > 0 ? (uint32_t)r[5] : 1,
-                      t->layout.fmt->bpb, l.block_height_log2, l.block_depth_log2);
-        backend_pool_written(t->addr, tegra_total_size(&t->layout));
-    } else {
-        LOG("[nvn] partial WriteTexels not implemented\n");
+// Linear data into a texture's block-linear storage: a region (texels) of the view's first level; the z of an array or
+// a cube is its layer. (Only whole textures were written: Lumiose Online sends its font a strip at a time, and all it
+// draws with it stayed invisible, #582.)
+static void texture_write(uint64_t tex, uint64_t view, uint64_t region, uint64_t data, uint64_t row, uint64_t img) {
+    NvnTexture *t = tex ? HOST(NvnTexture, tex) : NULL;
+    if (!t || !data || !region || !t->addr || !t->layout.fmt) return;
+    const NvnTextureView *v = view ? (const NvnTextureView *)(uintptr_t)view : NULL;
+    const int32_t *r = (const int32_t *)(uintptr_t)region;  // xoffset, yoffset, zoffset, width, height, depth
+    const uint32_t level = v && (v->setmask & 1) ? v->base_level : 0, bw = t->layout.fmt->bw, bh = t->layout.fmt->bh;
+    const uint32_t bpb = t->layout.fmt->bpb, layers = t->layout.layers ? t->layout.layers : 1;
+    if (level >= t->layout.levels || r[0] < 0 || r[1] < 0 || r[2] < 0 || r[3] <= 0 || r[4] <= 0) return;
+    const LevelLayout l = tegra_level(&t->layout, level);
+    uint32_t at[3] = {(uint32_t)r[0] / bw, (uint32_t)r[1] / bh, (uint32_t)r[2]};
+    uint32_t size[3] = {((uint32_t)r[3] + bw - 1) / bw, ((uint32_t)r[4] + bh - 1) / bh, r[5] > 0 ? (uint32_t)r[5] : 1};
+    if (!row) row = (uint64_t)size[0] * bpb;
+    if (!img) img = row * size[1];
+    if (layers > 1 && v && (v->setmask & 2)) at[2] += v->min_layer;
+    const uint32_t end[3] = {l.wb, l.hb, layers > 1 ? layers : l.d};
+    for (int i = 0; i < 3; i++) {
+        if (at[i] >= end[i]) return;
+        if (size[i] > end[i] - at[i]) size[i] = end[i] - at[i];
     }
+    const uint8_t *src = (const uint8_t *)(uintptr_t)data;
+    uint8_t *dst = (uint8_t *)(uintptr_t)t->addr + l.offset;
+    if ((t->flags & 0x10) || t->target == 10) {  // (linear, or a buffer: rows one after the other, no levels or layers)
+        if (level || at[2]) return;
+        for (uint32_t y = 0; y < size[1]; y++)
+            memcpy(dst + (at[1] + y) * t->stride + (uint64_t)at[0] * bpb, src + y * row, (size_t)size[0] * bpb);
+    } else if (layers > 1) {
+        const uint64_t layer = tegra_layer_size(&t->layout);
+        const uint32_t n = size[2], first = at[2];
+        at[2] = 0, size[2] = 1;
+        for (uint32_t i = 0; i < n; i++) tegra_swizzle_region(src + i * img, row, img, dst + (first + i) * layer, &l, bpb, at, size);
+    } else {
+        tegra_swizzle_region(src, row, img, dst, &l, bpb, at, size);
+    }
+    backend_pool_written(t->addr, (t->flags & 0x10) ? t->stride * t->height : tegra_total_size(&t->layout));
 }
-NVN(nvnTextureWriteTexelsStrided) { LOG("[nvn] WriteTexelsStrided not implemented\n"); (void)c; }
+NVN(nvnTextureWriteTexels) { texture_write(A(0), A(1), A(2), A(3), 0, 0); }
+NVN(nvnTextureWriteTexelsStrided) { texture_write(A(0), A(1), A(2), A(3), A(4), A(5)); }
 // The CPU reading a texture (#64: Royale Z-A's profile photo stayed black - a picture the game draws and then reads back
 // to keep; both were no-ops, the second one silent). The contents live in the backend's image, not in the texture's
 // pool memory: read there, on the render thread after the lists queued so far (the game waits for its GPU work
@@ -1117,6 +1143,8 @@ static _Atomic int pace_interval = 1;
 void present_pace_early(void) { present_pace(pace_interval); }
 
 NVN(nvnQueuePresentTexture) {
+    extern void hooks_poll(void);  // (hle/codehooks_rt.c: what a code mod wrote into the game's code since)
+    if (g_nmodules > 2) hooks_poll();
     NvnWindow *w = HOST(NvnWindow, A(1));
     int i = (int)A(2);
     if (i >= 0 && i < w->num) {

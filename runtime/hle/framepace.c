@@ -497,13 +497,17 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
 #ifndef __APPLE__
     {   // NVIDIA Reflex (vulkan/reflex.c): the cap's wait, then the driver's, before the game reads the controller. The cap
         // isn't left to the driver (its minimumIntervalUs): it doesn't know our schedule, by which a late frame is caught up
-        extern bool vk_rfx_on(void), vk_rfx_new_frame(void);
-        extern void vk_rfx_frame_start(bool paced), present_pace_early(void);
-        if (vk_rfx_new_frame()) {
-            bool early = vk_rfx_on();
+        // AMD Anti-Lag 2 (vulkan/antilag.c): the same order, with its own wait
+        extern bool vk_rfx_on(void), vk_rfx_new_frame(void), vk_alag_on(void);
+        extern void vk_rfx_frame_start(bool paced), present_pace_early(void), vk_alag_frame_start(uint64_t id);
+        extern uint64_t vk_rfx_tick(void);
+        bool starts = vk_rfx_new_frame();
+        if (starts) {
+            bool early = vk_rfx_on() || vk_alag_on();
             if (early) present_pace_early();
             vk_rfx_frame_start(early);
         }
+        vk_alag_frame_start(starts ? vk_rfx_tick() : 0);  // (every tick: switching it off is told here too)
     }
 #endif
     {

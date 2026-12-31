@@ -42,6 +42,9 @@ static uint64_t fg_period;  // frame generation on: the least time between two f
 uint64_t vk_fg_period(void) { return fg_period; }
 bool vk_rfx_new_frame(void) { return true; }
 void vk_rfx_frame_start(bool paced) { (void)paced; }
+uint64_t vk_rfx_tick(void) { return 1; }
+bool vk_alag_on(void) { return false; }
+void vk_alag_frame_start(uint64_t id) { (void)id; }
 void present_pace_early(void) { za_pace_wait(); }
 void menu_notice(const char *text, int seconds) { (void)text; (void)seconds; }
 bool settings_ui_portuguese(void) { return false; }

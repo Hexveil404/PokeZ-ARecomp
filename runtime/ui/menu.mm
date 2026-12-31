@@ -54,6 +54,7 @@ extern "C" void vk_imgui_fonts_reload(void);
 extern "C" void *vk_overlay_begin(void *window_cmd);
 extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 #include "../nvn/vulkan/vk_framegen.h"  // (vk_fg_state, vk_fg_rates: frame generation)
+#include "../nvn/vulkan/vk_antilag.h"  // (vk_alag_state: AMD Anti-Lag 2)
 #include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
 extern "C" unsigned vk_present_modes(bool in_game);  // device.c: V-Sync's choices
 extern "C" int vk_present_runs(bool in_game);  // ... and the one that runs
@@ -1672,6 +1673,32 @@ static void row_reflex(bool in_game, bool la) {
 #endif
 }
 
+static void row_anti_lag(bool in_game, bool la) {
+    (void)in_game, (void)la;
+#ifndef __APPLE__
+    if (g_gpu_vendor != 0x1002) return;  // (AMD's cards only)
+    if (!menu_la_rows()) {  // AMD Anti-Lag 2 (runtime/nvn/vulkan/antilag.c): applies at once
+        const int st = vk_alag_state();
+        const bool can = st == ALAG_READY;
+        int m = can && g_settings.anti_lag ? 1 : 0;
+        const bool made = m && vk_fg_want() > 1;  // (frames are being made: inactive, antilag.c)
+        const char *modes[] = {TR("Off", "Desligado"),
+                               made ? TR("On (no effect)", "Ligado (sem efeito)") : TR("On", "Ligado")};
+        const char *text =
+            st == ALAG_DX12 ? TR("Shortens the delay between pressing a button and seeing the result. Needs Graphics API set to Vulkan.",
+                                 "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
+            : st != ALAG_READY ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer AMD driver (on Windows, 24.9.1 or newer).",
+                                    "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver AMD mais novo (no Windows, 24.9.1 ou mais novo).")
+            : made ? TR("Shortens the delay between pressing a button and seeing the result. It has no effect while Frame generation is making frames.",
+                        "Reduz o atraso entre apertar um botão e ver o resultado. Não tem efeito enquanto a geração de quadros está criando quadros.")
+            : TR("Shortens the delay between pressing a button and seeing the result. It helps most with a frame rate limit or when the GPU is the limit, and it doesn't raise the FPS.",
+                 "Reduz o atraso entre apertar um botão e ver o resultado. Ajuda mais com um limite de quadros ou quando a GPU é o limite, e não aumenta o FPS.");
+        if (!can) opt_disable_next();
+        if (opt_choice("AMD Anti-Lag 2", &m, modes, 2, 0, text)) g_settings.anti_lag = m;
+    }
+#endif
+}
+
 static void row_textures(bool in_game, bool la) {
     (void)in_game, (void)la;
     int hd_count = -1;  // (what the HD pack has; -1: not known)
@@ -2115,6 +2142,7 @@ static void page_display(bool in_game, bool la) {
     row_upscaling_quality(in_game, la);
     rows_frame_gen(in_game, la);
     row_reflex(in_game, la);
+    row_anti_lag(in_game, la);
     row_frame_rate(in_game, la);
     rows_old_frame_rate(in_game, la);
     row_background(in_game, la);

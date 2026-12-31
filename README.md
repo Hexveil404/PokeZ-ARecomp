@@ -75,6 +75,7 @@ It is built on **[LAS Recomp](https://github.com/peiikai/LASRecomp)** by Peiikai
   `bin/libxess.dll` in the [XeSS SDK](https://github.com/intel/xess/releases)) next to `lasrecomp.exe`. It needs Microsoft's
   [Visual C++ Redistributable](https://learn.microsoft.com/cpp/windows/latest-supported-vc-redist) (x64), 14.40 or newer
 - NVIDIA Reflex (Off / On / On + Boost): less delay between the controller and the picture (NVIDIA cards, Vulkan)
+- AMD Anti-Lag 2 (Off / On): less delay between the controller and the picture (AMD cards, Vulkan)
 - Graphics API (Windows): Vulkan, or DirectX 12 for AMD cards whose Vulkan driver crashes the game (see
   [DirectX 12](#directx-12))
 

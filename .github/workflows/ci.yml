@@ -223,6 +223,8 @@ jobs:
       # (after glslc: it compiles the shader's text too)
       - name: Sun shadows' edges
         run: python3 tools/test_sun_edges.py
+      - name: The bloom over the frames
+        run: python3 tools/test_bloom_steady.py
 
   windows:
     runs-on: windows-2022

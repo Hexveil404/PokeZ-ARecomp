@@ -1964,6 +1964,95 @@ static const char *builtin_src(const char *name, int *stage) {
         }
         return src;
     }
+    // ---- the start of the bloom, steady (exec.c bloom_pending), in four passes. Only what is small in it is averaged with
+    // the last frames': narrower than 3 pixels, what is left of a pixel above the best lit of the nine 3x3 blocks it is in,
+    // each as bright as its darkest pixel. All larger lights stay in the picture as they were drawn, whatever blinks around
+    // them. 0: the average of the small, and in its alpha that of all light: now's, from where it would be without the
+    // jitter, goes into old's, from where the camera had the same place a frame ago. 1: how sure it is that a small light
+    // there blinks with the jitter: up each time the light comes back, down again within 27 frames; the sign says whether
+    // it was there last. What is switched on or passes by comes once, a light the jitter hits and misses every few frames.
+    // 2: the picture with the average in place of what is small, only where it is sure, and only by as much as all the
+    // light there differs from its average, so that a light which stays the same does. 3: that over the game's image.
+    if (!strcmp(name, "bloom_steady.frag")) {
+        *stage = STAGE_FRAGMENT;
+        return "#version 450\n"
+               "layout(set = 0, binding = 0) uniform sampler2D now;\n"  // (3: what pass 2 made)
+               "layout(set = 0, binding = 1) uniform sampler2D old;\n"  // (2: what pass 0 made)
+               "layout(set = 0, binding = 2) uniform sampler2D dep;\n"
+               "layout(set = 0, binding = 3) uniform sampler2D blinks;\n"  // (2: what pass 1 made)
+               "layout(push_constant) uniform P { mat4 to_prev; vec4 n; vec4 k; } p;\n"  // (n: its size, the jitter; k: how much of now, the depth's size, the pass)
+               "layout(location = 0) out vec4 o;\n"
+               "vec3 at(sampler2D s, vec2 q) { return textureLod(s, clamp(q, vec2(0.5), p.n.xy - 0.5) / vec2(textureSize(s, 0)), 0.0).rgb; }\n"
+               "vec4 px(sampler2D s, vec2 q, vec2 n) { return texelFetch(s, ivec2(clamp(q, vec2(0.0), n - 1.0)), 0); }\n"
+               "float lum(vec3 c) { float l = dot(c, vec3(0.3, 0.5, 0.2)); return l > 0.0 && l < 65504.0 ? l : 0.0; }\n"
+               "float v[25];\n"  // (5x5 pixels' light)
+               // (what is small at q)
+               "vec3 small(vec2 q) {\n"
+               "  for (int i = 0; i < 25; i++) v[i] = lum(at(now, q + vec2(i % 5 - 2, i / 5 - 2)));\n"
+               "  float rest = 0.0;\n"
+               "  for (int i = 0; i < 9; i++) {\n"
+               "    float least = v[12];\n"
+               "    for (int j = 0; j < 9; j++) least = min(least, v[(i / 3 + j / 3) * 5 + i % 3 + j % 3]);\n"
+               "    rest = max(rest, least);\n"
+               "  }\n"
+               "  return v[12] > 0.0 ? at(now, q) * (1.0 - rest / v[12]) : vec3(0.0);\n"
+               "}\n"
+               // (all light there, less towards the edge, without what lies behind it: the darkest pair of pixels opposite each other)
+               "const float part[5] = float[5](1.0, 4.0, 6.0, 4.0, 1.0);\n"
+               "float share(int i) { return part[i % 5] * part[i / 5] / 256.0; }\n"
+               "float all_there() {\n"
+               "  float sum = 0.0, low = 65504.0;\n"
+               "  for (int i = 0; i < 25; i++) sum += share(i) * v[i];\n"
+               "  for (int i = 0; i < 12; i++) if (i < 5 || i % 5 == 0 || i % 5 == 4) low = min(low, 0.5 * (v[i] + v[24 - i]));\n"
+               "  return sum - low;\n"
+               "}\n"
+               "void main() {\n"
+               "  vec2 here = gl_FragCoord.xy, uv = here / p.n.xy;\n"
+               "  o = vec4(px(now, here, p.n.xy).rgb, 1.0);\n"
+               "  if (p.k.w > 2.5) return;\n"
+               "  float sure = 0.0, d = 1e-7;\n"
+               "  if (p.k.w > 1.5) {\n"
+               "    for (int i = 0; i < 49; i++) sure = max(sure, abs(px(blinks, here + vec2(i % 7 - 3, i / 7 - 3), p.n.xy).r));\n"
+               "    if (sure < 0.5) return;\n"
+               "    vec3 s = small(here);\n"
+               "    vec4 h = px(old, here, p.n.xy);\n"
+               "    float more = h.a - v[12], most = max(lum(more > 0.0 ? h.rgb : s), 1e-6);\n"
+               "    o.rgb += (more > 0.0 ? h.rgb : s) * clamp(more / most, -1.0, 1.0) * smoothstep(0.5, 1.0, sure);\n"
+               "    return;\n"
+               "  }\n"
+               "  vec3 s = small(here + p.n.zw * p.n.xy);\n"
+               "  o = p.k.w < 0.5 ? vec4(s, v[12]) : vec4(0.0);\n"
+               // (the nearest of four of the 4x4 pixels it is made of)
+               "  for (int i = 0; i < 4; i++) d = max(d, px(dep, (uv + p.n.zw) * p.k.yz + vec2(i % 2, i / 2) * 2.0 - 1.0, p.k.yz).r);\n"
+               "  vec4 c = p.to_prev * vec4(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0, d, 1.0);\n"
+               "  vec2 was = vec2(c.x / c.w * 0.5 + 0.5, 0.5 - c.y / c.w * 0.5) * p.n.xy;\n"
+               "  if (p.k.x >= 1.0 || !(c.w > 0.0) || any(lessThan(was, vec2(0.0))) || any(greaterThan(was, p.n.xy))) return;\n"
+               "  if (p.k.w < 0.5) {\n"
+               "    vec4 h = textureLod(old, clamp(was, vec2(0.5), p.n.xy - 0.5) / vec2(textureSize(old, 0)), 0.0);\n"
+               "    if (all(lessThanEqual(abs(h), vec4(65504.0)))) o = mix(h, o, p.k.x);\n"
+               "    return;\n"
+               "  }\n"
+               // (from one pixel, or it would spread and fade with each frame the camera turns; which one goes with the jitter, so
+               // that over the frames it moves as far as the camera did)
+               "  float last = px(blinks, was - 0.5 + fract(p.n.zw * p.k.yz + 0.06), p.n.xy).r;\n"
+               "  if (!(abs(last) <= 1.0)) last = 0.0;\n"
+               "  float side = last < 0.0 ? -1.0 : 1.0;\n"
+               // (there or gone: all the light around it beside the average's. Not the one pixel, a light moves from one to the next
+               // while the camera turns, and not only what is small: a light that is always there may count as that in one frame and
+               // not in the next. The difference has to show beside the small lights and beside all of it)
+               "  float a = lum(s), more = all_there(), sum = 0.0, most = 0.0, whole = 0.0;\n"
+               "  for (int i = 0; i < 25; i++) {\n"
+               "    vec4 h = px(old, was + vec2(i % 5 - 2, i / 5 - 2), p.n.xy);\n"
+               "    float l = lum(h.rgb);\n"
+               "    most = max(most, max(v[i], h.a)), sum += share(i) * l, whole += share(i) * h.a, v[i] = h.a;\n"
+               "    if (i == 12) a = max(a, l);\n"
+               "  }\n"
+               "  more -= all_there();\n"
+               "  if (a > 0.2 * most + 0.002 && abs(more) > 0.05 * sum + 0.02 * whole) side = more > 0.0 ? 1.0 : -1.0;\n"
+               "  sure = side > 0.0 && last < 0.0 ? min(abs(last) + 0.4, 1.0) : max(abs(last) - 0.015, 0.001);\n"
+               "  o = vec4(side * sure);\n"
+               "}\n";
+    }
     // ---- soft shadows (exec.c sun_blur_pending): t0 the sun shadow mask, t1 the depth, as large or twice as large; sz the
     // part drawn, gap 1 then 2. The mean of 3x3 pixels as far away as this one (the depth is about 1 / the distance)
     if (!strcmp(name, "sun_blur.frag")) {

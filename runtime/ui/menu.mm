@@ -1644,7 +1644,7 @@ static void row_anti_lag(bool in_game, bool la) {
             st == ALAG_DX12 ? TR("Shortens the delay between pressing a button and seeing the result. Needs Graphics API set to Vulkan.",
                                  "Reduz o atraso entre apertar um botão e ver o resultado. Precisa da API gráfica em Vulkan.")
             : later ? TR("Shortens the delay between pressing a button and seeing the result. Needs a game restart, and Mesa 25.3 or newer (no effect with an older driver).",
-                         "Reduz o atraso entre apertar um botÃ£o e ver o resultado. Precisa reiniciar o jogo, e do Mesa 25.3 ou mais novo (sem efeito com um driver mais antigo).")
+                         "Reduz o atraso entre apertar um botão e ver o resultado. Precisa reiniciar o jogo, e do Mesa 25.3 ou mais novo (sem efeito com um driver mais antigo).")
             : st != ALAG_READY ? TR("Shortens the delay between pressing a button and seeing the result. Needs a newer AMD driver (on Windows, 24.9.1 or newer).",
                                     "Reduz o atraso entre apertar um botão e ver o resultado. Precisa de um driver AMD mais novo (no Windows, 24.9.1 ou mais novo).")
             : made ? TR("Shortens the delay between pressing a button and seeing the result. It has no effect while Frame generation is making frames.",

@@ -66,6 +66,7 @@ extern "C" int vk_gpu_names(const char **names, int max);  // device.c: the Vulk
 #endif
 
 extern "C" {
+#include "../nvn/limited.h"
 #include "../hle.h"
 #include "../game_addresses.h"
 #include "../settings.h"
@@ -1276,11 +1277,14 @@ static void row_fullscreen(bool in_game, bool la) {
 
 static void row_show_fps(bool in_game, bool la) {
     (void)in_game, (void)la;
-    opt_toggle(TR("FPS counter", "Contador de FPS"), &g_settings.show_fps, false,
-               TR("Shows the frames per second (FPS) in the top right corner. With dynamic resolution, also how large the "
-                  "game is drawn at the moment.",
-                  "Mostra os quadros por segundo (FPS) no canto superior direito. Com a resolução dinâmica, também o tamanho em "
-                  "que o jogo é desenhado no momento."));
+    const char *names[] = {TR("Off", "Desligado"), "FPS", TR("FPS and bottleneck", "FPS e gargalo")};
+    opt_choice(TR("FPS counter", "Contador de FPS"), &g_settings.show_fps, names, SHOW_FPS_MOST + 1, 0,
+               TR("Shows the frames per second (FPS) in the top right corner. \"FPS and bottleneck\" also shows what keeps the frame "
+                  "rate from being higher: the frame limit, V-Sync, the graphics card, the CPU or the power limit. With dynamic "
+                  "resolution, both show how large the game is drawn at the moment.",
+                  "Mostra os quadros por segundo (FPS) no canto superior direito. \"FPS e gargalo\" também mostra o que impede uma "
+                  "taxa maior: o limite de quadros, o V-Sync, a placa de vídeo, a CPU ou o limite de energia. Com a "
+                  "resolução dinâmica, os dois mostram o tamanho em que o jogo é desenhado no momento."));
 }
 
 static void rows_frame_rate(bool in_game, bool la, bool old) {  // old: the two rows below it that older versions have
@@ -2566,7 +2570,7 @@ extern "C" bool race_overlay_key(char *out, size_t cap);
 // The FPS counter then shows the same average as ImGui's io.Framerate (the last 60 frame times), sampled twice a
 // second instead of every frame.
 static int g_ov_cache = -1;
-static char g_ov_key[128];
+static char g_ov_key[256];
 static bool g_ov_drawn;  // (the last menu_render drew something: menu_render_again)
 static int g_ov_same;  // frames built in a row with g_ov_key
 static float g_fps_dt[60];
@@ -2584,18 +2588,63 @@ static void fps_note(double now, float dt) {
     }
 }
 
-// What the counter says. With frame generation the game's own frames, then all that are shown: "60 fps (120 shown)"
-static const char *fps_text(char *out, size_t cap) {
+// What limits the frame rate (nvn/limited.c); "-" while it isn't known
+static const char *limit_text(int l) {
+    switch (l) {
+    case LIMIT_FRAMES: return TR("Frame limit", "Limite de quadros");
+    case LIMIT_VSYNC: return "V-Sync";
+    case LIMIT_DISPLAY: return TR("Display", "Tela");
+    case LIMIT_OUTSIDE: return TR("Another limiter", "Outro limitador");
+    case LIMIT_GPU: case LIMIT_GPU_POWER: return TR("Graphics card", "Placa de vídeo");
+    case LIMIT_POWER: return TR("Power limit", "Limite de energia");
+    case LIMIT_DRAW: return TR("CPU (drawing)", "CPU (desenho)");
+    case LIMIT_CPU: return "CPU";
+    case LIMIT_BOTH: return TR("CPU and GPU", "CPU e GPU");
+    case LIMIT_SHADERS: return "Shaders";
+    default: return "-";
+    }
+}
+// The FPS counter's lines: a label and its value, and the widest value there can be. The box has one size for all values, and
+// a line stays with "-" while there is nothing to say: it must not grow and shrink while playing.
+typedef struct { const char *label; char value[32]; const char *widest; } FpsLine;
+static int fps_lines(FpsLine out[4]) {
     double game = g_ov_cache ? g_fps_shown : (double)ImGui::GetIO().Framerate, own = 0, shown = 0;
+    int n = 0;
 #ifndef __APPLE__
     vk_fg_rates(&own, &shown);
+    const bool fg = vk_fg_n() > 1;  // (frame generation: the game's own frames, then all that are shown)
+#else
+    const bool fg = false;
 #endif
-    if (own > 0 && shown > own * 1.1) snprintf(out, cap, TR("%.0f fps (%.0f shown)", "%.0f fps (%.0f exibidos)"), own, shown);
-    else snprintf(out, cap, "%.0f fps", own > 0 ? own : game);
-    const double share = output_scale_dynamic_share();
-    const size_t n = strlen(out);
-    if (share > 0 && n < cap) snprintf(out + n, cap - n, TR(", drawn at %.0f%%", ", desenhado em %.0f%%"), share * 100);
-    return out;
+    out[n].label = "FPS", out[n].widest = "0000";
+    snprintf(out[n++].value, sizeof out->value, "%.0f", own > 0 ? own : game);
+    if (fg) {
+        out[n].label = TR("Shown", "Exibidos"), out[n].widest = "0000";
+        snprintf(out[n++].value, sizeof out->value, shown > 0 ? "%.0f" : "-", shown);
+    }
+    if (const double share = output_scale_dynamic_share(); share > 0) {
+        out[n].label = TR("Drawn at", "Desenhado em"), out[n].widest = "100%";
+        snprintf(out[n++].value, sizeof out->value, "%.0f%%", share * 100);
+    }
+    if (g_settings.show_fps == 2) {
+        out[n].label = TR("Limited by", "Limitado por"), out[n].widest = NULL;  // (any of limit_text's)
+        snprintf(out[n++].value, sizeof out->value, "%s", limit_text(limited_by()));
+    }
+    return n;
+}
+static void fps_draw(void) {
+    FpsLine l[4];
+    const int n = fps_lines(l);
+    float label = 0, value = 0;
+    for (int i = 0; i < n; i++) label = ImMax(label, ImGui::CalcTextSize(l[i].label).x), value = ImMax(value, ImGui::CalcTextSize(l[i].widest ? l[i].widest : "").x);
+    for (int k = 0; !l[n - 1].widest && k <= LIMIT_SHADERS; k++) value = ImMax(value, ImGui::CalcTextSize(limit_text(k)).x);
+    const float x = ImGui::GetCursorPosX(), end = x + label + ImGui::GetFontSize() + value;
+    for (int i = 0; i < n; i++) {
+        ImGui::TextColored(ImVec4(0.75f, 0.8f, 0.85f, 1), "%s", l[i].label);
+        ImGui::SameLine(end - ImGui::CalcTextSize(l[i].value).x);
+        ImGui::TextUnformatted(l[i].value);
+    }
+    ImGui::SameLine(end), ImGui::Dummy(ImVec2(0, 0));  // (the window's width: end, whatever the values)
 }
 
 // Reboot (runtime/main.c): the game is gone - menu and name dialog close; the ImGui context stays.
@@ -3143,8 +3192,12 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
             pthread_mutex_lock(&q_lock);
             bool events = !q_events.empty();
             pthread_mutex_unlock(&q_lock);
-            char ft[64];
-            if (!events) snprintf(key, sizeof key, "%.0fx%.0f fps %s | %s", tw, th, g_settings.show_fps ? fps_text(ft, sizeof ft) : "", rk);
+            if (!events) {
+                FpsLine l[4];
+                const int n = g_settings.show_fps ? fps_lines(l) : 0;
+                size_t at = (size_t)snprintf(key, sizeof key, "%.0fx%.0f %s", tw, th, rk);
+                for (int i = 0; i < n && at < sizeof key; i++) at += (size_t)snprintf(key + at, sizeof key - at, "|%s %s", l[i].label, l[i].value);
+            }
         }
         ImDrawData *dd = ImGui::GetDrawData();
         if (key[0] && g_ov_same >= 3 && !strcmp(key, g_ov_key) && dd && dd->Valid) {
@@ -3204,12 +3257,11 @@ void menu_render(void *cmd, uint32_t target_w, uint32_t target_h) {
         ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(st.ItemSpacing.x * k, st.ItemSpacing.y * k));
         ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding, st.WindowRounding * k);
         ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x - 16 * scale * k, 16 * scale * k), 0, ImVec2(1, 0));
-        ImGui::SetNextWindowBgAlpha(0.5f);
+        ImGui::SetNextWindowBgAlpha(0.7f);
         ImGui::Begin("##fps", NULL, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav | ImGuiWindowFlags_NoFocusOnAppearing);
         ImGui::SetWindowFontScale(k);
-        char ft[64];
-        ImGui::TextUnformatted(fps_text(ft, sizeof ft));
+        fps_draw();
         ImGui::End();
         ImGui::PopStyleVar(3);
     }

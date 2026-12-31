@@ -1206,7 +1206,12 @@ void present_pace_start(void) {  // (the game's frame thread, at its clock. A lo
     Turn t = nturns < 2 ? present_turn(pace_interval, false) : (Turn){0};
     if (t.at) turns[nturns++] = t;
     pthread_mutex_unlock(&turn_lock);
-    if (t.at) plat_sleep_until_ns(t.at);
+    if (t.at) {
+        extern uint64_t g_limit_wait_ns;  // (limited.c: the frame limit's waits, here at the frame's start)
+        uint64_t t0 = plat_now_ns();
+        plat_sleep_until_ns(t.at);
+        __atomic_fetch_add(&g_limit_wait_ns, plat_now_ns() - t0, __ATOMIC_RELAXED);
+    }
 }
 static void present_pace_submit(void) {  // (the game's render thread from here on)
     static bool started;  // (the frame before had its turn at its start: then this one's comes before the next start's)
@@ -1232,7 +1237,7 @@ void present_pace_done(uint64_t frame, uint64_t done) {
     else lead -= (lead - need) / 256;
     turn_lead = t.most && lead > t.most ? t.most : lead;
 }
-static void present_pace(int interval, uint64_t frame) {
+static void present_pace_wait(int interval, uint64_t frame) {
     bool back = background_wait();
     pthread_mutex_lock(&turn_lock);
     if (back && background_fps()) nturns = 0, resume_turn = true;
@@ -1246,6 +1251,12 @@ static void present_pace(int interval, uint64_t frame) {
     turn_due[frame % 16] = started ? t : (Turn){0};
     if (!rq_on()) present_pace_done(frame, plat_now_ns());
     plat_sleep_until_ns(t.at + (lead < t.most ? lead : t.most));
+}
+static void present_pace(int interval, uint64_t frame) {  // (with the limit's waits counted: limited.c, the FPS counter's bottleneck)
+    extern uint64_t g_limit_wait_ns;
+    uint64_t t0 = plat_now_ns();
+    present_pace_wait(interval, frame);
+    __atomic_fetch_add(&g_limit_wait_ns, plat_now_ns() - t0, __ATOMIC_RELAXED);
 }
 
 NVN(nvnQueuePresentTexture) {

@@ -457,6 +457,8 @@ static void gpu_timer_add(const uint64_t *t, bool skip, bool win) {
     if (prof) prof_gpu += ns;
 }
 
+static uint64_t draws_total;
+uint64_t vk_draws_total(void) { return __atomic_load_n(&draws_total, __ATOMIC_RELAXED); }  // (../limited.c)
 // GPU time of all counted submissions so far (ns); -1: no GPU timer on this device
 int64_t vk_gpu_total_ns(void) { return gpu_timer_on ? (int64_t)__atomic_load_n(&gpu_total_ns, __ATOMIC_RELAXED) : -1; }
 // (cumulative) out: game submissions' GPU ns, window submissions' GPU ns, frame spans' ns, frames with a span.
@@ -2812,10 +2814,13 @@ ShaderInfo *slow_translate(const uint8_t *code, size_t max_size, int stage, cons
     if (g_vk.pipe_feedback) (info).pNext = &fbi_
 #define SLOW_FEEDBACK_HIT() do { if (fb_.flags & VK_PIPELINE_CREATION_FEEDBACK_APPLICATION_PIPELINE_CACHE_HIT_BIT) slow_note_cache_hit(); } while (0)
 
+static uint64_t build_wait_ns;  // (the builds the game's draws are for: not shader preparation's)
+uint64_t vk_build_ns(void) { return __atomic_load_n(&build_wait_ns, __ATOMIC_RELAXED); }  // (../limited.c)
 // A build the driver takes over a second for is logged with its shaders: draws and dispatches are skipped until it
 // is done, which looked like a rendering bug (the chain chomps' compute with the heap in chunks: never ready).
 static void slow_build(uint64_t t0, const char *what, uint64_t code0, uint64_t code1) {
     slow_note_build(what, SDL_GetTicksNS() - t0);
+    if (!t_prep_job) __atomic_fetch_add(&build_wait_ns, SDL_GetTicksNS() - t0, __ATOMIC_RELAXED);
     uint64_t ms = (SDL_GetTicksNS() - t0) / 1000000;
     if (ms < 1000) return;
     static int n;
@@ -11755,6 +11760,7 @@ static void draw_(CmdRec *r, bool indexed) {
         if (g_fullcap) fullcap_draw(pr, r, indexed, inst, ndraw, g_ind_gpu && ind_ok);
     }
     stat_draws++;
+    __atomic_store_n(&draws_total, draws_total + 1, __ATOMIC_RELAXED);  // (one thread counts)
     cum_draws++;
     subr_now.draws++, subr_now.vs = pr->hash[0], subr_now.fs = pr->hash[1];
     prr_note(pr->hash[0], pr->hash[1]);

@@ -544,9 +544,15 @@
           }
         },
         {
-          "label": "On",
+          "label": "FPS",
           "set": {
             "show_fps": "1"
+          }
+        },
+        {
+          "label": "FPS and bottleneck",
+          "set": {
+            "show_fps": "2"
           }
         }
       ],

@@ -1853,6 +1853,12 @@ static void image_barrier(VkCommandBuffer cb, VkImage img, VkImageLayout from, V
 typedef struct { uint32_t image; VkSemaphore acquired; bool ok, secondary, based; uint64_t id; } Frame;
 static Frame cur_frame;
 
+// (../limited.c) waits for a window image and in the present so far. With frame generation its own thread presents, and
+// waits there by plan
+uint64_t vk_shown_wait_ns(void) {
+    return __atomic_load_n(&g_vk_frame_waits[1], __ATOMIC_RELAXED) + (vk_fg_n() > 1 ? 0 : __atomic_load_n(&g_vk_frame_waits[2], __ATOMIC_RELAXED));
+}
+void vk_gpu_ids(uint32_t *vendor, uint32_t *device) { *vendor = g_vk.props.vendorID, *device = g_vk.props.deviceID; }
 static VkResult acquire_image(void) {
     VkResult r;
     if (vk_fg_n() <= 1) {

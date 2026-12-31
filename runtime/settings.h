@@ -7,6 +7,11 @@
 
 #define POPIN_RULES 2  // (cache/popin: tools/za/pop_in.py REVISION)
 #define FOV_GAME 66  // (40 degrees up and down)
+#ifdef __APPLE__
+#define SHOW_FPS_MOST 1  // (nvn/limited.c: Vulkan only)
+#else
+#define SHOW_FPS_MOST 2
+#endif
 enum { VSYNC_FAST, VSYNC_ON, VSYNC_OFF };  // (mailbox, fifo, immediate presents; Fast is the default)
 #define HUD_WIDTH_AUTO (-1)
 // What F1 > HUD width comes to for a picture this wide against 16:9: Auto is all the way out when taller, else none
@@ -99,7 +104,7 @@ typedef struct {
     float volume;        // master volume, 1 = 100%
     bool reverb;         // room reverb effect
     bool movie_audio;
-    bool show_fps;
+    int show_fps;  // 0 off, 1 the frame rate, 2 and what limits it (nvn/limited.c)
     bool mystery_gift;   // Pokémon Z-A: Mystery Gift from mystery_gift/ (bcat.c; nifm reports a connection: misc.c)
     bool fps60;  // Pokémon Z-A: its frame clock at 1/60 s per frame (runtime/hle/framepace.c)
     bool dof, bloom;  // Pokémon Z-A 2.0.2: the game's depth of field and bloom (false: off, runtime/hle/effects.c). At once

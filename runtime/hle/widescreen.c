@@ -290,6 +290,8 @@ void widescreen_frame_end(uint64_t frame) {
     characters_frame();
     extern void distances_frame(void);
     distances_frame();
+    extern void timelines_frame(void);  // runtime/hle/timelines.c
+    timelines_frame();
     extern void first_step_frame(void);  // runtime/hle/firststep.c
     first_step_frame();
     extern void deadends_frame(void);  // runtime/hle/deadends.c

@@ -32,13 +32,16 @@ uint64_t renderer_shader_builds(void) {
 // In play the workers leave four cores to the game (four workers at least). While its shaders are prepared the game waits
 // for them (its first start, an update, a new driver), and four of eight cores had nothing to do: then there is a worker
 // for every core (run_job_all_cores(true)), and the ones past play_workers rest again before the game goes on. Each one
-// more takes memory for the driver's compiler: not with less than PREP_RAM_MB.
+// more takes memory for the driver's compiler: at most eight on a PC with 8 GB (the system reports a bit less, and also
+// less on one that lends memory to its graphics: 16 GB with 4 GB lent stay above FEW_RAM_MB).
+#define FEW_RAM_MB 9000
 #define PREP_RAM_MB 7000
 static int worker_counts(int cores, int ram_mb, int *play) {  // -> the workers while preparing; *play: in play
+    const int limit = ram_mb < FEW_RAM_MB ? 8 : MAX_WORKERS;
     int n = cores - 4;
-    *play = n < 4 ? 4 : n > MAX_WORKERS ? MAX_WORKERS : n;
+    *play = n < 4 ? 4 : n > limit ? limit : n;
     if (ram_mb < PREP_RAM_MB || cores < *play) return *play;
-    return cores > MAX_WORKERS ? MAX_WORKERS : cores;
+    return cores > limit ? limit : cores;
 }
 static int play_workers = MAX_WORKERS;
 static bool all_cores;  // (under jobs_lock)

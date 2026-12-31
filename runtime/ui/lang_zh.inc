@@ -267,6 +267,7 @@
 {"Your game files are set up and the game's code is compiled for this PC.", "你的游戏文件已设置完成，游戏代码已针对此电脑编译。"},
 {"Version ", "版本 "},
 {" + DLC not official", " + DLC 非官方"},
+{"The folder you chose has extracted game files (exefs and romfs), so its .nsp files weren't used. To add an update or DLC, choose a folder with only the game's .nsp or .xci files and prod.keys.", "所选文件夹含有已解包的游戏文件（exefs 和 romfs），因此其中的 .nsp 文件未被使用。要加入更新或 DLC，请选择只含游戏 .nsp 或 .xci 文件和 prod.keys 的文件夹。"},
 {"The Mega Dimension DLC file isn't the official one: its mission won't start · Change game folder and pick the official DLC .nsp", "超级次元 DLC 文件不是官方版本：其任务无法开始 · 请更改游戏文件夹并选择官方 DLC .nsp"},
 {"Switch 2 Edition upgrade found · the Mega Dimension DLC is separate and isn't installed", "已找到 Switch 2 Edition 升级包 · 超级次元 DLC 需另行添加，目前未安装"},
 {"1 mod on", "已开启 1 个模组"},

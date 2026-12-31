@@ -634,7 +634,7 @@ static bool build_id_ok(const std::string &main_path) {
 // Game packages (.xci / .nsp / .nup) in the picked folder or a few levels below it
 // (compressed: .nsz / .xcz seen - NSZ's compressed packages, not readable here)
 static void find_packages(const std::string &dir, int depth, std::vector<std::string> &out, int &compressed,
-                          bool &need_keys) {
+                          bool &need_keys, bool *has_nsp = nullptr) {
     if (depth > 3) return;
     DIR *d = opendir(dir.c_str());
     if (!d) return;
@@ -646,12 +646,16 @@ static void find_packages(const std::string &dir, int depth, std::vector<std::st
         for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
         if (is_dir(dir + "/" + n)) sub.push_back(dir + "/" + n);
         else if (ext == ".nup") out.push_back(dir + "/" + n);
-        else if (ext == ".xci" || ext == ".nsp") out.push_back(dir + "/" + n), need_keys = true;
+        else if (ext == ".xci" || ext == ".nsp") {
+            out.push_back(dir + "/" + n);
+            need_keys = true;
+            if (has_nsp && ext == ".nsp") *has_nsp = true;
+        }
         else if (ext == ".nsz" || ext == ".xcz") compressed++;
     }
     closedir(d);
     std::sort(sub.begin(), sub.end());
-    for (auto &s : sub) find_packages(s, depth + 1, out, compressed, need_keys);
+    for (auto &s : sub) find_packages(s, depth + 1, out, compressed, need_keys, has_nsp);
 }
 
 // The player's keys files, told apart by what is in them, whatever they are named (prod.keys, prod.keys.txt - Windows'
@@ -1642,6 +1646,7 @@ static std::atomic<float> g_build_frac{-1};  // -1: not building
 static std::atomic<bool> g_cancel_build{false};  // (the Play page's Cancel while compiling)
 static std::atomic<bool> g_mods_only{false};     // (the game code is built: only code mods' libraries to compile)
 static bool build_cancelled(void) { return g_cancel_build.load(); }
+static bool g_skipped_nsp;
 static bool g_copy_skipped;                  // (only the game code to build: the bar is all of that)
 static void setup_progress(uint64_t done, uint64_t total) {
     g_done = g_phase_base + done;
@@ -1727,6 +1732,7 @@ static void *extract_thread(void *) {
         goto check;
     }
     set_job("Looking for the game files...");
+    g_skipped_nsp = false;
     find_game(src, 0, exefs, romfs, unusable);
     if ((exefs.empty() || romfs.empty()) && unusable) {  // packages: Pokémon Legends Z-A's (zaimport reads them)
         int compressed = 0;
@@ -1786,6 +1792,10 @@ static void *extract_thread(void *) {
         if (FILE *f = fopen((g_root + "/.incomplete").c_str(), "wb")) fclose(f);
         for (const char *old : {"exefs", "romfs", "romfs.bin", ".extract"}) rt_remove_game_file(g_root.c_str(), old);
         mkdir(g_root.c_str(), 0755);
+        int compressed = 0;
+        bool need_keys = false;
+        find_packages(src, 0, pkgs, compressed, need_keys, &g_skipped_nsp);
+        if (g_skipped_nsp) rt_launcher_log("[launcher] setup: exefs and romfs found, the .nsp files beside them not used\n");
         unsigned long long rbytes = romfs_dir_bytes(romfs.c_str());
         g_total = rbytes;
         set_job("Copying the game files...");
@@ -4115,6 +4125,10 @@ extern "C" void launcher_run(const char *root) {
                                                                               "is compiled for this PC.", "Os seus arquivos do "
                                                                               "jogo estão configurados e o código já foi "
                                                                               "compilado para este PC."), w).y + 18;
+                    if (g_skipped_nsp)
+                        ty += text(dl, F_BODY, 14, x, ty, C_GOLD,
+                                   TR("The folder you chose has extracted game files (exefs and romfs), so its .nsp files weren't used. To add an update or DLC, choose a folder with only the game's .nsp or .xci files and prod.keys.",
+                                      "A pasta escolhida tem arquivos extraídos do jogo (exefs e romfs), por isso os arquivos .nsp dela não foram usados. Para incluir uma atualização ou DLC, escolha uma pasta só com os arquivos .nsp ou .xci do jogo e o prod.keys."), w).y + 12;
                     if (!g_save_scanned) saves_scan();
                     float cx = x;
                     DlcState dlc = mega_dimension_dlc(g_root);

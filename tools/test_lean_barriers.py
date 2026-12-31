@@ -77,7 +77,7 @@ for f in sorted(p for p in vk.rglob('*') if p.suffix in ('.c', '.h', '.cpp')):
 
 # 3. The render thread's own writes to guest memory (memcpy, memmove, memset to an address, or through a pointer to plain numbers)
 NOT_THE_GAMES = {  # nothing the indirect draws' records can be made of
-    'rs_copy_make', 'snap_storage', 'cbuf_info', 'mr_bind',  # copies into the renderer's ring
+    'rs_copy_make', 'snap_storage', 'draw_storage_copy', 'cbuf_info', 'mr_bind',  # copies into the renderer's ring
     'guest_heap_dmabuf', 'za_driver_make',                   # the memory's clearing at the start
 }
 lines, found = execc.splitlines(), 0

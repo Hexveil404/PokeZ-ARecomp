@@ -64,7 +64,10 @@ int main(void) {
     for (size_t i = 0; i < sizeof want / sizeof *want; i++) {
         int play = 0, prep = worker_counts(want[i][0], 16000, &play);
         assert(play == want[i][1] && prep == want[i][2]);
-        assert(worker_counts(want[i][0], 4000, &play) == want[i][1] && play == want[i][1]);
+        int capped = want[i][1] > 8 ? 8 : want[i][1];
+        assert(worker_counts(want[i][0], 4000, &play) == capped && play == capped);
+        assert(worker_counts(want[i][0], 8192, &play) == (prep > 8 ? 8 : prep) && play == capped);
+        assert(worker_counts(want[i][0], 11500, &play) == prep && play == want[i][1]);  // (16 GB, 4 GB of them lent to the graphics)
     }
 
     // 3. this thread (the render thread's role) is no build thread

@@ -15,7 +15,7 @@
 Module g_modules[6];
 int g_nmodules;
 Module g_rtld;
-void hooks_capture(void) { abort(); }  // (code mods: their views at svcUnmapProcessMemory)
+void hooks_unmap(uint64_t dst, void (*remove)(uint64_t)) { (void)dst, (void)remove; abort(); }  // (code mods: svcUnmapProcessMemory)
 uint32_t vi_vsync_handle(void) { abort(); }
 void rt_fatal_trace(void) { abort(); }
 void rt_host_fpcr(const Cpu *c) { (void)c; abort(); }

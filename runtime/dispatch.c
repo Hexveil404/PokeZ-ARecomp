@@ -169,6 +169,27 @@ GuestFn dispatch_lookup(uint64_t addr) {
     return NULL;
 }
 
+// The function around pc (the last start up to it, and the next one or the end of its module's code)
+bool dispatch_span(uint64_t pc, uint64_t *lo, uint64_t *hi) {
+    for (int m = 0; m < g_nmodules; m++) {
+        uint64_t text = g_modules[m].base + g_modules[m].text_off, end = text + g_modules[m].text_size;
+        if (pc < text || pc >= end) continue;
+        for (int t = 0; t < ntables; t++) {
+            FnTable *ft = &tables[t];
+            if (ft->lo < text || ft->lo > pc) continue;
+            uint64_t a = 0, b = ft->count;  // (the first start past pc)
+            while (a < b) {
+                uint64_t mid = (a + b) / 2;
+                if (ft->addrs[mid] <= pc) a = mid + 1;
+                else b = mid;
+            }
+            *lo = ft->addrs[a - 1], *hi = a < ft->count ? ft->addrs[a] : end;
+            return true;
+        }
+    }
+    return false;
+}
+
 // Small direct-mapped cache in front of the binary search
 #define DCACHE 4096
 // (the address's higher bits mixed in: with the low ones alone, functions 16 KB apart shared a slot and took turns)
@@ -374,13 +395,6 @@ static void ready_wait_step(Cpu *c) {
     dispatch_lookup(g_rw->fn)(c);
 }
 
-static bool mod_blank(uint64_t pc) {  // (inside a code mod, and its image's word there is 0: nothing written yet)
-    for (int i = 2; i < g_nmodules; i++)
-        if (pc >= g_modules[i].base && pc < g_modules[i].base + g_modules[i].size)
-            return *(const volatile uint32_t *)(uintptr_t)pc == 0;
-    return false;
-}
-
 // Mystery Gift diagnostics: once the game goes online for it (misc.c nifm_online), every main-module function first
 // reached through a pointer (a cache miss here) is written to logs/mystery_gift_trace.log with its caller - the steps
 // of the game's connection sequence, in order. Off otherwise; at most 20000 lines.
@@ -441,9 +455,10 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
         break;
     }
     GuestFn f = dispatch_lookup(pc);
-    // (a code mod's pool still zero in its image - a trampoline written only through a view - may be lifted as an
-    // all-zero function, udf #0: taken for a miss, and never cached, so a later hook pass's override is still seen)
-    bool blank = f && g_nmodules > 2 && mod_blank(pc);
+    // (a code mod's pool, zeros as it was loaded - its trampolines come later, through a view - may be lifted as an
+    // all-zero function, udf #0: taken for a miss)
+    extern bool codehooks_blank(uint64_t pc);  // (hle/codehooks_rt.c)
+    bool blank = f && g_nmodules > 2 && codehooks_blank(pc);
     if (!f || blank) {
         for (int i = 0; i < NJMP; i++)  // a guest longjmp returning to its setjmp
             if (jmps[i].buf && jmps[i].ret == pc && jmps[i].sp == c->sp) {
@@ -457,9 +472,20 @@ __attribute__((noinline)) static GuestFn dispatch_slow(Cpu *c) {
                     (unsigned long long)jmps[i].sp, (unsigned long long)c->sp, jmp_cpu[i] == c ? "same stack" : "another stack");
         if (g_nmodules > 2) {  // a code mod's trampoline written after the last hook pass, through a view it keeps mapped
             extern void hooks_capture(void);  // (exlaunch's pool: Lumiose Online's first "call the original")
-            hooks_capture();
-            for (int i = 0; i < override_count; i++)
-                if (overrides[i].addr == pc) return overrides[i].fn;
+            // code a mod wrote, or a jump into the middle of a function (an inline hook's way back): interpreted
+            extern GuestFn codehooks_code_at(uint64_t pc), codehooks_known(uint64_t pc);
+            if (!(f = codehooks_known(pc))) {
+                hooks_capture();
+                for (int i = 0; i < override_count; i++)
+                    if (overrides[i].addr == pc) return overrides[i].fn;
+                f = codehooks_code_at(pc);
+            }
+            if (f) {
+                unsigned h = DCACHE_SLOT(pc);
+                dcache.e[h].addr = pc;
+                dcache.e[h].fn = f;
+                return f;
+            }
             extern void hooks_explain(uint64_t pc);
             hooks_explain(pc);
         }

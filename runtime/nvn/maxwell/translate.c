@@ -469,7 +469,7 @@ static bool quad_on(void) {
 // the Switch's); on AMD a swap with one gives no value, and the eyes' iris - small triangles, a parallax march steered
 // by these derivatives - turned to grain at every edge (#74 #95 #103, still there after v0.1.14's quad fix, which
 // only fixed which lane is which). The hardware's own derivatives always have the helpers (the spec requires them for
-// derivatives): such a SHFL - one an FSWZADD reads soon after - is written as the value plus its fine derivative
+// derivatives): such a SHFL - one an FSWZADD reads later - is written as the value plus its fine derivative
 // toward that neighbour. LARECOMP_SHADER_QUAD_DERIV=1 on (default on AMD), 0 off (quad swaps, the default elsewhere),
 // 2 test: quad swaps whose helper partner gives the pixel's own value (what AMD's look like, on any GPU)
 static int quad_deriv(void) {
@@ -527,23 +527,32 @@ static int quad_lockstep(void) {
 // nested blocks and loops instead, like all others (glsl_flatten): after the march loop's end a quad's pixels are
 // together again, as GPUs do it for a loop in plain code, and nothing has to wait for a helper. In the state machine
 // every pixel went through the reads behind the loop in a turn of its own: the grain on GCN since v0.1.20 (#361).
-// LARECOMP_SHADER_OWN_NESTED=0: the state machine there, 1: nested blocks on every GPU
+// LARECOMP_SHADER_OWN_NESTED=0: the state machine there, 1: nested blocks with the lockstep on too (not those with a KIL)
 static bool own_nested(void) {
     static int m = -1;
     if (m < 0) { const char *e = getenv("LARECOMP_SHADER_OWN_NESTED"); m = e ? atoi(e) != 0 : !quad_lockstep(); }
     return m;
 }
 
-// Whether the SHFL at pc (into register d) is read by an FSWZADD as its first operand within the next few
-// instructions, before d is written again: the derivative pattern (quad_deriv)
+// An instruction whose low byte names no register it writes: the compares into predicates (FSETP, ISETP, PSETP, CSETP: two
+// predicates there, FSETP P2 looks like r23) and the branches (a condition, always: r15)
+static bool no_reg_written(uint64_t w) {
+    const uint64_t fi = w & 0xfef0000000000000ull, r = w & 0xfff0000000000000ull, p = w & 0xfff8000000000000ull;
+    return fi == 0x36b0000000000000ull || fi == 0x3660000000000000ull || r == 0x5bb0000000000000ull || r == 0x4bb0000000000000ull ||
+           r == 0x5b60000000000000ull || r == 0x4b60000000000000ull || p == 0x5090000000000000ull || p == 0x50a0000000000000ull ||
+           w >> 57 == 0x71 || p == 0xf0f8000000000000ull;  // (0xe2.. / 0xe3..: BRA, SSY, PBK, BRK, EXIT, KIL; SYNC)
+}
+
+// Whether the SHFL at pc (into register d) is read by an FSWZADD as its first operand before d is written again: the
+// derivative pattern (quad_deriv). At any distance: many of Z-A's eyes have up to a hundred instructions in between, and
+// within 48 only some of their four SHFLs were seen
 static bool shfl_feeds_fswzadd(const Ctx *c, uint32_t pc, int d) {
     const uint64_t *code = (const uint64_t *)c->code;
-    for (size_t i = pc / 8 + 1, n = 0; i < c->ninsts && n < 48; i++) {
+    for (size_t i = pc / 8 + 1; i < c->ninsts; i++) {
         if (i % 4 == 0) continue;
-        n++;
         uint64_t w = code[i];
         if ((w & 0xfff8000000000000ull) == 0x50f8000000000000ull && (int)bits(w, 8, 8) == d) return true;
-        if ((int)bits(w, 0, 8) == d) return false;  // (written again - or an instruction whose bits there aren't a destination)
+        if ((int)bits(w, 0, 8) == d && !no_reg_written(w)) return false;  // (written again)
     }
     return false;
 }
@@ -3122,6 +3131,7 @@ static int maxwell_flat_on(void) {
     return on;
 }
 
+bool maxwell_own_nested(void) { return maxwell_flat_on() && own_nested(); }  // (vulkan/exec.c: the log)
 bool maxwell_flat_state(void) { return maxwell_flat_on() != 0; }  // (vulkan/device.c: the device fault's state line)
 
 // Which registers hold an address out of a storage slot (or a sum with one), from the text the instruction became: every

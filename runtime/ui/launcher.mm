@@ -1763,6 +1763,10 @@ static void *extract_thread(void *) {
             goto done;
         }
         if (!build_id_ok(g_root + "/exefs/main")) { set_failure(FAIL_VERSION); goto done; }
+        // (the packages are read: a failed compilation tried again, or a mod's code turned on, uses what is here, as below)
+        pthread_mutex_lock(&g_lock);
+        g_src.clear();
+        pthread_mutex_unlock(&g_lock);
         if (!build_game_code()) goto done;
         goto check;
     }

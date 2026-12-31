@@ -24,7 +24,8 @@ RENAME="-Dmaxwell_translate=old_maxwell_translate -Dmaxwell_free=old_maxwell_fre
  -Dmaxwell_gmem_fs_miss=old_maxwell_gmem_fs_miss"
 PRE=""
 case "$(uname -s)" in MINGW*|MSYS*) PRE="-include malloc.h";; esac
-$CC -O2 -w $PRE $RENAME -c "$OUT/old/translate.c" -o "$OUT/old.o"
+# (-I runtime/nvn/maxwell: the copy's "../../rt.h" is runtime/rt.h from there, as for the real file; its shader.h is its own)
+$CC -O2 -w $PRE $RENAME -I runtime/nvn/maxwell -c "$OUT/old/translate.c" -o "$OUT/old.o"
 # (globals the RENAME list doesn't cover - ZA Recomp added maxwell_quad_control_* and others - would be defined twice:
 # the reference copy's become weak, so new.o's win the link)
 ${OBJCOPY:-objcopy} --weaken "$OUT/old.o"

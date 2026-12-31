@@ -3,19 +3,21 @@
 // VMA takes video memory from the driver in blocks of 256 MB. A new one is not cheap: 30 to 60 ms on a Steam Deck (once
 // 127 ms), and the game stands still meanwhile, whichever thread asks (the driver's own submissions and the GPU wait as
 // well: asked for on a thread of its own in play, the frame after it still took 122 ms). While loading nobody sees it.
-// In play it is a stall of two or three frames, each time the textures in use outgrow the blocks there are, sooner
-// with an HD pack.
+// In play it is a stall of two or three frames, each time the textures in use outgrow the blocks there are, sooner with
+// an HD pack.
 //
 // So one block more than needed is made while the game loads, on a thread, and VMA gets that one when it asks for its
-// next; a block VMA gives back in play is kept for the next time instead of freed. A new spare waits for the next loading
-// screen, told by what it draws (mem_spare_rules.h): up to about 100 draws a frame in Z-A, where the city has 1300 and
-// more. A screen of the game's own that draws as little for a second counts as one too.
+// next; a block VMA gives back in play is kept for the next time instead of freed. A new spare waits for the next
+// loading screen and the two seconds after it, told by what it draws (mem_spare_rules.h): up to about 100 draws a frame
+// in Z-A, where the city has 1300 and more. A screen of the game's own that draws as little for a second counts as one
+// too.
 //
 // Only for memory the CPU can't map (textures and render targets: VMA maps the other kind, and a block given back
-// mapped can't be handed out again), and only while the driver's budget has room for it (SPARE_LEAVE, looked at every 32
-// frames): under that the spare goes back to the driver, and at once when the driver has no memory for something else. LARECOMP_VK_MEM_SPARE=0: off. LARECOMP_VK_MEM_SPARE_LOG=1: a line for each
-// whole block asked for and given back. LARECOMP_TEST_VRAM_BALLAST_MB=<n> (test): takes that much at the start, so that
-// a route outgrows its blocks in play.
+// mapped can't be handed out again), and only while the driver's budget has room for it (SPARE_LEAVE, looked at every
+// 32 frames): under that the spare goes back to the driver, and at once when the driver has no memory for something
+// else. LARECOMP_VK_MEM_SPARE=0: off. LARECOMP_VK_MEM_SPARE_LOG=1: a line for each whole block asked for and given
+// back. LARECOMP_TEST_VRAM_BALLAST_MB=<n> (test): takes that much at the start, so that a route outgrows its blocks in
+// play.
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdlib.h>

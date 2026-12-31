@@ -18,7 +18,7 @@ start = execc.index('static void pass_size(int *w, int *h) {')
 scissor = execc[start:execc.index('static void apply_scissor(void) {', start)]
 
 # what the stand-in below does as well, and where
-for part in ('    clear_all_layers(cb, minw, minh);\n    rec_CmdBeginRendering(cb, &ri);\n',
+for part in ('    clear_all_layers(cb, minw, minh);\n    ck_mark(cb, false, 0);\n    rec_CmdBeginRendering(cb, &ri);\n',
              '    if (pass_deep) depth_layers_drawn();\n',
              '    if (index < 0 && depth && depth_layers_cleared(dval, rect.extent.width == pass_w && rect.extent.height == pass_h)) return;\n',
              '                list_at[depth + 1] = (ListAt){h, i + 1, r->x[0], r->x[6], r->x[5] != 0};\n',

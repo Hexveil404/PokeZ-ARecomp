@@ -76,7 +76,9 @@ static unsigned kept_slot(uint64_t page) {
 static const uint32_t *original(uint64_t at) {
     uint64_t page = at & ~0xFFFull;
     unsigned h = kept_slot(page);
-    const uint32_t *w = kept[h].page ? kept[h].was : (const uint32_t *)(uintptr_t)page;
+    // (compared, not only looked at: keep_page can put another page into a slot that was empty a moment ago)
+    const bool mine = atomic_load_explicit(&kept[h].page, memory_order_acquire) == page;
+    const uint32_t *w = mine ? kept[h].was : (const uint32_t *)(uintptr_t)page;
     return w + (at & 0xFFF) / 4;
 }
 static bool keep_page(uint64_t at) {
@@ -200,8 +202,13 @@ static bool patch_entry(GuestFn f, GuestFn to) {
 }
 
 // ---- code that isn't lifted, run by the interpreter: one thunk for each place it is entered at (movabs rax, <Interp>;
-// mov [c + pc], rax; movabs rax, interp_run; jmp rax)
+// mov [c + pc], rax; movabs rax, interp_run; jmp rax). They lie in a page of their own, as whole addresses are all they
+// use: thunk_room's page is near the game's code, which can be too far from this one, and each change between the two
+// looked for a new page.
+#define CODE_THUNK 32
 static struct { Interp at; GuestFn fn; } codes[1024];
+_Static_assert(sizeof codes / sizeof *codes * CODE_THUNK <= THUNK_PAGE, "a thunk for each of codes[]");
+static uint8_t *code_thunks;  // (made once and kept over a reboot: the thunk of codes[n] is always the same)
 static _Atomic int ncodes;  // (codes[] is only added to: read without a lock)
 static int g_failed;  // (passes with a hook that couldn't be put in)
 extern bool dispatch_span(uint64_t pc, uint64_t *lo, uint64_t *hi);  // dispatch.c
@@ -222,8 +229,9 @@ static GuestFn code_at(uint64_t pc) {  // (hooks_lock held)
     GuestFn known = code_known(pc);
     if (known) return known;
     const int n = ncodes;
-    uint8_t *t;
-    if (n == (int)(sizeof codes / sizeof *codes) || !(t = thunk_room((uintptr_t)(void *)interp_run, 32))) return NULL;
+    if (n == (int)(sizeof codes / sizeof *codes)) return NULL;
+    if (!code_thunks && !(code_thunks = alloc_near((uintptr_t)(void *)interp_run))) return NULL;
+    uint8_t *t = code_thunks + CODE_THUNK * n;
     Interp *at = &codes[n].at;
     *at = (Interp){pc, ~0ull, ~0ull};
     if (*original(pc)) dispatch_span(pc, &at->lo, &at->hi);  // (inside a function: its own jumps stay in the interpreter)
@@ -242,7 +250,7 @@ static GuestFn code_at(uint64_t pc) {  // (hooks_lock held)
     atomic_store_explicit(&ncodes, n + 1, memory_order_release);
     return codes[n].fn;
 #else
-    (void)pc, (void)original;
+    (void)pc, (void)original, (void)code_thunks;
     return NULL;
 #endif
 }
@@ -303,7 +311,7 @@ static bool word_ok(uint64_t at, uint32_t w, bool data) {
             if (changed[i].why)
                 LOG("[mods] %llx can't be changed inside: %s\n", (unsigned long long)lo, changed[i].why);
         }
-        if (changed[i].why) return false;
+        if (changed[i].why && w != *original(at)) return false;  // (its own words can always come back)
         if (!data && w != *original(at) && !interp_known(w) && interp_known(*original(at))) return false;
     }
     return keep_page(at);
@@ -332,9 +340,14 @@ static void settle(void) {
         if (on == changed[i].on) continue;
         Entry *e = entry_of(changed[i].f);
         GuestFn run = on ? code_at(changed[i].lo) : past_pad(changed[i].f);
-        if (!e || !run) continue;
-        aim(e->code, run);
-        if (!entry_set(e)) continue;
+        bool ok = e && run;
+        if (ok) aim(e->code, run), ok = entry_set(e);
+        if (!ok) {  // (codes[] is full: said once, and not tried again)
+            if (e) aim(e->code, past_pad(changed[i].f));
+            changed[i].why = run ? "its entry can't be patched" : "no room for more changed code";
+            LOG("[mods] %llx goes on as it was: %s\n", (unsigned long long)changed[i].lo, changed[i].why);
+            continue;
+        }
         changed[i].on = on;
         LOG("[mods] %llx (%d instructions): %s\n", (unsigned long long)changed[i].lo, (int)((changed[i].hi - changed[i].lo) / 4),
             on ? "changed inside, interpreted from now on" : "as it was again");

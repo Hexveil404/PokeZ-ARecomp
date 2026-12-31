@@ -366,7 +366,7 @@ def build_and_run(cases, work):
     exe = work / ('interp-test.exe' if os.name == 'nt' else 'interp-test')
     game = ['-std=gnu11', '-O1', '-march=x86-64-v3', '-fno-strict-aliasing', '-DGUEST_VOLATILE', '-w',
             '-I' + str(ROOT / 'runtime')]
-    runtime = ['-std=gnu11', '-O2', '-Wall', '-Wextra', '-fno-strict-aliasing', '-I' + str(ROOT / 'runtime')]
+    runtime = ['-std=gnu11', '-O2', '-mcx16', '-Wall', '-Wextra', '-fno-strict-aliasing', '-I' + str(ROOT / 'runtime')]
     files = max(1, min(32, len(cases) // 1200 + 1, 2 * (os.cpu_count() or 4)))
     per = (len(cases) + files - 1) // files
     jobs, names = [], []

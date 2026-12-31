@@ -65,7 +65,7 @@ int main(void) {
     make(&m[2], G "0_ev_move_end", G "0_wait", 1, 0, FLOAT, EQUAL, 0);
     check("before: the stick pushed at the end keeps the player", leaves(&m[1], 0) && !leaves(&m[1], 1));
     RUN();
-    check("the stop after a scene ends with the stick pushed", leaves(&m[1], 1) && leaves(&m[1], .01f));
+    check("the stop of a scene ends with the player walking", leaves(&m[1], 1) && leaves(&m[1], .01f));
     check("and with the stick let go", leaves(&m[1], 0));
     check("the states beside it are the game's", !leaves(&m[0], 1) && !leaves(&m[2], 1));
     make(&m[0], G "0_ev_move_end_1", G "0_wait", 0, 0, FLOAT, EQUAL, 0);

@@ -332,12 +332,27 @@ static void glide_clock(int64_t d, int64_t tick) {  // (rt_za_glide's part of an
     g_rate.whole = (uint32_t)((acc + 8) / tick);
     acc -= (int64_t)g_rate.whole * tick;
 }
+// The scripts' steps (scripts.c): above 60 fps not each update is one, but the first after each 1/60 s of real time - paused
+// or in slow motion as well. `at`: the real time so far
+static struct { int64_t acc; uint64_t at; bool due; } g_script = {0, 0, true};
+bool rt_za_script_step(uint64_t *at) {
+    *at = g_script.at;
+    return g_script.due;
+}
+static void script_clock(int64_t d, int64_t tick) {
+    g_script.at += (uint64_t)d, g_script.acc += d;
+    int target = pace_mode > 0 ? 1000 : za_fps_target();  // (recording and replaying: by the recorded lengths alone, on any display)
+    g_script.due = !target || target <= 60 || g_script.acc + 1000 >= tick;
+    if (g_script.due) g_script.acc = g_script.acc > tick ? (g_script.acc - tick) % tick : 0;
+}
 // Channel 0's duration in, the duration the game classes by out: under 33 ms the 60 fps class with fps_target (its
 // remaining uses are waits of a frame more, and flags: too long is safe, too short isn't), else the game's own rule
 uint64_t rt_za_action_clock(uint64_t ns) {
     static int64_t acc;
     g_rate_sites = g_za_any_rate = true;
     const int64_t tick = 16666667;
+    uint64_t took = __atomic_load_n(&g_rate_dur, __ATOMIC_RELAXED);
+    script_clock(took ? (int64_t)took : tick, tick);
     g_rate.before += g_rate.step, g_rate.last = g_rate.step, g_rate.update++;
     g_rate.step = (int64_t)ns <= 0 ? 0 : ns > 100000000ull ? 100000000ull : ns;
     if ((g_rate.step + 8) % (uint64_t)tick <= 16) g_rate.step = (g_rate.step + 8) / (uint64_t)tick * (uint64_t)tick;  // (50,000,000 is three)

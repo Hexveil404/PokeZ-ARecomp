@@ -2091,7 +2091,7 @@ __declspec(dllimport) int __stdcall IsHungAppWindow(void *hwnd);
 // (the start screen's own loop, runtime/ui/launcher.mm: its events handled - the game's loop isn't running then, and
 // "away for 2.5 s (in input_mouse_update)" was said 2 s into every start screen after a reboot, #151)
 void vk_ui_beat(const char *stage) { atomic_store(&ui_beat, SDL_GetTicksNS()); atomic_store(&ui_stage, stage); }
-static void ui_watch(void) {
+static void ui_watch_locked(void) {
     static bool stuck, hung;
     static uint64_t next;
     uint64_t now = SDL_GetTicksNS(), b = atomic_load(&ui_beat);
@@ -2115,6 +2115,14 @@ static void ui_watch(void) {
     hung = h;
 #endif
 }
+// From each frame, and once a second from the hang watch: a frame that hangs on its way to the screen (#474) isn't followed by
+// another one, and the log said nothing of the window until it was over
+static void ui_watch(void) {
+    static atomic_flag busy = ATOMIC_FLAG_INIT;
+    if (atomic_flag_test_and_set(&busy)) return;
+    ui_watch_locked();
+    atomic_flag_clear(&busy);
+}
 
 // A stuck game (#38: the log just stopped, the window frozen): no frame shown for 20 s while the window is up (not
 // minimized) - said in the log, with where every thread is (plat_dump_threads), once per stall; and when
@@ -2132,11 +2140,15 @@ static int hang_watch(void *arg) {
         return 0;
     }
     if (limit == 0) return 0;
-    uint64_t last = 0, since = SDL_GetTicksNS();
-    bool told = false;
+    uint64_t last = 0, game = 0, since = SDL_GetTicksNS();
+    bool told = false, playing = false;  // (the last frame shown was the game's)
     for (;;) {
         SDL_Delay(1000);
         uint64_t f = atomic_load(&g_window_frames), now = SDL_GetTicksNS();
+        extern uint64_t renderer_present_count(void);
+        uint64_t g = renderer_present_count();
+        if (f != last) playing = g != game, game = g;
+        if (playing) ui_watch();  // (not at the start screen or while the game starts: nobody is at the window's events then)
         bool away = window && (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED);
         if (f != last || away) {
             if (told) LOG("[hang] frames again after %.0f s\n", (now - since) / 1e9);
@@ -3106,7 +3118,10 @@ int ui_run(void) {
     ui_window_init();
     atomic_store(&ui_ready, true);
     for (;;) {
-        if (rt_reboot_requested()) return rt_reboot_requested();  // (runtime/main.c tears the game down)
+        if (rt_reboot_requested()) {  // (runtime/main.c tears the game down; ui_watch: not in the event loop, and rightly so)
+            atomic_store(&ui_beat, 0);
+            return rt_reboot_requested();
+        }
         {   // (the display's refresh rate when the swapchain waits for it, once a second: runtime/hle/framepace.c za_fps_target)
             extern volatile uint32_t g_display_mhz;
             static uint64_t looked;

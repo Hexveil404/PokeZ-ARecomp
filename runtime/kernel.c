@@ -1420,17 +1420,26 @@ void kernel_dump_threads(const char *prefix) {
 // - the renderer's own checks (runtime/nvn/rqueue.c, kernel_hang_hooks): no frame presented twice that long after the
 //   GPU device setup, presenting stopped that long, or one noted host wait (GPU fence, queue, nextDrawable /
 //   vkAcquire...) that long
+// - a loading screen up for twice that long, while the game goes on (kernel_load_watch)
 // -> "[hang]" lines: why, the renderer's state (render thread queue, what each noted thread waits on), every guest
-// thread with its kernel wait and guest frames, and the kernel trace. At most 6 dumps per run.
+// thread with its kernel wait and guest frames, and the kernel trace. At most 6 dumps per run, and 2 of a loading screen.
 static bool (*hang_check_fn)(uint64_t limit_ns, char *why, size_t n);
 static void (*hang_state_fn)(const char *prefix);
 void kernel_hang_hooks(bool (*check)(uint64_t limit_ns, char *why, size_t n), void (*state)(const char *prefix)) {
     __atomic_store_n(&hang_state_fn, state, __ATOMIC_RELEASE);
     __atomic_store_n(&hang_check_fn, check, __ATOMIC_RELEASE);
 }
+// (runtime/hle/loadwatch.c: a loading screen up twice that long while the game goes on. It counts its own reports. Its last
+// files come after the threads: finding their names reads the disk, which may be what it all waits for)
+static bool (*load_check_fn)(uint64_t limit_ns, char *why, size_t n);
+static void (*load_report_fn)(const char *prefix);
+void kernel_load_watch(bool (*check)(uint64_t limit_ns, char *why, size_t n), void (*report)(const char *prefix)) {
+    __atomic_store_n(&load_report_fn, report, __ATOMIC_RELEASE);
+    __atomic_store_n(&load_check_fn, check, __ATOMIC_RELEASE);
+}
 static void *hang_watch(void *arg) {
     uint64_t s = (uint64_t)(uintptr_t)arg, dumped_since = 0;
-    for (int dumps = 0; dumps < 6;) {
+    for (int dumps = 0;;) {
         sleep(1);
         char why[256];
         int n = 0;
@@ -1449,13 +1458,21 @@ static void *hang_watch(void *arg) {
             if (n) why[n] = ';', why[n + 1] = ' ';
             n = 1;
         }
-        if (!n) continue;
+        if (dumps >= 6) n = 0;  // (enough of those)
+        bool (*loading)(uint64_t, char *, size_t) = __atomic_load_n(&load_check_fn, __ATOMIC_ACQUIRE);
+        char screen[128];
+        bool load = loading && loading(2 * s * 1000000000ull, screen, sizeof screen);
+        if (!n && load) snprintf(why, sizeof why, "%s", screen);
+        else if (!n) continue;
+        else if (load) LOG("[hang] %s\n", screen);
         LOG("[hang] ===== %s =====\n", why);
         void (*state)(const char *) = __atomic_load_n(&hang_state_fn, __ATOMIC_ACQUIRE);
         if (state) state("[hang]");
         kernel_dump_threads("[hang]");
+        void (*report)(const char *) = __atomic_load_n(&load_report_fn, __ATOMIC_ACQUIRE);
+        if (load && report) report("[hang]");
         LOG("[hang] =====\n");
-        dumps++;
+        dumps += n != 0;
     }
     return NULL;
 }

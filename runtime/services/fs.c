@@ -27,6 +27,7 @@
 #include "../paths.h"
 #include "../kernel.h"  // (STACK_BASE: fs_log_origins)
 #include "../profiles.h"
+#include "trpfs_names.h"
 
 #ifndef O_BINARY
 #define O_BINARY 0
@@ -178,6 +179,8 @@ static Overlay *ov;
 static int ov_n, ov_cap;
 static uint8_t *ov_meta;
 static uint64_t ov_meta_off, ov_meta_size, ov_end;
+static pthread_mutex_t files_lock = PTHREAD_MUTEX_INITIALIZER;  // (these lists: fs_reset, and while the hang watch looks names up)
+static void load_reads_reset(void);
 // Lets the runtime see which game files are being streamed (e.g. which level is loading).
 typedef struct { uint64_t off, size; char *path; uint32_t meta; } RomFile;
 static RomFile *rom_files;
@@ -238,6 +241,8 @@ static int ov_file_fd(int i) {
 static void mounts_reset(void);
 static void aoc_close(void);
 RT_ON_RESET(fs_reset) {
+    pthread_mutex_lock(&files_lock);  // (the hang watch may be looking files up: fs_log_last_reads)
+    load_reads_reset();
     pthread_mutex_lock(&g_ov_lock);
     ov_fds_close();
     pthread_mutex_unlock(&g_ov_lock);
@@ -253,6 +258,7 @@ RT_ON_RESET(fs_reset) {
     aoc_close();
     mounts_reset();  // (the old boot's mounts are gone with it)
     g_save_dir = "save";
+    pthread_mutex_unlock(&files_lock);
 }
 
 static int rom_cmp(const void *a, const void *b) {
@@ -1349,6 +1355,93 @@ void fs_log_recent_reads(void) {  // (services/am.c: the game's decompressor sai
     }
 }
 
+// The last files read, for a loading screen that never ends (runtime/hle/loadwatch.c): how long ago, which, and which of
+// the game's packs. Not the sound's: the music goes on, and its reads would soon be all there is
+enum { READING = -2 };  // (got: not back yet)
+static struct { uint64_t off, size, at; int64_t got; } load_reads[RECENT_READS];
+static uint64_t load_n;  // (both: recent_lock)
+static _Atomic uint64_t aoc_reads, aoc_read_at;  // (add-on content: its own storage, plain_storage)
+// what: romfs_label's. Which one it is, 0: not kept
+static uint64_t load_read_begin(uint64_t off, uint64_t size, const char *what, uint64_t now) {
+    if (!strncmp(what, "romfs audio/", 12) || strstr(what, "/romfs/audio/")) return 0;  // (the game's, a mod's)
+    pthread_mutex_lock(&recent_lock);
+    unsigned i = load_n % RECENT_READS;
+    uint64_t n = ++load_n;
+    load_reads[i].off = off, load_reads[i].size = size, load_reads[i].at = now, load_reads[i].got = READING;
+    pthread_mutex_unlock(&recent_lock);
+    return n;
+}
+static void load_read_end(uint64_t n, ssize_t got, uint64_t now) {
+    if (!n) return;
+    pthread_mutex_lock(&recent_lock);
+    if (n <= load_n && load_n - n < RECENT_READS) load_reads[(n - 1) % RECENT_READS].got = got, load_reads[(n - 1) % RECENT_READS].at = now;
+    pthread_mutex_unlock(&recent_lock);
+}
+static void load_reads_reset(void) {
+    pthread_mutex_lock(&recent_lock);
+    load_n = 0;
+    pthread_mutex_unlock(&recent_lock);
+    aoc_reads = aoc_read_at = 0;
+}
+uint64_t fs_read_count(void) {
+    pthread_mutex_lock(&recent_lock);
+    uint64_t n = load_n;
+    pthread_mutex_unlock(&recent_lock);
+    return n + aoc_reads;
+}
+static PackBuf pack_file(const char *path, uint64_t *image) {  // (*image: where the file begins in the RomFS)
+    for (int i = 0; i < rom_nfiles; i++) {
+        const RomFile *f = &rom_files[i];
+        if (strcmp(f->path, path)) continue;
+        *image = f->off;
+        uint64_t head[2] = {0, 0}, from = 0;  // (the packs: only the table at the end)
+        if (strstr(path, ".trpfs")) {
+            if (f->size < 16 || base_pread(head, 16, f->off) != 16 || memcmp(head, "ONEPACK", 8)) break;
+            from = head[1];
+        }
+        if (from >= f->size || f->size - from > 64 << 20) break;
+        uint8_t *d = malloc(f->size - from);
+        if (d && base_pread(d, f->size - from, f->off + from) == (ssize_t)(f->size - from)) return (PackBuf){d, f->size - from};
+        free(d);
+        break;
+    }
+    return (PackBuf){NULL, 0};
+}
+static void log_last_reads(const char *prefix) {
+    pthread_mutex_lock(&recent_lock);
+    unsigned n = load_n < RECENT_READS ? (unsigned)load_n : RECENT_READS;
+    typeof(load_reads[0]) r[RECENT_READS];
+    for (unsigned i = 0; i < n; i++) r[i] = load_reads[(load_n - n + i) % RECENT_READS];
+    pthread_mutex_unlock(&recent_lock);
+    uint64_t aoc = aoc_read_at, now = plat_now_ns(), packs = 0, none;
+    if (aoc) LOG("%s add-on content: %llu reads, the last %.1f s ago\n", prefix, (unsigned long long)aoc_reads, (now - aoc) / 1e9);
+    if (!n) return;
+    LOG("%s the last %u reads of files, sound left out:\n", prefix, n);
+    bool stuck = false;  // (a read that doesn't come back: finding the packs' names would wait for the same disk)
+    for (unsigned i = 0; i < n; i++) stuck |= r[i].got == READING && r[i].at + 2000000000ull < now;
+    PackBuf index = {0}, list = {0};
+    if (!stuck) index = pack_file("arc/data.trpfs", &packs), list = pack_file("arc/data.trpfd", &none);
+    for (unsigned i = 0; i < n; i++) {
+        char what[136];
+        romfs_label(r[i].off, what, sizeof what);
+        int len = 0;
+        uint64_t start = 0;
+        const char *file = romfs_file_at(r[i].off), *pack = NULL;
+        if (file && !strcmp(file, "arc/data.trpfs")) pack = pack_name_at(index, list, r[i].off - packs, &start, &len);
+        char got[48];
+        if (r[i].got == READING) snprintf(got, sizeof got, "still being read");
+        else snprintf(got, sizeof got, "%lld read", (long long)r[i].got);
+        LOG("%s   %.1f s ago: %s%s%.*s, %llu bytes, %s\n", prefix, (now - r[i].at) / 1e9, what, pack ? " = " : "", len, pack ? pack : "",
+            (unsigned long long)r[i].size, got);
+    }
+    free((void *)index.p), free((void *)list.p);
+}
+void fs_log_last_reads(const char *prefix) {
+    pthread_mutex_lock(&files_lock);
+    log_last_reads(prefix);  // (nothing after fs_reset, until the game reads again)
+    pthread_mutex_unlock(&files_lock);
+}
+
 // ------------------------------------------------------------------ IStorage (raw RomFS image)
 typedef struct Storage { uint64_t size; int fd; struct Storage *next; } Storage;  // (fd: add-on content, plain_storage - the RomFS image reads through base_pread)
 // The add-on content the game opened: closed on the way back to the start screen, where a set-up replaces the files (Windows
@@ -1369,14 +1462,14 @@ static void storage(Service *s, IpcReq *req, IpcResp *resp) {
         if (!b) { resp->result = MAKE_RESULT(2, 6001); break; }
         if (size > b->size) size = b->size;
         uint64_t t0 = plat_now_ns();
+        char what[136];
+        romfs_label(off, what, sizeof what);
+        uint64_t nth = load_read_begin(off, size, what, t0);
         ssize_t n = romfs_read((uint8_t *)(uintptr_t)b->addr, size, off);
         uint64_t t1 = plat_now_ns();
         recent_read_note(off, size, (const uint8_t *)(uintptr_t)b->addr, n);
-        if (n > 0) {  // (#359: where this data came from, for a crash or hang report)
-            char what[136];
-            romfs_label(off, what, sizeof what);
-            origin_note(b->addr, (uint64_t)n, what);
-        }
+        load_read_end(nth, n, t1);
+        if (n > 0) origin_note(b->addr, (uint64_t)n, what);  // (#359: where this data came from, for a crash or hang report)
         {   // (test) LARECOMP_FS_RECENT_AT=<n>: fs_log_recent_reads after the n-th read, as on the game's Oodle error
             static long at = -1;
             if (at < 0) at = getenv("LARECOMP_FS_RECENT_AT") ? atol(getenv("LARECOMP_FS_RECENT_AT")) : 0;
@@ -1480,6 +1573,7 @@ static void plain_storage(Service *s, IpcReq *req, IpcResp *resp) {
         ssize_t n = pread(st->fd, (uint8_t *)(uintptr_t)b->addr, size, (off_t)off);
         if (n < 0) n = 0;
         if ((uint64_t)n < size) memset((uint8_t *)(uintptr_t)b->addr + n, 0, size - n);
+        aoc_read_at = plat_now_ns(), aoc_reads++;
         static int nreads;  // (#341: what the game reads of the DLC's RomFS)
         if (nreads++ < 32)
             LOG("[fs] add-on content read %#llx +%#llx: %lld bytes\n", (unsigned long long)off, (unsigned long long)size,

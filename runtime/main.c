@@ -109,6 +109,8 @@ static void rtld_init_main(Cpu *c) {
     }
     {   extern void load_default_hook(void);  // (hle/loaddefault.c)
         load_default_hook();
+        extern void load_watch_hook(void);  // (hle/loadwatch.c)
+        load_watch_hook();
     }
     module_init(c, &g_modules[0]);
 }

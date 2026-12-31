@@ -8999,11 +8999,36 @@ static void cull_wide_part(VkCommandBuffer cb, const CsProg *cp, uint32_t first,
     rec_CmdPushConstants(cb, cp->p.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, 4, &first);
     rec_CmdDispatch(cb, n, groups, 1);
 }
+// (once a session, #566: the parts a frame's culling went out in, the first frame that was split at all)
+static void cull_parts_note(uint32_t parts) {
+    static bool said;
+    static uint64_t frame;
+    static uint32_t dispatches, total;
+    if (said) return;
+    extern uint64_t renderer_exec_frame(void);
+    uint64_t f = renderer_exec_frame();
+    if (f != frame) {
+        if (total > dispatches) {
+            said = true;
+            LOG("[cull] frame %llu: %u culling dispatches in %u parts (once a session)\n", (unsigned long long)frame, dispatches, total);
+            return;
+        }
+        frame = f, dispatches = total = 0;
+    }
+    dispatches++, total += parts;
+}
 // The dispatch: every batch once. Those of their own first: they take the longest, and the rest runs beside them. What the
 // parts share are the counters they raise with atomics, as the groups of one dispatch do: no barrier between them.
 static void cull_wide_dispatch(VkCommandBuffer cb, const CsProg *cp, uint32_t gx) {
     const uint32_t groups = cull_wide_look(cp, gx);
-    if (groups == 1 || !cw_nown) { cull_wide_part(cb, cp, 0, gx, groups); return; }
+    if (groups == 1 || !cw_nown) { cull_parts_note(1); cull_wide_part(cb, cp, 0, gx, groups); return; }
+    uint32_t parts = cw_nown;
+    for (uint32_t i = 0, at = 0; i <= cw_nown; i++) {
+        const uint32_t end = i < cw_nown ? cw_own[i] : gx;
+        if (end > at) parts++;
+        at = end + 1;
+    }
+    cull_parts_note(parts);
     for (uint32_t i = 0; i < cw_nown; i++) cull_wide_part(cb, cp, cw_own[i], 1, 1);
     for (uint32_t i = 0, at = 0; i <= cw_nown; i++) {
         const uint32_t end = i < cw_nown ? cw_own[i] : gx;
@@ -9992,10 +10017,87 @@ static void mr_bind(void) {
 static VkDescriptorBufferInfo mr_info(void) {  // (records in place, no copy in use: no address of theirs leads here)
     return mr_vram || !mr_due ? (VkDescriptorBufferInfo){mr_vbuf, 0, MR_SIZE} : (VkDescriptorBufferInfo){gmem_buf, GM_OFF(sbufs(5)[1].addr), MR_SIZE};
 }
+// The words the GPU owns in a record (word 0: the objects done so far, 24-27: the lists' lengths), which a culling pass that ends
+// right leaves at 0: a record that starts a pass "as the CPU has it" gets 0 there, whatever the CPU's copy holds (#566 #577
+// #584, GTX 10xx: mr_cpu is the game's memory, which may hold the GPU's words from dispatches made in place - every pass then
+// started with them again). Word 27 only where the pass resets it (not before the camera's second look, which takes it over)
+static void mr_gpu_words_zero(uint32_t *r, uint32_t reset) {
+    r[0] = 0;
+    for (uint32_t w = 24; w < 28 && w < reset; w++) r[w] = 0;
+}
+// Self-check of the counts (#566 #577 #584): before a pass's reset, word 0 to 2 of the records it uses are copied from the GPU's
+// copy into host memory - what the pass before left there - and looked at once the GPU is past that submission. A count left
+// over (word 0 not 0) is what makes the lists grow: logged at most once a second. Sampled, a pass of each culling every 250 ms.
+// Also, once a session, into how many parts a frame's culling dispatches are split (cull_wide_dispatch).
+#define CC_SLOTS 8
+static struct { uint64_t seq, cs, frame; uint32_t n; uint16_t rec[MR_N]; } cc_slot[CC_SLOTS];
+static VkBuffer cc_buf;
+static VmaAllocation cc_mem;
+static uint32_t *cc_ptr;
+static void cc_check(void) {
+    if (!cc_ptr) return;
+    uint64_t done = 0;
+    if (vkGetSemaphoreCounterValue(g_vk.dev, g_vk.timeline, &done) != VK_SUCCESS) return;
+    for (int s = 0; s < CC_SLOTS; s++) {
+        if (!cc_slot[s].seq || cc_slot[s].seq > done) continue;
+        vmaInvalidateAllocation(g_vk.vma, cc_mem, (VkDeviceSize)s * MR_N * 16, (VkDeviceSize)MR_N * 16);
+        const uint32_t *w = cc_ptr + (size_t)s * MR_N * 4;
+        uint32_t k = 0, ex = 0;
+        for (uint32_t i = 0; i < cc_slot[s].n; i++) if (w[i * 4]) { if (!k) ex = i; k++; }
+        static uint64_t said;
+        uint64_t now = plat_now_ns();
+        if (k && now - said > 1000000000ull) {
+            said = now;
+            LOG("[cull] frame %llu cs %016llx: %u meshes began the pass with a count left over (rec %u: w0 %u, w2 %u)\n",
+                (unsigned long long)cc_slot[s].frame, (unsigned long long)cc_slot[s].cs, k, cc_slot[s].rec[ex], w[ex * 4],
+                w[ex * 4 + 2]);
+        }
+        cc_slot[s].seq = 0;
+    }
+}
+// (mr_apply, before anything is written to the copy) the readback of the records this pass uses, when it is sampled
+static void cc_sample(VkCommandBuffer cb, uint64_t cs, const uint8_t *used, uint32_t nused, VkBuffer from, uint64_t at) {
+    static int on = -1;
+    if (on < 0) on = !(ENV("LARECOMP_CULL_CHECK") && !atoi(ENV("LARECOMP_CULL_CHECK")));
+    if (!on || !nused) return;
+    cc_check();
+    static uint64_t cs_seen[4], last[4];
+    int k = 0;
+    while (k < 3 && cs_seen[k] && cs_seen[k] != cs) k++;
+    cs_seen[k] = cs;
+    uint64_t now = plat_now_ns();
+    if (last[k] && now - last[k] < 250000000ull) return;
+    int s = 0;
+    while (s < CC_SLOTS && cc_slot[s].seq) s++;
+    if (s == CC_SLOTS) return;  // (the GPU is behind: the next one)
+    if (!cc_buf) {
+        VkBufferCreateInfo bi = {.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, .size = (VkDeviceSize)CC_SLOTS * MR_N * 16,
+                                 .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        VmaAllocationCreateInfo ai = {.usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST,
+                                      .flags = VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT};
+        VmaAllocationInfo info;
+        if (vmaCreateBuffer(g_vk.vma, &bi, &ai, &cc_buf, &cc_mem, &info) != VK_SUCCESS) { on = 0, cc_buf = VK_NULL_HANDLE; return; }
+        cc_ptr = info.pMappedData;
+    }
+    last[k] = now;
+    static VkBufferCopy rg[1024];
+    uint32_t n = 0, i = 0;
+    for (uint32_t m = 0; m < MR_N; m++) {
+        if (!used[m]) continue;
+        if (n == 1024) rec_CmdCopyBuffer(cb, from, cc_buf, n, rg), n = 0;
+        rg[n++] = (VkBufferCopy){at + m * MR_REC, ((VkDeviceSize)s * MR_N + i) * 16, 12};
+        cc_slot[s].rec[i++] = (uint16_t)m;
+    }
+    if (n) rec_CmdCopyBuffer(cb, from, cc_buf, n, rg);
+    vk_full_barrier(cb);  // (read before the reset below writes them)
+    extern uint64_t renderer_exec_frame(void);
+    cc_slot[s].n = i, cc_slot[s].cs = cs, cc_slot[s].frame = renderer_exec_frame();
+    cc_slot[s].seq = submit_seq + 1;  // (the submission these commands go into)
+}
 // (after the dispatch's first barrier: every earlier dispatch is done with the copy) the CPU's changes up to this item.
 // knows: the dispatch's shader finds the copy in video memory
-// reset: this many words of the records it uses start as the CPU has them
-static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
+// reset: this many words of the records it uses start as the CPU has them (but for the GPU's own words: mr_gpu_words_zero)
+static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset, uint64_t cs) {
     if (!mr_due) return;
     if (!knows && mr_vram) mr_novram = true, LOG("[vk] a culling shader reads the mesh records in the ring: their copy goes back there\n");
     bool vram = knows && !mr_novram && cull_records() > 0;
@@ -10021,7 +10123,9 @@ static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
         if (!*b && !(*b = malloc(MR_SIZE))) FATAL("out of memory for the mesh records\n");
         memcpy(*b, (const void *)(uintptr_t)game, MR_SIZE);
         memcpy(mr_cpu, *b, MR_SIZE);
-        VkSpan sp = vk_transient_copy(*b, MR_SIZE, 16);
+        // (the GPU's words start at 0 in the copy, mr_gpu_words_zero; *b stays the game's: what mr_scan compares with)
+        for (uint32_t m = 0; m < MR_N; m++) mr_gpu_words_zero(mr_cpu + m * (MR_REC / 4), MR_REC / 4);
+        VkSpan sp = vk_transient_copy(mr_cpu, MR_SIZE, 16);
         rg[n++] = (VkBufferCopy){sp.off, at, MR_SIZE};
         rec_CmdCopyBuffer(cb, sp.buf, to, n, rg);
         atomic_store(&mr_tail, atomic_load(&mr_head));
@@ -10060,6 +10164,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
             }
         }
         if (!nrec && !nused) return;
+        cc_sample(cb, cs, used, nused, to, at);
         VkSpan sp = vk_transient((uint64_t)(nrec + nused) * MR_REC, 16);
         for (uint32_t i = 0; i < nrec; i++) {
             uint32_t m = recs[i], bits = mask[m];
@@ -10071,6 +10176,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
                 while (e < MR_REC / 4 && (bits >> e & 1)) e++;
                 memcpy(mr_cpu + m * (MR_REC / 4) + w, val[m] + w, (e - w) * 4);
                 if (used[m] && e <= reset) { w = e; continue; }  // (follows below)
+                if (used[m] && w < reset) w = reset;  // (the part below reset follows below: regions of one copy mustn't overlap)
                 if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
                 rg[n++] = (VkBufferCopy){sp.off + i * MR_REC + w * 4, at + m * MR_REC + w * 4, (e - w) * 4};
                 w = e;
@@ -10080,6 +10186,7 @@ static void mr_apply(VkCommandBuffer cb, bool knows, uint32_t reset) {
         for (uint32_t m = 0, o = nrec; nused && m < MR_N; m++) {
             if (!used[m]) continue;
             memcpy((uint8_t *)sp.ptr + o * MR_REC, mr_cpu + m * (MR_REC / 4), MR_REC);
+            mr_gpu_words_zero((uint32_t *)((uint8_t *)sp.ptr + o * MR_REC), reset);
             if (n == 1024) rec_CmdCopyBuffer(cb, sp.buf, to, n, rg), n = 0;
             rg[n++] = (VkBufferCopy){sp.off + o++ * MR_REC, at + m * MR_REC, reset * 4};
         }
@@ -10133,7 +10240,8 @@ static void dispatch_compute_(uint32_t gx, uint32_t gy, uint32_t gz) {
     if (cp->si->uses_gmem) below_prepare(cb, cp->si->uses_gmem_store);
     mr_cs = cp->records != 0;
     mr_apply(cb, cp->records && gwin_base + cp->records == sbufs(5)[1].addr,
-             cp->hash == 0x4c5d6d7796545cefull || cp->hash == 0x9a12db944c6b4c38ull ? MR_REC / 4 : cp->hash == 0x826ecaa3e76a5962ull ? 27 : 0);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
+             cp->hash == 0x4c5d6d7796545cefull || cp->hash == 0x9a12db944c6b4c38ull ? MR_REC / 4 : cp->hash == 0x826ecaa3e76a5962ull ? 27 : 0,
+             cp->hash);  // (Z-A's culling under the overlap: what the CPU changed in its mesh records)
     gp_mark(cb, "dispatch %ux%ux%u (local %ux%ux%u) cs %llx gmem %d%s", gx, gy, gz, cp->local[0], cp->local[1], cp->local[2],
             (unsigned long long)st.program->stages[5].code_addr, cp->si->uses_gmem, cp->variant ? " (sweep variant)" : "");
     if (g_gpuprof_frame && gp_n) gp_cs[gp_n - 1] = cs_hash ? cs_hash : shader_stage_hash(&st.program->stages[5]);

@@ -511,8 +511,8 @@ static bool quad_control_on(void) {
 // guard - eyes cut short (solid cyan) and 9 fps whenever NPC eyes were on screen (#203, Ryzen 7 5700G's Vega 8; #189;
 // #192 RX 570 slower since v0.1.18). Simulated here with helpers that never step (6 / 7 below): 9 fps, as reported;
 // leaving helpers out of the lowest pc gave back the speed but garbled irises (their values feed the derivatives). So
-// the lockstep only runs where helpers are guaranteed: NVIDIA (seen here) or quad control on; elsewhere off - v0.1.17's eyes
-// (AMD GCN #203; Intel's frozen Ice Lake driver hung the GPU on it, #208).
+// the lockstep only runs where helpers are guaranteed: NVIDIA (seen here) or quad control on; elsewhere off (AMD GCN #203;
+// Intel's frozen Ice Lake driver hung the GPU on it, #208) - own_nested.
 // 6 test: helpers never step, and don't count; 7 test: helpers never step and do count (v0.1.18 on GCN: the bug).
 static int quad_lockstep(void) {
     static int m = -1;
@@ -520,6 +520,17 @@ static int quad_lockstep(void) {
         const char *e = getenv("LARECOMP_SHADER_QUAD_LOCKSTEP");
         m = e ? atoi(e) : maxwell_lockstep_default;  // (vk_exec_init: NVIDIA, or quad control on)
     }
+    return m;
+}
+
+// Without the lockstep (AMD's GCN cards and drivers without quad control, Intel's older ones) those shaders are written as
+// nested blocks and loops instead, like all others (glsl_flatten): after the march loop's end a quad's pixels are
+// together again, as GPUs do it for a loop in plain code, and nothing has to wait for a helper. In the state machine
+// every pixel went through the reads behind the loop in a turn of its own: the grain on GCN since v0.1.20 (#361).
+// LARECOMP_SHADER_OWN_NESTED=0: the state machine there, 1: nested blocks on every GPU
+static bool own_nested(void) {
+    static int m = -1;
+    if (m < 0) { const char *e = getenv("LARECOMP_SHADER_OWN_NESTED"); m = e ? atoi(e) != 0 : !quad_lockstep(); }
     return m;
 }
 
@@ -2878,8 +2889,8 @@ static bool nest_emit(Nest *N, size_t k, size_t hi, Set pend, Set *esc, int dept
 // body -> *out (nested blocks or the straight-line form); false: keep the state machine
 static bool glsl_flatten(Ctx *c, const char *body, Str *out) {
     // (nested blocks for vertex and fragment shaders. Compute shaders keep the flat form, and shaders with the game's own
-    // derivatives theirs, on every GPU: which pixels of a quad run together matters there, #74 #95 #144 #203)
-    const bool nested = c->stage != STAGE_COMPUTE && !c->own_deriv;
+    // derivatives theirs where the quads step together: own_nested, #74 #95 #144 #203 #361)
+    const bool nested = c->stage != STAGE_COMPUTE && (!c->own_deriv || own_nested());
     if (c->brx_unknown) return flat_fail("a computed branch without a known table");
     // lines
     size_t nl = 0, cap = 256;
@@ -4216,7 +4227,7 @@ static uint64_t cache_key(const uint8_t *blob, size_t max_size, int stage, const
         if ((((const uint64_t *)code)[i] & 0xfff0000000000000ull) == 0xe250000000000000ull) return 0;  // BRX
     // (the straight-line switch is in the key: on and off translations of one shader differ, and a GPU that changes
     // the default - AMD - or a player's LARECOMP_SHADER_FLAT must not load the other form)
-    uint64_t v[8] = {(uint64_t)stage, (uint64_t)maxwell_tint, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep(), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
+    uint64_t v[8] = {(uint64_t)stage, (uint64_t)maxwell_tint, max_size, maxwell_gmem_base, maxwell_gmem_size, (uint64_t)maxwell_flat_on() | (uint64_t)loop_guard() << 8 | (uint64_t)maxwell_guard_word << 32 | (uint64_t)maxwell_cs_no_gfast << 40 | (uint64_t)maxwell_cs_uniform_pc << 41 | (uint64_t)maxwell_gmem_bda << 42, (uint64_t)quad_on() + 2 + 16 * (uint64_t)quad_deriv() + 64 * (uint64_t)!maxwell_output_layer + 128 * (uint64_t)quad_control_on() + 256 * (uint64_t)quad_lockstep() + 4096 * (uint64_t)own_nested(), stage == STAGE_COMPUTE ? maxwell_shared_bytes : 0};
     uint64_t h = fnv(fnv(fnv(0xcbf29ce484222325ull, cache_build, sizeof cache_build), v, sizeof v), key, sizeof *key);
     h = fnv(h, blob, (size_t)(code - blob) + end * 8);
     if (!maxwell_image_stores) h = fnv(h, "no images", 9);

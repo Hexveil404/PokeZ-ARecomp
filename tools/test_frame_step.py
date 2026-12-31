@@ -7,8 +7,8 @@ no jump of a tick) and at 60 fps (the game's own 16,666,667 ns); 6 - below 30 fp
 the frames (#368); 9 to 22 - any frame rate on game 2.0.2 (fps_target): normal speed at every cap, with one
 steady step while it is reached and even ones below it, a GPU that limits it, hitches, below 30 fps, a synced display, numbers counting up,
 glides to a spot, the rungs of a ladder, timed actions, counts of updates, frame generation's lower limit (22); 23 -
-which versions only have their own two rates, asked before the clocks run; 25 - the steps of the scripts; 9 to 22 again with NVIDIA Reflex on, which
-moves the cap's wait from the present to the next frame's start (the same steps, so the same results). No game data."""
+which versions only have their own two rates, asked before the clocks run; 25 - the steps of the scripts; 9 to 22 again with the
+cap's wait at the next frame's start instead of in the present (the same steps, so the same results). No game data."""
 import os
 from pathlib import Path
 import shlex
@@ -30,9 +30,9 @@ with tempfile.TemporaryDirectory() as directory:
     env = {k: v for k, v in os.environ.items() if not k.startswith('LARECOMP_')}
     failed = 0
     cases = [(n, False) for n in range(1, 26)] + [(n, True) for n in range(9, 23)]
-    for case, reflex in cases:
+    for case, at_start in cases:
         r = subprocess.run([str(exe), str(case)], capture_output=True, text=True, timeout=120,
-                           env=env | ({'TEST_REFLEX': '1'} if reflex else {}))
+                           env=env | ({'TEST_AT_START': '1'} if at_start else {}))
         print(r.stdout, end='')
         if r.returncode:
             failed += 1

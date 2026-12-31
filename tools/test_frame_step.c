@@ -34,18 +34,19 @@ int plat_cpu_count(void) { return 8; }
 static double gpu_ms = -1, gpu_done;  // (the GPU's time a frame; -1: no GPU timer)
 int64_t pace_gpu_ns(void) { return gpu_ms >= 0 ? (int64_t)gpu_done : -1; }
 uint64_t renderer_shader_builds(void) { return 0; }
-// NVIDIA Reflex (vulkan/reflex.c) on: the cap's wait is made at the frame clock instead of in the present (objects.c)
-static bool reflex;
-void za_pace_wait(void);
-bool vk_rfx_on(void) { return reflex; }
+// The cap's wait: at the frame clock (objects.c present_pace_start), or in the present alone (LARECOMP_PACE_START=0)
+static bool at_start;
+static void turn(void) {
+    bool even;
+    plat_sleep_until_ns(za_pace_turn(false, &even));
+}
 static uint64_t fg_period;  // frame generation on: the least time between two frames (vulkan/fg_present.c; 0: off)
 uint64_t vk_fg_period(void) { return fg_period; }
 bool vk_rfx_new_frame(void) { return true; }
-void vk_rfx_frame_start(bool paced) { (void)paced; }
+void vk_rfx_frame_start(void) {}
 uint64_t vk_rfx_tick(void) { return 1; }
-bool vk_alag_on(void) { return false; }
 void vk_alag_frame_start(uint64_t id) { (void)id; }
-void present_pace_early(void) { za_pace_wait(); }
+void present_pace_start(void) { if (at_start) turn(); }
 void menu_notice(const char *text, int seconds) { (void)text; (void)seconds; }
 bool settings_ui_portuguese(void) { return false; }
 bool ui_zh_ready(void) { return false; }
@@ -91,7 +92,7 @@ static void rate_frame(double work) {
         if (gpu_free > now_ns) now_ns = gpu_free;
         gpu_free = now_ns + (uint64_t)(gpu_ms * 1e6), gpu_done += gpu_ms * 1e6;
     }
-    if (!reflex) za_pace_wait();
+    if (!at_start) turn();
     rt_za_frame_dt(16666667);
     int32_t mode = rt_za_frame_cfg(1);
     assert(rt_za_frame_step((uint32_t)mode, 0) == 0 && rt_za_frame_step((uint32_t)mode, 1) == 0);
@@ -114,7 +115,7 @@ static void rate_start(int fps) {  // (the code sites are known from the first u
 }
 
 int main(int argc, char **argv) {
-    reflex = getenv("TEST_REFLEX") != NULL;
+    at_start = getenv("TEST_AT_START") != NULL;
     int which = argc > 1 ? atoi(argv[1]) : 1;
     if (which < 9) setenv("LARECOMP_FPS", "60", 1);
     g_settings.frame_dt = true, g_settings.fps60 = true, g_settings.fps60_lock = true;

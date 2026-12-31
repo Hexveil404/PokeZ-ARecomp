@@ -186,9 +186,9 @@ int za_fps_target(void) {             // (0: off. Also vi.c's vsync timer and ob
 }
 // fps_target is only the most: a PC that makes fewer frames runs the game at its normal speed all the same, each update as
 // long as the frame really took. rate_step keeps those steps even: exactly 1/fps_target s while the cap is reached, a late
-// frame caught up by the next ones coming sooner (za_pace_wait), and else the smoothed frame time. Steps that jump from
+// frame caught up by the next ones coming sooner (za_pace_turn), and else the smoothed frame time. Steps that jump from
 // frame to frame left the player stuck after a roll in game code without the REAL_RATE sites (#237 #388).
-static bool za_resync;                // (za_pace_wait: its schedule starts again from now)
+static bool za_resync;                // (za_pace_turn: its schedule starts again from now)
 static uint64_t za_waited;            // (... or that much later: a wait for a window image. vulkan/device.c acquire_image)
 void za_pace_waited(uint64_t ns) { __atomic_fetch_add(&za_waited, ns, __ATOMIC_RELAXED); }
 static uint64_t za_later(uint64_t now, uint64_t most) {
@@ -214,22 +214,26 @@ uint64_t za_frame_period(void) {      // (a frame at the cap; 0: fps_target off)
     return n ? (1000000000ull + n - 1) / n : 0;  // (rounded up, as the game's own 16,666,667 and 33,333,334: rounded down, 15
                                                  // frames at 75 fps end just short of an animation's sixth frame)
 }
-// vi.c's timer: twice the rate, so that a late frame can be caught up - za_pace_wait paces. Below the cap twice the frames
+// vi.c's timer: twice the rate, so that a late frame can be caught up - za_pace_turn paces. Below the cap twice the frames
 // there are: uncapped, 2000 wakes a second would only take time from a small CPU
 uint64_t za_vsync_period(void) {
     uint64_t p = za_frame_period(), d = __atomic_load_n(&za_below, __ATOMIC_RELAXED) ? __atomic_load_n(&g_rate_dur, __ATOMIC_RELAXED) : 0;
     return p ? (d > p ? d : p) / 2 : 16666667ull;
 }
-// The present's wait: to a schedule of whole periods. Up to 100 ms late the schedule stands and the frames after come
-// without a wait until they are back on it; later than that (a load) it starts again from now
-void za_pace_wait(void) {
-    static _Atomic uint64_t next;  // (the game's render thread's; with NVIDIA Reflex on, its frame thread's)
+// A frame's turn, on a schedule of whole periods (objects.c present_turn, under its lock). Up to 100 ms late the schedule stands
+// and the frames after come without a wait until they are back on it; later than that (a load) it starts again from now.
+// again: don't catch up after a background wait. Keep a later deadline if our own cap is stricter.
+uint64_t za_pace_turn(bool again, bool *even) {
+    static uint64_t next;
     uint64_t now = plat_now_ns(), period = za_frame_period(), later = za_later(now, period / 4);
-    bool again = __atomic_exchange_n(&za_resync, false, __ATOMIC_RELAXED);
+    bool resync = __atomic_exchange_n(&za_resync, false, __ATOMIC_RELAXED);
     if (later && next < now + period) next = (next > now ? next : now) + later;
-    if (!again && next > now && next - now <= 2 * period) plat_sleep_until_ns(next);
-    else if (again || next > now || now - next > (__atomic_load_n(&za_below, __ATOMIC_RELAXED) ? period / 8 : 100000000ull)) next = now;
+    bool below = __atomic_load_n(&za_below, __ATOMIC_RELAXED);
+    uint64_t catch_up = again ? 0 : below ? period / 8 : 100000000ull;
+    if (resync || next > now + 2 * period || (next <= now && now - next > catch_up)) next = now;
+    *even = !below;
     next += period;
+    return next - period;
 }
 uint32_t rt_za_rate_u(uint32_t i) { return i == 0 ? g_rate.ticks : i == 1 ? g_rate.fps_i : i == 2 ? g_rate.part : g_rate.whole != 0; }
 float rt_za_rate_f(uint32_t i) { return g_rate.f[i < 8 ? i : 0]; }
@@ -495,18 +499,15 @@ uint64_t rt_za_frame_dt(uint64_t real_ns) {
     static uint64_t last_ns;
     static bool was_on;
 #ifndef __APPLE__
-    {   // NVIDIA Reflex (vulkan/reflex.c): the cap's wait, then the driver's, before the game reads the controller. The cap
-        // isn't left to the driver (its minimumIntervalUs): it doesn't know our schedule, by which a late frame is caught up
-        // AMD Anti-Lag 2 (vulkan/antilag.c): the same order, with its own wait
-        extern bool vk_rfx_on(void), vk_rfx_new_frame(void), vk_alag_on(void);
-        extern void vk_rfx_frame_start(bool paced), present_pace_early(void), vk_alag_frame_start(uint64_t id);
+    {   // The cap's wait, before the game reads the controller (objects.c), then NVIDIA Reflex's (vulkan/reflex.c) or AMD
+        // Anti-Lag 2's (vulkan/antilag.c). The cap isn't left to their drivers (Reflex's minimumIntervalUs): they don't know our
+        // schedule, by which a late frame is caught up
+        extern bool vk_rfx_new_frame(void);
+        extern void vk_rfx_frame_start(void), present_pace_start(void), vk_alag_frame_start(uint64_t id);
         extern uint64_t vk_rfx_tick(void);
         bool starts = vk_rfx_new_frame();
-        if (starts) {
-            bool early = vk_rfx_on() || vk_alag_on();
-            if (early) present_pace_early();
-            vk_rfx_frame_start(early);
-        }
+        present_pace_start();
+        if (starts) vk_rfx_frame_start();
         vk_alag_frame_start(starts ? vk_rfx_tick() : 0);  // (every tick: switching it off is told here too)
     }
 #endif

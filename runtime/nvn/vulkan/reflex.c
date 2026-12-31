@@ -28,10 +28,8 @@
 // What it does. When the GPU is the slower side, each frame's work waits behind the frames before it (overlap_defer in
 // exec.c lets two queue), and the controller was read before that wait. So the game's frame clock asks the driver when to
 // start (vkLatencySleepNV: it signals a timeline semaphore) and waits there, before the controller is read: the frame
-// then reaches the GPU about when the GPU is done with the one before. A frame rate cap has the same flaw, and worse: its
-// wait sits in the present, the next frame is made meanwhile and then waits for its own turn, so at 60 fps what is shown
-// was read from the controller two frames, 33 ms, before. With Reflex on that wait is made at the frame clock too
-// (framepace.c rt_za_frame_dt).
+// then reaches the GPU about when the GPU is done with the one before. A frame rate cap's wait is made there too, on every
+// card (objects.c present_pace_start); with Reflex on, the present then waits for nothing.
 //
 // The markers tell the driver which work belongs to which frame. Everything goes through one queue in order, so the
 // spec's implicit rules do that by themselves: submissions belong to the next present, a present to the last
@@ -89,7 +87,6 @@ static uint64_t sem_want;          // the last value asked for
 static _Atomic int sleep_due;
 static _Atomic uint64_t tick, handed, id_of[16];
 static _Atomic uint64_t begun[16]; // the ids given a SIMULATION_START, by id % 16 (others get no marker)
-static _Atomic uint64_t paced[16]; // ... and those that waited for the cap then
 static _Atomic uint64_t input_at[16];
 static _Atomic uint64_t n_sleeps, sleep_ns, n_late, n_no_present, n_pending, n_busy, n_failed;
 
@@ -253,7 +250,7 @@ static bool sleep_ask(VkSemaphore *s, uint64_t *value) {
 bool vk_rfx_new_frame(void) { return counting() && atomic_load(&tick) == atomic_load(&handed); }
 uint64_t vk_rfx_tick(void) { return atomic_load(&tick); }
 
-void vk_rfx_frame_start(bool cap_waited) {
+void vk_rfx_frame_start(void) {
     bool rfx = enter();
     if (!rfx && !vk_alag_on()) return;
     int m = rfx ? atomic_load(&mode) : 0, w = wanted();
@@ -279,7 +276,6 @@ void vk_rfx_frame_start(bool cap_waited) {
     }
     uint64_t id = atomic_load(&tick) + 1;
     if (rfx) atomic_store(&begun[id % 16], id);
-    atomic_store(&paced[id % 16], cap_waited ? id : 0);
     atomic_store(&tick, id);
     mark(VK_LATENCY_MARKER_SIMULATION_START_NV, id);
 }
@@ -312,13 +308,6 @@ void vk_rfx_submitted(void) {
     atomic_store(&handed, id);
     static _Atomic uint64_t ended;
     mark_once(VK_LATENCY_MARKER_SIMULATION_END_NV, &ended, id);
-}
-bool vk_rfx_paced(void) {
-    static uint64_t last;
-    uint64_t id = vk_rfx_frame_id(renderer_present_count());
-    if (!(vk_rfx_on() || vk_alag_on()) || id <= last || atomic_load(&paced[id % 16]) != id) return false;
-    last = id;
-    return true;
 }
 
 void vk_rfx_render_start(void) {

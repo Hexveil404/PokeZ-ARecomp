@@ -33,14 +33,13 @@ void vk_rfx_late_present_end(uint64_t id);
 void vk_rfx_quit(void);                 // no driver call after this (backend_quit)
 
 // ---- the game's frame (framepace.c, input.c, objects.c, exec.c)
-// (new_frame, frame_start, submitted, paced and the ids work with AMD Anti-Lag 2 on as well: vk_antilag.h)
+// (new_frame, frame_start, submitted and the ids work with AMD Anti-Lag 2 on as well: vk_antilag.h)
 bool vk_rfx_on(void);                   // on, and the swapchain is made for it
 bool vk_rfx_new_frame(void);            // at the frame clock: this tick starts a frame (not one more tick of a loading screen's)
-void vk_rfx_frame_start(bool paced);    // ... then: waits as the driver says; paced: the cap's wait was made here too
+void vk_rfx_frame_start(void);          // ... then: waits as the driver says
 uint64_t vk_rfx_tick(void);             // the id of the frame the game makes now
 void vk_rfx_input(void);                // the game reads the controller
-void vk_rfx_submitted(void);            // the game's render thread hands over the frame's command lists,
-bool vk_rfx_paced(void);                // ... and presents: the frame had the cap's wait at its start
+void vk_rfx_submitted(void);            // the game's render thread hands over the frame's command lists
 void vk_rfx_render_start(void);         // our render thread starts on the lists
 uint64_t vk_rfx_frame_id_now(void);     // the id of the frame our render thread is at
 uint64_t vk_rfx_input_at(uint64_t id);  // when the game read the controller for it (plat_now_ns; 0: not known)

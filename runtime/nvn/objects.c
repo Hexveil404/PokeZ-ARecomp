@@ -1,5 +1,6 @@
 // NVN objects, builders, and state objects (everything except command recording).
 #include <pthread.h>
+#include <stdatomic.h>
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -144,11 +145,13 @@ static void exec_lock_give(void) { pthread_mutex_unlock(&exec_lock); }
 // units (before the render scale). Handheld mode presents a 1280x720 part of a 1920x1080 texture; the backend shows only that part.
 int g_present_crop[4];
 
+static void present_pace_submit(void);
 NVN(nvnQueueSubmitCommands) {
 #ifndef __APPLE__
     extern void vk_rfx_submitted(void);
     vk_rfx_submitted();  // (NVIDIA Reflex: the game's own part of the frame ends here)
 #endif
+    present_pace_submit();
     int n = (int)A(1);
     const uint64_t *handles = AP(2);
     bool rq = rq_on();
@@ -1087,36 +1090,47 @@ NVN(nvnQueueAcquireTexture) {
 // wait ends as soon as the focus is back.
 // Not chosen in F1: 30 on 2.0.2, the version this was tried with, and none on older ones.
 // LARECOMP_BACKGROUND_TEST=<s>: counts as in the background for <s> seconds, then not for as long, and so on
+static int background_test;
+static bool background_hidden;
+static void background_init(void) {
+    background_hidden = ENV("LARECOMP_HIDDEN") || ENV("LARECOMP_REPLAY");
+    if (ENV("LARECOMP_BACKGROUND_TEST")) background_test = atoi(ENV("LARECOMP_BACKGROUND_TEST"));
+}
 int background_fps(void) {
     extern bool g_za_any_rate;
     const int fps = g_settings.background_fps >= 0 ? g_settings.background_fps : g_za_any_rate ? 30 : 0;
     if (!fps || g_game_is_la) return 0;
-    static int test = -1;
-    static bool hidden;  // (a test's window or a replay: often without the focus, and doesn't count as in the background)
-    if (test < 0) hidden = ENV("LARECOMP_HIDDEN") || ENV("LARECOMP_REPLAY"), test = ENV("LARECOMP_BACKGROUND_TEST") ? atoi(ENV("LARECOMP_BACKGROUND_TEST")) : 0;
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    pthread_once(&once, background_init);
     extern bool ui_window_focused(void);
-    return (test > 0 ? plat_now_ns() / 1000000000ull / (uint64_t)test % 2 : !hidden && !ui_window_focused()) ? fps : 0;
+    return (background_test > 0 ? plat_now_ns() / 1000000000ull / (uint64_t)background_test % 2 : !background_hidden && !ui_window_focused()) ? fps : 0;
 }
-static void background_wait(void) {
+static bool background_wait(void) {  // (true: it is limited)
     static _Atomic uint64_t last;
-    static bool was;
+    static _Atomic bool was;
     const int fps = background_fps();
-    if (was != (fps != 0)) { was = fps != 0; LOG("[pace] %s\n", was ? "in the background: limited" : "in front again"); }
+    if (atomic_exchange(&was, fps != 0) != (fps != 0))
+        LOG("[pace] %s\n", fps ? "in the background: limited" : "in front again");
     if (fps) {
         const uint64_t end = last + 1000000000ull / (uint64_t)fps;
         for (uint64_t now; (now = plat_now_ns()) < end && background_fps();) plat_sleep_until_ns(end - now > 20000000 ? now + 20000000 : end);
     }
     last = plat_now_ns();
+    return fps != 0;
 }
 
 // The console presents once per `interval` vsyncs of its 60 Hz display (Pokémon Z-A: 2, 30 fps) and the game steps its
 // world a fixed amount per frame, so presenting at the host's pace (mailbox, a 75 / 144 Hz monitor) sped it up.
 // LARECOMP_PRESENT_INTERVAL=<n> overrides the game's interval (0: no pacing).
-static void present_pace(int interval) {
-    background_wait();
+typedef struct { uint64_t at, most; } Turn;  // (at 0: none; most: below)
+static int forced_interval(void) {  // turn_lock
     static int forced = -2;
-    static _Atomic uint64_t next;  // (present_pace_early: another thread's from then on)
     if (forced == -2) forced = ENV("LARECOMP_PRESENT_INTERVAL") ? atoi(ENV("LARECOMP_PRESENT_INTERVAL")) : -1;
+    return forced;
+}
+static Turn present_turn(int interval, bool again) {  // the next frame's turn, taken once a frame (turn_lock). again: don't catch up
+    static uint64_t next;
+    int forced = forced_interval();
     if (forced >= 0) interval = forced;
     extern bool g_za_mode_dyn, g_za_mode_dyn_interval;  // (framepace.c: the game's 30 fps mode on frames that are behind -
     if (g_za_mode_dyn && !g_za_mode_dyn_interval && forced < 0 && interval > 1) interval = 1;  // paced as 60 unless =2)
@@ -1126,7 +1140,7 @@ static void present_pace(int interval) {
     g_out_present_interval = interval;
     extern int za_fps_target(void);  // (framepace.c)
     extern bool za_uncapped(void);
-    extern void za_pace_wait(void);
+    extern uint64_t za_pace_turn(bool again, bool *even);
     extern double g_out_frame_vsyncs;
     int target = za_fps_target();
     extern uint64_t za_frame_period(void);
@@ -1135,20 +1149,104 @@ static void present_pace(int interval) {
     double ms = target ? za_frame_period() / 1e6 : 0;
     if (target && za_uncapped()) ms = fmax(ms, &g_display_any_mhz && g_display_any_mhz > 1000 ? 1e6 / g_display_any_mhz : 1000 / 60.0);
     g_out_frame_vsyncs = ms * 60 / 1000;
-    if (forced < 0 && target) { za_pace_wait(); next = 0; return; }  // (fps_target: one present an update, its own pacing)
-    if (interval <= 0) return;
+    if (forced < 0 && target) {  // (fps_target: one present an update, its own pacing)
+        bool even;
+        next = 0;
+        uint64_t at = za_pace_turn(again, &even);
+        return (Turn){at, even ? 2 * za_frame_period() : 0};
+    }
+    if (interval <= 0) return (Turn){0};
     if (interval > 4) interval = 1;  // (not a sane interval: the console's default)
     uint64_t period = 16666667ull * (uint64_t)interval, now = plat_now_ns();
-    if (next > now && next - now <= period) plat_sleep_until_ns(next);
-    else next = now;  // (first frame, or more than a period late: no catching up)
+    bool even = next > now && next - now <= period;  // a background wait may be shorter than the game's interval
+    if (!even) next = now;  // (first frame, or more than a period late: no catching up)
     next += period;
+    return (Turn){next - period, even ? 2 * period : 0};
 }
 
-// With NVIDIA Reflex on, the same wait where the next frame starts, before the game reads the controller, and none in the
-// present: frames start by the same schedule, so their steps are the same too, but each is shown as soon as it is done
-// (framepace.c rt_za_frame_dt; vulkan/reflex.c). A present no frame start led to (a movie's) still waits here.
+// The limit's wait. In the present alone, the next frame is made meanwhile and then waits for a turn of its own: at 60 fps
+// a frame showed what was read from the controller two frames, 33 ms, before. So a frame waits for its turn where it starts,
+// before the game reads the controller (framepace.c rt_za_frame_dt), and is shown `turn_lead` later: as long as the latest
+// frames took until our render thread was done with them, so that they are shown as evenly as they start. That grows at once
+// with a slower frame and shrinks slowly; at two periods (Turn.most) it is the old wait. There is none below the limit, where
+// frames come as they can, nor with NVIDIA Reflex or AMD Anti-Lag 2 on, which show each as soon as it is done.
+// The game's tick comes within 0.1 ms of the submission of the frame before, on either side of it, so up to two frames have
+// a turn that isn't used yet. They are used in the order they were taken in: every present has the next one, whichever frame
+// it shows. A present no frame start led to (a movie's) takes its own.
+// Only on 2.0.2, the version it was tried with: on older ones the wait stays in the present, but for those two.
+//   LARECOMP_PACE_START=0: the wait in the present alone, as before (with those two on, at the start all the same); =1: any version
+static pthread_mutex_t turn_lock = PTHREAD_MUTEX_INITIALIZER;
+static Turn turns[2], turn;         // (turn_lock) of the frames that started, and of the one whose lists are being submitted
+static int nturns;
+static bool resume_turn;  // the last background frame may still need a submission
+static _Atomic uint64_t turn_lead;
+static Turn turn_due[16];           // by present: handed to our render thread with it
 static _Atomic int pace_interval = 1;
-void present_pace_early(void) { present_pace(pace_interval); }
+static bool shown_at_once(void) {
+#ifndef __APPLE__
+    extern bool vk_rfx_on(void), vk_alag_on(void);
+    return vk_rfx_on() || vk_alag_on();
+#else
+    return false;
+#endif
+}
+void present_pace_start(void) {  // (the game's frame thread, at its clock. A load's ticks, many for a present, don't wait)
+    extern bool g_za_any_rate;
+    static int set = -2;
+    if (set == -2) set = ENV("LARECOMP_PACE_START") ? atoi(ENV("LARECOMP_PACE_START")) != 0 : -1;
+    if (!(set >= 0 ? set : g_za_any_rate) && !shown_at_once()) return;
+    // Only the presenter throttles background frames, including movies and loads.
+    if (background_fps()) return;
+    pthread_mutex_lock(&turn_lock);
+    if (resume_turn) {
+        Turn previous = present_turn(pace_interval, false);
+        if (previous.at) turns[nturns++] = previous;
+        resume_turn = false;
+    }
+    Turn t = nturns < 2 ? present_turn(pace_interval, false) : (Turn){0};
+    if (t.at) turns[nturns++] = t;
+    pthread_mutex_unlock(&turn_lock);
+    if (t.at) plat_sleep_until_ns(t.at);
+}
+static void present_pace_submit(void) {  // (the game's render thread from here on)
+    static bool started;  // (the frame before had its turn at its start: then this one's comes before the next start's)
+    pthread_mutex_lock(&turn_lock);
+    if (!turn.at) {
+        if (nturns == 2 && plat_now_ns() > turns[0].at + 100000000) turns[0] = turns[1], nturns = 1;  // (a load's)
+        if (nturns) turn = turns[0], turns[0] = turns[1], nturns--, started = true;
+        else if (!background_fps() && (started || resume_turn)) {
+            turn = present_turn(pace_interval, false);
+            resume_turn = false;
+            started = false;
+        }
+    }
+    pthread_mutex_unlock(&turn_lock);
+}
+// Our render thread is done with a frame's lists, at `done`
+void present_pace_done(uint64_t frame, uint64_t done) {
+    Turn t = turn_due[frame % 16];
+    turn_due[frame % 16].at = 0;
+    if (!t.at || done > t.at + 100000000) return;  // (no turn, a load)
+    uint64_t need = done > t.at ? done - t.at + 500000 : 0, lead = turn_lead;
+    if (!t.most || need > lead) lead = need;  // (below the limit it was shown at once: back at it, they go on from there)
+    else lead -= (lead - need) / 256;
+    turn_lead = t.most && lead > t.most ? t.most : lead;
+}
+static void present_pace(int interval, uint64_t frame) {
+    bool back = background_wait();
+    pthread_mutex_lock(&turn_lock);
+    if (back && background_fps()) nturns = 0, resume_turn = true;
+    Turn t = turn;
+    turn.at = 0;
+    bool started = t.at != 0 && !back;
+    if (!started) t = present_turn(interval, back);
+    pthread_mutex_unlock(&turn_lock);
+    if (shown_at_once()) t.most = 0;
+    uint64_t lead = turn_lead;
+    turn_due[frame % 16] = started ? t : (Turn){0};
+    if (!rq_on()) present_pace_done(frame, plat_now_ns());
+    plat_sleep_until_ns(t.at + (lead < t.most ? lead : t.most));
+}
 
 NVN(nvnQueuePresentTexture) {
     extern void hooks_poll(void);  // (hle/codehooks_rt.c: what a code mod wrote into the game's code since)
@@ -1167,11 +1265,8 @@ NVN(nvnQueuePresentTexture) {
             if (pt) memcpy(pt->crop, w->crop, sizeof pt->crop);  // (the render thread may still show the one before)
         }
         pace_interval = w->interval;
-#ifndef __APPLE__
-        extern bool vk_rfx_paced(void);
-        if (!vk_rfx_paced())
-#endif
-        present_pace(w->interval);
+        extern uint64_t renderer_present_count(void);
+        present_pace(w->interval, renderer_present_count());
         backend_present(HOST(NvnTexture, w->textures[i]));
         // (the fence number of this present: with the render thread an item number, as nvnQueueFenceSync's - the
         // backend's submission number here was read as an item long done, and the texture-available sync never held

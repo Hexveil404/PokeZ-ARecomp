@@ -604,6 +604,7 @@ uint32_t vk_checkpoints(uint64_t *mark, uint32_t *stage, uint32_t max) {
 #define PCACHE_TAG "cache/vk_pipelines.bin.tag"
 #define PCACHE_MAX (2048ull << 20)
 bool g_vk_no_opt;
+bool g_vk_pexec;  // (VK_KHR_pipeline_executable_properties on: exec.c cs_stats)
 uint32_t g_vk_spirv_salt;
 static bool pcache_off;
 static int bad_code_count(void) {  // this driver's
@@ -895,6 +896,17 @@ static void create_device(void) {
     bool fault = has_ext(ep, ne, VK_EXT_DEVICE_FAULT_EXTENSION_NAME);  // device-lost diagnostics (vk_device_fault_report)
     if (fault) ext[n_ext++] = VK_EXT_DEVICE_FAULT_EXTENSION_NAME;
     g_fault_ext = fault;
+    // (#396: what the driver's compiler made of the culling's compute programs - SIMD width, spills -, logged once each:
+    // exec.c cs_stats. Only the statistics are asked for, and only for those programs)
+    VkPhysicalDevicePipelineExecutablePropertiesFeaturesKHR pexec_feat = {
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR};
+    if (has_ext(ep, ne, VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME) && !(ENV("LARECOMP_VK_CS_STATS") && !atoi(ENV("LARECOMP_VK_CS_STATS")))) {
+        VkPhysicalDeviceFeatures2 q = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &pexec_feat};
+        vkGetPhysicalDeviceFeatures2(g_vk.phys, &q);
+        pexec_feat.pNext = NULL;
+        g_vk_pexec = pexec_feat.pipelineExecutableInfo;
+        if (g_vk_pexec) ext[n_ext++] = VK_KHR_PIPELINE_EXECUTABLE_PROPERTIES_EXTENSION_NAME;
+    }
     // Full quads and derivatives over the whole 2x2 quad, helpers included, and quads together again after a branch or
     // a loop: what the game's own derivatives (SHFL + FSWZADD: eyes, hair) need, defined by these two extensions instead
     // of left to the driver (AMD's helpers sit out quad swaps: #74 #95 #144). Used by translate.c quad_control_on
@@ -1263,6 +1275,7 @@ static void create_device(void) {
         mr_feat.pNext = f.pNext, qc_feat.pNext = &mr_feat, f.pNext = &qc_feat;
     }
     if (m5_feat.maintenance5) m5_feat.pNext = f.pNext, f.pNext = &m5_feat;
+    if (g_vk_pexec) pexec_feat.pNext = f.pNext, f.pNext = &pexec_feat;  // (before vk_xess_features, which finds it there)
 #ifdef VK_EXT_swapchain_maintenance1
     if (x_scm) scm_feat.pNext = f.pNext, f.pNext = &scm_feat;
 #endif

@@ -8698,6 +8698,11 @@ typedef struct { Prog p; ShaderInfo *si; VkPipeline pipe; uint32_t local[3], sha
 // counts the visible instances of a batch with ballot + a leader's atomicAdd); AMD drivers run compute in 64-lane waves by default (RADV), where those counts are wrong:
 // whole parts of a scene (walls, arches, lamps, their shadows) were culled, and the translated shader could hang the GPU. Vulkan 1.3 requires the subgroup size control;
 // where the device cannot run 32 lanes (min > 32) nothing changes. LARECOMP_VK_CS_SUBGROUP=0: the driver's choice.
+// Also on Intel (ANV: 8..32), where SIMD32 may spill registers in the heavy culling programs (#396: Vulkan 1.3 half as fast
+// as 1.2): left to the driver there, a culling program built at SIMD8 / SIMD16 would split a 32-thread warp over two
+// subgroups, and translate.c's warp helpers (w32: gl_SubgroupSize == 32, else the 32-lane halves of a 64-lane subgroup)
+// have no form for subgroups smaller than a warp - the culling's ballot counts would be wrong. So it stays; cs_stats logs
+// what the driver made of each culling program (subgroup size, spills), to see what it costs.
 static bool cs_subgroup32(void) {
     // (asked by all the build threads at once: the answer is written once it is known. A "no" written first and corrected
     // after the query let another thread build its program in the driver's 64 lanes)
@@ -8716,6 +8721,43 @@ static bool cs_subgroup32(void) {
         atomic_store_explicit(&known, ok, memory_order_relaxed);
     }
     return ok;
+}
+
+// (#396) Once per culling program: what the driver's compiler made of it (VK_KHR_pipeline_executable_properties, where the
+// driver has it: device.c g_vk_pexec) - its subgroup size / SIMD width, and the statistics the driver gives (spills, fills,
+// scratch, registers: their names are the driver's). LARECOMP_VK_CS_STATS=0: not asked.
+static bool cs_culling(uint64_t h) { return h == 0x4c5d6d7796545cefull || h == 0x9a12db944c6b4c38ull || h == 0x826ecaa3e76a5962ull; }
+static void cs_stats(const CsProg *cp) {
+    static PFN_vkGetPipelineExecutablePropertiesKHR props;
+    static PFN_vkGetPipelineExecutableStatisticsKHR stats;
+    if (!props) props = (PFN_vkGetPipelineExecutablePropertiesKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetPipelineExecutablePropertiesKHR");
+    if (!stats) stats = (PFN_vkGetPipelineExecutableStatisticsKHR)vkGetDeviceProcAddr(g_vk.dev, "vkGetPipelineExecutableStatisticsKHR");
+    if (!props || !stats) return;
+    VkPipelineInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_INFO_KHR, .pipeline = cp->pipe};
+    VkPipelineExecutablePropertiesKHR ep[4];
+    uint32_t ne = 4;
+    for (uint32_t i = 0; i < 4; i++) ep[i] = (VkPipelineExecutablePropertiesKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_PROPERTIES_KHR};
+    VkResult r = props(g_vk.dev, &pi, &ne, ep);
+    if (r != VK_SUCCESS && r != VK_INCOMPLETE) return;
+    for (uint32_t x = 0; x < ne; x++) {
+        char b[700];
+        int n = snprintf(b, sizeof b, "[vk] cs %016llx: %s, subgroup %u", (unsigned long long)cp->hash, ep[x].name, ep[x].subgroupSize);
+        VkPipelineExecutableInfoKHR xi = {.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_INFO_KHR, .pipeline = cp->pipe, .executableIndex = x};
+        VkPipelineExecutableStatisticKHR st_[24];
+        uint32_t ns = 24;
+        for (uint32_t i = 0; i < 24; i++) st_[i] = (VkPipelineExecutableStatisticKHR){.sType = VK_STRUCTURE_TYPE_PIPELINE_EXECUTABLE_STATISTIC_KHR};
+        r = stats(g_vk.dev, &xi, &ns, st_);
+        for (uint32_t i = 0; (r == VK_SUCCESS || r == VK_INCOMPLETE) && i < ns && n < (int)sizeof b - 48; i++) {
+            const VkPipelineExecutableStatisticKHR *s = &st_[i];
+            switch (s->format) {
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_BOOL32_KHR: n += snprintf(b + n, sizeof b - n, ", %s %u", s->name, s->value.b32); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_INT64_KHR: n += snprintf(b + n, sizeof b - n, ", %s %lld", s->name, (long long)s->value.i64); break;
+            case VK_PIPELINE_EXECUTABLE_STATISTIC_FORMAT_UINT64_KHR: n += snprintf(b + n, sizeof b - n, ", %s %llu", s->name, (unsigned long long)s->value.u64); break;
+            default: n += snprintf(b + n, sizeof b - n, ", %s %g", s->name, s->value.f64); break;
+            }
+        }
+        LOG("%s\n", b);
+    }
 }
 
 static void build_compute(void *arg) {
@@ -8748,8 +8790,10 @@ static void build_compute(void *arg) {
                                                 .pSpecializationInfo = &spec},
                                       .layout = cp->p.layout};
     SLOW_FEEDBACK(ci);
-    extern bool g_vk_no_opt;
+    extern bool g_vk_no_opt, g_vk_pexec;
     if (g_vk_no_opt) ci.flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+    const bool stats = g_vk_pexec && cs_culling(cp->hash) && !cp->variant;
+    if (stats) ci.flags |= VK_PIPELINE_CREATE_CAPTURE_STATISTICS_BIT_KHR;
     // A driver's compiler can crash on one compute shader too (DirectX 12: deep in vulkan_dzn during the startup
     // preparation): marked like the graphics builds (t_build_*: device.c vk_compile_crash_recover - this worker is
     // given up, the game goes on, cache/gpu_bad_shaders), by its GLSL's hash and "cs" in place of a fragment shader
@@ -8777,6 +8821,11 @@ static void build_compute(void *arg) {
     atomic_store(&cp->p.state, r == VK_SUCCESS ? 1 : 2);
     build_end(bs);
     if (r != VK_SUCCESS) LOG("[compute] cs %llx: pipeline failed: %d\n", (unsigned long long)cp->code, r);
+    else if (stats) {  // (once each: a program is built once a session)
+        static _Atomic uint64_t said[3];
+        int k = cp->hash == 0x4c5d6d7796545cefull ? 0 : cp->hash == 0x9a12db944c6b4c38ull ? 1 : 2;
+        if (!atomic_exchange(&said[k], 1)) cs_stats(cp);
+    }
     slow_build(t0, "pipeline cs", cp->code, 0);
 }
 

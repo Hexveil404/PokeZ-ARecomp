@@ -132,6 +132,7 @@ static Watch watches[NWATCH];
 static _Atomic int nwatch;
 static __thread Watch *my_watch;
 static __thread bool my_watch_full, is_render;
+static Watch *_Atomic watch_render;  // (the render thread's: watch_others says it is busy even when it notes no wait)
 
 static Watch *watch_self(void) {
     if (my_watch || my_watch_full) return my_watch;
@@ -140,7 +141,7 @@ static Watch *watch_self(void) {
     Watch *w = &watches[i];
     extern uint64_t kernel_current_thread_id(void);
     uint64_t kt = kernel_current_thread_id();
-    if (is_render) snprintf(w->name, sizeof w->name, "render thread");
+    if (is_render) snprintf(w->name, sizeof w->name, "render thread"), watch_render = w;
     else if (kt) snprintf(w->name, sizeof w->name, "guest thread %llu", (unsigned long long)kt);
     else snprintf(w->name, sizeof w->name, "host thread #%d", i);
     my_watch = w;
@@ -171,6 +172,30 @@ void rq_watch(const char *what, uint64_t arg) {
     atomic_store_explicit(&w->what, what, memory_order_release);
 }
 
+// What the render thread and the other host threads (the recorder's, the backend's) are inside of now, for a long wait's
+// line (#474: "queue full: waiting 2000 ms" said that the render thread was busy, not with what)
+static void watch_others(char *b, size_t nb) {
+    uint64_t now = plat_now_ns();
+    size_t n = 0;
+    b[0] = 0;
+    int nw = atomic_load(&nwatch);
+    if (nw > NWATCH) nw = NWATCH;
+    for (int i = 0; i < nw && n + 64 < nb; i++) {
+        Watch *w = &watches[i];
+        if (w == my_watch || strncmp(w->name, "guest", 5) == 0) continue;
+        const char *what = atomic_load(&w->what);
+        uint64_t since = atomic_load(&w->since);
+        int k = what ? snprintf(b + n, nb - n, "; %s in %s for %llu ms", w->name, what,
+                                (unsigned long long)(since < now ? (now - since) / 1000000 : 0))
+                     : w == watch_render && q_cur
+                         ? snprintf(b + n, nb - n, "; render thread: no noted wait (running item %llu, %s, for %llu ms)",
+                                    (unsigned long long)q_cur, kind_name[kind_of[q_cur % RQ_HIST] % IT_KINDS],
+                                    (unsigned long long)(atomic_load(&cur_since) < now ? (now - atomic_load(&cur_since)) / 1000000 : 0))
+                         : 0;
+        if (k > 0) n += (size_t)k < nb - n ? (size_t)k : nb - n - 1;
+    }
+}
+
 // ---- the queue
 
 // Wait on cv while !ready(arg); guest: give up while the kernel stops the threads. Caller holds the lock. A wait of
@@ -193,10 +218,13 @@ static void wait_until(pthread_cond_t *cv, bool (*ready)(uint64_t), uint64_t arg
         else if (!warned && now - t0 > 2000000000ull) {
             warned = true;
             static int n;
-            if (n++ < 20)
-                LOG("[rq] %s: waiting %llu ms (queued %llu, done %llu, running %llu, presents pending %d)\n", what,
+            if (n++ < 20) {
+                char others[320];
+                watch_others(others, sizeof others);
+                LOG("[rq] %s: waiting %llu ms (queued %llu, done %llu, running %llu, presents pending %d%s)\n", what,
                     (unsigned long long)((now - t0) / 1000000), (unsigned long long)q_enq, (unsigned long long)q_done,
-                    (unsigned long long)q_cur, presents_pending);
+                    (unsigned long long)q_cur, presents_pending, others);
+            }
         }
     }
     if (noted) rq_watch(NULL, 0);

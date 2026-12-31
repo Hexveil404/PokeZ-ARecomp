@@ -2253,6 +2253,7 @@ __declspec(dllimport) int __stdcall IsHungAppWindow(void *hwnd);
 // (the start screen's own loop, runtime/ui/launcher.mm: its events handled - the game's loop isn't running then, and
 // "away for 2.5 s (in input_mouse_update)" was said 2 s into every start screen after a reboot, #151)
 void vk_ui_beat(const char *stage) { atomic_store(&ui_beat, SDL_GetTicksNS()); atomic_store(&ui_stage, stage); }
+extern const char *input_pad_output_busy(double *secs);  // runtime/hle/input.c
 static void ui_watch_locked(void) {
     static bool stuck, hung;
     static uint64_t next;
@@ -2260,7 +2261,15 @@ static void ui_watch_locked(void) {
     if (!b || now < next) return;
     next = now + 500000000ull;
     if (now - b > 2000000000ull) {
-        if (!stuck) LOG("[ui] the window thread has been away for %.1f s (in %s)\n", (now - b) / 1e9, atomic_load(&ui_stage));
+        if (!stuck) {
+            // (#474: and the controller's write, when that is slow too - SDL holds its joystick lock through it, which the
+            // event loop also takes)
+            double ps = 0;
+            const char *pw = input_pad_output_busy(&ps);
+            char pad[96] = "";
+            if (pw) snprintf(pad, sizeof pad, "; pad output thread in %s for %.1f s", pw, ps);
+            LOG("[ui] the window thread has been away for %.1f s (in %s%s)\n", (now - b) / 1e9, atomic_load(&ui_stage), pad);
+        }
         stuck = true;
     } else if (stuck) {
         LOG("[ui] the window thread is back\n");
@@ -3285,6 +3294,8 @@ static void window_event_log(const SDL_Event *e) {
 volatile uint32_t g_display_any_mhz;  // the display's refresh rate, 1/1000 Hz (fg_present.c; 0: not known)
 int ui_run(void) {
     ui_window_init();
+    extern void input_pad_output_start(void), input_pad_output_stop(void);
+    input_pad_output_start();  // (rumble / the light's writes off this thread, #474: runtime/hle/input.c)
     atomic_store(&ui_ready, true);
     for (;;) {
         if (rt_reboot_requested()) {  // (runtime/main.c tears the game down; ui_watch: not in the event loop, and rightly so)
@@ -3296,6 +3307,7 @@ int ui_run(void) {
             static uint64_t looked;
             if (!looked || SDL_GetTicksNS() - looked > 1000000000ull) {
                 looked = SDL_GetTicksNS();
+                atomic_store(&ui_stage, "display mode");  // (SDL_GetCurrentDisplayMode, display_sizes: #474's hang logs name it)
                 const SDL_DisplayMode *dm = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
                 uint32_t mhz = dm && dm->refresh_rate > 1 ? (uint32_t)(dm->refresh_rate * 1000 + 0.5f) : 0;
                 const char *hz = ENV("LARECOMP_DISPLAY_HZ");  // (test: a hidden window may count as on another display)
@@ -3312,12 +3324,15 @@ int ui_run(void) {
         // Steam Deck's own, over 300 times a second, untouched too - kept a loop that waits for each one going, and
         // nothing after it ran again: no Quit to Start Screen, no window mode from the menu)
         for (bool got = SDL_WaitEventTimeout(&e, 16); got; got = SDL_PollEvent(&e)) {
+            atomic_store(&ui_stage, "input_rumble_poll");
             input_rumble_poll();
+            atomic_store(&ui_stage, "waiting for events");
             atomic_store(&ui_beat, SDL_GetTicksNS());
             window_event_log(&e);
             if (e.type == SDL_EVENT_QUIT) {
                 input_rumble_stop();
                 input_led_stop();
+                input_pad_output_stop();  // (the two above made, then the thread ends)
                 LOG("window closed\n");
                 extern void shader_prep_boot_stop(void);
                 shader_prep_boot_stop();
@@ -3342,7 +3357,9 @@ int ui_run(void) {
         menu_apply_window_requests(window);
         atomic_store(&ui_stage, "input_mouse_update");
         input_mouse_update(window);
+        atomic_store(&ui_stage, "input_rumble_poll");
         input_rumble_poll();
+        atomic_store(&ui_stage, "input_led_poll");
         input_led_poll();
     }
 }

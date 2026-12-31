@@ -42,7 +42,138 @@ static bool rumble_allowed = true;
 static _Atomic uint64_t rumble_frame_ms;
 static uint16_t rumble_last_lo, rumble_last_hi;
 static uint64_t rumble_last_ms;
-static bool rumble_warned;
+static _Atomic bool rumble_warned;
+
+// Pad output (#474: 40-s freezes in battles with the window thread stuck): SDL_RumbleGamepad / SDL_SetGamepadLED write to
+// the controller, and a driver that is slow to take the write (XInput / Windows.Gaming.Input are synchronous) held the window
+// thread - its event loop, the keyboard, the pads - for as long. The window thread decides what to send (as before: values,
+// the 100-ms renewal of the 250-ms effect, the light's colour) and only posts it here; the "pad output" thread makes the call.
+// SDL's gamepad calls may be made from any thread (SDL_gamepad.h: \threadsafety); the pad's lifetime is covered by
+// SDL_LockJoysticks - the window thread's SDL_CloseGamepad takes the same lock, so a pad closed meanwhile is seen as gone
+// (SDL_GetGamepadFromID no longer gives it) and skipped. Before the thread starts (tests, the start screen, macOS) and after
+// it stops, a post is made at once by the caller, as before.
+enum { PO_RUMBLE, PO_LED };
+typedef struct { uint8_t kind, r, g, b; SDL_Gamepad *pad; SDL_JoystickID id; uint16_t lo, hi; uint32_t ms; } PadOut;
+static SDL_Mutex *po_mu;
+static SDL_Condition *po_cv;
+static SDL_Thread *po_thread;
+static PadOut po_q[16];
+static int po_n;
+static bool po_quit, po_running;  // (under po_mu; po_running: the thread takes the posts)
+static _Atomic uint64_t po_busy_since;  // (the thread inside an SDL call since: the hang logs name it)
+static const char *_Atomic po_busy_what;
+static SDL_Gamepad *_Atomic led_failed;  // (the pad whose light refused a colour: input_led_poll stops using it)
+
+static void pad_out_exec(const PadOut *o, bool threaded) {
+    if (threaded) SDL_LockJoysticks();
+    SDL_Gamepad *g = o->pad;
+    if (threaded && SDL_GetGamepadFromID(o->id) != g) g = NULL;  // (closed since it was posted: nothing to do)
+    bool ok = true;
+    if (g) {
+        const char *what = o->kind == PO_RUMBLE ? "SDL_RumbleGamepad" : "SDL_SetGamepadLED";
+        uint64_t t0 = SDL_GetTicksNS();
+        atomic_store(&po_busy_what, what);
+        atomic_store(&po_busy_since, t0 ? t0 : 1);
+        ok = o->kind == PO_RUMBLE ? SDL_RumbleGamepad(g, o->lo, o->hi, o->ms) : SDL_SetGamepadLED(g, o->r, o->g, o->b);
+        atomic_store(&po_busy_since, 0);
+        uint64_t took = SDL_GetTicksNS() - t0;
+        static uint64_t said;
+        if (threaded && took > 100000000ull && t0 - said > 1000000000ull) {
+            said = t0;
+            LOG("[input] %s took %.0f ms (the controller's driver; on the pad output thread, the window goes on)\n", what,
+                took / 1e6);
+        }
+    }
+    if (threaded) SDL_UnlockJoysticks();
+    if (ok) return;
+    if (o->kind == PO_RUMBLE) {
+        if (!atomic_exchange(&rumble_warned, true)) LOG("[rumble] unavailable: %s\n", SDL_GetError());  // (pads without it still work)
+    } else if (atomic_exchange(&led_failed, g) != g) LOG("[led] unavailable: %s\n", SDL_GetError());
+}
+static int SDLCALL pad_out_thread(void *unused) {
+    (void)unused;
+    SDL_LockMutex(po_mu);
+    for (;;) {
+        while (!po_n && !po_quit) SDL_WaitCondition(po_cv, po_mu);
+        if (!po_n) break;  // (quit, and everything posted made)
+        PadOut o = po_q[0];
+        memmove(po_q, po_q + 1, --po_n * sizeof *po_q);
+        SDL_UnlockMutex(po_mu);
+        pad_out_exec(&o, true);
+        SDL_LockMutex(po_mu);
+        SDL_BroadcastCondition(po_cv);  // (input_pad_output_stop waits for the queue to empty)
+    }
+    po_running = false;
+    SDL_BroadcastCondition(po_cv);
+    SDL_UnlockMutex(po_mu);
+    return 0;
+}
+static void pad_out_post(PadOut o) {
+    if (po_thread) {  // (window thread: the only one that starts / stops it)
+        o.id = SDL_GetGamepadID(o.pad);  // (outside po_mu: it takes SDL's joystick lock)
+        SDL_LockMutex(po_mu);
+        if (po_running) {
+            PadOut *last = po_n ? &po_q[po_n - 1] : NULL;
+            if (last && last->kind == o.kind && last->pad == o.pad) *last = o;  // (not made yet: the newest value only)
+            else if (po_n < (int)(sizeof po_q / sizeof *po_q)) po_q[po_n++] = o;
+            else po_q[po_n - 1] = o;
+            SDL_BroadcastCondition(po_cv);
+            SDL_UnlockMutex(po_mu);
+            return;
+        }
+        SDL_UnlockMutex(po_mu);
+    }
+    pad_out_exec(&o, false);
+}
+static void pad_rumble(SDL_Gamepad *g, uint16_t lo, uint16_t hi, uint32_t ms) {
+    pad_out_post((PadOut){.kind = PO_RUMBLE, .pad = g, .lo = lo, .hi = hi, .ms = ms});
+}
+static void pad_led(SDL_Gamepad *g, uint8_t r, uint8_t gr, uint8_t b) {
+    pad_out_post((PadOut){.kind = PO_LED, .pad = g, .r = r, .g = gr, .b = b});
+}
+void input_pad_output_start(void) {  // window thread (ui_run), once its window is up
+    if (!po_mu) po_mu = SDL_CreateMutex(), po_cv = SDL_CreateCondition();
+    if (!po_mu || !po_cv) return;
+    SDL_LockMutex(po_mu);
+    bool start = !po_running;
+    if (start) po_running = true, po_quit = false;
+    SDL_UnlockMutex(po_mu);
+    if (!start) return;
+    if (po_thread) SDL_WaitThread(po_thread, NULL);  // (a previous one that finished)
+    po_thread = SDL_CreateThread(pad_out_thread, "pad output", NULL);
+    if (!po_thread) {
+        LOG("[input] pad output thread: %s (rumble and light from the window thread)\n", SDL_GetError());
+        SDL_LockMutex(po_mu);
+        po_running = false;
+        SDL_UnlockMutex(po_mu);
+    }
+}
+// Before exit: what is posted (the stop, the light handed back) is made, then the thread ends. A driver that doesn't come back
+// within 2 s can't keep the game from closing: the thread is left behind, said in the log.
+void input_pad_output_stop(void) {
+    if (!po_mu || !po_thread) return;
+    SDL_LockMutex(po_mu);
+    po_quit = true;
+    SDL_BroadcastCondition(po_cv);
+    uint64_t until = SDL_GetTicksNS() + 2000000000ull;
+    while (po_running && SDL_GetTicksNS() < until) SDL_WaitConditionTimeout(po_cv, po_mu, 100);
+    bool done = !po_running;
+    po_running = false;  // (from here on posts are made by the caller)
+    SDL_UnlockMutex(po_mu);
+    if (done) SDL_WaitThread(po_thread, NULL);
+    else {
+        LOG("[input] pad output thread still in %s after 2 s: left behind\n", atomic_load(&po_busy_what));
+        SDL_DetachThread(po_thread);
+    }
+    po_thread = NULL;
+}
+// For the hang logs (runtime/nvn/vulkan/device.c ui_watch): the call the pad output thread is in, and for how long
+const char *input_pad_output_busy(double *secs) {
+    uint64_t t = atomic_load(&po_busy_since), now = SDL_GetTicksNS();
+    if (!t || now <= t) return NULL;
+    *secs = (now - t) / 1e9;
+    return atomic_load(&po_busy_what);
+}
 
 static void rumble_clear(void) {
     SDL_LockSpinlock(&rumble_lock);
@@ -96,10 +227,7 @@ void input_rumble_poll(void) {
     SDL_UnlockSpinlock(&rumble_lock);
     if (pad && (lo != rumble_last_lo || hi != rumble_last_hi ||
                 ((lo || hi) && now - rumble_last_ms >= 100))) {
-        if (!SDL_RumbleGamepad(pad, lo, hi, (lo || hi) ? 250 : 0) && !rumble_warned) {
-            LOG("[rumble] unavailable: %s\n", SDL_GetError());
-            rumble_warned = true;  // keyboard/non-rumble pads are still usable
-        }
+        pad_rumble(pad, lo, hi, (lo || hi) ? 250 : 0);  // (unavailable: said once, keyboard/non-rumble pads are still usable)
         rumble_last_ms = now;
     }
     rumble_last_lo = lo; rumble_last_hi = hi;
@@ -107,7 +235,7 @@ void input_rumble_poll(void) {
 void input_rumble_stop(void) {  // UI thread: also called before normal app exit
     rumble_clear();
     atomic_store(&rumble_frame_ms, 0);
-    if (pad) SDL_RumbleGamepad(pad, 0, 0, 0);
+    if (pad) pad_rumble(pad, 0, 0, 0);
     rumble_last_lo = rumble_last_hi = 0;
 }
 RT_ON_RESET(input_rumble_reset) {
@@ -130,7 +258,7 @@ static void led_forget(void) { led_lit = false, led_prev_hp = -1, led_pad_id = 0
 static void led_restore(const char *why) {
     if (led_lit && pad) {
         LedColor c = led_default_color(SDL_GetGamepadType(pad) == SDL_GAMEPAD_TYPE_PS4, SDL_GetGamepadPlayerIndex(pad));
-        SDL_SetGamepadLED(pad, c.r, c.g, c.b);
+        pad_led(pad, c.r, c.g, c.b);
         LOG("[led] %s: controller colour restored\n", why);
     }
     led_lit = false, led_prev_hp = -1;
@@ -146,8 +274,10 @@ void input_led_poll(void) {
         led_forget();
         led_pad_id = id;
         led_capable = SDL_GetBooleanProperty(SDL_GetGamepadProperties(pad), SDL_PROP_GAMEPAD_CAP_RGB_LED_BOOLEAN, false);
+        if (atomic_load(&led_failed) == pad) atomic_store(&led_failed, NULL);  // (another pad, or this one again: try it)
         if (led_capable) LOG("[led] %s has a light\n", SDL_GetGamepadName(pad));
     }
+    if (led_capable && atomic_load(&led_failed) == pad) led_capable = false;  // (refused a colour: pad_out_exec said so)
     if (!led_capable) return;
     if (!g_settings.controller_light) { led_restore("off"); return; }
     int max = 0, hp = game_in_play() ? cheats_link_health(&max) : -1;
@@ -158,8 +288,8 @@ void input_led_poll(void) {
     led_prev_hp = hp, led_prev_max = max;
     LedColor c = led_health_color(hp, max, now, led_hurt_ms ? now - led_hurt_ms : UINT64_MAX);
     if (led_lit && (led_equal(c, led_last) || now - led_last_ms < LED_MIN_INTERVAL_MS)) return;
-    if (!SDL_SetGamepadLED(pad, c.r, c.g, c.b)) {
-        LOG("[led] unavailable: %s\n", SDL_GetError());
+    pad_led(pad, c.r, c.g, c.b);
+    if (atomic_load(&led_failed) == pad) {  // (made at once - no pad output thread - and refused)
         led_capable = false;
         return;
     }
@@ -623,7 +753,7 @@ static void use_pad(SDL_JoystickID id, const char *why) {
     if (!g || g == pad) return;
     if (pad) {
         led_restore("controller changed");
-        SDL_RumbleGamepad(pad, 0, 0, 0);
+        pad_rumble(pad, 0, 0, 0);
         rumble_last_lo = rumble_last_hi = 0, rumble_warned = false;  // (the next poll starts it on the new one)
     }
     pad = g;
@@ -672,7 +802,7 @@ void input_handle_event(const SDL_Event *e) {
     case SDL_EVENT_GAMEPAD_REMOVED: {
         SDL_Gamepad *g = SDL_GetGamepadFromID(e->gdevice.which);
         if (g && g == pad) {
-            SDL_RumbleGamepad(pad, 0, 0, 0);
+            pad_rumble(pad, 0, 0, 0);  // (gone: once closed below, the pad output thread finds it no more and skips this)
             pad = NULL;
             led_forget();  // (gone: it shows its own colour when it comes back)
             rumble_clear(); rumble_last_lo = rumble_last_hi = 0; rumble_warned = false;

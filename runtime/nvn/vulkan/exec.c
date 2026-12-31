@@ -18299,6 +18299,7 @@ const char *vk_exec_buffer_kind(uint64_t handle) {
     return NULL;
 }
 
+uint64_t vk_exec_draws(void) { return cum_draws; }  // (since the start)
 // The [mem] line's counts (device.c): what grows over a long session shows next to the process size (#70).
 void vk_exec_counts(uint32_t *progs, uint32_t *pipes, uint32_t *cs) { *progs = prog_kv.n; *pipes = pipe_kv.n; *cs = cs_content_kv.n; }
 // (the code addresses those compute programs were met at: they grow as areas stream in, the programs stay few - the

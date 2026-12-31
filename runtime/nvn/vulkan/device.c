@@ -20,6 +20,7 @@
 #include "vk.h"
 #include "../../dll_check.h"
 #include "bad_shaders.h"
+#include "mem_spare.h"
 #include "record.h"
 #include "vk_dlaa.h"
 #include "vk_xess.h"
@@ -1320,6 +1321,7 @@ static void create_device(void) {
 
     // (VMA's commands from the driver too, as above)
     VmaVulkanFunctions vf = {.vkGetInstanceProcAddr = vkGetInstanceProcAddr, .vkGetDeviceProcAddr = vkGetDeviceProcAddr};
+    vk_mem_spare_functions(&vf, budget);  // (its blocks of memory: one in reserve for play)
     VmaAllocatorCreateInfo ai = {.physicalDevice = g_vk.phys, .device = g_vk.dev, .instance = g_vk.inst,
                                  .pVulkanFunctions = &vf, .vulkanApiVersion = g_vkc.api,
                                  .flags = budget ? VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT : 0};
@@ -1335,6 +1337,7 @@ static void create_device(void) {
         ai.pHeapSizeLimit = heap_limit;
     }
     VK_CHECK(vmaCreateAllocator(&ai, &g_vk.vma));
+    vk_mem_spare_ballast();
     // (test, #362: LARECOMP_TEST_VRAM_LEAVE_MB=<n> - video memory taken up at the start, in 256 MB blocks of device-local
     // memory each written once, until about n MB of the device-local heap's budget is left: a smaller GPU's memory
     // pressure on the driver, with LARECOMP_TEST_HEAP_LIMIT_MB=<n> for what our own allocator sees. Never freed.)
@@ -2488,6 +2491,7 @@ void backend_present_now(NvnTexture *t, uint64_t frame) {
     // on the thread that uploads the textures (the render thread when it is on)
     extern void vk_texdump_process(void);
     vk_texdump_process();
+    vk_mem_spare_frame(vk_exec_draws());
     black_probe(b, t, frame);
     // the frame's work goes to the GPU now, in a submission of its own: it starts while we wait for the window's image.
     // Its GPU time is counted, and the window image's submission's from after its wait (exec.c gpu_timer_add)

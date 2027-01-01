@@ -29,6 +29,7 @@ static Rate g_rate_next, g_rate_hover, g_rate_focus, g_rate_first, g_rate_shown;
 static ImVec2 g_note_at;                           // where its note's mark goes
 
 static const ImU32 kGold = IM_COL32(242, 181, 68, 255);  // (ZA Recomp's gold, as its start screen)
+static const float kRowPad = 24;  // (from a row's edge to its text)
 
 // Upper case, Portuguese's accented letters too (UTF-8 Latin-1: C3 A0..BE -> C3 80..9E, but not ÷)
 static void upper_utf8(std::string &t) {
@@ -109,8 +110,11 @@ void opt_begin(const char *id, float scale) {
     g_rate_hover = g_rate_focus = g_rate_first = Rate();
     ImGuiID page = ImGui::GetID(id);
     const ImGuiContext *cx = ImGui::GetCurrentContext();
-    if (page != g_cur_page) g_cur_page = page, g_cur_id = 0;
-    else if (g_cur_id && !g_cur_seen && cx->NavId == g_cur_id && cx->NavCursorVisible && !g_take_first && g_focus_row < 0 && g_page_rows > 0) {
+    if (page != g_cur_page) {
+        g_cur_page = page, g_cur_id = 0;
+        g_desc_shown.clear(), g_note_shown.clear(), g_rate_shown = Rate();  // (not the page before's: the first row's)
+    }
+    if (g_cur_id && !g_cur_seen && cx->NavId == g_cur_id && cx->NavCursorVisible && !g_take_first && g_focus_row < 0 && g_page_rows > 0) {
         int end = g_pane_end[g_cur_pane] >= 0 ? g_pane_end[g_cur_pane] : g_page_rows - 1;  // (not into the pane beside it)
         g_focus_row = g_cur_at < end ? g_cur_at : end;
     }
@@ -118,7 +122,9 @@ void opt_begin(const char *id, float scale) {
     for (int &e : g_pane_end) e = -1;
     ImVec2 avail = ImGui::GetContentRegionAvail();
     ImGui::PushID(id);
-    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.48f, avail.y), ImGuiChildFlags_None, ImGuiWindowFlags_NavFlattened);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(16 * scale, 12 * scale));
+    ImGui::BeginChild("##rows", ImVec2(avail.x * 0.5f, avail.y), ImGuiChildFlags_AlwaysUseWindowPadding, ImGuiWindowFlags_NavFlattened);
+    ImGui::PopStyleVar();
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4 * scale));  // (rows close)
     g_desc_first.clear();
     g_ids.clear();
@@ -199,7 +205,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
     g_last_foc = foc, g_last_hov = hov;
 
     ImDrawList *dl = ImGui::GetWindowDrawList();
-    float r = 9 * g_scale, pad = 16 * g_scale, fs = ImGui::GetFontSize();
+    float r = 9 * g_scale, pad = kRowPad * g_scale, fs = ImGui::GetFontSize();
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), hov || foc ? IM_COL32(255, 255, 255, 22) : IM_COL32(0, 0, 0, 40), r);
     dl->AddRect(p, ImVec2(p.x + w, p.y + h), hov || foc ? (off ? IM_COL32(242, 181, 68, 120) : kGold)
                                              : mark ? IM_COL32(242, 181, 68, 130) : IM_COL32(255, 255, 255, off ? 18 : 38),
@@ -243,7 +249,7 @@ static int row(const char *label, const std::string &value, bool changed, const 
         if (clicked && !off) {
             float mx = ImGui::GetIO().MousePos.x, hit = gap;
             if (mx >= lx - hit && mx <= lx + aw + hit) step = -1;
-            else if (mx >= rx - hit && mx <= rx + aw + hit) step = 1;
+            else if (mx >= rx - hit && mx <= p.x + w) step = 1;  // (up to the row's edge)
         }
         right = rx - gap;
     }
@@ -362,7 +368,7 @@ bool opt_radio(const char *label, bool selected, const char *desc) {
     bool off = g_next_disabled;
     bool chosen = row(label, "", false, desc) == 2;
     ImVec2 a = ImGui::GetItemRectMin(), b = ImGui::GetItemRectMax();
-    float r = ImGui::GetFontSize() * 0.32f, cx = b.x - 16 * g_scale - r, cy = (a.y + b.y) * 0.5f;
+    float r = ImGui::GetFontSize() * 0.32f, cx = b.x - kRowPad * g_scale - r, cy = (a.y + b.y) * 0.5f;
     ImDrawList *dl = ImGui::GetWindowDrawList();
     ImU32 col = off ? IM_COL32(120, 136, 148, 255) : selected ? kGold : IM_COL32(194, 209, 219, 255);
     dl->AddCircle(ImVec2(cx, cy), r, col, 0, 2.0f);
@@ -394,7 +400,7 @@ bool opt_colour(const char *label, CosColour *c, int slot, const char *desc) {
     ImVec2 mn = ImGui::GetItemRectMin(), mx = ImGui::GetItemRectMax();
     {   // a swatch of it, left of the value
         float fs = ImGui::GetFontSize(), sw = fs * 1.1f, vw = ImGui::CalcTextSize(hex).x;
-        float x1 = mx.x - 16 * g_scale - vw - fs * 0.5f, y0 = (mn.y + mx.y - sw) * 0.5f;
+        float x1 = mx.x - kRowPad * g_scale - vw - fs * 0.5f, y0 = (mn.y + mx.y - sw) * 0.5f;
         ImU32 col = IM_COL32(c->rgb >> 16 & 255, c->rgb >> 8 & 255, c->rgb & 255, 255);
         ImGui::GetWindowDrawList()->AddRectFilled(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), col, 4 * g_scale);
         ImGui::GetWindowDrawList()->AddRect(ImVec2(x1 - sw, y0), ImVec2(x1, y0 + sw), IM_COL32(255, 255, 255, 90),
@@ -468,7 +474,7 @@ static void right_begin(const char *id, ImGuiWindowFlags flags) {
     ImGui::GetWindowDrawList()->AddLine(ImVec2(p.x + gap * 0.5f, p.y), ImVec2(p.x + gap * 0.5f, p.y + avail.y),
                                         IM_COL32(242, 181, 68, 110), 1.0f);
     ImGui::SetCursorScreenPos(ImVec2(p.x + gap, p.y));
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14 * g_scale, 6 * g_scale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(18 * g_scale, 12 * g_scale));
     ImGui::BeginChild(id, ImVec2(0, avail.y), ImGuiChildFlags_AlwaysUseWindowPadding, flags);
     ImGui::PopStyleVar();
 }

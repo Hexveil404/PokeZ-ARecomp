@@ -2108,15 +2108,20 @@ static void import_fonts() {
         if (in) fclose(in);
         if (out) fclose(out);
     }
-    g_font_msg = std::to_string(ok) + " font file(s) imported" + (skipped ? ", " + std::to_string(skipped) + " not recognized" : "") +
-                 ". Used from the next game start.";
+    std::string msg = std::to_string(ok) + " font file(s) imported" + (skipped ? ", " + std::to_string(skipped) + " not recognized" : "") +
+                      ". Used from the next game start.";
+    pthread_mutex_lock(&g_lock);  // (the file dialog's own thread)
+    g_font_msg = msg;
+    pthread_mutex_unlock(&g_lock);
 }
 
 static void remove_fonts() {
     for (auto n : FONT_STD) unlink((std::string("fonts/") + n).c_str());
     for (auto n : FONT_EXT) unlink((std::string("fonts/") + n).c_str());
     for (auto n : FONT_CJK) unlink((std::string("fonts/") + n).c_str());
+    pthread_mutex_lock(&g_lock);
     g_font_msg = "Imported fonts removed: the substitute font is used.";
+    pthread_mutex_unlock(&g_lock);
 }
 
 // ------------------------------------------------------------------ helpers for the Mods and Saves pages
@@ -2637,11 +2642,14 @@ static void logo(ImDrawList *dl, float x, float y, float size) {
 
 // A button. kind: primary (gold), secondary (glass), ghost (text), tab. w <= 0: as wide as its text. True when pressed.
 enum { BTN_PRIMARY, BTN_SECONDARY, BTN_GHOST, BTN_DANGER };
+static float button_width(const char *label, float h, int ic = IC_NONE, ImFont *f = NULL, float fs = 15) {
+    return text_size(f ? f : F_LABEL, fs, label).x + 2 * h * 0.42f + (ic ? fs * 1.15f * (*label ? 1.55f : 1) : 0);
+}
 static bool button(const char *id, const char *label, float x, float y, float w, float h, int kind, bool enabled = true,
                    int ic = IC_NONE, ImFont *f = NULL, float fs = 15, bool default_focus = false) {
     if (!f) f = F_LABEL;
-    float isz = fs * 1.15f, pad = h * 0.42f, tw = text_size(f, fs, label).x, gap = ic && *label ? isz * 0.55f : 0;
-    if (w <= 0) w = tw + 2 * pad + (ic ? isz + gap : 0);
+    float isz = fs * 1.15f, tw = text_size(f, fs, label).x, gap = ic && *label ? isz * 0.55f : 0;
+    if (w <= 0) w = button_width(label, h, ic, f, fs);
     ImGui::SetCursorScreenPos(P(x, y));
     ImGui::BeginDisabled(!enabled);
     bool pressed = ui_invisible_button(id, S(w, h), ImGuiButtonFlags_EnableNav);
@@ -2695,7 +2703,7 @@ static bool toggle(const char *id, bool *v, float x, float y) {
 
 // ---- the background: a night city of our own (sky, aurora, crescent moon, a tower with golden rings, lit windows),
 // drawn to cover the window (a 1280 x 720 picture, cropped to the window's shape)
-static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
+static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds, bool moon) {
     float k = fmaxf(ds.x / 1280, ds.y / 720);
     ImVec2 off(o.x + (ds.x - 1280 * k) / 2, o.y + (ds.y - 720 * k) / 2);
     auto A = [&](float x, float y) { return ImVec2(off.x + x * k, off.y + y * k); };
@@ -2715,8 +2723,10 @@ static void draw_art(ImDrawList *dl, ImVec2 o, ImVec2 ds) {
         float a = stars[i][3] * (0.75f + 0.25f * sinf(tw * 1.3f + i * 1.7f));
         dl->AddCircleFilled(A(stars[i][0], stars[i][1]), stars[i][2] * k * 1.2f, IM_COL32(223, 234, 240, (int)(a * 255)));
     }
-    dl->AddCircleFilled(A(1060, 132), 38 * k, IM_COL32(244, 230, 191, 235), 48);  // crescent moon
-    dl->AddCircleFilled(A(1076, 120), 35 * k, IM_COL32(7, 19, 34, 255), 48);
+    if (moon) {
+        dl->AddCircleFilled(A(1060, 132), 38 * k, IM_COL32(244, 230, 191, 235), 48);  // crescent moon
+        dl->AddCircleFilled(A(1076, 120), 35 * k, IM_COL32(7, 19, 34, 255), 48);
+    }
     dl->AddRectFilledMultiColor(A(874, 150), A(886, 670), IM_COL32(242, 181, 68, 0), IM_COL32(242, 181, 68, 0),
                                 IM_COL32(242, 181, 68, 60), IM_COL32(242, 181, 68, 60));  // the tower's light beam
     static const short far_[][3] = {{0, 40, 452}, {40, 80, 420}, {80, 150, 462}, {150, 175, 404}, {175, 190, 382},
@@ -2953,46 +2963,69 @@ static void bugreport_prompt(float s) {
     ImGui::EndPopup();
 }
 
+// Settings > Files: what belongs to ZA Recomp on this PC and not to the game's settings, in the other tabs' rows
 static void prelaunch_tab(float sc) {
-    const ImVec4 gold(0.95f, 0.71f, 0.27f, 1);
-    auto heading = [&](const char *t) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(gold, "%s", t);
-        ImGui::PopFont();
-        ImGui::Separator();
-        ImGui::Spacing();
-    };
+    static double gb = -1;
+    if (gb < 0) gb = rt_game_files_size(g_root.c_str()) / 1e9;
+    static bool shot_del = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askdelete");
+    bool ask_delete = shot_del;  // (test: :askdelete)
+    shot_del = false;
+    import_fonts();
+    const bool fs = have_font(FONT_STD, 4), fe = have_font(FONT_EXT, 2);
+
+    opt_begin("##files", ImGui::GetFontSize() / 34);
+    opt_section(TR("Game files", "Arquivos do jogo"));
+    if (opt_button(TR("Open the folder", "Abrir a pasta"),
+                   TR("Opens the folder with ZA Recomp's copy of the game files.",
+                      "Abre a pasta com a cópia dos arquivos do jogo do ZA Recomp.")))
+        reveal_folder(g_root);
+    char size[32];
+    snprintf(size, sizeof size, "%.1f GB", gb);
+    if (opt_action(TR("Delete game files", "Apagar arquivos do jogo"), size,
+                   TR("Deletes ZA Recomp's copy of the game files. Saves, mods and settings are kept. Your own game files "
+                      "aren't touched.",
+                      "Apaga a cópia dos arquivos do jogo do ZA Recomp. Saves, mods e configurações ficam. Os seus próprios "
+                      "arquivos do jogo não são tocados.")))
+        ask_delete = true;
+
+    opt_section(TR("Game font", "Fonte do jogo"));
+    static const SDL_DialogFileFilter font_f[] = {{"Switch fonts", "bfttf;ttf"}};
+    const char *about = TR("Fonts aren't included. For the original look, import your own copies of: "
+                           "nintendo_udsg-r_std_003.bfttf (text) and nintendo_ext_003.bfttf (button icons). "
+                           ".ttf versions with the same names work too.",
+                           "As fontes não vêm junto. Para o visual original, importe as suas próprias cópias de: "
+                           "nintendo_udsg-r_std_003.bfttf (texto) e nintendo_ext_003.bfttf (ícones dos botões). "
+                           "Versões .ttf com os mesmos nomes também servem.");
+    if (opt_action(TR("Import fonts", "Importar fontes"),
+                   fs && fe ? TR("Imported", "Importadas") : fs ? TR("Text imported", "Texto importado")
+                   : fe ? TR("Button icons imported", "Ícones importados") : TR("Substitute", "Substituta"),
+                   about, true, fs || fe))
+        SDL_ShowOpenFileDialog(picked_fonts, NULL, g_launcher_win, font_f, 1, NULL, true);
+    if (!fs && !fe) opt_disable_next();
+    if (opt_button(TR("Use substitute font", "Usar fonte substituta"),
+                   TR("Removes the imported fonts. The game uses a similar font instead.",
+                      "Remove as fontes importadas. O jogo usa uma fonte parecida no lugar.")))
+        remove_fonts();
+
     // "Record for a bug report" (runtime/bugrec.c): this Play only - the save copied, what is pressed and the pacing
     // recorded, packed into bug-reports/<time>.zip at the window's close. Only the first Play of a run of ZA Recomp
     // (bugrec_can_start): the recorder and the clock read their settings once, so a later Play couldn't be replayed.
-    heading(TR("Bug report", "Relatar um bug"));
-    bool can = bugrec_can_start();
-    if (!can) ImGui::BeginDisabled();
-    ImGui::Checkbox(TR("Record for a bug report", "Gravar para relatar um bug"), &g_bugrec_want);
-    if (!can) ImGui::EndDisabled();
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("%s", !can ? TR("The game already ran once: restart ZA Recomp to record.", "O jogo já rodou uma vez: reinicie o ZA Recomp para gravar.")
-        : TR("Records this session so the developers can replay it: a copy of your save (with your trainer name), your "
-             "settings and what you press. Keep it short: start, show the bug (press F8), close the game. The zip goes "
-             "in the bug-reports folder.",
-             "Grava esta sessão para os desenvolvedores reproduzirem: uma cópia do seu save (com seu nome de treinador), "
-             "suas configurações e o que você aperta. Seja breve: comece, mostre o bug (aperte F8), feche o jogo. O zip "
-             "vai para a pasta bug-reports."));
-    ImGui::PopTextWrapPos();
-    ImGui::Spacing();
-    ImGui::Spacing();
-    heading(TR("Game files", "Arquivos do jogo"));
-    static double gb = -1;
-    if (gb < 0) gb = rt_game_files_size(g_root.c_str()) / 1e9;
-    if (ImGui::Button(TR("Open the folder", "Abrir a pasta"))) reveal_folder(g_root);
-    ImGui::SameLine();
-    static bool shot_del = getenv("LARECOMP_LAUNCHER_SHOT") && strstr(getenv("LARECOMP_LAUNCHER_SHOT"), ":askdelete");
-    if (ImGui::Button(TR("Delete game files", "Apagar arquivos do jogo")) || shot_del)
-        ImGui::OpenPopup("##delfiles"), shot_del = false;  // (test: :askdelete)
-    if (ImGui::BeginPopupModal("##delfiles", NULL, ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoTitleBar)) {
-        ImGui::PushFont(g_font_menu);
-        ImGui::TextColored(ImVec4(1, 0.72f, 0.4f, 1), "%s", TR("Are you sure?", "Tem certeza?"));
-        ImGui::PopFont();
+    opt_section(TR("Bug report", "Relatar um bug"));
+    const bool can = bugrec_can_start();
+    if (!can) opt_disable_next();
+    opt_toggle(TR("Record for a bug report", "Gravar para relatar um bug"), &g_bugrec_want, false,
+               !can ? TR("The game already ran once: restart ZA Recomp to record.", "O jogo já rodou uma vez: reinicie o ZA Recomp para gravar.")
+               : TR("Records this session so the developers can replay it: a copy of your save (with your trainer name), your "
+                    "settings and what you press. Keep it short: start, show the bug (press F8), close the game. The zip goes "
+                    "in the bug-reports folder.",
+                    "Grava esta sessão para os desenvolvedores reproduzirem: uma cópia do seu save (com seu nome de treinador), "
+                    "suas configurações e o que você aperta. Seja breve: comece, mostre o bug (aperte F8), feche o jogo. O zip "
+                    "vai para a pasta bug-reports."));
+    opt_end();
+
+    if (ask_delete) ImGui::OpenPopup("##delfiles");
+    if (begin_question("##delfiles", g_s)) {  // (the cursor on Cancel, as in the other questions)
+        ImGui::PushTextWrapPos(0);
         ImGui::Text(TR("This deletes ZA Recomp's copy of the game files (%.1f GB).",
                        "Isso apaga a cópia dos arquivos do jogo do ZA Recomp (%.1f GB)."), gb);
         ImGui::TextDisabled("%s", TR("Saves, mods and settings are kept. Your own game files aren't touched.",
@@ -3002,8 +3035,9 @@ static void prelaunch_tab(float sc) {
             std::string where = abs ? g_root : std::string(rt_data_root()) + "/" + g_root;
             ImGui::TextColored(ImVec4(1, 0.5f, 0.4f, 1), "Dev checkout: this is %s", where.c_str());
         }
-        ImGui::Spacing();
-        if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * sc, 0))) {
+        ImGui::PopTextWrapPos();
+        ImGui::Dummy(ImVec2(0, 10 * g_s));
+        if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * g_s, 44 * g_s))) {
             stop_game_file_helpers();
             bool ok = rt_remove_game_files(g_root.c_str());  // (runtime/paths.c: only what the extraction made)
             set_job(ok ? "Game files deleted." : "Could not delete the game files (not in ZA Recomp's data folder?).", !ok);
@@ -3011,34 +3045,8 @@ static void prelaunch_tab(float sc) {
             ImGui::CloseCurrentPopup();
         }
         ImGui::SameLine();
-        ImGui::SetItemDefaultFocus();
-        if (ImGui::Button(TR("Cancel", "Cancelar"), ImVec2(220 * sc, 0)) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false) ||
-            ImGui::IsKeyPressed(ImGuiKey_Escape, false))
-            ImGui::CloseCurrentPopup();
+        if (question_no(TR("Cancel", "Cancelar"), 220, g_s)) ImGui::CloseCurrentPopup();
         ImGui::EndPopup();
-    }
-    ImGui::Spacing();
-    ImGui::Spacing();
-    heading(TR("Game font", "Fonte do jogo"));
-    import_fonts();
-    bool fs = have_font(FONT_STD, 4), fe = have_font(FONT_EXT, 2);
-    ImGui::Text(TR("Text: %s    Button icons: %s", "Texto: %s    Ícones dos botões: %s"),
-                fs ? TR("Nintendo font (imported)", "fonte da Nintendo (importada)") : TR("substitute", "substituta"),
-                fe ? TR("imported", "importados") : TR("substitute", "substitutos"));
-    ImGui::PushTextWrapPos(0);
-    ImGui::TextDisabled("%s", TR("Fonts aren't included. For the original look, import your own copies of: "
-                                 "nintendo_udsg-r_std_003.bfttf (text) and nintendo_ext_003.bfttf (button icons). "
-                                 ".ttf versions with the same names work too.",
-                                 "As fontes não vêm junto. Para o visual original, importe as suas próprias cópias de: "
-                                 "nintendo_udsg-r_std_003.bfttf (texto) e nintendo_ext_003.bfttf (ícones dos botões). "
-                                 "Versões .ttf com os mesmos nomes também servem."));
-    ImGui::PopTextWrapPos();
-    if (!g_font_msg.empty()) ImGui::Text("%s", g_font_msg.c_str());
-    static const SDL_DialogFileFilter font_f[] = {{"Switch fonts", "bfttf;ttf"}};
-    if (ImGui::Button(TR("Import fonts", "Importar fontes"))) SDL_ShowOpenFileDialog(picked_fonts, NULL, g_launcher_win, font_f, 1, NULL, true);
-    if (fs || fe) {
-        ImGui::SameLine();
-        if (ImGui::Button(TR("Use substitute font", "Usar fonte substituta"))) remove_fonts();
     }
 }
 
@@ -3051,6 +3059,9 @@ static bool g_focus_play;       // put the controller's cursor on PLAY (opening,
 // a status line's kind for the bottom bar
 struct Status { ImU32 dot; std::string text; };
 
+// Every page starts at the same left edge, and all but Play (the big greeting) at the same height with the same title
+static const float PAGE_X = 56, PAGE_Y = 88, PAGE_END = 48 + 24;  // (PAGE_END: from the bottom, over the status bar)
+static ImVec2 page_head(ImDrawList *dl, const char *title) { return text(dl, F_H1, 36, PAGE_X, PAGE_Y, C_TEXT, title); }
 static void page_title(ImDrawList *dl, float x, float y, const char *kicker, const char *title) {
     if (kicker && *kicker) text(dl, F_SMALL, 13, x, y, C_TEAL, kicker), y += 24;
     text(dl, F_H1, 46, x, y, C_TEXT, title);
@@ -3856,7 +3867,7 @@ extern "C" void launcher_run(const char *root) {
             bool popup = ImGui::IsPopupOpen("", ImGuiPopupFlags_AnyPopupId);
 
             ImDrawList *bg = ImGui::GetBackgroundDrawList();
-            draw_art(bg, ImVec2(0, 0), ds);
+            draw_art(bg, ImVec2(0, 0), ds, g_tab == TAB_PLAY || g_tab == TAB_ABOUT);  // (the other pages have buttons and cards there)
             if (g_tab == TAB_PLAY) {  // the left side darkened under the text, the city open on the right
                 float a = W_ * 0.42f, b = W_ * 0.72f;
                 bg->AddRectFilledMultiColor(P(0, 0), P(a, H_), IM_COL32(4, 10, 19, 235), IM_COL32(4, 10, 19, 150),
@@ -3996,7 +4007,7 @@ extern "C" void launcher_run(const char *root) {
 
             // ================= Play
             if (g_tab == TAB_PLAY) {
-                float x = 72, w = fminf(640, W_ - 144);
+                float x = PAGE_X, w = fminf(640, W_ - 2 * PAGE_X);
                 if (busy) {
                     // ---- setting up: the steps, the bar, PLAY greyed out until it's done
                     float f = test_busy ? 0.62f : extract_progress();
@@ -4267,8 +4278,8 @@ extern "C" void launcher_run(const char *root) {
 
             // ================= Mods
             if (g_tab == TAB_MODS) {
-                float x = 56, w = W_ - 112, y = 88;
-                ImVec2 ts = text(dl, F_H1, 36, x, y, C_TEXT, TR("Mods", "Mods"));
+                float x = PAGE_X, w = W_ - 2 * PAGE_X, y = PAGE_Y;
+                ImVec2 ts = page_head(dl, TR("Mods", "Mods"));
                 char cnt[64];
                 snprintf(cnt, sizeof cnt, TR("%d of %d on", "%d de %d ativos"), mods_on_count(), (int)g_mods.size());
                 float cw = text_size(F_LABEL, 13, cnt).x + 24;
@@ -4304,7 +4315,7 @@ extern "C" void launcher_run(const char *root) {
                 for (int i = 0; i < (int)g_mods.size(); i++) {
                     ModEntry &m = g_mods[i];
                     ImVec2 o = ImGui::GetCursorScreenPos();
-                    float rw = w - 16, rh = 64;
+                    float rw = ImGui::GetContentRegionAvail().x / g_s, rh = 64;  // (to the edge; beside the scroll bar with one)
                     ImVec2 save_o = g_o;
                     g_o = ImVec2(o.x - 0, o.y);  // (row-local coordinates for the helpers)
                     cl->AddRectFilled(P(0, 0), P(rw, rh), m.on ? C_PANEL : IM_COL32(8, 19, 31, 170), 14 * g_s);
@@ -4431,14 +4442,14 @@ extern "C" void launcher_run(const char *root) {
                 static std::string last_msg;
                 if (g_save_msg != last_msg) last_msg = g_save_msg, g_save_scanned = false;
                 if (!g_save_scanned) saves_scan();
-                float x = 56, gap = 20, cw = (W_ - 112 - gap) / 2, y = 88, h = H_ - 48 - 24 - y;
+                float x = PAGE_X, gap = 20, cw = (W_ - 2 * PAGE_X - gap) / 2, y = PAGE_Y + page_head(dl, TR("Saves", "Saves")).y + 14,
+                      h = H_ - PAGE_END - y;
                 panel(dl, x, y, cw, h);
                 float ly = y + 22;
-                ly += text(dl, F_H1, 32, x + 26, ly, C_TEXT, TR("Saves", "Saves")).y + 10;
+                ly += text(dl, F_H2, 22, x + 26, ly, C_TEXT, TR("Current save", "Save atual")).y + 12;
                 panel(dl, x + 26, ly, cw - 52, 96, IM_COL32(63, 208, 201, 26), IM_COL32(63, 208, 201, 90), 14);
                 text(dl, F_SMALL, 12, x + 44, ly + 14, C_TEAL,
-                     (std::string(TR("CURRENT SAVE  ·  PROFILE ", "SAVE ATUAL  ·  PERFIL ")) +
-                      TRD(rt_profile_label(rt_profile(), g_pt))).c_str());
+                     (std::string(TR("Profile: ", "Perfil: ")) + TRD(rt_profile_label(rt_profile(), g_pt))).c_str());
                 std::string cur = g_save_time ? std::string(TR("Saved ", "Salvo em ")) + fmt_time(g_save_time)
                                               : TR("No save yet", "Nenhum save ainda");
                 text(dl, F_H2, 20, x + 44, ly + 32, C_TEXT, cur.c_str());
@@ -4460,7 +4471,9 @@ extern "C" void launcher_run(const char *root) {
                     SDL_ShowSaveFileDialog(picked_export, NULL, win, zip_f, 1, zip_name.c_str());
                 }
                 bx += ImGui::GetItemRectSize().x / g_s + 10;
-                if (button("##opensave", TR("Open folder", "Abrir pasta"), bx, ly, 0, 46, BTN_SECONDARY, true, IC_FOLDER)) {
+                const char *open_folder = TR("Open folder", "Abrir pasta");
+                if (bx + button_width(open_folder, 46, IC_FOLDER) > x + cw - 26) bx = x + 26, ly += 56;  // (a narrow window)
+                if (button("##opensave", open_folder, bx, ly, 0, 46, BTN_SECONDARY, true, IC_FOLDER)) {
                     save_root_make();
                     reveal_folder(save_root());
                 }
@@ -4474,15 +4487,18 @@ extern "C" void launcher_run(const char *root) {
                                       "\"main\", ou arraste ela (ou um .zip) para esta janela. O save atual vira um backup "
                                       "antes, então nada se perde. O save precisa ser da mesma versão do jogo ou mais antiga.");
                 float fh = text_size(F_BODY, 14, from, cw - 92).y;
-                panel(dl, x + 26, ly, cw - 52, fh + 32, IM_COL32(255, 255, 255, 10), IM_COL32(255, 255, 255, 40), 14);
-                text(dl, F_BODY, 14, x + 46, ly + 16, C_SOFT, from, cw - 92);
-                ly += fh + 48;
+                // (a message that doesn't fit below it, in a narrow window, is shown instead of it)
+                if (g_save_msg.empty() || ly + fh + 48 + text_size(F_BODY, 14, g_save_msg.c_str(), cw - 52).y <= y + h - 12) {
+                    panel(dl, x + 26, ly, cw - 52, fh + 32, IM_COL32(255, 255, 255, 10), IM_COL32(255, 255, 255, 40), 14);
+                    text(dl, F_BODY, 14, x + 46, ly + 16, C_SOFT, from, cw - 92);
+                    ly += fh + 48;
+                }
                 if (!g_save_msg.empty())
                     text(dl, F_BODY, 14, x + 26, ly, g_save_failed ? C_RED : C_GREEN, g_save_msg.c_str(), cw - 52);
 
                 float rx = x + cw + gap;
                 panel(dl, rx, y, cw, h);
-                ImVec2 bt = text(dl, F_H2, 24, rx + 26, y + 22, C_TEXT, TR("Backups", "Backups"));
+                ImVec2 bt = text(dl, F_H2, 22, rx + 26, y + 22, C_TEXT, TR("Backups", "Backups"));
                 text(dl, F_BODY, 13, rx + 36 + bt.x, y + 22 + bt.y - text_size(F_BODY, 13, "A").y - 4, C_MUTED,
                      TR("made on their own before an import or a restore", "feitos sozinhos antes de importar ou restaurar"));
                 ImGui::SetCursorScreenPos(P(rx + 20, y + 30 + bt.y));
@@ -4549,15 +4565,25 @@ extern "C" void launcher_run(const char *root) {
                 if (back_key) g_tab = TAB_PLAY, g_focus_play = true;
             }
 
+            // (a page's message is gone once the page was left)
+            if (g_tab != TAB_SAVES) g_save_msg.clear();
+            static bool font_msg_seen;  // (an import can end after the page was left: its message waits for the next visit)
+            if (g_tab != TAB_SETTINGS && font_msg_seen) {
+                pthread_mutex_lock(&g_lock);
+                g_font_msg.clear();
+                pthread_mutex_unlock(&g_lock);
+                font_msg_seen = false;
+            }
+
             // ================= Settings: the in-game menu's tabs (runtime/ui/menu.mm), in a panel
             if (g_tab == TAB_SETTINGS) {
                 const float sc = menu_page_scale(ds.x, ds.y), fonts = io.FontGlobalScale;
                 io.FontGlobalScale = sc * 0.75f;  // (as above, for the page's own scale)
-                ImGui::SetCursorScreenPos(P(40, 80));
+                ImGui::SetCursorScreenPos(P(PAGE_X, PAGE_Y));
                 ImGui::PushStyleColor(ImGuiCol_ChildBg, ImVec4(0.03f, 0.07f, 0.12f, 0.94f));
                 ImGui::PushStyleVar(ImGuiStyleVar_ChildRounding, 18 * g_s);
                 ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(28 * sc, 22 * sc));
-                ImGui::BeginChild("##settings", S(W_ - 80, H_ - 80 - 64), ImGuiChildFlags_AlwaysUseWindowPadding,
+                ImGui::BeginChild("##settings", S(W_ - 2 * PAGE_X, H_ - PAGE_Y - PAGE_END), ImGuiChildFlags_AlwaysUseWindowPadding,
                                   ImGuiWindowFlags_NavFlattened);
                 ImGui::PopStyleVar(2);
                 ImGui::PopStyleColor();
@@ -4570,6 +4596,11 @@ extern "C" void launcher_run(const char *root) {
                 ImGui::PopFont();
                 ImGui::EndChild();
                 bar = {C_TEAL, TR("Settings are saved as you change them · in game: F1", "As configurações são salvas na hora · no jogo: F1")};
+                static std::string font_msg;
+                pthread_mutex_lock(&g_lock);
+                font_msg = g_font_msg;
+                pthread_mutex_unlock(&g_lock);
+                if (!font_msg.empty()) bar = {C_TEAL, font_msg.c_str()}, font_msg_seen = true;
                 if (back_key && !controls_ui_took_back() && ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
                     bind_capture_cancel();
                     settings_save();
@@ -4579,8 +4610,7 @@ extern "C" void launcher_run(const char *root) {
 
             // ================= About
             if (g_tab == TAB_ABOUT) {
-                float x = 72, w = fminf(760, W_ - 144), y = 100;
-                y += text(dl, F_H1, 40, x, y, C_TEXT, "ZA Recomp").y + 4;
+                float x = PAGE_X, w = fminf(760, W_ - 2 * PAGE_X), y = PAGE_Y + page_head(dl, "ZA Recomp").y + 4;
                 y += text(dl, F_LABEL, 16, x, y, C_GOLD_HI,
                           (std::string(TR("Version ", "Versão ")) + tag_label(LARECOMP_VERSION, false)).c_str()).y + 18;
                 const char *about = TR("A native PC version of Pokémon Legends: Z-A made by static recompilation: the game's code is "

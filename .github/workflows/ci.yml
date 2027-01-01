@@ -68,6 +68,8 @@ jobs:
           python3 tools/test_gamebuild_resume.py
       - name: Save I/O regression tests
         run: python3 tools/test_save.py
+      - name: The mods' files (listed as before, the first mod wins)
+        run: python3 tools/test_layer_files.py
       - name: Opus decoder service (the environment's sounds)
         run: |
           clang -std=gnu11 -O1 -Iruntime tools/test_hwopus.c $(pkg-config --cflags --libs libavcodec libavutil libswresample) -lm -o build/test-hwopus
@@ -256,6 +258,8 @@ jobs:
           python3 tools/test_windows_processes.py
       - name: Save I/O regression tests
         run: python3 tools/test_save.py
+      - name: The mods' files (listed as before, the first mod wins)
+        run: python3 tools/test_layer_files.py
       - name: Game-files delete guard (junctions, outside the data folder)
         run: python3 tools/test_delete_guard.py
       - name: Data folder move (cut off at every step)

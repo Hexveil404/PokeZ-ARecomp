@@ -24,6 +24,7 @@
 #include "../input_bind.h"
 #include "../xbox_attack_layout.h"
 #include "mod_layout.h"
+#include "layer_files.h"
 #include "../paths.h"
 #include "../kernel.h"  // (STACK_BASE: fs_log_origins)
 #include "../profiles.h"
@@ -591,32 +592,16 @@ static uint32_t romfs_hash(uint32_t parent, const char *name, uint32_t len) {
 
 static int path_cmp(const void *a, const void *b) { return strcmp(*(char *const *)a, *(char *const *)b); }
 
-typedef struct { char rel[1024]; char host[1200]; uint64_t size; uint32_t dir; } NewFile;
-
-// the files under root/rel not in `known` (sorted; NULL: all of them)
-static void walk_new(const char *root, const char *rel, char **known, int nknown, NewFile **out, int *n, int *cap) {
-    char dirp[1200];
-    snprintf(dirp, sizeof dirp, "%s/%s", root, rel);
-    DIR *d = opendir(dirp);
-    if (!d) return;
-    struct dirent *e;
-    while ((e = readdir(d))) {
-        if (e->d_name[0] == '.') continue;
-        char r2[1024], h2[1200];
-        snprintf(r2, sizeof r2, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
-        snprintf(h2, sizeof h2, "%s/%s", root, r2);
-        struct stat sb;
-        if (stat(h2, &sb)) continue;
-        if (S_ISDIR(sb.st_mode)) { walk_new(root, r2, known, nknown, out, n, cap); continue; }
-        const char *key = r2;
-        if (known && bsearch(&key, known, nknown, sizeof *known, path_cmp)) continue;  // replaces an existing file
-        if (*n == *cap) { *cap = *cap ? *cap * 2 : 64; *out = realloc(*out, sizeof **out * *cap); }
-        strlcpy((*out)[*n].rel, r2, sizeof (*out)[*n].rel);
-        strlcpy((*out)[*n].host, h2, sizeof (*out)[*n].host);
-        (*out)[*n].size = (uint64_t)sb.st_size;
-        (*n)++;
+// The layers' files: listed once, for trpfd_unlist and add_new_files
+static LayerFile *layer_files;
+static int nlayer_files = -1;
+static int layer_files_get(void) {
+    if (nlayer_files < 0) {
+        const uint64_t t0 = plat_now_ns();
+        nlayer_files = layer_files_list(layer_root, nlayers, &layer_files);
+        LOG("[fs] the layers' files: %d, listed in %.0f ms\n", nlayer_files, (double)(plat_now_ns() - t0) / 1e6);
     }
-    closedir(d);
+    return nlayer_files;
 }
 
 // directory entry offset for "a/b/c", created (with its parents) when missing: entries appended to dm (room
@@ -663,22 +648,20 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     char **known = malloc(sizeof *known * rom_nfiles);
     for (int i = 0; i < rom_nfiles; i++) known[i] = rom_files[i].path;
     qsort(known, rom_nfiles, sizeof *known, path_cmp);
-    NewFile *nf = NULL;
-    int n = 0, cap = 0;
-    for (int r = 0; r < nlayers; r++) {
-        int before = n;
-        walk_new(layer_root[r], "", known, rom_nfiles, &nf, &n, &cap);
-        if (r) {  // (a file an earlier layer has already: that one wins)
-            int k = before;
-            for (int i = before; i < n; i++) {
-                bool dup = false;
-                for (int j = 0; j < before && !dup; j++) dup = !strcmp(nf[j].rel, nf[i].rel);
-                if (!dup) nf[k++] = nf[i];
-            }
-            n = k;
-        }
+    const int all = layer_files_get();
+    for (int i = 0; i < all; i++) {  // (a path the game's RomFS has: replaced, not new)
+        const char *key = layer_files[i].rel;
+        layer_files[i].skip = bsearch(&key, known, rom_nfiles, sizeof *known, path_cmp) != NULL;
     }
     free(known);
+    layer_files_first(layer_files, all);  // (a file an earlier layer has already: that one wins)
+    LayerFile *nf = layer_files;
+    int n = 0;
+    for (int i = 0; i < all; i++) {
+        if (nf[i].skip) free(nf[i].rel);
+        else nf[n++] = nf[i];
+    }
+    nlayer_files = n;
     if (!n) return;
     rom_files = rt_grow(rom_files, sizeof(RomFile) * (rom_nfiles + n));
     uint64_t hoff = h[5], hsz = h[6], dhoff = h[1], dhsz = h[2];
@@ -695,12 +678,15 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
     // copy if there is one
     uint64_t dnow = dsz;
     int dirs = 0;
+    char last[1024] = "";
     for (int i = 0; i < n; i++) {
         char dirp[1024];
         strlcpy(dirp, nf[i].rel, sizeof dirp);
         char *slash = strrchr(dirp, '/');
         if (slash) *slash = 0; else dirp[0] = 0;
+        if (i && !strcmp(dirp, last)) { nf[i].dir = nf[i - 1].dir; continue; }  // (mostly the same folder again)
         nf[i].dir = (uint32_t)ensure_dir(dcopy, &dnow, dhcopy, (uint32_t)(dhsz / 4), dirp, &dirs);
+        strlcpy(last, dirp, sizeof last);
     }
     const uint8_t *base_meta = ov_meta;
     uint8_t *tmp = NULL;
@@ -741,7 +727,9 @@ static void add_new_files(const uint64_t *h, const uint8_t *dmeta, uint64_t dsz,
         memcpy(hcopy + 4 * bucket, &entry, 4);
         o += 0x20 + ((nl + 3) & ~3u);
         if (ov_n == ov_cap) { ov_cap = ov_cap ? ov_cap * 2 : 256; ov = rt_grow(ov, sizeof *ov * ov_cap); }
-        ov[ov_n++] = (Overlay){data_at, size, strdup(nf[i].host), false, NULL};
+        char host[2200];
+        snprintf(host, sizeof host, "%s/%s", layer_root[nf[i].layer], nf[i].rel);
+        ov[ov_n++] = (Overlay){data_at, size, strdup(host), false, NULL};
         rom_files[rom_nfiles++] = (RomFile){data_at, size, strdup(nf[i].rel), entry};
         data_at = (data_at + size + 0xF) & ~0xFull;
         added++;
@@ -780,25 +768,15 @@ static void trpfd_unlist(const uint8_t *fmeta, uint64_t foff, uint64_t fsz) {
     trinity = rf != NULL;
     layer_init();
     if (!rf || !nlayers) return;
-    NewFile *all = NULL;
-    int n = 0, cap = 0;
-    int mod_lo = 0, mod_hi = 0;  // (all[mod_lo..mod_hi): the mods' files, whose layers are next to each other)
-    for (int r = 0; r < nlayers; r++) {
-        int was = n;
-        walk_new(layer_root[r], "", NULL, 0, &all, &n, &cap);
-        if (!from_mods(layer_root[r])) continue;
-        if (mod_hi == mod_lo) mod_lo = was;
-        mod_hi = n;
-    }
-    uint64_t *hs = malloc(sizeof *hs * (n + 1)), *mods = malloc(sizeof *mods * (mod_hi - mod_lo + 1));
+    const int n = layer_files_get();
+    uint64_t *hs = malloc(sizeof *hs * (n + 1)), *mods = malloc(sizeof *mods * (n + 1));
+    int nmods = 0;
     for (int i = 0; i < n; i++) {
         uint64_t x = 0xCBF29CE484222645ull;
-        for (const char *p = all[i].rel; *p; p++) x = (x ^ (uint8_t)*p) * 0x100000001B3ull;
+        for (const char *p = layer_files[i].rel; *p; p++) x = (x ^ (uint8_t)*p) * 0x100000001B3ull;
         hs[i] = x;
+        if (from_mods(layer_root[layer_files[i].layer])) mods[nmods++] = x;
     }
-    free(all);
-    int nmods = mod_hi - mod_lo;
-    memcpy(mods, hs + mod_lo, sizeof *mods * nmods);
     qsort(hs, n, sizeof *hs, u64_cmp);
     qsort(mods, nmods, sizeof *mods, u64_cmp);
     uint8_t *d = malloc(rf->size);
@@ -974,6 +952,8 @@ static void rom_index(void) {
     if (ov_meta) { patches[npatches++] = (Patch){ov_meta_off, ov_meta_size, ov_meta}; }
     rt_romfs_files = rom_nfiles;  // (the game's own: before a seed's added files; the crash dialog checks it)
     add_new_files(h, dmeta, dsz, fsz);
+    layer_files_free(layer_files, nlayer_files);
+    layer_files = NULL, nlayer_files = -1;
     // The hidden mod is ignored by the normal Mods scan. Only the opt-in layer
     // above exposes it, and the game reads its verified, renamed copy in memory.
     if (xbox_arc) {

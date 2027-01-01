@@ -1655,7 +1655,8 @@ void vk_exec_init(void) {
     VkPhysicalDeviceProperties2 pr2 = {.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg};
     vkGetPhysicalDeviceProperties2(g_vk.phys, &pr2);
     maxwell_quad_ops = (sg.supportedOperations & VK_SUBGROUP_FEATURE_QUAD_BIT) && (sg.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT);
-    maxwell_quad_deriv_default = g_vk.props.vendorID == 0x1002;  // (translate.c quad_deriv: helpers in quad swaps)
+    const bool intel = g_vk.props.vendorID == 0x8086;
+    maxwell_quad_deriv_default = g_vk.props.vendorID == 0x1002 || intel;  // (translate.c quad_deriv: helpers in quad swaps)
     {  // (translate.c gather_bias: AMD's and Intel's Windows drivers gather a midpoint coordinate from the other 2x2)
         extern int maxwell_gather_bias_default;
 #ifdef _WIN32
@@ -1668,8 +1669,10 @@ void vk_exec_init(void) {
     }
     extern bool maxwell_quad_control_ok, maxwell_quad_control_default;
     maxwell_quad_control_ok = g_vk.quad_control;  // (translate.c quad_control_on: full quads where the game derives itself)
-    // (Intel too: #327, an Arc B580 on DirectX 12 had AMD's grainy irises - its driver has quad control, the lockstep was off)
-    maxwell_quad_control_default = g_vk.quad_control && (g_vk.props.vendorID == 0x1002 || g_vk.props.vendorID == 0x8086);
+    // (not on Intel, where it was on for #327's grainy irises: an Arc B580 had eyes that jitter and glow and 15 to 20 fps in
+    // Mega Evolutions with it and the lockstep, whose loop seems to run to its limit there, and with an older driver's quad
+    // swaps in the state machine. The hardware's derivatives and plain loops, as on AMD without quad control, are right: #592)
+    maxwell_quad_control_default = g_vk.quad_control && g_vk.props.vendorID == 0x1002;
     {
         const char *qc = getenv("LARECOMP_SHADER_QUAD_CONTROL");
         bool qc_on = g_vk.quad_control && (qc ? atoi(qc) != 0 : maxwell_quad_control_default);  // (as translate.c decides)
@@ -1678,7 +1681,7 @@ void vk_exec_init(void) {
         // GCN (#203), and on Intel's frozen Ice Lake driver (Vulkan 1.3.215, no quad control) the slow iGPU took long
         // enough to hang the GPU - device lost after 25 s to 4 min, at any resolution (#208)
         extern bool maxwell_lockstep_default, maxwell_own_nested_default, maxwell_own_nested(void);
-        maxwell_lockstep_default = g_vk.props.vendorID == 0x10de || qc_on;
+        maxwell_lockstep_default = g_vk.props.vendorID == 0x10de || (qc_on && !intel);
         // (plain loops for those shaders wherever the lockstep is off - AMD, Intel, the others: #592 Arc B580's eyes. #208's hang on
         // Ice Lake was the lockstep's loop waiting on helpers; the nested form waits on nothing and is how every other shader is
         // written there already)
@@ -1687,10 +1690,10 @@ void vk_exec_init(void) {
             "quad control and maximal reconvergence: %s; quads in step through the iris loop: %s%s (LARECOMP_SHADER_QUAD_LOCKSTEP)\n",
             qc_on ? "quad swaps in full quads, quads kept together (quad control)"
             : getenv("LARECOMP_SHADER_QUAD_DERIV") ? getenv("LARECOMP_SHADER_QUAD_DERIV")
-            : maxwell_quad_deriv_default ? "the hardware's (AMD: helpers in quad swaps)" : "quad swaps",
+            : maxwell_quad_deriv_default ? "the hardware's (AMD, Intel: helpers in quad swaps)" : "quad swaps",
             g_vk.quad_control ? "yes" : "no",
             getenv("LARECOMP_SHADER_QUAD_LOCKSTEP") ? getenv("LARECOMP_SHADER_QUAD_LOCKSTEP")
-            : !maxwell_lockstep_default ? "no (no quad control: helpers can't be relied on, #203 #208)" : "yes",
+            : !maxwell_lockstep_default ? "no (not on this GPU: #203 #208 #592)" : "yes",
             maxwell_own_nested() ? "; written as plain loops" : "");
     }
     LOG("[vk] subgroups: %u lanes, quad operations in fragment shaders: %s\n", sg.subgroupSize, maxwell_quad_ops ? "yes" : "no");

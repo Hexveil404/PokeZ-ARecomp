@@ -73,7 +73,7 @@
 {"Face buttons: Nintendo positions", "面键：任天堂布局"},
 {"A on the right button, B on the bottom one, X on top, Y on the left: as on the Switch. For controllers printed like a Nintendo pad (8BitDo and others), whatever they connect as.", "A 在右侧键，B 在下方，X 在上方，Y 在左侧：与 Switch 相同。适用于按任天堂手柄印字的手柄（8BitDo 等），无论其以何种模式连接。"},
 {"Face buttons: Xbox letters", "面键：Xbox 字母"},
-{"Each button does what its letter on an Xbox controller says: A on the bottom button, B on the right, X on the left, Y on top.", "每个按键按其在 Xbox 手柄上的字母执行功能：A 在下方，B 在右侧，X 在左侧，Y 在上方。"},
+{"Each button does what its letter on an Xbox controller says: A on the bottom button, B on the right, X on the left, Y on top. Switch controllers stay on the Nintendo positions, unless you choose this with one of them as the device.", "每个按键按其在 Xbox 手柄上的字母执行功能：A 在下方，B 在右侧，X 在左侧，Y 在上方。Switch 手柄仍保持任天堂位置，除非将其选为设备后再选择此项。"},
 {"Press a button", "请按下按键"},
 {"Press a key", "请按下键盘按键"},
 {"Esc cancels.", "按 Esc 取消。"},

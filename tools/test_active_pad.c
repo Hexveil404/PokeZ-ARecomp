@@ -39,6 +39,8 @@ int16_t g_bind_pad[BIND_PAD_COUNT], g_bind_key[BIND_KEY_COUNT];  // (A on the bo
 int16_t g_bind_mouse[MOUSEB_COUNT];  // (ZA Recomp's mouse buttons and menus: unused here)
 int bind_mouse_from_sdl(int b) { return -1; }
 int bind_pad_default(int slot) { return g_bind_pad[slot]; }
+int bind_pad_host(int slot, int fam) { return g_bind_pad[slot]; }  // (by the kind of controller: tools/test_pad_layout.c)
+bool bind_pad_nintendo_apart(void) { return false; }
 static bool menu_open;
 bool menu_input_captured(void) { return menu_open; }
 static uint64_t frames;

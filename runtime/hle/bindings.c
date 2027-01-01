@@ -104,15 +104,25 @@ const char *bind_key_label(int sc) {
 }
 
 int bind_label_family(void) {
-    extern int input_pad_family(void);  // runtime/hle/input.c (the game's open pad, or LARECOMP_PAD_TYPE)
-    int f = input_pad_family();
-    if (f) return f;
+    extern int input_open_family(void);  // runtime/hle/input.c (the game's open pad, or LARECOMP_PAD_TYPE)
+    int f = input_open_family();
+    if (f >= 0) return f;
     int n = 0, t = 0;  // start screen: input.c hasn't opened a pad yet
     SDL_JoystickID *ids = SDL_GetGamepads(&n);
     if (ids && n > 0) t = SDL_GetGamepadTypeForID(ids[0]);
     bool any = ids && n > 0;
     SDL_free(ids);
     return any ? input_family_of_type(t) : 0;
+}
+
+// Before the game has a pad of its own (what a start prepares for the bindings): a Nintendo controller's layout only
+// with no other kind connected
+int bind_boot_family(void) {
+    int n = 0, fam = -1;
+    SDL_JoystickID *ids = SDL_GetGamepads(&n);
+    for (int i = 0; ids && i < n && fam <= 0; i++) fam = input_bind_family_of(ids[i]);
+    SDL_free(ids);
+    return fam;
 }
 
 // What "Auto" button icons stand for right now (PROMPTS_*, never AUTO), by the same rule runtime/hle/pl.c
@@ -129,20 +139,57 @@ int bind_prompts_auto(void) {
 
 static void result(int kind, int dev, int slot, int other);
 
-void bind_reset(int dev) {
-    if (dev == BIND_DEV_PAD) memcpy(g_bind_pad, k_def_pad, sizeof g_bind_pad);
-    else memcpy(g_bind_key, k_def_key, sizeof g_bind_key);
+// Switch controllers and Joy-Cons (family 0, by SDL's type: also through Steam Input) have their letters where the
+// Switch's are. The bindings are shared by all controllers, so with the Xbox letters in them (a first start sets those)
+// such a pad had A and B, X and Y swapped against what is printed on it. So while A/B/X/Y are one of the two presets,
+// Nintendo controllers have a choice of their own: the Nintendo positions, or the Xbox letters when they were chosen for
+// one on the Controls page (larecomp.ini: bind_pad_nintendo = xbox). Any other bindings of the four go for every
+// controller. fam: input_bind_family's, -1 without a pad.
+static const int16_t k_face[2][4] = {
+    {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST},   // positions
+    {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH}};  // letters
+static _Atomic bool nintendo_letters;  // (bind_pad_nintendo = xbox)
+// The preset the other controllers had when one of the four was rebound on a Nintendo controller, for every controller:
+// theirs again once it has a preset again (bind_pad_others = xbox / nintendo). -1: none to go back to
+static _Atomic int others_preset = -1;
+static int face_preset(void) {  // which of the two g_bind_pad has; -1: neither
+    for (int p = 0; p < 2; p++)
+        if (!memcmp(g_bind_pad, k_face[p], sizeof k_face[p])) return p;
+    return -1;
+}
+bool bind_pad_nintendo_apart(void) { const int p = face_preset(); return p >= 0 && p != nintendo_letters; }
+int bind_pad_host(int slot, int fam) {
+    return fam == 0 && slot <= BIND_Y && bind_pad_nintendo_apart() ? k_face[nintendo_letters][slot] : g_bind_pad[slot];
+}
+
+// (fam: the controller the page shows. A Nintendo one leaves the other controllers' Xbox letters alone)
+void bind_reset(int dev, int fam) {
+    if (dev == BIND_DEV_PAD) {
+        const int others = fam != 0 ? 0 : face_preset() >= 0 ? face_preset() : others_preset;
+        memcpy(g_bind_pad, k_def_pad, sizeof g_bind_pad);
+        if (others == 1) memcpy(g_bind_pad, k_face[1], sizeof k_face[1]);
+        nintendo_letters = false, others_preset = -1;
+    } else memcpy(g_bind_key, k_def_key, sizeof g_bind_key);
     LOG("[input] %s bindings reset to the defaults\n", dev == BIND_DEV_PAD ? "controller" : "keyboard");
     result(5, dev, -1, -1);
 }
 
 // Face-button presets (F1 > Controls, a controller): Nintendo positions (A east, B south, X north, Y west: the
 // defaults, right for pads printed like the Switch's - an 8BitDo on XInput) or Xbox letters (A south, B east, X west, Y
-// north: the letters printed on an Xbox pad). Only the four face buttons change, #178.
-void bind_pad_face_preset(bool xbox_letters) {
-    static const int16_t nin[4] = {SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_NORTH, SDL_GAMEPAD_BUTTON_WEST};
-    static const int16_t xb[4] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_NORTH};
-    const int16_t *f = xbox_letters ? xb : nin;
+// north: the letters printed on an Xbox pad). Only the four face buttons change, #178. For a Nintendo controller (fam 0)
+// it is its own choice, and the others keep theirs - unless the four were bound to something else for every controller.
+void bind_pad_face_preset(bool xbox_letters, int fam) {
+    if (fam == 0) {
+        nintendo_letters = xbox_letters;
+        if (face_preset() >= 0) {
+            LOG("[input] Nintendo controllers' face buttons: %s\n", xbox_letters ? "Xbox letters (A south)" : "Nintendo positions (A east)");
+            result(5, BIND_DEV_PAD, -1, -1);
+            return;
+        }
+        if (others_preset >= 0) xbox_letters = others_preset;  // (the shared four: what the others had)
+    }
+    others_preset = -1;
+    const int16_t *f = k_face[xbox_letters];
     int face_of[PADB_HOST_COUNT];  // (a face button on another slot moves to where the preset's took it from: no doubles)
     for (int h = 0; h < PADB_HOST_COUNT; h++) face_of[h] = -1;
     for (int i = 0; i < 4; i++) face_of[f[i]] = i;
@@ -164,43 +211,45 @@ void bind_pad_face_preset(bool xbox_letters) {
     result(5, BIND_DEV_PAD, -1, -1);
 }
 
-// A first start (no settings file yet) with an Xbox, PlayStation or Steam Deck pad: A/B/X/Y go by the pad's own
-// letters (the Xbox-letters preset above), as those players expect - with the defaults (Nintendo positions) A and B
-// were swapped against what's printed on the pad (#241). Only then: a player with a settings file keeps the layout
-// they have played with, and the F1 presets switch it either way. Through the bindings, not at read time, so the
-// button icons (made from the bindings) name the right buttons. A Nintendo-labelled pad keeps the positions. Called
-// on the start screen when a pad is there or arrives (runtime/ui/launcher.mm).
+// A first start (no settings file yet) with a controller: A/B/X/Y go by the pad's own letters (the Xbox-letters preset
+// above), as players expect - with the defaults (Nintendo positions) A and B were swapped against what's printed on an
+// Xbox pad (#241). A Nintendo-labelled pad has the positions all the same (bind_pad_host), and the letters are there for
+// another pad later. Only then: a player with a settings file keeps the layout they have played with, and the F1 presets
+// switch it either way. Through the bindings, not at read time, so the button icons (made from the bindings) name the
+// right buttons. Called on the start screen when a pad is there or arrives (runtime/ui/launcher.mm).
 static bool first_start_done;  // (tools/test_first_start_pad.c clears it between its cases)
 void bind_pad_first_start(void) {
     extern bool g_settings_fresh;
     if (first_start_done || !g_settings_fresh || !SDL_HasGamepad()) return;
     first_start_done = true;
-    if (!bind_is_default(BIND_DEV_PAD) || bind_label_family() == 0) return;
-    LOG("[input] first start with an Xbox / PlayStation pad: A/B/X/Y by its letters (F1 > Controls to change)\n");
-    bind_pad_face_preset(true);
+    if (!bind_is_default(BIND_DEV_PAD, -1)) return;
+    LOG("[input] first start with a controller: A/B/X/Y by its letters (F1 > Controls to change)\n");
+    bind_pad_face_preset(true, -1);
     settings_save();
 }
 
-bool bind_pad_face_is(bool xbox_letters) {
-    return xbox_letters ? g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_SOUTH && g_bind_pad[BIND_B] == SDL_GAMEPAD_BUTTON_EAST &&
-                              g_bind_pad[BIND_X] == SDL_GAMEPAD_BUTTON_WEST && g_bind_pad[BIND_Y] == SDL_GAMEPAD_BUTTON_NORTH
-                        : g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_EAST && g_bind_pad[BIND_B] == SDL_GAMEPAD_BUTTON_SOUTH &&
-                              g_bind_pad[BIND_X] == SDL_GAMEPAD_BUTTON_NORTH && g_bind_pad[BIND_Y] == SDL_GAMEPAD_BUTTON_WEST;
+bool bind_pad_face_is(bool xbox_letters, int fam) {
+    const int p = face_preset();
+    return p >= 0 && (fam == 0 ? nintendo_letters : p) == xbox_letters;
 }
 
-bool bind_is_default(int dev) {
-    return dev == BIND_DEV_PAD ? !memcmp(g_bind_pad, k_def_pad, sizeof g_bind_pad) : !memcmp(g_bind_key, k_def_key, sizeof g_bind_key);
+bool bind_is_default(int dev, int fam) {
+    for (int i = 0; i < (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT); i++)
+        if (!bind_is_default_slot(dev, i, fam)) return false;
+    return true;
 }
 
-bool bind_is_default_slot(int dev, int slot) {
-    return dev == BIND_DEV_PAD ? g_bind_pad[slot] == k_def_pad[slot] : g_bind_key[slot] == k_def_key[slot];
+bool bind_is_default_slot(int dev, int slot, int fam) {
+    return dev == BIND_DEV_PAD ? bind_pad_host(slot, fam) == k_def_pad[slot] : g_bind_key[slot] == k_def_key[slot];
 }
 
-int bind_prompt_host(int slot) { return slot >= 0 && slot < BIND_PAD_COUNT ? g_bind_pad[slot] : -1; }
+int bind_prompt_host(int slot) {
+    return slot >= 0 && slot < BIND_PAD_COUNT ? bind_pad_host(slot, input_bind_family()) : -1;
+}
 int bind_pad_default(int slot) { return slot >= 0 && slot < BIND_PAD_COUNT ? k_def_pad[slot] : -1; }
 
 // ------------------------------------------------------------------ capture
-static _Atomic int cap_dev = -1, cap_slot = -1;
+static _Atomic int cap_dev = -1, cap_slot = -1, cap_fam = -1;
 static _Atomic uint64_t cap_deadline;
 static _Atomic int res_kind, res_dev, res_slot, res_other, res_serial;
 
@@ -209,10 +258,11 @@ static void result(int kind, int dev, int slot, int other) {
     res_serial++;
 }
 
-void bind_capture_begin(int dev, int slot) {
+void bind_capture_begin(int dev, int slot, int fam) {
     if (slot < 0 || slot >= (dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT)) return;
     cap_deadline = SDL_GetTicks() + BIND_CAPTURE_MS;
     cap_slot = slot;
+    cap_fam = fam;
     cap_dev = dev;
 }
 
@@ -239,17 +289,37 @@ int bind_last_result(int *dev, int *slot, int *other, int *serial) {
     return res_kind;
 }
 
-// Bind `host` to `slot`; an input already on `host` takes the slot's old binding (swap).
+// Bind `host` to `slot`; an input already on `host` takes the slot's old binding (swap). On a Nintendo controller A/B/X/Y
+// start from what it has; changed there, they are changed for every controller, until they are one of the presets again.
 static void assign(int dev, int slot, int host) {
-    int16_t *t = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key;
-    int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT, other = -1;
+    const bool nin = dev == BIND_DEV_PAD && cap_fam == 0;
+    const int n = dev == BIND_DEV_PAD ? BIND_PAD_COUNT : BIND_KEY_COUNT, had = face_preset();
+    int16_t *bound = dev == BIND_DEV_PAD ? g_bind_pad : g_bind_key, t[BIND_KEY_COUNT], face[4];
+    memcpy(t, bound, n * sizeof *t);
+    if (nin && bind_pad_nintendo_apart()) memcpy(t, k_face[nintendo_letters], sizeof k_face[0]);
+    memcpy(face, t, sizeof face);
+    int other = -1;
     for (int i = 0; i < n; i++)
         if (i != slot && t[i] == host) { other = i; t[i] = t[slot]; }
     t[slot] = (int16_t)host;
+    const int moved = other >= 0 ? t[other] : 0;
+    if (dev == BIND_DEV_PAD && !memcmp(face, t, sizeof face)) memcpy(t, g_bind_pad, sizeof face);  // (not touched: as they were)
+    else if (dev == BIND_DEV_PAD) {
+        if (!nin) others_preset = -1;
+        else if (had >= 0) others_preset = had;
+        for (int p = 0; nin && p < 2; p++) {
+            if (memcmp(t, k_face[p], sizeof k_face[p])) continue;
+            nintendo_letters = p;  // (bound by hand to one of the two: that one, for it alone)
+            if (others_preset >= 0) memcpy(t, k_face[others_preset], sizeof k_face[0]);
+            others_preset = -1;
+            break;
+        }
+    }
+    memcpy(bound, t, n * sizeof *t);
     LOG("[input] %s %s -> %s%s%s%s\n", dev == BIND_DEV_PAD ? "controller" : "keyboard", k_names[slot],
         dev == BIND_DEV_PAD ? k_pad_ini[host] : bind_key_label(host), other >= 0 ? " (swapped with " : "",
         other >= 0 ? k_names[other] : "", other >= 0 ? ")" : "");
-    if (other >= 0) LOG("[input]   %s -> %s\n", k_names[other], dev == BIND_DEV_PAD ? k_pad_ini[t[other]] : bind_key_label(t[other]));
+    if (other >= 0) LOG("[input]   %s -> %s\n", k_names[other], dev == BIND_DEV_PAD ? k_pad_ini[moved] : bind_key_label(moved));
     result(other >= 0 ? 2 : 1, dev, slot, other);
 }
 
@@ -302,6 +372,8 @@ bool bind_settings_load(const char *key, const char *val) {
     }
     bool pad = !strncmp(key, "bind_pad_", 9), kb = !strncmp(key, "bind_key_", 9);
     if (!pad && !kb) return false;
+    if (!strcmp(key, "bind_pad_nintendo")) { nintendo_letters = !strcmp(val, "xbox"); return true; }
+    if (!strcmp(key, "bind_pad_others")) { others_preset = !strcmp(val, "xbox"); return true; }
     for (int i = 0; i < (pad ? BIND_PAD_COUNT : BIND_KEY_COUNT); i++) {
         if (strcmp(key + 9, k_ini[i])) continue;
         if (pad) {
@@ -319,6 +391,8 @@ void bind_settings_save(FILE *f) {
     for (int i = 0; i < BIND_PAD_COUNT; i++)
         if (g_bind_pad[i] != k_def_pad[i] && g_bind_pad[i] >= 0 && g_bind_pad[i] < PADB_HOST_COUNT)
             fprintf(f, "bind_pad_%s = %s\n", k_ini[i], k_pad_ini[g_bind_pad[i]]);
+    if (nintendo_letters) fprintf(f, "bind_pad_nintendo = xbox\n");
+    if (others_preset >= 0) fprintf(f, "bind_pad_others = %s\n", others_preset ? "xbox" : "nintendo");
     for (int i = 0; i < BIND_KEY_COUNT; i++)
         if (g_bind_key[i] != k_def_key[i])
             fprintf(f, "bind_key_%s = %s\n", k_ini[i], g_bind_key[i] ? SDL_GetScancodeName((SDL_Scancode)g_bind_key[i]) : "none");

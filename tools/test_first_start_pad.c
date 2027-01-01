@@ -1,6 +1,6 @@
-// A first start with an Xbox / PlayStation pad gets A/B/X/Y by the pad's letters (#241): SDL virtual gamepads of
-// each type, the real bindings.c. A settings file (a player who has played) or a Nintendo pad keeps the positions, and
-// so do changed bindings. Never touches a physical pad.
+// A first start with a pad gets A/B/X/Y by the pad's letters (#241): SDL virtual gamepads of each type, the real
+// bindings.c. On a Nintendo pad those are at the Nintendo positions. A settings file (a player who has played) keeps the
+// positions, and so do changed bindings. Never touches a physical pad.
 #include <SDL3/SDL.h>
 #include "../runtime/hle/bindings.c"
 #undef NDEBUG
@@ -11,7 +11,10 @@ Settings g_settings;
 bool g_settings_fresh;
 static int saves;
 void settings_save(void) { saves++; }
-int input_pad_family(void) { return 0; }  // (the start screen: input.c hasn't opened a pad, bind_label_family asks SDL)
+// (the start screen: input.c hasn't opened a pad, bind_label_family asks SDL)
+int input_open_family(void) { return -1; }
+int input_bind_family(void) { return -1; }
+int input_bind_family_of(uint32_t id) { (void)id; return -1; }
 int input_family_of_type(int type) {      // (runtime/hle/input.c's rule)
     switch (SDL_GetGamepadButtonLabelForType((SDL_GamepadType)type, SDL_GAMEPAD_BUTTON_SOUTH)) {
     case SDL_GAMEPAD_BUTTON_LABEL_B: return 0;
@@ -43,7 +46,7 @@ static bool start(bool fresh, int type, bool custom) {
     SDL_JoystickID id = type >= 0 ? attach((SDL_GamepadType)type) : 0;
     first_start_done = false;  // (once per process: each case is a new start)
     bind_pad_first_start();
-    bool letters = g_bind_pad[BIND_A] == SDL_GAMEPAD_BUTTON_SOUTH;
+    bool letters = bind_pad_host(BIND_A, id ? bind_label_family() : -1) == SDL_GAMEPAD_BUTTON_SOUTH;
     if (id) SDL_DetachVirtualJoystick(id), SDL_UpdateJoysticks();
     return letters;
 }
@@ -66,7 +69,7 @@ int main(void) {
     CASE(false, false, SDL_GAMEPAD_TYPE_XBOXONE, false, "settings file there (has played), Xbox pad:");
     CASE(false, true, SDL_GAMEPAD_TYPE_XBOXONE, true, "first start, bindings already changed, Xbox pad:");
     printf("saves: %d\n", saves);
-    if (saves != 2) printf("  <- FAIL (2 expected: the Xbox and PlayStation cases)\n"), fails++;
+    if (saves != 3) printf("  <- FAIL (3 expected: the Xbox, PlayStation and Nintendo cases)\n"), fails++;
     SDL_Quit();
     printf(fails ? "FAIL\n" : "PASS\n");
     return fails != 0;

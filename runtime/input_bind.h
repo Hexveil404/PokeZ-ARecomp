@@ -26,7 +26,7 @@ enum { BIND_DEV_PAD, BIND_DEV_KEY };
 // Controller binding values: an SDL_GamepadButton, or the analog triggers as buttons
 enum { PADB_LTRIGGER = 26 /* SDL_GAMEPAD_BUTTON_COUNT */, PADB_RTRIGGER, PADB_HOST_COUNT };
 
-extern int16_t g_bind_pad[BIND_PAD_COUNT];  // PADB value per Switch button
+extern int16_t g_bind_pad[BIND_PAD_COUNT];  // PADB value per Switch button (as a pad has them: bind_pad_host)
 extern int16_t g_bind_key[BIND_KEY_COUNT];  // SDL_Scancode per input (0 = none)
 // Mouse buttons -> Switch button (BIND_A..BIND_DOWN, -1 none): the other way round from the tables above, so a mouse
 // button adds to the keyboard's key instead of taking its place. Only while the mouse camera holds the cursor.
@@ -45,17 +45,24 @@ int bind_label_family(void);                   // the connected controller's fam
 int bind_prompts_auto(void);                   // what "Auto" button icons are now (PROMPTS_*)
 int input_family_of_type(int sdl_gamepad_type); // runtime/hle/input.c: 0 Nintendo, 1 Xbox (or labelled like one), 2 PS
 int input_menu_family(uint32_t sdl_joystick_id); // runtime/hle/input.c: our menus' layout for that pad (0: any)
-void bind_reset(int dev);
-void bind_pad_face_preset(bool xbox_letters);  // A/B/X/Y: Nintendo positions (A east) or Xbox letters (A south), #178
-bool bind_pad_face_is(bool xbox_letters);
-void bind_pad_first_start(void);  // a first start with an Xbox / PlayStation pad: the Xbox-letters preset, once (#241)
-bool bind_is_default(int dev);
-bool bind_is_default_slot(int dev, int slot);
+// The button Switch input `slot` is on for a controller of that family (input_family_of_type; -1: no controller):
+// g_bind_pad's, but a Nintendo controller keeps the Nintendo positions where the others have the Xbox letters
+int bind_pad_host(int slot, int fam);
+bool bind_pad_nintendo_apart(void);            // the two differ
+int bind_boot_family(void);                    // fam for what a start prepares, before the game has opened a controller
+int input_bind_family(void);                   // runtime/hle/input.c: fam for the controller played with
+int input_bind_family_of(uint32_t sdl_joystick_id); // and for that one (0: the one played with, or the first connected)
+void bind_reset(int dev, int fam);
+void bind_pad_face_preset(bool xbox_letters, int fam);  // A/B/X/Y: Nintendo positions (A east) or Xbox letters (A south), #178
+bool bind_pad_face_is(bool xbox_letters, int fam);
+void bind_pad_first_start(void);  // a first start with a controller: the Xbox-letters preset, once (#241)
+bool bind_is_default(int dev, int fam);
+bool bind_is_default_slot(int dev, int slot, int fam);
 
 // "Click a binding, then press": begun from the UI; the next press (any thread's SDL event) is taken. Escape cancels,
 // as does BIND_CAPTURE_MS without a press. On a conflict the two inputs swap.
 #define BIND_CAPTURE_MS 5000
-void bind_capture_begin(int dev, int slot);
+void bind_capture_begin(int dev, int slot, int fam);
 void bind_capture_cancel(void);
 // capturing: dev / slot (else -1), ms left
 bool bind_capture_active(int *dev, int *slot, int *ms_left);

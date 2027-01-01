@@ -15382,11 +15382,15 @@ static const char keep_glsl[] =
     // (how far each reaches into it, 0 to 1: all with the horizon alone, open with what is there)
     "    float all = clamp(0.5 + asin_(dot(N, R) * inversesqrt(dot(N, N) * RR)) * 0.5 / rs, 0.0, 1.0);\n"
     "    float open = clamp((ro + rs - 1.57079633 + asin_(dot(B, R) * inversesqrt(max(dot(B, B) * RR, 1e-9)))) * 0.5 / max(min(ro, rs), 5e-4), 0.0, 1.0);\n"
+    // (up: 1 for what is mirrored level or from above, fading to 0 where three quarters of the cone point down. That is no sky
+    // it can't see: down there is mostly the ground, near or far, and lit as the cube has it. A train's side went black in
+    // patches over its platform)
+    "    float up = clamp(1.0 + asin_(R.y * inversesqrt(RR)) * 2.0 / rs, 0.0, 1.0);\n"
     // (some: little in the way, no opinion. The cone is round and stops short of the horizon at once, where a polished
     // floor seen from afar mirrors: it would go dull at the first pebble. Whoever changes this: 0.8203 and 0.952 above go with it)
     "    float some = clamp(3.03125 - 3.125 * v, 0.0, 1.0);\n"
     "    all *= all * (3.0 - 2.0 * all) * (1.0 - cs); open *= open * (3.0 - 2.0 * open) * (1.0 - max(co, cs)); some *= some * (3.0 - 2.0 * some);\n"
-    "    keep = 1.0 - min(a.z, 1.0) * some * (1.0 - min(open / max(all, 1e-3), 1.0));\n"
+    "    keep = 1.0 - min(a.z, 1.0) * some * up * (1.0 - min(open / max(all, 1e-3), 1.0));\n"
     "    keep = min(1.0, keep / max(1.0 + (later_(ao) - 1.0) * a.z, 0.02));\n"
     "  }\n"
     "  return s.x > 0.0 ? keep * (1.0 - textureLod(sure_, at, 0.0).r) : keep;\n"

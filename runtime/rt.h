@@ -68,7 +68,7 @@ typedef struct Module {
     uint64_t symtab, strtab, nsyms;
 } Module;
 
-extern Module g_modules[6];
+extern Module g_modules[];  // main, sdk, code mods
 extern int g_nmodules;
 extern Module g_rtld;  // (exefs/rtld, mapped only for code mods: loader_map_rtld; base 0: not)
 void loader_map_rtld(const char *exefs);

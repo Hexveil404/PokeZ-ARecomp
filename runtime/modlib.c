@@ -22,11 +22,11 @@ uint64_t mod_base(uint64_t main_size, int k, const uint64_t *sizes) {
 // (The SDK's place is part of the game code library's id, gamebuild.c gamelib_patch_hash: a change compiles the SDK's
 // part of it again.)
 uint64_t mods_place(uint64_t main_size, int n, const uint64_t *sizes, uint64_t *bases) {
-    uint64_t s[MAX_CODE_MODS];  // (0: left out, it takes no room)
+    uint64_t s[CODE_MODS];  // (0: left out, it takes no room)
     for (int i = 0; i < n; i++) s[i] = sizes[i], bases[i] = 0;
     while (n && !mod_base(main_size, n - 1, s)) {
         uint64_t at = MAIN_BASE + main_size;
-        bool placed[MAX_CODE_MODS] = {0};
+        bool placed[CODE_MODS] = {0};
         int m = 0;
         for (int k = 0; k < n; k++) {
             m = -1;

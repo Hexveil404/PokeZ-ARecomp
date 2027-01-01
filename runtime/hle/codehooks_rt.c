@@ -49,7 +49,7 @@ static const char *hle_name(uint64_t a) {
 // What a boot's hooks changed outside guest memory, undone by a reboot (back to the start screen, then Play: the next
 // boot's mods may differ, and their start code must run before any hook does): the host functions swapped, in order,
 // and the lifted functions' entries patched (below).
-static struct { char name[160]; GuestFn was; } swaps[256];
+static struct { char name[160]; GuestFn was; } swaps[1024];
 static int nswaps;
 
 static GuestFn hle_swap(const char *name, GuestFn fn) {
@@ -57,7 +57,7 @@ static GuestFn hle_swap(const char *name, GuestFn fn) {
     // which the host's GetNpadState calls through it: made now, so the hook sits in it and its original is the host's)
     hle_register(name, hle_lookup_impl(name));
     GuestFn was = hle_swap_impl(name, fn);
-    if (nswaps < 256) snprintf(swaps[nswaps].name, sizeof swaps[nswaps].name, "%s", name), swaps[nswaps++].was = was;
+    if (nswaps < (int)(sizeof swaps / sizeof *swaps)) snprintf(swaps[nswaps].name, sizeof swaps[nswaps].name, "%s", name), swaps[nswaps++].was = was;
     return was;
 }
 
@@ -155,7 +155,7 @@ static uint8_t *thunk_room(uintptr_t by, size_t n) {
 // target that can change at any time (jmp [rip + 2]; its target, 8 bytes aligned), so what a hook was given as "the
 // original" stays right whatever comes after it.
 typedef struct { GuestFn f, mod, own; uint8_t *outer, *ours, *code; bool in; } Entry;
-static Entry entries[512];
+static Entry entries[2048 + 256];  // (the mods' hooks, the functions they change inside, and the runtime's own)
 static int nentries;
 
 static GuestFn past_pad(GuestFn f) { return (GuestFn)(void *)((uint8_t *)(void *)f + ENTRY_PAD); }
@@ -206,7 +206,7 @@ static bool patch_entry(GuestFn f, GuestFn to) {
 // use: thunk_room's page is near the game's code, which can be too far from this one, and each change between the two
 // looked for a new page.
 #define CODE_THUNK 32
-static struct { Interp at; GuestFn fn; } codes[1024];
+static struct { Interp at; GuestFn fn; } codes[2048];
 _Static_assert(sizeof codes / sizeof *codes * CODE_THUNK <= THUNK_PAGE, "a thunk for each of codes[]");
 static uint8_t *code_thunks;  // (made once and kept over a reboot: the thunk of codes[n] is always the same)
 static _Atomic int ncodes;  // (codes[] is only added to: read without a lock)
@@ -256,7 +256,7 @@ static GuestFn code_at(uint64_t pc) {  // (hooks_lock held)
 }
 
 // ---- the game's functions a mod changed inside
-static struct { uint64_t lo, hi; GuestFn f; const char *why; bool on; } changed[256];
+static struct { uint64_t lo, hi; GuestFn f; const char *why; bool on; } changed[1024];
 static int nchanged;
 
 static bool calls_setjmp(uint64_t lo, uint64_t hi) {  // (the lifted code takes a host setjmp there: tools/gen.py _import_stubs)

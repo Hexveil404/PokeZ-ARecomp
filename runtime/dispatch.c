@@ -6,12 +6,13 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "codemods.h"
 #include "gamelib.h"
 #include "hle.h"
 #include "game_addresses.h"
 
 typedef struct { const uint64_t *addrs; const GuestFn *fns; uint64_t count, lo, hi; } FnTable;
-static FnTable tables[6];  // main, sdk, code mods' (dispatch_add_table; runtime/modlib.h MAX_CODE_MODS)
+static FnTable tables[2 + CODE_MODS];  // main, sdk, code mods' (dispatch_add_table; runtime/codemods.h)
 static int ntables;
 
 // HLE stubs live at fake addresses HLE_BASE + 16*i
@@ -21,7 +22,7 @@ static HleSlot hle_slots[MAX_HLE];
 static int hle_count;
 
 // Overrides of recompiled guest functions (by address)
-#define MAX_OVERRIDE 1024
+#define MAX_OVERRIDE 2048
 static struct { uint64_t addr; HostFn fn; const char *name; } overrides[MAX_OVERRIDE];
 static _Atomic unsigned g_dcache_gen;  // (bumped by hle_override: every thread's dispatch cache is dropped - rt_dispatch)
 static int override_count;

@@ -807,7 +807,7 @@ void settings_load(void) {
     loaded = true;
     FILE *f = fopen(SETTINGS_FILE, "r");
     if (!f) { g_settings_fresh = true; settings_env_overrides(); return; }
-    char line[1200];
+    char line[4200];  // (the lists of mods)
     bool opmode_key = false;  // (operation_mode_reset)
     // (the `render` line counts only beside the `resolution` it was written with: one changed by hand, by a script or by an
     // older version wins)
@@ -823,8 +823,8 @@ void settings_load(void) {
     while (fgets(line, sizeof line, f)) {
         line[strcspn(line, "\r\n")] = 0;
         char key[64];
-        char val[1024] = {0};  // (1024: mods_order / mods_off list several folder names)
-        int fields = sscanf(line, " %63[^= ] = %1023[^\n]", key, val);
+        char val[4096] = {0};  // (mods_order / mods_off / mods_code_on list several folder names)
+        int fields = sscanf(line, " %63[^= ] = %4095[^\n]", key, val);
         if (fields < 1) continue;
         if (!strcmp(key, "rando_seed")) {
             strlcpy(g_settings.rando_seed, val, sizeof g_settings.rando_seed);

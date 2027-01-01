@@ -228,11 +228,11 @@ typedef struct {
     int ui_lang;      // UI_LANG_*: the start screen's language (runtime/ui/launcher.mm); auto = the system's
     // mods/ folders (runtime/services/fs.c layers them): '|' between names. order: first wins where two replace the
     // same file (folders not listed come after, by name); off: not loaded. Edited on the start screen's Mods page.
-    char mods_order[1024];
-    char mods_off[1024];
+    char mods_order[4096];
+    char mods_off[4096];
     // the mods whose code runs (exefs: subsdk programs, .pchtxt patches - runtime/codemods.c, runtime/gamebuild.c):
     // off unless listed, each turned on after a warning on the Mods page (LARECOMP_CODE_MODS=1: all of them)
-    char mods_code_on[1024];
+    char mods_code_on[4096];
 } Settings;
 
 

@@ -30,7 +30,7 @@ static bool fits_near(int n, const uint64_t *sizes, uint64_t *bases) {
 }
 
 int main(void) {
-    uint64_t b[MAX_CODE_MODS];
+    uint64_t b[CODE_MODS];
     CHECK(place(0, NULL, b) == SDK_BASE);
     {   // what fitted before stays where it was, in load order: the SDK too, so the game code isn't built again
         uint64_t s[] = {21536 * KB, 7952 * KB};
@@ -59,8 +59,8 @@ int main(void) {
     CHECK(SDK_BASE_FAR + 0xc60000 - (MAIN_BASE + MAIN) < (128ull << 20));
     int nnear = 0, nfar = 0;
     for (int i = 0; i < 200000; i++) {
-        uint64_t s[MAX_CODE_MODS], old[MAX_CODE_MODS];
-        int n = 1 + rand() % MAX_CODE_MODS;
+        uint64_t s[CODE_MODS], old[CODE_MODS];
+        int n = 1 + rand() % CODE_MODS;
         for (int k = 0; k < n; k++) s[k] = (1 + (uint64_t)rand() % (rand() % 4 ? 2000 : 7000)) << 14;
         uint64_t sdk = place(n, s, b), sum = 0;
         for (int k = 0; k < n; k++) sum += s[k] + MOD_ALIGN;

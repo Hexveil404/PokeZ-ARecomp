@@ -12,7 +12,7 @@
 #include "hle.h"  // (RT_ON_RESET)
 #include "rt.h"
 
-Module g_modules[6];  // main, sdk, up to 4 code mods (runtime/modlib.h MAX_CODE_MODS)
+Module g_modules[2 + CODE_MODS];  // main, sdk, code mods (runtime/codemods.h)
 int g_nmodules;
 
 enum { DT_NULL = 0, DT_PLTRELSZ = 2, DT_HASH = 4, DT_STRTAB = 5, DT_SYMTAB = 6, DT_RELA = 7, DT_RELASZ = 8,
@@ -158,7 +158,7 @@ void loader_ro_modules(void) {
     uint64_t *list = hle_alloc(16);  // RoModuleList {front, back}; empty: both point at the list itself
     uint64_t head = (uint64_t)(uintptr_t)list;
     list[0] = list[1] = head;
-    int order[6], n = 0, aliased = 0;  // (g_modules' indices by base address)
+    int order[2 + CODE_MODS], n = 0, aliased = 0;  // (g_modules' indices by base address)
     for (int i = 0; i < g_nmodules; i++) {
         int k = n++;
         for (; k > 0 && g_modules[order[k - 1]].base > g_modules[i].base; k--) order[k] = order[k - 1];

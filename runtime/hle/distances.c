@@ -398,6 +398,156 @@ static void pool_take(Cpu *c) {
     c->x[0] = (uintptr_t)&own;  // (the small pool goes)
     guest_call(c, g_modules[0].base + POOL_GIVE);
 }
+// ---- Entries for model data ----
+// What the game keeps per frame for a part of a model (its place, its material: written by the CPU, two or three copies in
+// turn) has a number: its entry in a list that says which copies are to be written again. The list has 32768, and the game
+// stops (abort) when they run out. At the game's own distances about 11000 are in use on a street in Lumiose, with Loading at
+// 3x up to 29800, and mods that bring more Pokémon need the rest (#594). A number has 16 bits where the free ones are kept, 18
+// where it is packed into an address (0xe77d3c, 0x1805030) and 32 everywhere else, so the list gets 65536: two arrays twice as
+// long (96 KB more), before the first one is taken.
+// Two tests in the game still go by 32768. Taking one looks at how many are in use: that count starts over from 0 long before
+// (entry_take), the real one is ours. Giving one back leaves larger numbers out: done here instead (entry_give).
+// LARECOMP_MODEL_ENTRIES=0: the game's own list (tests).
+enum { O_ENTRY = 0x2c, O_OWNER = 0x80, OWNER_ENTRIES = 0x148 };  // (entry + 1, 0: none; whose list it is)
+enum { E_LOCK = 2, E_WAITING = 3, E_NEXT = 8, E_HEAD = 0x28, E_COUNT = 0x30, E_MASKS = 0x38, E_SIZE = 0x48 };  // (an array: where, whose memory, size, alignment. E_SIZE: the masks' size, one byte an entry)
+enum { E_UNLOCKED = 0x5f, E_WAIT = 0x3160670, E_WAKE = 0x3160680 };
+enum { ENTRIES_GAME = 0x8000, ENTRIES = 0x10000, E_START_OVER = 0x4000, E_SPARE = 256 };
+static const struct { uint32_t at, code[5]; } g_entry_fn[5] = {  // (the destructor of what has an entry, and the four functions that take one)
+    {0x1811cfc, {0xb0011fc8, 0x91140108, 0x91004109, 0x91014108, 0xf9000009}},
+    {0x1812100, {0xa9bc7bfd, 0xa9015ff8, 0xa90257f6, 0xa9034ff4, 0x910003fd}},
+    {0x1811e80, {0xd10303ff, 0xa9067bfd, 0xa9076ffc, 0xa90867fa, 0xa9095ff8}},
+    {0x18122b0, {0xd10303ff, 0xa9067bfd, 0xa9076ffc, 0xa90867fa, 0xa9095ff8}},
+    {0x44e390, {0xd10303ff, 0xa9067bfd, 0xa9076ffc, 0xa90867fa, 0xa9095ff8}}};
+static GuestFn g_entry[5];
+static atomic_bool g_entries_ready;   // (all five hooked)
+static _Atomic uint64_t g_entries;    // (the longer list, for the log)
+static _Atomic int64_t g_entries_in;  // (in use without those the game's count still has; written with the list locked)
+static int g_entries_said;
+RT_ON_RESET(entries_reset) {
+    memset(g_entry, 0, sizeof g_entry), g_entries_said = 0;
+    atomic_store(&g_entries_ready, false), atomic_store(&g_entries, 0), atomic_store(&g_entries_in, 0);
+}
+// What a call in between must leave as it was for the game's function (not the whole Cpu: the thread's own part is the system's)
+typedef struct { uint64_t x[31], nzcv; __uint128_t v[32]; } Regs;
+static void regs_keep(const Cpu *c, Regs *r) { memcpy(r->x, c->x, sizeof r->x), r->nzcv = c->nzcv, memcpy(r->v, c->v, sizeof r->v); }
+static void regs_back(Cpu *c, const Regs *r) { memcpy(c->x, r->x, sizeof r->x), c->nzcv = r->nzcv, memcpy(c->v, r->v, sizeof r->v); }
+// The list's lock, as the game takes it: a byte with the thread's number, and how many wait
+static void entries_lock(Cpu *c, uint64_t e) {
+    uint8_t *at = &AT(uint8_t, e + E_LOCK), me = c->tpidr >> 13 & 0x7f, is = E_UNLOCKED;
+    if (__atomic_compare_exchange_n(at, &is, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return;
+    Regs was;
+    regs_keep(c, &was);
+    __atomic_fetch_add(&AT(uint8_t, e + E_WAITING), 1, __ATOMIC_SEQ_CST);
+    while (is = E_UNLOCKED, !__atomic_compare_exchange_n(at, &is, me, false, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST))
+        c->x[0] = e, guest_call(c, g_modules[0].base + E_WAIT);
+    __atomic_fetch_sub(&AT(uint8_t, e + E_WAITING), 1, __ATOMIC_SEQ_CST);
+    regs_back(c, &was);
+}
+static void entries_unlock(Cpu *c, uint64_t e) {
+    __atomic_store_n(&AT(uint8_t, e + E_LOCK), E_UNLOCKED, __ATOMIC_SEQ_CST);
+    if (!__atomic_load_n(&AT(uint8_t, e + E_WAITING), __ATOMIC_SEQ_CST)) return;
+    Regs was;
+    regs_keep(c, &was);
+    c->x[0] = e, guest_call(c, g_modules[0].base + E_WAKE);
+    regs_back(c, &was);
+}
+static uint64_t entries_count(uint64_t e) { return __atomic_load_n(&AT(uint64_t, e + E_COUNT), __ATOMIC_RELAXED); }
+// (ours first: entry_room moves the game's count into it, count first. In between it is too few for a moment, never too many)
+static int64_t entries_used(uint64_t e) { int64_t in = atomic_load(&g_entries_in); return in + (int64_t)entries_count(e); }
+static void entries_free(Cpu *c, uint64_t from, uint64_t array, uint64_t size, uint64_t align) {
+    c->x[0] = from, c->x[1] = array, c->x[2] = size, c->x[3] = align;
+    guest_call(c, AT(uint64_t, AT(uint64_t, from) + V_FREE));
+}
+static uint64_t entries_array(Cpu *c, uint64_t from, uint64_t size, uint64_t align) {
+    c->x[0] = from, c->x[1] = size, c->x[2] = align;
+    guest_call(c, AT(uint64_t, AT(uint64_t, from) + V_GET));
+    return c->x[0];
+}
+static uint64_t entries_size(uint64_t e) { return __atomic_load_n(&AT(uint64_t, e + E_SIZE), __ATOMIC_ACQUIRE); }
+// Before the very first one is taken, while nothing points into the two arrays yet: longer ones instead
+static bool entries_new(uint64_t e) {
+    const uint64_t *next = &AT(uint64_t, e + E_NEXT), *masks = &AT(uint64_t, e + E_MASKS);
+    return entries_size(e) == ENTRIES_GAME && !entries_count(e) && !AT(uint16_t, e + E_HEAD) && next[0] && next[1] &&
+           next[2] == 2 * ENTRIES_GAME && next[3] == 2 && masks[0] && masks[1] && masks[3] == 1;
+}
+static void entries_grow(Cpu *c, uint64_t e) {
+    Regs was;
+    regs_keep(c, &was);
+    uint64_t *next = &AT(uint64_t, e + E_NEXT), *masks = &AT(uint64_t, e + E_MASKS), of_next = next[1], of_masks = masks[1];
+    uint64_t n = entries_array(c, of_next, 2 * ENTRIES, 2), m = entries_array(c, of_masks, ENTRIES, 1), size = ENTRIES;
+    if (n && m) {
+        for (int i = 0; i < ENTRIES; i++) AT(uint16_t, n + 2 * i) = (uint16_t)(i + 1);
+        memset(&AT(uint8_t, m), 0, ENTRIES);
+        entries_lock(c, e);
+        if (entries_new(e)) {  // (else another thread was faster)
+            uint64_t n0 = next[0], m0 = masks[0];
+            next[0] = n, next[2] = 2 * ENTRIES, masks[0] = m;
+            atomic_store(&g_entries_in, 0), atomic_store(&g_entries, e);
+            __atomic_store_n(&AT(uint64_t, e + E_SIZE), ENTRIES, __ATOMIC_RELEASE);
+            n = n0, m = m0, size = ENTRIES_GAME;
+        }
+        entries_unlock(c, e);
+    }
+    if (n) entries_free(c, of_next, n, 2 * size, 2);
+    if (m) entries_free(c, of_masks, m, size, 1);
+    regs_back(c, &was);
+    LOG("[distances] entries for model data: %d\n", (int)entries_size(e));
+}
+// Before one is taken: the game's count only goes up (entry_give takes nothing off it) and starts over here, so that it stays
+// under 32768 whatever other threads take between this and the game's test.
+static void entry_room(Cpu *c) {
+    uint64_t e = AT(uint64_t, AT(uint64_t, c->x[0] + O_OWNER) + OWNER_ENTRIES);
+    if (atomic_load(&g_entries_ready) && entries_new(e)) entries_grow(c, e);
+    if (entries_size(e) != ENTRIES) return;
+    if (entries_count(e) < E_START_OVER && entries_used(e) < ENTRIES - E_SPARE) return;
+    entries_lock(c, e);
+    uint64_t had = entries_count(e);
+    int64_t in = atomic_load(&g_entries_in) + (int64_t)(had % ENTRIES_GAME);  // (ENTRIES_GAME: full, below)
+    bool full = in >= ENTRIES - E_SPARE;  // (the game stops at its own test then, as it always did)
+    __atomic_store_n(&AT(uint64_t, e + E_COUNT), full ? ENTRIES_GAME : 0, __ATOMIC_SEQ_CST);
+    atomic_store(&g_entries_in, in);  // (in this order: entries_used)
+    entries_unlock(c, e);
+    if (full && had < ENTRIES_GAME) LOG("[distances] model data: the list of %d entries is full\n", ENTRIES);
+}
+static void entry_take1(Cpu *c) { entry_room(c); g_entry[1](c); }
+static void entry_take2(Cpu *c) { entry_room(c); g_entry[2](c); }
+static void entry_take3(Cpu *c) { entry_room(c); g_entry[3](c); }
+static void entry_take4(Cpu *c) { entry_room(c); g_entry[4](c); }
+static void entry_give(Cpu *c) {
+    uint64_t o = c->x[0], e = 0;
+    uint32_t n = AT(uint32_t, o + O_ENTRY);
+    if (n && n <= ENTRIES) e = AT(uint64_t, AT(uint64_t, o + O_OWNER) + OWNER_ENTRIES);
+    if (e && entries_size(e) == ENTRIES) {
+        entries_lock(c, e);
+        AT(uint16_t, AT(uint64_t, e + E_NEXT) + 2 * (n - 1)) = AT(uint16_t, e + E_HEAD);
+        AT(uint16_t, e + E_HEAD) = (uint16_t)(n - 1);
+        atomic_fetch_sub(&g_entries_in, 1);
+        entries_unlock(c, e);
+        AT(uint32_t, o + O_ENTRY) = 0;  // (the game's own part of it is done)
+    }
+    g_entry[0](c);
+}
+static void entries_boot(void) {
+    extern bool codehooks_entry_ok(uint64_t addr), codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
+    static const GuestFn to[5] = {entry_give, entry_take1, entry_take2, entry_take3, entry_take4};
+    const char *off = ENV("LARECOMP_MODEL_ENTRIES");
+    uint64_t base = g_modules[0].base;
+    bool ok = !(off && *off == '0');
+    for (int i = 0; i < 5 && ok; i++)
+        ok = !memcmp((const void *)(uintptr_t)(base + g_entry_fn[i].at), g_entry_fn[i].code, sizeof g_entry_fn[i].code) && codehooks_entry_ok(base + g_entry_fn[i].at);
+    for (int i = 0; i < 5 && ok; i++) ok = codehooks_entry_body(base + g_entry_fn[i].at, to[i], &g_entry[i]);
+    atomic_store(&g_entries_ready, ok);
+    if (!ok) LOG("[distances] entries for model data: the game's own %d\n", ENTRIES_GAME);
+}
+// For a player's log: each 4096 more than ever before, from 28672 on
+static void entries_log(void) {
+    uint64_t e = atomic_load_explicit(&g_entries, memory_order_acquire);
+    int n = e ? (int)entries_used(e) : 0;
+    if (n / 4096 <= g_entries_said || n < 28672 || n > ENTRIES) return;
+    LOG("[distances] model data: %d of %d entries in use\n", n, ENTRIES);
+    g_entries_said = n / 4096;
+}
+
 // At the graphics device's start (runtime/nvn/objects.c), before the game makes its pools: once a boot
 void distances_boot(void) {
     extern bool effects_supported(void), codehooks_entry_body(uint64_t addr, GuestFn to, GuestFn *body);
@@ -406,11 +556,16 @@ void distances_boot(void) {
     if (memcmp((const void *)(uintptr_t)make, g_pools_code, sizeof g_pools_code) || memcmp((const void *)(uintptr_t)take, g_take_code, sizeof g_take_code)) return;
     if (model_memory() && !codehooks_entry_body(make, pools_make, &g_pools)) LOG("[distances] memory for models: not hooked\n");
     if (!codehooks_entry_body(take, pool_take, &g_take)) LOG("[distances] a full pool: not hooked\n");
+    entries_boot();
 }
 
 // Each frame (runtime/hle/widescreen.c, the present): hooked the first time it is needed, until the next boot
 void distances_frame(void) {
     atomic_fetch_add_explicit(&g_now, 1, memory_order_relaxed);
+    entries_log();
+    static int said[3] = {100, 100, 100};  // (for a player's log)
+    int now[3] = {g_settings.appear_dist, g_settings.load_dist, g_settings.draw_dist};
+    if (memcmp(said, now, sizeof said)) LOG("[distances] appear %d %%, loading %d %%, draw %d %%\n", now[0], now[1], now[2]), memcpy(said, now, sizeof said);
     if (g_tried || (appear_factor() == 1 && load_factor() == 1 && draw_factor() == 1 && !logging()) || !distances_live()) return;
     g_tried = true;
     GuestFn to[6] = {spawner_update, group_update, blocks_update, levels_a, levels_b, culling},

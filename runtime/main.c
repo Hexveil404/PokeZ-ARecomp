@@ -14,6 +14,7 @@
 #include "rando.h"
 #include "platform.h"
 #include "gamebuild.h"  // (gamelib_old_cpu)
+#include "codemods.h"
 #include "modlib.h"
 #include <stdio.h>
 #if defined(__x86_64__) || defined(__i386__)
@@ -352,7 +353,8 @@ int main(int argc, char **argv) {
     if (build_mod[0]) {
         char mp[1100], dll[1100], why[512] = "";
         snprintf(mp, sizeof mp, "%s/exefs/main", root);
-        uint64_t size = nso_image_size(build_mod), base = mod_base(nso_image_size(mp), 0, &size);
+        uint64_t size = nso_image_size(build_mod), base;
+        mods_place(nso_image_size(mp), 1, &size, &base);
         bool ok = size && base && modbuild_run(root, build_mod, base, dll, sizeof dll, NULL, why, sizeof why);
         fprintf(stderr, ok ? "build-mod: %s\n" : "build-mod failed: %s\n", ok ? dll : why[0] ? why : "no room for it");
         exit(ok ? 0 : 1);

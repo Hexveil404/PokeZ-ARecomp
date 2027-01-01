@@ -14,6 +14,7 @@
 #include <dlfcn.h>
 #endif
 
+#include "codemods.h"
 #include "gamebuild.h"
 #include "gamelib.h"
 #include "modlib.h"
@@ -22,7 +23,7 @@
 #include "settings.h"
 
 typedef struct { char name[256], nso[1100]; uint64_t base, size, host_lo, host_hi; const ModLibTables *t; } CodeMod;
-static CodeMod mods[MAX_CODE_MODS];
+static CodeMod mods[CODE_MODS];
 static int nmods;
 
 static int name_cmp(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
@@ -81,41 +82,61 @@ static void patch_main_data(const char *game_dir, bool with_text) {
 // goes to. The boot loads these, and the start screen builds their libraries first (codemods_unbuilt / _build): both
 // from here, so they agree on the bases.
 typedef struct { char name[256], nso[1100]; uint64_t base, size; } ModPlan;
-static int plan_mods(const char *game_dir, ModPlan *out, bool log) {
+static int plan_mods(const char *game_dir, ModPlan *out, uint64_t *sdk, bool log) {
+    *sdk = SDK_BASE;
     DIR *d = opendir("mods");
     if (!d) return 0;
-    char names[15][256];
+    char names[64][256];  // (those without a program too: they take no place)
     int n = 0, k = 0;
-    for (struct dirent *e; (e = readdir(d)) && n < 15;)
+    for (struct dirent *e; (e = readdir(d)) && n < (int)(sizeof names / sizeof *names);)
         if (e->d_name[0] != '.' && e->d_name[0] != '_' && settings_mod_code_on(e->d_name))
             snprintf(names[n++], sizeof *names, "%s", e->d_name);
     closedir(d);
     qsort(names, n, sizeof *names, name_cmp);
     char mp[1100];
     snprintf(mp, sizeof mp, "%s/exefs/main", game_dir);
-    uint64_t main_size = nso_image_size(mp), sizes[MAX_CODE_MODS];
-    for (int i = 0; i < n && k < MAX_CODE_MODS; i++) {
-        ModPlan *p = &out[k];
+    uint64_t main_size = nso_image_size(mp), sizes[CODE_MODS], bases[CODE_MODS];
+    for (int i = 0; i < n; i++) {
+        ModPlan one, *p = k < CODE_MODS ? &out[k] : &one;
         char dir[1100], exefs[1100];
         snprintf(dir, sizeof dir, "mods/%s", names[i]);
         if (!mod_exefs_dir(dir, exefs, sizeof exefs) || !find_subsdk(exefs, p->nso, sizeof p->nso)) continue;
-        snprintf(p->name, sizeof p->name, "%s", names[i]);
-        sizes[k] = p->size = nso_image_size(p->nso);
-        p->base = p->size ? mod_base(main_size, k, sizes) : 0;
-        if (!p->base) {
-            if (log)
-                LOG("[mods] %s: no room for its code (%llu KB; room after main: %llu KB)\n", names[i],
-                    (unsigned long long)(p->size >> 10), (unsigned long long)((SDK_BASE - MAIN_BASE - main_size) >> 10));
+        if (k == CODE_MODS) {
+            if (log) LOG("[mods] %s: its code is left out, only %d mods with a program run at once\n", names[i], CODE_MODS);
             continue;
         }
-        k++;
+        snprintf(p->name, sizeof p->name, "%s", names[i]);
+        sizes[k] = p->size = nso_image_size(p->nso);
+        if (p->size) k++;
+        else if (log) LOG("[mods] %s: %s can't be read\n", names[i], p->nso);
     }
-    return k;
+    *sdk = mods_place(main_size, k, sizes, bases);
+    int fit = 0;
+    for (int i = 0; i < k; i++) {
+        if (bases[i]) {
+            if (fit != i) out[fit] = out[i];
+            out[fit++].base = bases[i];
+            if (log && bases[i] - MAIN_BASE >= 128ull << 20)  // (a `b`'s reach; exlaunch has far jumps too)
+                LOG("[mods] %s: its code is over 128 MB from the game's start, hooks there may not reach it\n", out[fit - 1].name);
+        } else if (log) {
+            LOG("[mods] %s: no room for its code (%llu KB; room after main: %llu KB)\n", out[i].name,
+                (unsigned long long)(sizes[i] >> 10), (unsigned long long)((SDK_BASE_FAR - MAIN_BASE - main_size) >> 10));
+        }
+    }
+    return fit;
+}
+
+uint64_t codemods_sdk_base(const char *game_dir) {
+    ModPlan p[CODE_MODS];
+    uint64_t sdk;
+    plan_mods(game_dir, p, &sdk, false);
+    return sdk;
 }
 
 int codemods_unbuilt(const char *game_dir) {
-    ModPlan p[MAX_CODE_MODS];
-    int n = plan_mods(game_dir, p, false), k = 0;
+    ModPlan p[CODE_MODS];
+    uint64_t sdk;
+    int n = plan_mods(game_dir, p, &sdk, false), k = 0;
     for (int i = 0; i < n; i++) k += !modbuild_ready(p[i].nso, p[i].base);
     return k;
 }
@@ -126,8 +147,9 @@ static double build_lo, build_span;
 static void build_progress(double f, const char *step) { build_o->progress(build_lo + build_span * f, step); }
 
 bool codemods_build(const char *game_dir, const GameBuildOpts *o, char *why, size_t why_size) {
-    ModPlan p[MAX_CODE_MODS];
-    int n = plan_mods(game_dir, p, true), todo[MAX_CODE_MODS], k = 0;
+    ModPlan p[CODE_MODS];
+    uint64_t sdk;
+    int n = plan_mods(game_dir, p, &sdk, true), todo[CODE_MODS], k = 0;
     for (int i = 0; i < n; i++)
         if (!modbuild_ready(p[i].nso, p[i].base)) todo[k++] = i;
     GameBuildOpts mine = {o && o->progress ? build_progress : NULL, o ? o->jobs : 0, o ? o->cancelled : NULL};
@@ -147,10 +169,14 @@ bool codemods_build(const char *game_dir, const GameBuildOpts *o, char *why, siz
 
 void codemods_load(const char *game_dir) {
     nmods = 0;
-    ModPlan p[MAX_CODE_MODS];
-    int n = plan_mods(game_dir, p, true);
+    ModPlan p[CODE_MODS];
+    uint64_t sdk;
+    int n = plan_mods(game_dir, p, &sdk, true);
+    if (sdk != SDK_BASE) LOG("[mods] the SDK is at %llx, for room for the mods' code\n", (unsigned long long)sdk);
+    // (the library's id has the SDK's place: gamelib_load took one built for these mods)
+    if (sdk > gamelib_sdk_base()) FATAL("the game code was built for other code mods: start the game from the start screen\n");
     patch_main_data(game_dir, n > 0);
-    for (int i = 0; i < n && nmods < MAX_CODE_MODS; i++) {
+    for (int i = 0; i < n && nmods < CODE_MODS; i++) {
         CodeMod *cm = &mods[nmods];
         char dll[1100], why[512] = "";
         snprintf(cm->nso, sizeof cm->nso, "%s", p[i].nso);

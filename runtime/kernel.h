@@ -13,7 +13,7 @@ typedef enum { KOBJ_THREAD = 1, KOBJ_EVENT, KOBJ_SESSION, KOBJ_SHMEM, KOBJ_TMEM,
 // their own trampoline pool) a second time, writable, and write through that. Here the view is a copy (dst) of src:
 // the lifted code can't change, so runtime/hle/codehooks.c reads what was written there and turns it into hooks.
 typedef struct { uint64_t dst, src, size; } CodeAlias;
-#define MAX_CODE_ALIAS 64
+#define MAX_CODE_ALIAS 256  // (about six for each mod)
 int kernel_code_aliases(CodeAlias *out, int max);  // a snapshot (g_mlock)
 typedef enum { WAIT_NONE = 0, WAIT_MUTEX, WAIT_CONDVAR, WAIT_ARBITER } WaitKind;
 

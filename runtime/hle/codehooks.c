@@ -35,13 +35,13 @@ int hook_decode(const uint32_t *old_w, const uint32_t *new_w, int nwords, uint64
 
 // ---- what's in so far
 typedef struct { uint64_t site; int words, mod; GuestFn target, orig; uint64_t view; } Hook;  // (view: the one it was seen in)
-static Hook hooks[256];
+static Hook hooks[1024];  // (Lumiose Online 1.8 and two debug menus: 174)
 static int nhooks;
-static uint64_t stubs[512], mid_told[256];
+static uint64_t stubs[1024], mid_told[2048];
 static int nstubs, ntold;
 // Hooks whose target isn't there yet, tried again at every pass: the view the branch was written through may be gone by then
 typedef struct { uint64_t site, tgt, view; int words; } Waiting;
-static Waiting waiting[256];
+static Waiting waiting[1024];
 static int nwaiting;
 
 void hooks_reset(void) { nhooks = nstubs = ntold = nwaiting = 0; }
@@ -180,6 +180,10 @@ static bool hook_in(uint64_t site, uint64_t tgt, int w, uint64_t view, const Hoo
             ops->log("[mods] hook %llx -> %llx (mod %d, %d words%s)\n", (unsigned long long)site,
                      (unsigned long long)tgt, mod, w, hn ? ", a host function's slot too" : "");
         }
+    } else {
+        st->failed++;
+        if (!told_once(site))
+            ops->log("[mods] hook %llx -> %llx: too many hooks, not applied\n", (unsigned long long)site, (unsigned long long)tgt);
     }
     return true;
 }

@@ -1,6 +1,7 @@
 // Builds the game code library on the player's machine (runtime/gamebuild.h).
 #include "gamebuild.h"
 #include "build_cache.h"
+#include "codemods.h"
 
 #include <pthread.h>
 #include <stdint.h>
@@ -107,8 +108,10 @@ int gamelib_patch_files(const char *game_dir, char (*out)[1100], int max) {
 bool gamelib_patch_hash(const char *game_dir, char out[9]) {
     char files[MAX_PATCH_FILES][1100];
     int n = gamelib_patch_files(game_dir, files, MAX_PATCH_FILES);
-    if (!n) return false;
+    uint64_t sdk = codemods_sdk_base(game_dir);  // (mods that need more room: the SDK elsewhere, modlib.c mods_place)
+    if (!n && sdk == SDK_BASE) return false;
     uint32_t h = 2166136261u;  // FNV-1a over the files' bytes, each after its path
+    for (uint64_t b = sdk == SDK_BASE ? 0 : sdk; b; b >>= 8) h = (h ^ (uint32_t)(b & 255)) * 16777619u;
     for (int i = 0; i < n; i++) {
         for (const char *p = files[i]; *p; p++) h = (h ^ (unsigned char)*p) * 16777619u;
         FILE *f = fopen(files[i], "rb");
@@ -326,16 +329,17 @@ typedef struct {
     bool retried;            // started again after stopping with an empty log
 } Gen;
 
+static uint64_t g_sdk_base;  // the SDK's guest address in the library being built (codemods_sdk_base, asked once per build)
 static PlatProc gen_start(const Tools *t, const Gen *g, int i, const char *game_dir) {
-    static const char *const base[2] = {"0x7000000000", "0x7008000000"};
-    char nso[1100];
+    char nso[1100], base[32];
+    snprintf(base, sizeof base, "0x%llx", i == 0 ? MAIN_BASE : (unsigned long long)g_sdk_base);
     snprintf(nso, sizeof nso, "%s" SEP "exefs" SEP "%s", game_dir, g->name);
     Args a = {0};
     add(&a, t->gen);
     if (t->gen_script[0]) add(&a, t->gen_script);
     add(&a, g->name);
     add(&a, nso);
-    add(&a, base[i]);
+    add(&a, base);
     add(&a, g->out);
     if (i == 1) { add(&a, "--hle"); add(&a, t->hle); }
     add(&a, "--simd"); add(&a, GEN_SIMD);
@@ -579,6 +583,7 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
         snprintf(why, why_size, "the game files' exefs/main is missing or unreadable");
         return false;
     }
+    g_sdk_base = codemods_sdk_base(game_dir);
     Tools t;
     if (!find_tools(&t)) {
         snprintf(why, why_size, "the game code builder is missing from this copy of ZA Recomp");
@@ -619,7 +624,9 @@ bool gamebuild_run(const char *game_dir, const GameBuildOpts *o, char *why, size
     if (t.gen_script[0]) gen_inputs[ngen++] = t.gen_script;
     char patches[MAX_PATCH_FILES][1100];  // (a patch changes main's generated C: generated again)
     for (int k = 0, n = gamelib_patch_files(game_dir, patches, MAX_PATCH_FILES); k < n; k++) gen_inputs[ngen++] = patches[k];
-    if (!build_cache_prepare_generation(cache, GAMELIB_ID, gen_inputs, ngen, why, why_size)) {
+    char gen_spec[64];  // (+ the SDK's place when it isn't the usual one: generated again for it)
+    snprintf(gen_spec, sizeof gen_spec, g_sdk_base == SDK_BASE ? "%s" : "%s sdk=%llx", GAMELIB_ID, (unsigned long long)g_sdk_base);
+    if (!build_cache_prepare_generation(cache, gen_spec, gen_inputs, ngen, why, why_size)) {
         build_cache_failed(cache);
         build_cache_close(cache);
         return false;

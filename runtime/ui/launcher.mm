@@ -47,6 +47,7 @@ extern "C" {
 #include "settings.h"
 #include "input_bind.h"
 #include "xbox_attack_layout.h"
+#include "services/layer_files.h"
 #include "services/mod_layout.h"
 bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on Configure inputs
 void input_mouse_release(SDL_Window *w);   // runtime/hle/input.c
@@ -2166,19 +2167,6 @@ static std::string safe_name(std::string n) {
     while (!o.empty() && (o[0] == '.' || o[0] == '_' || o[0] == ' ')) o.erase(0, 1);  // (fs.c: those are off)
     return o.empty() ? "mod" : o;
 }
-static int count_files(const std::string &dir, int depth = 0) {
-    if (depth > 12) return 0;
-    DIR *d = opendir(dir.c_str());
-    if (!d) return 0;
-    int n = 0;
-    while (struct dirent *e = readdir(d)) {
-        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        std::string p = dir + "/" + e->d_name;
-        n += is_dir(p) ? count_files(p, depth + 1) : 1;
-    }
-    closedir(d);
-    return n;
-}
 // newest file time and total size under dir
 static void tree_stat(const std::string &dir, time_t &newest, unsigned long long &bytes, int depth = 0) {
     DIR *d = depth < 8 ? opendir(dir.c_str()) : NULL;
@@ -2213,7 +2201,7 @@ static std::string fmt_size(unsigned long long n) {
 // the same file), each on unless it's in mods_off. Installed from a downloaded archive (.zip / .rar / .7z, by the
 // system's tar) or a folder: the folder holding a romfs/ (or an arc/ - a romfs without its own folder) in it becomes
 // mods/<name>/romfs. Mods of the game's code (exefs, IPS patches, cheats) are refused: this port has no such layer.
-struct ModEntry { std::string name; bool on; int files; bool code, code_on; };  // (code: exefs - runtime/codemods.c)
+struct ModEntry { std::string name; bool on; int files; bool code, code_on; };  // (files: -1 not counted yet; code: exefs - runtime/codemods.c)
 static std::vector<ModEntry> g_mods;
 static pthread_mutex_t g_mod_lock = PTHREAD_MUTEX_INITIALIZER;
 static std::string g_mod_pick, g_mod_msg;  // a pick waiting to install; the last install's result
@@ -2225,6 +2213,63 @@ static std::atomic<bool> g_mod_busy{false}, g_mods_changed{true};
 static std::string mod_romfs(const std::string &name) {
     char out[1100];
     return mod_romfs_dir(("mods/" + name).c_str(), out, sizeof out) ? out : "";
+}
+
+// How many files each mod has, counted beside the window: a mod of 200,000 files held the start screen up for most of a
+// minute (#599). Started and stopped by the window's thread; stopped before a mod is deleted, so none of its folders is open.
+struct ModCount { std::string name, romfs; int files; };
+static std::vector<ModCount> &g_count = *new std::vector<ModCount>, &g_counted = *new std::vector<ModCount>;  // (never freed: exit while counting; g_counted: g_mod_lock)
+static pthread_t g_count_thread;
+static bool g_count_runs;
+static std::atomic<bool> g_count_stop{false}, g_count_new{false};
+struct CountDir { std::string dir; int files, depth; };
+static bool count_entry(void *ctx, const char *name, bool is_dir) {
+    CountDir *c = (CountDir *)ctx;
+    if (!is_dir) c->files++;
+    else if (c->depth < 12) {
+        CountDir sub{c->dir + "/" + name, 0, c->depth + 1};
+        list_folder(sub.dir.c_str(), count_entry, &sub);
+        c->files += sub.files;
+    }
+    return !g_count_stop;
+}
+static void *mods_count_thread(void *) {
+    for (auto &m : g_count) {
+        CountDir c{m.romfs, 0, 0};
+        list_folder(c.dir.c_str(), count_entry, &c);
+        if (g_count_stop) break;
+        pthread_mutex_lock(&g_mod_lock);
+        g_counted.push_back({m.name, "", c.files});
+        pthread_mutex_unlock(&g_mod_lock);
+        g_count_new = true;
+    }
+    return NULL;
+}
+static void mods_count_stop(void) {
+    g_count_stop = true;
+    if (g_count_runs) pthread_join(g_count_thread, NULL);
+    g_count_runs = false;
+}
+static void mods_count_start(void) {
+    mods_count_stop();
+    if (g_mod_busy) return;  // (a mod is being copied here: counted when it is done)
+    g_count.clear(), g_counted.clear(), g_count_stop = false;
+    for (auto &m : g_mods) {
+        std::string romfs = mod_romfs(m.name);
+        if (romfs.empty()) m.files = 0;
+        else g_count.push_back({m.name, romfs, 0});
+    }
+    if (g_count.empty()) return;
+    g_count_runs = !pthread_create(&g_count_thread, NULL, mods_count_thread, NULL);
+    if (!g_count_runs) mods_count_thread(NULL);
+}
+static void mods_count_take(void) {  // (each frame)
+    if (!g_count_new.exchange(false)) return;
+    pthread_mutex_lock(&g_mod_lock);
+    for (auto &c : g_counted)
+        for (auto &m : g_mods)
+            if (m.name == c.name) m.files = c.files;
+    pthread_mutex_unlock(&g_mod_lock);
 }
 
 static void mods_reload(void) {
@@ -2249,12 +2294,15 @@ static void mods_reload(void) {
     }
     for (auto &n : names)
         if (std::find(ordered.begin(), ordered.end(), n) == ordered.end()) ordered.push_back(n);
-    g_mods.clear();
+    std::vector<ModEntry> was;
+    was.swap(g_mods);
     for (auto &n : ordered) {
-        std::string romfs = mod_romfs(n);
-        g_mods.push_back({n, !settings_list_has(g_settings.mods_off, n.c_str()), romfs.empty() ? 0 : count_files(romfs),
+        int files = -1;  // (the last count until the new one is there)
+        for (auto &m : was) if (m.name == n) files = m.files;
+        g_mods.push_back({n, !settings_list_has(g_settings.mods_off, n.c_str()), files,
                           mod_has_code(("mods/" + n).c_str()), settings_list_has(g_settings.mods_code_on, n.c_str())});
     }
+    mods_count_start();
 }
 // (a code mod turned on or off: its .pchtxt patches are part of the game code's id - gamelib_full_id - so whether the
 // game code is built is asked again, and the Play page offers the rebuild)
@@ -2379,8 +2427,8 @@ done:
     g_mod_msg = msg, g_mod_failed = !ok;
     if (ok) g_mod_installed = name;
     pthread_mutex_unlock(&g_mod_lock);
+    g_mod_busy = false;  // (before the list is read again: it isn't counted while busy)
     g_mods_changed = true;
-    g_mod_busy = false;
     return NULL;
 }
 static void mod_install(const std::string &path) {
@@ -3759,6 +3807,7 @@ extern "C" void launcher_run(const char *root) {
             mods_reload();
             if (!fresh.empty()) mods_store();
         }
+        mods_count_take();
         if (g_recheck_game.exchange(false)) status = check_game_files(g_root);
         pthread_mutex_lock(&g_lock);
         bool busy = g_busy;
@@ -4315,8 +4364,10 @@ extern "C" void launcher_run(const char *root) {
                     ImVec2 is = text_size(F_H2, 16, ini.c_str());
                     text(cl, F_H2, 16, 34 - is.x / 2, 32 - is.y / 2, m.on ? IM_COL32(127, 230, 224, 255) : C_MUTED, ini.c_str());
                     text(cl, F_LABEL, 17, 70, 10, m.on ? C_TEXT : C_SOFT, m.name.c_str());
-                    char sub[160];
-                    snprintf(sub, sizeof sub, TR("%d files · mods/%s%s%s", "%d arquivos · mods/%s%s%s"), m.files, m.name.c_str(),
+                    char sub[160], files[64];
+                    if (m.files < 0) snprintf(files, sizeof files, "%s", TR("counting files", "contando arquivos"));
+                    else snprintf(files, sizeof files, TR("%d files", "%d arquivos"), m.files);
+                    snprintf(sub, sizeof sub, "%s · mods/%s%s%s", files, m.name.c_str(),
                              !m.code ? "" : m.code_on ? TR(" · its code runs", " · o código dele roda") : TR(" · code off", " · código desligado"),
                              m.on ? "" : TR(" · off", " · desligado"));
                     text(cl, F_BODY, 13, 70, 36, C_MUTED, sub);
@@ -4376,6 +4427,7 @@ extern "C" void launcher_run(const char *root) {
                     ImGui::PopTextWrapPos();
                     ImGui::Dummy(ImVec2(0, 10 * s));
                     if (ImGui::Button(TR("Delete", "Apagar"), ImVec2(220 * s, 44 * s))) {
+                        mods_count_stop();
                         plat_remove_tree(("mods/" + confirm_name).c_str());
                         rt_launcher_log("[launcher] mod deleted: %s\n", confirm_name.c_str());
                         g_mods_changed = true;
@@ -4817,6 +4869,7 @@ extern "C" void launcher_run(const char *root) {
     }
     // play: hand the window to the game
     menu_fullscreen_play();
+    mods_count_stop();
     hdp_stop_wait();  // (the HD texture pack being made: the game needs the graphics card; it goes on next time)
     hdp_frame();
     settings_save();

@@ -58,6 +58,7 @@ extern "C" void vk_overlay_end(void *window_cmd, void *cmd);
 #include "../nvn/vulkan/vk_reflex.h"  // (vk_rfx_state: NVIDIA Reflex)
 extern "C" unsigned vk_present_modes(bool in_game);  // device.c: V-Sync's choices
 extern "C" int vk_present_runs(bool in_game);  // ... and the one that runs
+extern "C" int vk_compat_auto(int feature);  // device.c: what a Compatibility option's Auto comes to (-1: not known)
 extern "C" bool vk_fast_waits(void);  // ... Fast as On, for frame generation on a display with a fixed refresh rate
 extern "C" double vk_display_hz(void);
 extern "C" double vk_fg_game_rate(double hz, bool waits);  // fg_present.c
@@ -1340,7 +1341,7 @@ static void rows_old_frame_rate(bool in_game, bool la) { rows_frame_rate(in_game
 static void row_background(bool in_game, bool la) {  // (nvn/objects.c background_wait: at once)
     extern bool g_za_any_rate;
     if (la) return;
-    const int own = in_game && !g_za_any_rate ? 0 : 1;  // (not chosen: 30 on 2.0.2, none on older versions)
+    const int own = (in_game ? !g_za_any_rate : launcher_game_202() == 0) ? 0 : 1;  // (not chosen: 30 on 2.0.2, none on older versions)
     static const int fps[] = {0, 30, 5};
     const char *names[] = {TR("Off", "Desligado"), "30 FPS", "5 FPS"};
     int cur = g_settings.background_fps < 0 ? own : 0;
@@ -2036,8 +2037,10 @@ static void rows_compat(bool in_game, bool la) {
                         "here off one at a time. Needs a game restart.",
                         "Deixe em Auto, a não ser que o jogo trave com um erro do driver de vídeo. Nesse caso, "
                         "desligue as opções daqui uma de cada vez. Precisa reiniciar o jogo."));
-            const int a = in_game ? g_gpu_compat_auto[i] : -1;  // (what Auto came to on this GPU, this session)
-            aoo[0] = a < 0 ? "Auto" : a ? TR("Auto (on)", "Auto (ligado)") : TR("Auto (off)", "Auto (desligado)");
+            // (the game's own answer, if it ran; Link's Awakening's shaders aren't prepared, whatever this is on)
+            const int a = g_gpu_compat_auto[i] >= 0 ? g_gpu_compat_auto[i]
+                          : in_game && g_game_is_la && i == GPU_SHADER_PREP ? -1 : vk_compat_auto(i);
+            aoo[0] = a < 0 ? "Auto" : a ? TR("Auto (On)", "Auto (Ligado)") : TR("Auto (Off)", "Auto (Desligado)");
             opt_choice(TR(what[i][0], what[i][1]), &g_settings.gpu_compat[i], aoo, 3, GPU_AUTO, d);
         }
     }

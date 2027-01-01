@@ -306,8 +306,10 @@ static bool xbox_layer_prepare(void) {
     if (!g_settings.xbox_attack_layout) return false;
     const char *why = NULL;
     uint8_t mapping[4];
+    int16_t face[4];  // (A B X Y as the controllers there are now have them)
+    for (int i = 0, fam = bind_boot_family(); i < 4; i++) face[i] = (int16_t)bind_pad_host(BIND_A + i, fam);
     if (g_settings.battle_abxy_position) why = "Battle moves by position must be OFF (controls are unchanged)";
-    else if (!xbox_attack_mapping(g_bind_pad, mapping)) why = "four distinct face bindings required";
+    else if (!xbox_attack_mapping(face, mapping)) why = "four distinct face bindings required";
     RomFile *pack = NULL;
     for (int i = 0; i < rom_nfiles && !pack; i++)
         if (!strcmp(rom_files[i].path, "arc/data.trpfs")) pack = &rom_files[i];
@@ -336,7 +338,7 @@ static bool xbox_layer_prepare(void) {
     uint8_t *data = malloc((size_t)xr->arc_size);
     bool ok = data && fread(data, 1, (size_t)xr->arc_size, f) == xr->arc_size && fgetc(f) == EOF && !ferror(f);
     fclose(f);
-    if (ok) ok = xbox_attack_relabel(data, (size_t)xr->arc_size, g_bind_pad, xr, &why);
+    if (ok) ok = xbox_attack_relabel(data, (size_t)xr->arc_size, face, xr, &why);
     if (!ok) { free(data); LOG("[xbox-layout] disabled: %s\n", why ? why : "unreadable overlay"); return false; }
     xbox_arc = data;
     LOG("[xbox-layout] enabled: top=%u right=%u left=%u bottom=%u (pane identities; controls unchanged)\n",

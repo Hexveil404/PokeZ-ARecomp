@@ -38,6 +38,8 @@ int bind_label_family(void) { abort(); }
 int16_t g_bind_pad[BIND_PAD_COUNT], g_bind_key[BIND_KEY_COUNT];  // (A on the bottom button, as by default)
 int16_t g_bind_mouse[MOUSEB_COUNT];  // (ZA Recomp's mouse buttons and menus: unused here)
 int bind_mouse_from_sdl(int b) { return -1; }
+int bind_pad_host(int slot, int fam) { return g_bind_pad[slot]; }  // (by the kind of controller: tools/test_pad_layout.c)
+bool bind_pad_nintendo_apart(void) { return false; }
 // the defaults: by position (the Switch's A on the right, B at the bottom); the player's bindings here: by letter
 int bind_pad_default(int slot) {
     return slot == BIND_A ? SDL_GAMEPAD_BUTTON_EAST : slot == BIND_B ? SDL_GAMEPAD_BUTTON_SOUTH

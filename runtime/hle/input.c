@@ -346,7 +346,7 @@ static uint64_t pad_bits(int host);
 
 // Controller buttons (and the triggers as buttons) -> Switch buttons through g_bind_pad; the sticks stay the sticks.
 static bool pad_by_pos;  // (battle_abxy_position: ZL held at the last recompute_pad)
-static int pad_host(int i, bool by_pos) { return by_pos && i <= BIND_Y ? bind_pad_default(i) : g_bind_pad[i]; }
+static int pad_host(int i, bool by_pos) { return by_pos && i <= BIND_Y ? bind_pad_default(i) : bind_pad_host(i, input_bind_family()); }
 static uint32_t pad_held(void) {  // the controller's buttons as they are now, the triggers too
     uint32_t host = test_pad | test_sdl;
     if (pad && !host_test) {
@@ -492,6 +492,12 @@ void input_reset(void) {
     memset(keys_down, 0, sizeof keys_down);
     recompute_keyboard();
 }
+// The start screen hands over to the game: what was held there isn't the game's, and the sticks are where they are now
+// (the start screen takes the controllers' events itself)
+void input_play(void) {
+    input_reset();
+    recompute_pad();
+}
 
 volatile int g_debug_frame_request;  // F9: dump the next frame's passes (build/pass_*.png) + draw log
 volatile int g_shot_request;         // F10: the game image -> screenshots/shot_<frame>.png
@@ -614,11 +620,15 @@ int input_family_of_type(int type) {
     default: return 1;
     }
 }
-static _Atomic int pad_family;
+static _Atomic int pad_family, bind_family = -1;  // (bind_family: -1 without a pad)
 static void note_family(void) {
     int f = pad ? input_family_of_type(SDL_GetGamepadType(pad)) : 0;
     if (f != pad_family) LOG("[input] button prompts: %s controller\n", f == 1 ? "Xbox" : f == 2 ? "PlayStation" : "Nintendo");
     pad_family = f;
+    int b = pad ? f : -1;
+    if (b != bind_family && b == 0 && bind_pad_nintendo_apart())
+        LOG("[input] A/B/X/Y: a Nintendo controller's own layout, not the other controllers'\n");
+    bind_family = b;
 }
 // The device played with last (#343: "Auto" button icons follow it while playing - runtime/hle/pl.c
 // pl_prompt_set_now): 1 a controller (a button, a stick or trigger pushed well past its dead zone), 0 the keyboard and
@@ -639,13 +649,29 @@ static void note_device(int d, const char *why) {
 int input_last_device(void) { return last_device; }
 unsigned input_device_changes(void) { return device_changes; }
 
-int input_pad_family(void) {
+static int env_family(void) {
     static int env = -2;
     if (env == -2) {
         const char *e = getenv("LARECOMP_PAD_TYPE");
         env = !e ? -1 : !strcmp(e, "xbox") ? 1 : !strcmp(e, "playstation") || !strcmp(e, "ps") ? 2 : 0;
     }
-    return env >= 0 ? env : pad_family;
+    return env;
+}
+int input_pad_family(void) { return env_family() >= 0 ? env_family() : pad_family; }
+int input_open_family(void) { return env_family() >= 0 ? env_family() : bind_family; }  // (-1: no pad open)
+// The family whose A/B/X/Y layout a controller has (bind_pad_host). One that only calls itself a Nintendo controller (an
+// adapter) has the letters of the button icons chosen for it.
+static int layout_family(int f) {
+    const int p = g_settings.prompts;
+    return f ? f : p == PROMPTS_XBOX || p == PROMPTS_STEAMDECK ? 1 : p == PROMPTS_PLAYSTATION ? 2 : 0;
+}
+int input_bind_family(void) { return layout_family(input_open_family()); }  // the controller played with (-1: none)
+// That controller (our menus take every pad's buttons); 0: the one played with, on the start screen the first connected
+int input_bind_family_of(SDL_JoystickID which) {
+    int f = input_open_family();
+    if (env_family() < 0 && which && SDL_IsGamepad(which)) f = input_family_of_type(SDL_GetGamepadTypeForID(which));
+    else if (f < 0 && SDL_HasGamepad()) f = bind_label_family();
+    return layout_family(f);
 }
 
 // mouse camera: the right stick, from how fast the mouse moves. Setting mouse_camera: captured = the window holds the
@@ -842,6 +868,7 @@ void input_handle_event(const SDL_Event *e) {
             static bool trig[2];
             int t = e->gaxis.axis == SDL_GAMEPAD_AXIS_RIGHT_TRIGGER;
             bool on = e->gaxis.value > 16000;
+            if (!on) pad_spent &= ~(1u << (PADB_LTRIGGER + t));  // (let go, as a button)
             if (on != trig[t]) {
                 if (on) pad_press(PADB_LTRIGGER + t);
                 uint64_t b = pad_bits(PADB_LTRIGGER + t);
@@ -1065,11 +1092,11 @@ static void host_test_frame(uint64_t frame) {
             unsigned long start = 0;
             char dev[8] = "", in[16] = "", host[40] = "";
             if (sscanf(tok, "%lu:%7[a-z]:%15[a-z_]:%39[^:]", &start, dev, in, host) < 3) continue;
-            if (!strcmp(dev, "reset")) { if (frame == start) bind_reset(!strcmp(in, "key") ? BIND_DEV_KEY : BIND_DEV_PAD); continue; }
+            if (!strcmp(dev, "reset")) { if (frame == start) bind_reset(!strcmp(in, "key") ? BIND_DEV_KEY : BIND_DEV_PAD, input_bind_family()); continue; }
             int d = !strcmp(dev, "key") ? BIND_DEV_KEY : BIND_DEV_PAD;
             if (frame == start) {
                 LOG("[input] test: capture %s %s\n", dev, in);
-                bind_capture_begin(d, bind_slot_from_name(in));
+                bind_capture_begin(d, bind_slot_from_name(in), input_bind_family());
             }
             if (frame == start + 90 && strcmp(host, "wait")) {
                 SDL_Event e;

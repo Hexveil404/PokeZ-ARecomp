@@ -176,24 +176,20 @@ static void stick_mouse_rows() {
 
 // Devices: each connected controller by name (they share one set of bindings; the name picks the button names), or
 // "Controller" when none is connected (bindings for one connected later), then the keyboard.
-struct Device { SDL_JoystickID id; char name[64]; int fam; bool pad; };
-static int pad_fam(SDL_JoystickID id) {
-    if (!id || getenv("LARECOMP_PAD_TYPE")) return bind_label_family();  // (none / a test pretending one)
-    return input_family_of_type(SDL_GetGamepadTypeForID(id));
-}
+struct Device { SDL_JoystickID id; char name[64]; int fam, bfam; bool pad; };  // (bfam: whose A/B/X/Y layout - bind_pad_host)
 static int list_devices(Device *d, int cap) {
     int n = 0, np = 0;
     SDL_JoystickID *ids = SDL_GetGamepads(&np);
     for (int i = 0; i < np && n < cap - 1; i++) {
         const char *nm = SDL_GetGamepadNameForID(ids[i]);
-        d[n].id = ids[i], d[n].pad = true, d[n].fam = pad_fam(ids[i]);
+        d[n].id = ids[i], d[n].pad = true, d[n].fam = d[n].bfam = input_bind_family_of(ids[i]);
         snprintf(d[n].name, sizeof d[n].name, "%s", nm && *nm ? nm : TR("Controller", "Controle"));
         if (strlen(d[n].name) > 30) strcpy(d[n].name + 27, "...");  // (fits beside DEVICE)
         n++;
     }
     SDL_free(ids);
-    if (!n) d[n].id = 0, d[n].pad = true, d[n].fam = pad_fam(0), snprintf(d[n].name, sizeof d[n].name, "%s", TR("Controller", "Controle")), n++;
-    d[n].id = 0, d[n].pad = false, d[n].fam = 0, snprintf(d[n].name, sizeof d[n].name, "%s", TR("Keyboard", "Teclado")), n++;
+    if (!n) d[n].id = 0, d[n].pad = true, d[n].bfam = input_bind_family_of(0), d[n].fam = d[n].bfam < 0 ? 0 : d[n].bfam, snprintf(d[n].name, sizeof d[n].name, "%s", TR("Controller", "Controle")), n++;
+    d[n].id = 0, d[n].pad = false, d[n].fam = 0, d[n].bfam = -1, snprintf(d[n].name, sizeof d[n].name, "%s", TR("Keyboard", "Teclado")), n++;
     return n;
 }
 
@@ -235,7 +231,7 @@ static bool keyboard_pressed(void) {
 }
 
 // A finished capture keeps larecomp.ini current; a swap is said under the list (another row changed too)
-static void watch_results(int fam, char *msg, size_t cap) {
+static void watch_results(int fam, int bfam, char *msg, size_t cap) {
     static int seen = -1;
     int rdev, rslot, rother, serial, kind = bind_last_result(&rdev, &rslot, &rother, &serial);
     if (seen < 0) seen = serial;
@@ -244,7 +240,7 @@ static void watch_results(int fam, char *msg, size_t cap) {
     msg[0] = 0;
     if (kind == 2)
         snprintf(msg, cap, "%s moved to %s (swapped).", bind_input_name(rother),
-                 rdev == BIND_DEV_PAD ? bind_pad_label(g_bind_pad[rother], fam) : bind_key_label(g_bind_key[rother]));
+                 rdev == BIND_DEV_PAD ? bind_pad_label(bind_pad_host(rother, bfam), fam) : bind_key_label(g_bind_key[rother]));
     if (kind == 1 || kind == 2 || kind == 5) {
         settings_save();
         launcher_prompts_refresh();  // (the game's button icons drawn again for the new bindings: runtime/ui/launcher.mm)
@@ -260,12 +256,12 @@ static void configure_inputs(float scale) {
         if (devs[i].pad == g_dev_pad && (!g_dev_pad || devs[i].id == g_dev_id)) di = i;
     if (di < 0) di = g_dev_pad ? 0 : nd - 1;  // (that controller is gone: the first one)
     g_dev_pad = devs[di].pad, g_dev_id = devs[di].id;
-    const int dev = g_dev_pad ? BIND_DEV_PAD : BIND_DEV_KEY, fam = devs[di].fam;
+    const int dev = g_dev_pad ? BIND_DEV_PAD : BIND_DEV_KEY, fam = devs[di].fam, bfam = devs[di].bfam;
 
     int cd, cs, ms;
     bind_capture_active(&cd, &cs, &ms);
     static char msg[160];
-    watch_results(fam, msg, sizeof msg);
+    watch_results(fam, bfam, msg, sizeof msg);
 
     // B / Esc: from the bindings back to their category, from the categories back to the tab (a capture takes Esc and
     // every controller button itself: runtime/hle/bindings.c)
@@ -296,31 +292,33 @@ static void configure_inputs(float scale) {
         if (nav_on_item() && g_cat != c) g_cat = c, msg[0] = 0;  // (moving down the list shows each)
         if (open) { if (g_cat != c) msg[0] = 0; g_cat = c, g_focus = FOCUS_RIGHT; bind_capture_cancel(); }
     }
-    if (bind_is_default(dev)) opt_disable_next();
+    if (bind_is_default(dev, bfam)) opt_disable_next();
     if (opt_action(TR("Restore default controls", "Voltar os comandos ao padrão"), "",
                    g_dev_pad ? TR("Puts every controller button back to its default.", "Volta cada botão do controle ao padrão.")
                              : TR("Puts every key back to its default.", "Volta cada tecla ao padrão."))) {
         bind_capture_cancel();
-        bind_reset(dev);
+        bind_reset(dev, bfam);
     }
     if (g_dev_pad) {  // (face-button presets, #178: a pad printed like the Switch's on XInput, or an Xbox pad by its letters)
-        if (bind_pad_face_is(false)) opt_disable_next();
+        if (bind_pad_face_is(false, bfam)) opt_disable_next();
         if (opt_action(TR("Face buttons: Nintendo positions", "Botões A/B/X/Y: posições do Nintendo"), "",
                        TR("A on the right button, B on the bottom one, X on top, Y on the left: as on the Switch. For "
                           "controllers printed like a Nintendo pad (8BitDo and others), whatever they connect as.",
                           "A no botão da direita, B no de baixo, X no de cima, Y no da esquerda: como no Switch. Para "
                           "controles com as letras do Nintendo (8BitDo e outros), seja como for que se conectem."))) {
             bind_capture_cancel();
-            bind_pad_face_preset(false);
+            bind_pad_face_preset(false, bfam);
         }
-        if (bind_pad_face_is(true)) opt_disable_next();
+        if (bind_pad_face_is(true, bfam)) opt_disable_next();
         if (opt_action(TR("Face buttons: Xbox letters", "Botões A/B/X/Y: letras do Xbox"), "",
                        TR("Each button does what its letter on an Xbox controller says: A on the bottom button, B on the "
-                          "right, X on the left, Y on top.",
+                          "right, X on the left, Y on top. Switch controllers stay on the Nintendo positions, unless "
+                          "you choose this with one of them as the device.",
                           "Cada botão faz o que diz a letra dele num controle de Xbox: A no botão de baixo, B no da "
-                          "direita, X no da esquerda, Y no de cima."))) {
+                          "direita, X no da esquerda, Y no de cima. Os controles do Switch ficam nas posições do "
+                          "Nintendo, a não ser que você escolha isto com um deles como dispositivo."))) {
             bind_capture_cancel();
-            bind_pad_face_preset(true);
+            bind_pad_face_preset(true, bfam);
         }
     }
     // (the cursor or the mouse on a row with a description: it shows on the right instead of the bindings)
@@ -341,22 +339,22 @@ static void configure_inputs(float scale) {
             char val[64];
             if (waiting) snprintf(val, sizeof val, "%s...  %d", g_dev_pad ? TR("Press a button", "Aperte um botão")
                                                                           : TR("Press a key", "Aperte uma tecla"), (ms + 999) / 1000);
-            else snprintf(val, sizeof val, "%s", g_dev_pad ? bind_pad_label(g_bind_pad[b.slot], fam) : bind_key_label(g_bind_key[b.slot]));
+            else snprintf(val, sizeof val, "%s", g_dev_pad ? bind_pad_label(bind_pad_host(b.slot, bfam), fam) : bind_key_label(g_bind_key[b.slot]));
             // the same button / key on two inputs (a hand-edited larecomp.ini): red
-            const int16_t *t = g_dev_pad ? g_bind_pad : g_bind_key;
+            auto on = [&](int slot) { return g_dev_pad ? bind_pad_host(slot, bfam) : (int)g_bind_key[slot]; };
             bool dup = false;
             for (int j = 0, m = g_dev_pad ? BIND_PAD_COUNT : BIND_KEY_COUNT; j < m; j++)
-                dup |= j != b.slot && t[j] == t[b.slot] && t[b.slot] > (g_dev_pad ? -1 : 0);
+                dup |= j != b.slot && on(j) == on(b.slot) && on(b.slot) > (g_dev_pad ? -1 : 0);
             if (dup && !waiting) opt_warn_next();
             ImGui::PushID(b.slot);
-            bool hit = opt_action(b.label, val, NULL, true, waiting || !bind_is_default_slot(dev, b.slot));
+            bool hit = opt_action(b.label, val, NULL, true, waiting || !bind_is_default_slot(dev, b.slot, bfam));
             ImGui::PopID();
             if (i == 0) take_focus(FOCUS_RIGHT);
             if (ImGui::IsItemFocused()) in_right = true;
             if (waiting && !ImGui::IsItemVisible()) ImGui::SetScrollHereY(0.5f);  // (a capture started by a test hook)
             if (hit) {
                 if (waiting) bind_capture_cancel();
-                else { msg[0] = 0; bind_capture_begin(dev, b.slot); }
+                else { msg[0] = 0; bind_capture_begin(dev, b.slot, bfam); }
             }
         }
         g_in_right = in_right;

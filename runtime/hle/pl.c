@@ -346,11 +346,16 @@ static void load_fonts(void) {
 }
 
 // The prompts' style, chosen once at boot: "keyboard", "xbox", "playstation", "nintendo" (a controller SDL names no
-// family for) or NULL (the game's own: no controller, prompts = nintendo). Each set names, for every input, the key
+// family for), "switch" (a Nintendo controller whose A/B/X/Y layout isn't the other controllers':
+// runtime/hle/bindings.c bind_pad_host) or NULL (the game's own: no controller, prompts = nintendo). Each set names, for every input, the key
 // or button it is bound to now - in that pad's own words (A B X Y LB RB LT RT Menu View; cross circle square triangle
 // L1 R1 L2 R2 Options Share), made by tools/za/prompt_textures.py for the current bindings. Names both the button glyph
 // font (fonts/nintendo_ext_003_<set>.ttf: tools/za/keyboard_font.py, xbox_font.py) and the game's own UI icons
 // relabelled (textures/prompts/<set>: tools/za/prompt_textures.py, runtime/nvn/vulkan/textures.c).
+static const char *nintendo_set(int fam) {
+    extern bool bind_pad_nintendo_apart(void);
+    return fam == 0 && bind_pad_nintendo_apart() ? "switch" : "nintendo";
+}
 const char *pl_prompt_set(void) {
     static const char *set;
     if (prompt_set_done) return set;
@@ -367,7 +372,7 @@ const char *pl_prompt_set(void) {
     bool ps = g_settings.prompts == PROMPTS_PLAYSTATION || (g_settings.prompts == PROMPTS_AUTO && fam == 2);
     bool keys = g_settings.prompts == PROMPTS_KEYBOARD || (g_settings.prompts == PROMPTS_AUTO && !pad && !deck);
     (void)g_bind_pad;  // (each set is made for the bindings: runtime/ui/launcher.mm remakes them when those change)
-    set = keys ? "keyboard" : deck ? "steamdeck" : xbox ? "xbox" : ps ? "playstation" : pad ? "nintendo" : NULL;
+    set = keys ? "keyboard" : deck ? "steamdeck" : xbox ? "xbox" : ps ? "playstation" : pad ? nintendo_set(fam) : NULL;
     // (one line: which set, from what - #229's "PlayStation icons don't turn on" had no way to tell)
     LOG("[pl] button prompts: %s (setting %d, controller %s, family %d%s)\n", set ? set : "the game's own",
         g_settings.prompts, pad ? "connected" : "none", fam, settings_on_steam_deck() ? ", Steam Deck" : "");
@@ -408,7 +413,7 @@ const char *pl_prompt_set_now(void) {
     bool xbox = !deck && (g_settings.prompts == PROMPTS_XBOX || (g_settings.prompts == PROMPTS_AUTO && fam == 1));
     bool ps = g_settings.prompts == PROMPTS_PLAYSTATION || (g_settings.prompts == PROMPTS_AUTO && fam == 2);
     bool keys = g_settings.prompts == PROMPTS_KEYBOARD || (g_settings.prompts == PROMPTS_AUTO && ((!pad && !deck) || kbm));
-    return keys ? "keyboard" : deck ? "steamdeck" : xbox ? "xbox" : ps ? "playstation" : pad ? "nintendo" : NULL;
+    return keys ? "keyboard" : deck ? "steamdeck" : xbox ? "xbox" : ps ? "playstation" : pad ? nintendo_set(fam) : NULL;
 }
 
 // SharedFontType: 0 Standard, 1 ChineseSimple, 2 ChineseSimpleExt, 3 ChineseTraditional, 4 Korean, 5 NintendoExt

@@ -50,6 +50,9 @@ extern "C" {
 #include "services/mod_layout.h"
 bool controls_ui_took_back(void);  // ui/controls_ui.mm: B went back a step on Configure inputs
 void input_mouse_release(SDL_Window *w);   // runtime/hle/input.c
+void input_handle_event(const SDL_Event *e);
+SDL_JoystickID input_active_pad(void);
+void input_play(void);  // (what is held on the start screen isn't the game's)
 void ui_window_init(void);
 #ifndef __APPLE__
 void vk_display_sizes(void);  // (vulkan/device.c)
@@ -862,6 +865,7 @@ static std::string prompts_stamp(void) {
         for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 0x100000001b3ull;
     };
     mix(g_bind_pad, sizeof g_bind_pad);
+    if (bind_pad_face_is(true, -1) || bind_pad_face_is(true, 0)) mix("switch", 6);  // (the set for a Nintendo controller's own A/B/X/Y)
     mix(g_bind_key, sizeof g_bind_key);
     // An imported/replaced game must regenerate its private resources too, even
     // when bindings did not change. Runtime still verifies the actual source bytes.
@@ -2868,6 +2872,9 @@ static bool launcher_pad_event(const SDL_Event &e) {
         io.BackendFlags |= ImGuiBackendFlags_HasGamepad;
         bind_pad_first_start();  // (#241)
         return true;
+    case SDL_EVENT_GAMEPAD_REMOVED:
+        if (e.gdevice.which == input_active_pad()) input_handle_event(&e);  // (the one the game was played with: as in the game)
+        return true;
     case SDL_EVENT_GAMEPAD_BUTTON_DOWN: case SDL_EVENT_GAMEPAD_BUTTON_UP: {
         const bool click = e.type == SDL_EVENT_GAMEPAD_BUTTON_DOWN, active = ui_pad_pointer_active();
         static bool clicked;  // (the right stick pressed: the pointer's click)
@@ -4833,5 +4840,6 @@ extern "C" void launcher_run(const char *root) {
     ImGui_ImplSDL3_Shutdown();
     ImGui::DestroyContext(ctx);
     ImGui::SetCurrentContext(prev_ctx);
+    input_play();
     g_start_screen = 0;
 }

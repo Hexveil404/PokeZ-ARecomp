@@ -8,13 +8,13 @@
 
 static std::atomic<SDL_JoystickID> g_last_pad{0};
 
-// Does the bottom button confirm for a pad of layout family `fam`? Game layout: where the game's A is bound to it - the
+// Does the bottom button confirm on controller `which`? Game layout: where the game's A is bound to it - the
 // button that confirms in the game confirms here (it was always the right one, also for those who play with A at the
 // bottom). Controller convention (the default): Xbox / PlayStation / generic pads (#172).
-static bool south_confirms(int fam) {
-    if (g_settings.menu_confirm == MENU_CONFIRM_CONTROLLER) return fam != 0;
+static bool south_confirms(SDL_JoystickID which) {
+    if (g_settings.menu_confirm == MENU_CONFIRM_CONTROLLER) return input_menu_family(which) != 0;
     // (A on neither of the two: the one the game's B is on goes back, the other confirms)
-    int a = g_bind_pad[BIND_A], b = g_bind_pad[BIND_B];
+    const int fam = input_bind_family_of(which), a = bind_pad_host(BIND_A, fam), b = bind_pad_host(BIND_B, fam);
     return a == SDL_GAMEPAD_BUTTON_SOUTH || (a != SDL_GAMEPAD_BUTTON_EAST && b == SDL_GAMEPAD_BUTTON_EAST);
 }
 
@@ -23,7 +23,7 @@ ImGuiKey ui_pad_key(SDL_JoystickID which, Uint8 button, bool down) {
     if (button >= SDL_GAMEPAD_BUTTON_COUNT) return ImGuiKey_None;
     if (!down) { ImGuiKey k = held[button]; held[button] = ImGuiKey_None; if (k != ImGuiKey_None) return k; }
     if (down) g_last_pad = which;
-    bool sc = south_confirms(input_menu_family(which));
+    bool sc = south_confirms(which);
     ImGuiKey k;
     switch (button) {
     case SDL_GAMEPAD_BUTTON_SOUTH: k = sc ? ImGuiKey_GamepadFaceDown : ImGuiKey_GamepadFaceRight; break;
@@ -47,11 +47,11 @@ ImGuiKey ui_pad_key(SDL_JoystickID which, Uint8 button, bool down) {
 int ui_pad_family(void) { return input_menu_family(g_last_pad.load()) % 3; }
 const char *ui_pad_confirm_label(void) {
     int f = ui_pad_family();
-    return bind_pad_label(south_confirms(f) ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST, f);
+    return bind_pad_label(south_confirms(g_last_pad.load()) ? SDL_GAMEPAD_BUTTON_SOUTH : SDL_GAMEPAD_BUTTON_EAST, f);
 }
 const char *ui_pad_back_label(void) {
     int f = ui_pad_family();
-    return bind_pad_label(south_confirms(f) ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH, f);
+    return bind_pad_label(south_confirms(g_last_pad.load()) ? SDL_GAMEPAD_BUTTON_EAST : SDL_GAMEPAD_BUTTON_SOUTH, f);
 }
 const char *ui_pad_start_label(void) { return bind_pad_label(SDL_GAMEPAD_BUTTON_START, ui_pad_family()); }
 

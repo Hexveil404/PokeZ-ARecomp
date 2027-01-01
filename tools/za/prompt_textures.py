@@ -9,6 +9,8 @@
 #   steamdeck    - the Xbox faces with the Deck's own names: A B X Y, L1 R1 L2 R2, L3 R3, Menu View
 #   playstation  - the same in PlayStation's: cross circle square triangle, L1 R1 L2 R2, Options Share
 #   nintendo     - a Nintendo controller: only inputs moved off their own button get a new label
+#   switch       - the same where a Nintendo controller's A/B/X/Y aren't the other controllers' (runtime/hle/bindings.c
+#                  bind_pad_host): the Nintendo positions when the Xbox letters are bound, and the other way round
 #
 # The icons are BC5 masks: green = the button's shape, red = white with the label cut out. A relabel keeps the shape
 # (the keyboard's keys get a key cap) and redraws the label, at 4x the game's size.
@@ -30,7 +32,7 @@ ap = argparse.ArgumentParser()
 ap.add_argument('--romfs', action='append', help='game files: a folder or a RomFS image (default extracted/romfs, else '
                                                   'extracted/romfs.bin); more than once: several game versions')
 ap.add_argument('--ooz', help='ooz shared library (ooz_decompress export; default: ooz.dll / libooz.so next to this program)')
-ap.add_argument('--styles', default='keyboard,xbox,steamdeck,playstation,nintendo', help='the sets to make')
+ap.add_argument('--styles', default='keyboard,xbox,steamdeck,playstation,nintendo,switch', help='the sets to make')
 ap.add_argument('--list', metavar='REGEX', help="print the UI archives' textures whose name matches (then make nothing)")
 ap.add_argument('--list-dir', help='with --list: save the BC5 ones there as PNG (red = label, green = shape)')
 ap.add_argument('--install', metavar='VERSION', help='made into <out>.new, then <out>/.made = VERSION and swapped in '
@@ -540,6 +542,9 @@ if args.settings:
         k, v = k.strip(), v.strip()
         if k.startswith('bind_key_') and v and k[9:] in binds: binds[k[9:]] = v
         if k.startswith('bind_pad_') and v and k[9:] in pad_binds: pad_binds[k[9:]] = v
+POSITIONS, LETTERS = [PAD_DEFAULTS[k] for k in 'abxy'], ['south', 'east', 'west', 'north']
+other = {tuple(POSITIONS): LETTERS, tuple(LETTERS): POSITIONS}.get(tuple(pad_binds[k] for k in 'abxy'))
+switch_binds = other and {**pad_binds, **dict(zip('abxy', other))}  # (the "switch" set's; None: the same for every controller)
 
 
 def key(slot):
@@ -587,6 +592,7 @@ PAD_LABEL = {
                  'ltrigger': 'ZL', 'rtrigger': 'ZR', 'start': '+', 'back': '-', 'lstick': 'LS', 'rstick': 'RS',
                  'guide': 'H', 'misc1': 'C'},
 }
+PAD_LABEL['switch'] = PAD_LABEL['nintendo']
 DPAD = {'dpad_up': ('arrow', 'up'), 'dpad_down': ('arrow', 'down'), 'dpad_left': ('arrow', 'left'), 'dpad_right': ('arrow', 'right')}
 
 
@@ -597,8 +603,8 @@ def label(style, button):
         if button == 'rs': return stick_keys('rs_')
         return key(button)
     if button not in pad_binds: return None  # (the sticks' own icons)
-    host = pad_binds[button]
-    if host == PAD_DEFAULTS[button] and (button in ('lstick', 'rstick', 'up', 'down', 'left', 'right') or style == 'nintendo'):
+    host = (switch_binds if style == 'switch' else pad_binds)[button]
+    if host == PAD_DEFAULTS[button] and (button in ('lstick', 'rstick', 'up', 'down', 'left', 'right') or style in ('nintendo', 'switch')):
         return None
     return DPAD.get(host) or PAD_LABEL[style].get(host, host[:2].upper())
 
@@ -1160,6 +1166,7 @@ def record(path, off, orig, data):
 # glyphs left as they are when the relabelled fonts don't fit their pack's room, in this order
 OPTIONAL = [(0xE33C, 0xE33D, 0xE33E, 0xE33F), (0xE338, 0xE339), (0xE325, 0xE326, 0xE327, 0xE328)]
 for style in args.styles.split(','):
+    if style == 'switch' and not switch_binds: continue
     d = os.path.join(args.out, style)
     os.makedirs(d, exist_ok=True)
     for f in os.listdir(d):

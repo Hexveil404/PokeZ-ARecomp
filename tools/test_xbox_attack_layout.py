@@ -139,6 +139,7 @@ def test_fs(cc,tmp,mod,image,pack_offset,pack_size):
 #include "runtime/input_bind.h"
 #include "runtime/xbox_attack_layout.h"
 Settings g_settings;int16_t g_bind_pad[BIND_PAD_COUNT]={0,1,2,3};
+int bind_pad_host(int slot,int fam){return g_bind_pad[slot];}int bind_boot_family(void){return -1;}
 typedef struct {uint64_t off,size;const char *path;uint32_t meta;} RomFile;
 static RomFile rom_files[1];static int rom_nfiles=1;
 static uint8_t *xbox_arc;static XboxAttackResource xbox_resource;

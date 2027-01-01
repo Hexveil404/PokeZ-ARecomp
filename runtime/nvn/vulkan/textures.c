@@ -1305,7 +1305,8 @@ static void prompts_switch(void) {
     char dir[48];
     snprintf(dir, sizeof dir, "textures/prompts/%s", set ? set : "");
     if (set) hd_scan(&hd_sets[0], dir);
-    if (set && !hd_sets[0].n) {  // (that set isn't made: the icons stay as they are)
+    struct stat sb;  // (a set with its folder but no icons: all as the game's own - a Nintendo controller's)
+    if (set && !hd_sets[0].n && (stat(dir, &sb) || !S_ISDIR(sb.st_mode))) {  // (that set isn't made: the icons stay as they are)
         free(hd_sets[0].h), free(hd_sets[0].f), free(hd_sets[0].fold);
         hd_sets[0] = old;
         snprintf(hd_prompts_set, sizeof hd_prompts_set, "%s", set);

@@ -35,8 +35,8 @@ void guest_call(Cpu *c, uint64_t addr);  // (the SDK's own functions, called fro
 #define SYM_INIT "_ZN2nn6fontll18ScalableFontEngine10InitializeEPvj"
 #define SYM_FINI "_ZN2nn6fontll18ScalableFontEngine8FinalizeEv"
 
-static const char *const k_sets[] = {"keyboard", "xbox", "steamdeck", "playstation", "nintendo"};
-#define NSETS 5
+static const char *const k_sets[] = {"keyboard", "xbox", "steamdeck", "playstation", "nintendo", "switch"};
+#define NSETS 6
 #define NAME_MAX_ 0x32  // (the game's name buffers: 50 bytes)
 
 // One icon font in one engine: the game's name for it, and each set's version's name (a guest buffer; 0 = not loaded)

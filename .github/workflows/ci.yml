@@ -158,6 +158,10 @@ jobs:
         run: |
           clang -std=gnu11 -O2 -I"$HOME/sdl3/include" tools/test_active_pad.c -L"$HOME/sdl3/lib" -Wl,-rpath,"$HOME/sdl3/lib" -lSDL3 -lm -o build/test-active-pad
           build/test-active-pad
+      - name: A/B/X/Y by the letters on the controller in use (virtual gamepads)
+        run: |
+          clang -std=gnu11 -O2 -Iruntime -I"$HOME/sdl3/include" tools/test_pad_layout.c runtime/hle/bindings.c -L"$HOME/sdl3/lib" -Wl,-rpath,"$HOME/sdl3/lib" -lSDL3 -lm -o build/test-pad-layout
+          build/test-pad-layout
       - name: Battle moves by position, not while throwing a ball (#224)
         run: |
           clang -std=gnu11 -O2 -I"$HOME/sdl3/include" tools/test_battle_by_pos.c -L"$HOME/sdl3/lib" -Wl,-rpath,"$HOME/sdl3/lib" -lSDL3 -lm -o build/test-battle-by-pos
@@ -307,6 +311,10 @@ jobs:
         run: |
           clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_active_pad.c $(pkg-config --libs sdl3) -o build/test-active-pad.exe
           build/test-active-pad.exe
+      - name: A/B/X/Y by the letters on the controller in use (virtual gamepads)
+        run: |
+          clang -std=gnu11 -O2 -Iruntime $(pkg-config --cflags sdl3) tools/test_pad_layout.c runtime/hle/bindings.c $(pkg-config --libs sdl3) -o build/test-pad-layout.exe
+          build/test-pad-layout.exe
       - name: Battle moves by position, not while throwing a ball (#224)
         run: |
           clang -std=gnu11 -O2 $(pkg-config --cflags sdl3) tools/test_battle_by_pos.c $(pkg-config --libs sdl3) -o build/test-battle-by-pos.exe

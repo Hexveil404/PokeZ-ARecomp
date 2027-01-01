@@ -1112,7 +1112,8 @@ static void create_device(void) {
     // 26.10.1 the same card loses the device with it, entering the world ("read invalid 0xbeefdeadc000", #39, #54 -
     // isolated: alone of the features tried, it crashed when turned back on) and v0.1.9 in a battle. F1 >
     // Compatibility; LARECOMP_VK_ROBUST2=0/1.
-    bool x_rb2 = gpu_feature_on(GPU_ROBUST2, "LARECOMP_VK_ROBUST2") && has_ext(ep, ne, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
+    const bool rb2_on = gpu_feature_on(GPU_ROBUST2, "LARECOMP_VK_ROBUST2"), rb2_auto = gpu_feature_auto(GPU_ROBUST2);
+    bool x_rb2 = (rb2_on || rb2_auto) && has_ext(ep, ne, VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
     // Whether the window really shows the frames presented (present_watch). LARECOMP_NO_PRESENT_WATCH=1: not checked
     bool x_pw = !ENV("LARECOMP_NO_PRESENT_WATCH") && has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
                 has_ext(ep, ne, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
@@ -1194,6 +1195,8 @@ static void create_device(void) {
 #endif
     }
     x_rb2 = x_rb2 && have.features.robustBufferAccess && have_rb2.robustBufferAccess2 && have_rb2.robustImageAccess2;
+    g_vk.rb2_auto = x_rb2 && rb2_auto;
+    x_rb2 = x_rb2 && rb2_on;
     if (x_rb2) ext[n_ext++] = VK_EXT_ROBUSTNESS_2_EXTENSION_NAME;
     x_pw = x_pw && have_pid.presentId && have_pw.presentWait;
     if (x_pw) ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME, ext[n_ext++] = VK_KHR_PRESENT_WAIT_EXTENSION_NAME;
@@ -1264,6 +1267,7 @@ static void create_device(void) {
         // as the GPU overlap (exec.c overlap_on); LARECOMP_VK_DYN_VERTEX=1 turns it on
         bool amd = g_vk.props.vendorID == 0x1002;
         if (amd && !(e && *e)) off = true;
+        g_vk.vids_auto = vids_ext && have_vids.vertexInputDynamicState && !off;
         int cs = g_settings.gpu_compat[GPU_DYN_VERTEX];  // (F1 > Compatibility: Auto keeps the rules above)
         if (!(e && *e) && cs != GPU_AUTO) off = cs == GPU_OFF;
         g_vk.vids = vids_ext && have_vids.vertexInputDynamicState && !off;
@@ -3196,6 +3200,30 @@ static void quick_exit_handler(void) {
 #if defined(_WIN32) || defined(__linux__)
     plat_terminate();
 #endif
+}
+
+// What a Compatibility option's Auto comes to on this graphics card, for the menus: the start screen shows it before the
+// game has decided it (gpu_compat_note), by the same rules. -1: only the game can tell
+int vk_compat_auto(int feature) {
+    if (!g_vk.phys) return -1;
+    const bool amd = g_vk.props.vendorID == 0x1002;
+    switch (feature) {
+    case GPU_DYN_VERTEX: return g_vk.vids_auto;
+    case GPU_ROBUST2: return g_vk.rb2_auto;
+    case GPU_STRAIGHT: return 1;                             // (exec.c maxwell_flat_default)
+    case GPU_XFB_MIRROR: return !amd && g_vk.host_import;    // (exec.c xm_on)
+    case GPU_OVERLAP:                                        // (exec.c overlap_decide)
+        if (amd || g_vk.radv) return g_vk.radv;
+#ifdef _WIN32
+        return 1;
+#else
+        return -1;  // (goes by the kernel's write tracking over the game's memory)
+#endif
+#ifndef _WIN32
+    case GPU_PAGES_OUTSIDE: return gpu_feature_auto(feature) ? -1 : 0;  // (the same)
+#endif
+    default: return gpu_feature_auto(feature);
+    }
 }
 
 #ifdef _WIN32

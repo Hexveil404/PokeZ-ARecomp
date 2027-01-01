@@ -42,12 +42,9 @@ void gpu_compat_note(int feature, bool on) {
     if (!chosen) g_gpu_compat_auto[feature] = on;
     LOG("[compat] %s: %s (%s)\n", names[feature], on ? "on" : "off", chosen ? "chosen" : "auto");
 }
-bool gpu_feature_on(int feature, const char *env) {
-    const char *e = env ? getenv(env) : NULL;
-    if (e && *e) return atoi(e) != 0;
-    int cs = feature >= 0 && feature < GPU_COMPAT_N ? g_settings.gpu_compat[feature] : GPU_AUTO;
-    if (cs != GPU_AUTO) return cs == GPU_ON;
-    // Auto: on, but robust access 2 on AMD GPUs - with it the RX 9070 XT on driver 26.10.1 lost the device entering the
+// What Auto stands for, for the features with no rule of their own (vulkan/device.c, exec.c)
+bool gpu_feature_auto(int feature) {
+    // On, but robust access 2 on AMD GPUs - with it the RX 9070 XT on driver 26.10.1 lost the device entering the
     // world ("read invalid 0xbeefdeadc000", #39: restored alone of the four, it crashed; the other three didn't) - and
     // the shaders prepared at the start on AMD GPUs: every battle fault with an AMD log (GPU page fault in the driver's
     // own memory, Focus Blast on an RX 9060 XT every time: #63; #92) came from a run that prepared them, and the same
@@ -64,6 +61,13 @@ bool gpu_feature_on(int feature, const char *env) {
     // with them on. Without them a fight built 113 shaders as it went, on a Steam Deck with nothing built yet.
     if ((g_gpu_dozen || g_gpu_radv) && feature == GPU_SHADER_PREP) return true;
     return !(g_gpu_vendor == 0x1002 && (feature == GPU_ROBUST2 || feature == GPU_SHADER_PREP));
+}
+bool gpu_feature_on(int feature, const char *env) {
+    const char *e = env ? getenv(env) : NULL;
+    if (e && *e) return atoi(e) != 0;
+    int cs = feature >= 0 && feature < GPU_COMPAT_N ? g_settings.gpu_compat[feature] : GPU_AUTO;
+    if (cs != GPU_AUTO) return cs == GPU_ON;
+    return gpu_feature_auto(feature);
 }
 
 static const char *const k_floors[FLOOR_N] = {"auto", "low", "high", "full"};

@@ -52,6 +52,10 @@ extern "C" bool gamelib_old_cpu(void) { return false; }
 // (and reads the Mods page's code switches: no mod's code is on here)
 extern "C" void settings_load(void) {}
 extern "C" bool settings_mod_code_on(const char *) { return false; }
+// (and asks where the SDK goes: runtime/codemods.c)
+extern "C" { uint64_t test_sdk_base = 0x7008000000; }
+extern "C" void test_set_sdk_base(uint64_t a) { test_sdk_base = a; }
+extern "C" uint64_t codemods_sdk_base(const char *) { return test_sdk_base; }
 // (and the code mods' builds: modbuild_run)
 extern "C" int plat_cpu_count(void) { return (int)std::thread::hardware_concurrency(); }
 extern "C" bool plat_remove_tree(const char *d) { std::error_code e; std::filesystem::remove_all(std::filesystem::u8path(d), e); return !e; }
@@ -62,7 +66,7 @@ import pathlib,sys,time
 name,source,base,out=sys.argv[1:5]
 out=pathlib.Path(out);out.mkdir(parents=True,exist_ok=True)
 for i in range(3):
-    (out/f'{name}_{i:03}.c').write_text(f'int {name}_{i:03}(void) {{ return {i}; }}\n')
+    (out/f'{name}_{i:03}.c').write_text(f'/* {base} */ int {name}_{i:03}(void) {{ return {i}; }}\n')
     print(f'{name}: progress {i+1}/3 files {i+1}',file=sys.stderr,flush=True)
     time.sleep(.03)
 (out/f'{name}_table.c').write_text(f'int {name}_table(void) {{ return 3; }}\n')
@@ -208,7 +212,18 @@ with tempfile.TemporaryDirectory() as temporary:
         (resources/'runtime/cpu.h').write_text('/* changed header */\n')
         assert run(),why.value
         assert len(generators())==2 and len(compiles())==9
-        print('Build scheduler: cancellation/resume, cleanup, repair, failed-build preservation, compiler relocation and invalidation passed')
+        # code mods that need more room (the SDK further up): another library id, generated again at the new address, and
+        # only the SDK's pieces are compiled; the same again on the way back
+        id_file=next(game.glob('lasgame.*.id')); usual=id_file.read_text()
+        for sdk in (0x700c000000, 0x7008000000):
+            library.test_set_sdk_base(ct.c_uint64(sdk))
+            assert run(),why.value
+            bases={a[1]:a[3] for a in generators()}
+            assert bases=={'main':'0x7000000000','sdk':hex(sdk)},bases
+            pieces=sorted(Path(a[a.index('-c')+1]).stem for a in compiles())
+            assert pieces==['gamelib_entry','sdk_000','sdk_001','sdk_002'],pieces
+            assert (id_file.read_text()==usual)==(sdk==0x7008000000)
+        print('Build scheduler: cancellation/resume, cleanup, repair, failed-build preservation, compiler relocation, invalidation and the SDK elsewhere passed')
     finally:
         for pid in list(processes): kill(pid)
         if os.name=='nt':

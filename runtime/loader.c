@@ -8,6 +8,7 @@
 #include <sys/mman.h>
 #endif
 
+#include "codemods.h"
 #include "hle.h"  // (RT_ON_RESET)
 #include "rt.h"
 
@@ -320,7 +321,7 @@ Module *loader_load_mod(const char *path, uint64_t base, const char *name) {
 
 void loader_load(const char *exefs) {
     char path[1024];
-    static const struct { const char *name; uint64_t base; } mods[] = {{"main", MAIN_BASE}, {"sdk", SDK_BASE}};
+    const struct { const char *name; uint64_t base; } mods[] = {{"main", MAIN_BASE}, {"sdk", gamelib_sdk_base()}};
     for (unsigned i = 0; i < 2; i++) {
         Module *m = &g_modules[g_nmodules++];
         m->name = mods[i].name;

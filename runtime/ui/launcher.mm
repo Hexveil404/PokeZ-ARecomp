@@ -446,12 +446,16 @@ static const char *const MOD_CODE_UNBUILT = "Mod code not built yet";
 // or off after playing. It can't be swapped here, a loaded library can't be replaced on Windows: a restart builds it)
 extern "C" bool gamelib_stale(const char *game_dir);
 static const char *const MOD_PATCH_RESTART = "Restart to apply the mods' patches";
+// (the game code is there, but for another set of code mods: gamelib.c)
+extern "C" bool gamelib_other_mods(const char *game_dir);
+static const char *const MOD_SET_CHANGED = "Game code not built for these mods yet";
 
 // "" = ready to play, else what is wrong
 static std::string check_game_files(const std::string &root) {
     std::string why = check_copied_files(root);
     if (why.empty() && gamelib_stale(root.c_str())) return MOD_PATCH_RESTART;
-    if (why.empty() && !gamelib_present(root.c_str())) return "Game code not built yet";
+    if (why.empty() && !gamelib_present(root.c_str()))
+        return gamelib_other_mods(root.c_str()) ? MOD_SET_CHANGED : "Game code not built yet";
     // (a code mod turned on: its code is compiled here, with the bar, not in the boot - a minute of a frozen window)
     if (why.empty() && codemods_unbuilt(root.c_str())) return MOD_CODE_UNBUILT;
     return why;
@@ -1826,6 +1830,7 @@ check:
             make_prompts(true);
         }
         if (why.empty()) set_job("Game files ready.");
+        else if (why == MOD_SET_CHANGED || why == MOD_CODE_UNBUILT) set_job("");  // (mods switched meanwhile: the page says so)
         else set_failure(why.find("version") != std::string::npos ? FAIL_VERSION : FAIL_MISSING);
     }
 done:
@@ -4057,7 +4062,8 @@ extern "C" void launcher_run(const char *root) {
                     bool rebuild = !ready && src.empty() && check_copied_files(g_root).empty();  // (an update: new code)
                     bool mod_code = rebuild && status == MOD_CODE_UNBUILT;  // (a code mod turned on: its code only)
                     bool mod_restart = rebuild && status == MOD_PATCH_RESTART;  // (a patch set changed after playing)
-                    page_title(dl, x, 104, mod_code || mod_restart ? TR("A CODE MOD", "UM MOD DE CÓDIGO")
+                    bool mod_set = rebuild && status == MOD_SET_CHANGED;  // (the same before playing)
+                    page_title(dl, x, 104, mod_code || mod_restart || mod_set ? TR("A CODE MOD", "UM MOD DE CÓDIGO")
                                            : rebuild ? TR("AFTER AN UPDATE", "DEPOIS DE UMA ATUALIZAÇÃO") : TR("SET UP", "CONFIGURAÇÃO"),
                                mod_restart ? TR("ZA Recomp needs a restart", "O ZA Recomp precisa reiniciar")
                                : mod_code ? TR("A mod's code needs compiling", "O código de um mod precisa ser compilado")
@@ -4076,6 +4082,12 @@ extern "C" void launcher_run(const char *root) {
                              "Você ativou um mod de código na página Mods. O código dele é compilado para o seu processador "
                              "uma vez (cerca de um minuto por mod), e o jogo começa com ele. Para jogar sem ele, desligue "
                              "o botão Código dele.")
+                        : mod_set
+                        ? TR("You changed which mods run their code on the Mods page. Part of the game's code is compiled "
+                             "again to fit them (5 to 20 minutes, depending on your CPU). Your game files stay as they are.",
+                             "Você mudou quais mods executam o código deles na página Mods. Uma parte do código do jogo é "
+                             "compilada de novo para eles (de 5 a 20 minutos, dependendo da sua CPU). Os seus arquivos do jogo "
+                             "ficam como estão.")
                         : rebuild
                         ? TR("This version of ZA Recomp builds the game's code a little differently. Your game files "
                              "are already here: only the code is compiled again (10 to 30 minutes, depending on your CPU).",

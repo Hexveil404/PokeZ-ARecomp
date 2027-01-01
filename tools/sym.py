@@ -7,7 +7,7 @@ import sys
 import capstone
 from nso import Nso
 
-MODS = [('main', 0x7000000000), ('sdk', 0x7008000000)]
+MODS = [('main', 0x7000000000), ('sdk', 0x7008000000), ('sdk', 0x700C000000)]  # (the sdk's with big code mods: rt.h)
 _cache = {}
 
 

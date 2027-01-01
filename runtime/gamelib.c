@@ -13,6 +13,7 @@
 #include <dlfcn.h>
 #endif
 
+#include "codemods.h"
 #include "gamebuild.h"
 #include "paths.h"
 #include "rt.h"
@@ -33,15 +34,20 @@ bool gamelib_old_cpu(void) {
 
 // The library's id file (<library>.id, written next to it by the build): its id (gamelib_full_id), read without
 // loading it.
-static bool id_matches(const char *lib, const char *want) {
-    char path[1100], id[128] = {0};
+static bool read_id(const char *lib, char id[128]) {
+    char path[1100];
     snprintf(path, sizeof path, "%s.id", lib);
+    memset(id, 0, 128);
     FILE *f = fopen(path, "rb");
     if (!f) return false;
-    size_t n = fread(id, 1, sizeof id - 1, f);
+    size_t n = fread(id, 1, 127, f);
     fclose(f);
     while (n && (id[n - 1] == '\n' || id[n - 1] == '\r')) id[--n] = 0;
-    return !strcmp(id, want);
+    return true;
+}
+static bool id_matches(const char *lib, const char *want) {
+    char id[128];
+    return read_id(lib, id) && !strcmp(id, want);
 }
 
 static bool exists(const char *p) {
@@ -372,6 +378,27 @@ bool gamelib_present(const char *game_dir) {
     return false;
 }
 
+// The library that is there is this build's and this game's, only for another set of code mods (the "-p..." of its id:
+// their patches and the room they need, gamebuild.c gamelib_patch_hash). Only a part of it is compiled again then.
+static bool same_but_mods(const char *lib, const char *want) {
+    char id[128];
+    const char *a = strstr(want, "-p"), *b = read_id(lib, id) ? strstr(id, "-p") : NULL;
+    const size_t n = a ? (size_t)(a - want) : strlen(want);
+    return n == (b ? (size_t)(b - id) : strlen(id)) && !strncmp(id, want, n);
+}
+bool gamelib_other_mods(const char *game_dir) {
+    char want[GAMELIB_FULL_ID_SIZE], c[3][1100];
+    if (!game_dir || !gamelib_full_id(game_dir, want, sizeof want)) return false;
+    int n = candidates(game_dir, c);
+    for (int i = 0; i < n; i++)
+        if (exists(c[i]) && !id_matches(c[i], want) && same_but_mods(c[i], want)) return true;
+    return false;
+}
+
+uint64_t gamelib_sdk_base(void) {
+    return g_tables && *g_tables->sdk_count && g_tables->sdk_addrs[0] >= SDK_BASE_FAR ? SDK_BASE_FAR : SDK_BASE;
+}
+
 bool gamelib_stale(const char *game_dir) {
     char want[GAMELIB_FULL_ID_SIZE];
     return g_tables && game_dir && gamelib_full_id(game_dir, want, sizeof want) && strcmp(g_tables->id, want);
@@ -420,7 +447,9 @@ bool gamelib_load(const char *game_dir, char *why, size_t why_size) {
             if (!exists(c[i])) continue;
             bool given = i == 0 && env && *env;  // LARECOMP_GAME_LIB: loaded as given, the library's own id decides
             if (!given && !id_matches(c[i], want)) {
-                snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
+                if (same_but_mods(c[i], want)) snprintf(g_error, sizeof g_error, "the mods whose code is on need the game "
+                                                        "code compiled again: open ZA Recomp's start screen");
+                else snprintf(g_error, sizeof g_error, "%s was built for another version", c[i]);
                 continue;
             }
             if (!given && !lib_usable(c[i])) {

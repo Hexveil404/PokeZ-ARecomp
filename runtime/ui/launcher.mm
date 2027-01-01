@@ -13,6 +13,7 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <pthread.h>
+#include <set>
 #include <string>
 #include <strings.h>
 #include <sys/stat.h>
@@ -1410,6 +1411,7 @@ static void profile_switch(const char *name) {
 #endif
     rt_paths_restart();
 }
+static bool glyphs_needed(ImFont *f, const char *t);  // (below)
 static void profiles_prompt(float s) {
     if (!begin_question("##profiles", s)) return;
     static char names[RT_PROFILES_MAX][RT_PROFILE_NAME_MAX + 1];
@@ -1435,6 +1437,7 @@ static void profiles_prompt(float s) {
     for (int i = 0; i < n; i++) {
         std::string row = TRD(rt_profile_label(names[i], g_pt));
         if (!strcmp(names[i], rt_profile())) row += TR("   (in use)", "   (em uso)");
+        glyphs_needed(ImGui::GetFont(), row.c_str());
         if (ImGui::Selectable((row + "##p" + std::to_string(i)).c_str(), sel == i, 0, ImVec2(0, 26 * s))) sel = i;
     }
     ImGui::EndChild();
@@ -1443,6 +1446,7 @@ static void profiles_prompt(float s) {
     ImGui::SetNextItemWidth(320 * s);
     bool enter = ui_input_text("##newprofile", typed, sizeof typed, ImGuiInputTextFlags_EnterReturnsTrue,
                                TR("Name", "Nome"), TR("Profile name", "Nome do perfil"));
+    glyphs_needed(ImGui::GetFont(), typed);
     ImGui::SameLine();
     if (ImGui::Button(TR("Create", "Criar"), ImVec2(140 * s, 0)) || (enter && typed[0])) {
         char why[200] = "";
@@ -2561,8 +2565,26 @@ static ImVec2 text_size(ImFont *f, float size, const char *t, float wrap = 0) {
     ImVec2 v = f->CalcTextSizeA(size * g_fb * g_s, FLT_MAX, wrap * g_s, t);
     return ImVec2(v.x / g_s, v.y / g_s);
 }
+// Text that isn't ours (a Pokémon's name, a mod's, a folder) can hold characters the fonts were built without: they
+// showed as "?" (#595). They are kept here, and the fonts are built again with them before the next frame
+// (launcher_run). True while the text waits for that.
+static std::set<ImWchar> g_more_glyphs;
+static bool g_more_new;  // (some the fonts weren't built with yet)
+static bool glyphs_needed(ImFont *f, const char *t) {
+    bool lacks = false;
+    for (const char *end = t + strlen(t); t < end;) {
+        if ((unsigned char)*t < 0xC4) { t++; continue; }  // (up to U+00FF: in every font)
+        unsigned c = 0;
+        t += ImTextCharFromUtf8(&c, t, end);
+        if (c <= 0xFF || c == IM_UNICODE_CODEPOINT_INVALID || f->FindGlyphNoFallback((ImWchar)c)) continue;
+        lacks = true;
+        // (each one once: a character no font here has stays a "?". The limit keeps the fonts' picture small)
+        if (g_more_glyphs.size() < 1000 && g_more_glyphs.insert((ImWchar)c).second) g_more_new = true;
+    }
+    return lacks && g_more_new;
+}
 static ImVec2 text(ImDrawList *dl, ImFont *f, float size, float x, float y, ImU32 col, const char *t, float wrap = 0) {
-    dl->AddText(f, size * g_fb * g_s, P(x, y), col, t, NULL, wrap * g_s);
+    if (!glyphs_needed(f, t)) dl->AddText(f, size * g_fb * g_s, P(x, y), col, t, NULL, wrap * g_s);
     return text_size(f, size, t, wrap);
 }
 static void panel(ImDrawList *dl, float x, float y, float w, float h, ImU32 fill = C_PANEL, ImU32 border = C_LINE,
@@ -3531,8 +3553,20 @@ static void launcher_fonts(void) {
                            own.c_str(), "fonts/nintendo_udsgr_std_003.ttf", "/System/Library/Fonts/Avenir Next.ttc",
                            "/System/Library/Fonts/Helvetica.ttc", "C:/Windows/Fonts/segoeui.ttf"};
     // Latin-1 (Portuguese's accents) + ‹ › → ✓ ▸ — …
-    static const ImWchar ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
-                                     0x2713, 0x2713, 0x25B8, 0x25B8, 0};
+    static const ImWchar own_ranges[] = {0x20, 0xFF, 0x2014, 0x2014, 0x2026, 0x2026, 0x2039, 0x203A, 0x2192, 0x2192,
+                                         0x2713, 0x2713, 0x25B8, 0x25B8, 0};
+    // ... + the characters of names (glyphs_needed), looked for in this font, then the CJK one, then the Korean one
+    // (ImGui keeps the pointers until the fonts are built)
+    static std::vector<ImWchar> latin, chinese, korean;
+    g_more_new = false;
+    auto with_more = [](std::vector<ImWchar> &to, const ImWchar *from) {
+        to.clear();
+        while (*from) to.push_back(*from++);
+        for (ImWchar c : g_more_glyphs) to.push_back(c), to.push_back(c);
+        to.push_back(0);
+    };
+    with_more(latin, own_ranges);
+    const ImWchar *ranges = latin.data();
     // Chinese (only when it is picked: the few hundred characters its lines use, from the system's CJK font, merged
     // into every size; else just the language switch's 中文, when there is such a font). Big sizes are drawn at most
     // ~64 px high and scaled, so the atlas stays small (the headlines are built far larger than they are shown).
@@ -3541,14 +3575,26 @@ static void launcher_fonts(void) {
     static const ImWchar zh_label[] = {0x4E2D, 0x4E2D, 0x6587, 0x6587, 0};  // 中文
     g_fonts_zh = g_zh;
     io.Fonts->Flags = g_zh ? io.Fonts->Flags | ImFontAtlasFlags_NoPowerOfTwoHeight : io.Fonts->Flags & ~ImFontAtlasFlags_NoPowerOfTwoHeight;
-    auto cjk = [&](float px) {
-        if (!cjk_file) return;
+    with_more(chinese, g_zh ? (const ImWchar *)ui_zh_glyph_ranges() : zh_label);
+    korean.clear();
+    for (ImWchar c : g_more_glyphs)
+        if ((c >= 0x1100 && c < 0x1200) || (c >= 0x3130 && c < 0x3190) || (c >= 0xAC00 && c < 0xD7B0)) korean.push_back(c), korean.push_back(c);
+    std::string korean_file;  // (Windows: YaHei has no Korean. The CJK fonts of Linux mostly do)
+    if (!korean.empty()) {
+        korean.push_back(0);
+        if (file_exists(plat_font("C:/Windows/Fonts/malgun.ttf"))) korean_file = plat_font("C:/Windows/Fonts/malgun.ttf");
+    }
+    auto add_cjk = [&](const char *file, int face, const ImWchar *glyphs, float px) {
         ImFontConfig c;
         c.MergeMode = true;
-        c.FontNo = cjk_face;
+        c.FontNo = face;
         c.OversampleH = c.OversampleV = 1;
         c.RasterizerDensity = px > 64 ? 64 / px : 1;
-        io.Fonts->AddFontFromFileTTF(cjk_file, px, &c, g_zh ? (const ImWchar *)ui_zh_glyph_ranges() : zh_label);
+        io.Fonts->AddFontFromFileTTF(file, px, &c, glyphs);
+    };
+    auto cjk = [&](float px) {
+        if (cjk_file) add_cjk(cjk_file, cjk_face, chinese.data(), px);
+        if (!korean_file.empty()) add_cjk(korean_file.c_str(), 0, korean.data(), px);
     };
     for (const char *name : fonts) {
         std::string at = plat_font(name);
@@ -3561,23 +3607,27 @@ static void launcher_fonts(void) {
         cjk(52 * (b2 ? 1.85f : 1));
         // the start screen's own sizes, built at 1.5x the 720p layout (sharp up to about 1080p)
         g_fb = b2 ? 1.5f : 1;
-        auto add = [&](float units) {
-            ImFont *f = io.Fonts->AddFontFromFileTTF(p, units * g_fb * 1.5f, NULL, ranges);
-            cjk(units * g_fb * 1.5f);
-            return f;
-        };
-        F_SMALL = add(13);
-        F_BODY = add(15);
+        auto japanese = [&](float px) {
 #ifdef _WIN32
-        // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
-        if (F_BODY && file_exists(plat_font("C:/Windows/Fonts/meiryo.ttc"))) {
+            // Keep the launcher typeface; supply missing Japanese glyphs from Windows.
+            if (!file_exists(plat_font("C:/Windows/Fonts/meiryo.ttc"))) return;
             ImFontConfig jp;
             jp.MergeMode = true;
             jp.OversampleH = jp.OversampleV = 1;
-            io.Fonts->AddFontFromFileTTF(plat_font("C:/Windows/Fonts/meiryo.ttc"), 15 * g_fb * 1.5f,
-                                         &jp, io.Fonts->GetGlyphRangesJapanese());
-        }
+            io.Fonts->AddFontFromFileTTF(plat_font("C:/Windows/Fonts/meiryo.ttc"), px, &jp, io.Fonts->GetGlyphRangesJapanese());
 #endif
+        };
+        auto add = [&](float units, bool body = false) {
+            float px = units * g_fb * 1.5f;
+            ImFont *f = io.Fonts->AddFontFromFileTTF(p, px, NULL, ranges);
+            // (the first font with a character is the one it shows in)
+            if (f && body && !g_zh) japanese(px);
+            cjk(px);
+            if (f && body && g_zh) japanese(px);
+            return f;
+        };
+        F_SMALL = add(13);
+        F_BODY = add(15, true);
         F_LABEL = add(17), F_H2 = add(26), F_BTN = add(28), F_H1 = add(56);
     }
     if (!g_font_menu) {
@@ -3801,7 +3851,8 @@ extern "C" void launcher_run(const char *root) {
 
         int w, h;
         if (SDL_GetWindowSizeInPixels(win, &w, &h)) settings_window(w, h);  // (the game goes on in it)
-        if (g_fonts_zh != g_zh) {  // Chinese picked or left: the fonts again, with or without its glyphs
+        // Chinese picked or left: the fonts again, with or without its glyphs; or names with characters they lack
+        if (g_fonts_zh != g_zh || g_more_new) {
             io.Fonts->Clear();
             launcher_fonts();
 #ifdef __APPLE__
@@ -4310,8 +4361,14 @@ extern "C" void launcher_run(const char *root) {
                     cl->AddRectFilled(P(0, 0), P(rw, rh), m.on ? C_PANEL : IM_COL32(8, 19, 31, 170), 14 * g_s);
                     cl->AddRect(P(0, 0), P(rw, rh), C_LINE, 14 * g_s, 0, 1.2f * g_s);
                     cl->AddRectFilled(P(12, 10), P(56, 54), m.on ? IM_COL32(63, 208, 201, 36) : IM_COL32(255, 255, 255, 16), 10 * g_s);
-                    std::string ini = m.name.substr(0, 2);
-                    for (auto &c : ini) c = (char)toupper((unsigned char)c);
+                    std::string ini;  // (two letters, or one Chinese character: whole ones, they can be 2 or 3 bytes long)
+                    for (const char *c = m.name.c_str(), *end = c + m.name.size(); c < end && ini.size() < 2;) {
+                        unsigned cp;
+                        int len = ImTextCharFromUtf8(&cp, c, end);
+                        if (!ini.empty() && len > 2) break;
+                        ini += len > 1 ? std::string(c, len) : std::string(1, (char)toupper((unsigned char)*c));
+                        c += len;
+                    }
                     ImVec2 is = text_size(F_H2, 16, ini.c_str());
                     text(cl, F_H2, 16, 34 - is.x / 2, 32 - is.y / 2, m.on ? IM_COL32(127, 230, 224, 255) : C_MUTED, ini.c_str());
                     text(cl, F_LABEL, 17, 70, 10, m.on ? C_TEXT : C_SOFT, m.name.c_str());
